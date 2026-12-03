@@ -271,12 +271,47 @@ pub struct GameSettings {
     pub show_next_next: bool,
     /// Pagina automatisch wisselen.
     pub auto_page: bool,
+    /// Aanwijzingen ook op de Launchpad zelf (anders alleen op het scherm).
+    pub pad_hints: bool,
+    /// Hoe de volgende pad op de Launchpad wordt aangewezen.
+    pub hint_style: HintStyle,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
-        Self { offset_ms: 0.0, leniency: 1.0, lead_in: 2.0, show_wrong: true, show_next_next: true, auto_page: true }
+        Self { offset_ms: 0.0, leniency: 1.0, lead_in: 2.0, show_wrong: true, show_next_next: true, auto_page: true, pad_hints: true, hint_style: HintStyle::Fade }
     }
+}
+
+/// Aanwijzing op de Launchpad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum HintStyle {
+    /// Van donker naar licht: op het felste moment drukken.
+    #[default]
+    Fade,
+    /// Wit knipperen, sneller naarmate het moment nadert.
+    Blink,
+}
+
+impl HintStyle {
+    pub const ALL: [HintStyle; 2] = [HintStyle::Fade, HintStyle::Blink];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HintStyle::Fade => "Donker → licht",
+            HintStyle::Blink => "Knipperen",
+        }
+    }
+}
+
+/// Helderheid van een aanwijzing die van donker naar licht gaat.
+/// `dt` = seconden tot het moment, `approach` = hoe lang van tevoren hij begint.
+pub fn fade_level(dt: f64, approach: f64) -> f32 {
+    if dt <= 0.0 {
+        return 1.0;
+    }
+    let p = (1.0 - dt / approach.max(0.1)).clamp(0.0, 1.0) as f32;
+    0.06 + 0.94 * p * p
 }
 
 /// Hoe lang een drumklap van tevoren oplicht.
@@ -1207,12 +1242,17 @@ impl Game {
         let vu = self.lights.settings.vu_meter && matches!(self.mode, Mode::Rhythm | Mode::Follow);
         match self.mode {
             Mode::Song => {
-                self.draw_guidance(&mut device, now);
-                self.draw_kit(&mut device, now, 0.16, true);
+                let hints = self.settings.pad_hints;
                 self.lights.settings.background = false;
+                // Scherm: altijd met aanwijzingen. Launchpad: alleen als dat aan staat.
+                self.draw_guidance(&mut screen, now, true);
+                self.draw_kit(&mut screen, now, 0.16, true);
+                self.lights.render(&mut screen, now, None);
+                self.draw_guidance(&mut device, now, hints);
+                self.draw_kit(&mut device, now, 0.16, hints);
                 self.lights.render(&mut device, now, None);
+                self.draw_flashes(&mut screen, now);
                 self.draw_flashes(&mut device, now);
-                screen = device.clone();
             }
             Mode::Follow => {
                 // Launchpad: lichtshow. Scherm: aanwijzingen.
@@ -1224,7 +1264,7 @@ impl Game {
                 let bg = if playing { Some((section_color, level)) } else { None };
                 self.lights.render(&mut device, now, bg);
                 self.draw_flashes(&mut device, now);
-                self.draw_guidance(&mut screen, now);
+                self.draw_guidance(&mut screen, now, true);
                 self.draw_kit(&mut screen, now, 0.16, true);
                 self.draw_flashes(&mut screen, now);
             }
@@ -1245,9 +1285,13 @@ impl Game {
                     dim.set(p, device.get(p).scale(0.5));
                 }
                 device = dim;
-                self.draw_targets(&mut device, t);
-                self.draw_flashes(&mut device, now);
                 screen = device.clone();
+                self.draw_targets(&mut screen, t);
+                if self.settings.pad_hints {
+                    self.draw_targets(&mut device, t);
+                }
+                self.draw_flashes(&mut screen, now);
+                self.draw_flashes(&mut device, now);
             }
             Mode::Free => {
                 self.draw_layout(&mut device, 0.22);
@@ -1301,10 +1345,12 @@ impl Game {
         }
     }
 
-    fn draw_guidance(&self, f: &mut Frame, now: f64) {
+    /// Aanwijzingen voor "Speel het liedje" / "Volg de stip". Zonder `hints` alleen de indeling.
+    fn draw_guidance(&self, f: &mut Frame, now: f64, hints: bool) {
         let Some(s) = &self.song else { return };
-        self.draw_layout(f, 0.14);
-        if self.finished {
+        let fade = self.settings.hint_style == HintStyle::Fade;
+        self.draw_layout(f, if fade && hints { 0.08 } else { 0.14 });
+        if self.finished || !hints {
             return;
         }
         let Some(next) = s.map.slices.get(self.cursor) else { return };
@@ -1314,23 +1360,41 @@ impl Game {
         {
             let g2 = &s.map.groups[nn.group];
             if g2.page == self.page && g2.pad != g.pad {
-                f.set(g2.pad, g2.color.scale(0.55));
+                f.set(g2.pad, g2.color.scale(if fade { 0.2 } else { 0.55 }));
             }
         }
         if g.page != self.page {
             return;
         }
-        // Volgende pad: knippert wit, sneller en feller naarmate het moment nadert.
-        let v = match self.expected_time(self.cursor) {
-            Some(exp) => {
-                let dt = (exp - now) as f32;
-                let closeness = 1.0 - (dt / 1.0).clamp(0.0, 1.0);
-                let pulse = 0.5 + 0.5 * ((now * 8.0) as f32).sin();
-                if dt <= 0.0 { 0.75 + 0.25 * pulse } else { 0.35 + 0.65 * closeness * (0.6 + 0.4 * pulse) }
+        let c = if fade {
+            // Van donker naar licht; op het felste moment drukken.
+            match self.expected_time(self.cursor) {
+                Some(exp) => {
+                    let dt = exp - now;
+                    let v = fade_level(dt, self.approach_time());
+                    let base = g.color.lerp(Rgb::WHITE, 0.3 * v).scale(v);
+                    if dt.abs() < 0.07 || dt < 0.0 { g.color.lerp(Rgb::WHITE, 0.6) } else { base }
+                }
+                // Nog geen tempo (eerste druk): rustig ademen.
+                None => {
+                    let v = 0.45 + 0.55 * (0.5 + 0.5 * ((now * 3.0) as f32).sin());
+                    g.color.lerp(Rgb::WHITE, 0.3).scale(v)
+                }
             }
-            None => 0.55 + 0.45 * ((now * 5.0) as f32).sin().abs(),
+        } else {
+            // Knippert wit, sneller en feller naarmate het moment nadert.
+            let v = match self.expected_time(self.cursor) {
+                Some(exp) => {
+                    let dt = (exp - now) as f32;
+                    let closeness = 1.0 - (dt / 1.0).clamp(0.0, 1.0);
+                    let pulse = 0.5 + 0.5 * ((now * 8.0) as f32).sin();
+                    if dt <= 0.0 { 0.75 + 0.25 * pulse } else { 0.35 + 0.65 * closeness * (0.6 + 0.4 * pulse) }
+                }
+                None => 0.55 + 0.45 * ((now * 5.0) as f32).sin().abs(),
+            };
+            Rgb::WHITE.lerp(g.color, 0.15).scale(v)
         };
-        f.set(g.pad, Rgb::WHITE.lerp(g.color, 0.15).scale(v));
+        f.set(g.pad, c);
     }
 
     fn draw_targets(&self, f: &mut Frame, t: f64) {
@@ -1887,5 +1951,30 @@ mod tests {
         assert!(screen.get(next).max_channel() > 100, "volgende pad moet fel zijn op het scherm");
         // Bovenrij is altijd verlicht.
         assert!(!screen.get(Pad::top(TOP_PLAY)).is_off());
+    }
+
+    #[test]
+    fn launchpad_hints_fade_and_switch_off() {
+        assert!(fade_level(2.0, 1.0) < 0.1, "ver weg = donker");
+        assert!(fade_level(0.5, 1.0) > fade_level(0.9, 1.0), "steeds lichter");
+        assert_eq!(fade_level(0.0, 1.0), 1.0, "op het moment = felst");
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        // Twee drukken op tempo, zodat er een verwacht moment is.
+        let slices = g.song.as_ref().unwrap().map.slices.clone();
+        for sl in slices.iter().take(2) {
+            let pad = next_pad(&g);
+            press(&mut g, pad, 10.0 + sl.start);
+        }
+        let next = next_pad(&g);
+        let exp = g.expected_time(g.cursor).unwrap();
+        let far = g.render(exp - 0.9, 0.0).0.get(next).max_channel();
+        let near = g.render(exp - 0.05, 0.0).0.get(next).max_channel();
+        assert!(near > far, "van donker naar licht: {far} -> {near}");
+        assert!(near > 200);
+        // Hulp op de Launchpad uit: alleen het scherm wijst aan.
+        g.settings.pad_hints = false;
+        let (dev, screen) = g.render(exp - 0.05, 0.0);
+        assert!(dev.get(next).max_channel() < 80, "Launchpad wijst niets aan");
+        assert!(screen.get(next).max_channel() > 200, "scherm wel");
     }
 }

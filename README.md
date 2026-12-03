@@ -36,7 +36,7 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 
 | Mode | What it does |
 |---|---|
-| **Speel het liedje** (*Play the song*) | Each press plays the next piece of the song. The Launchpad shows which pad is next (a blinking white pad, brighter as the moment gets closer). If you press nothing, the song stays silent. |
+| **Speel het liedje** (*Play the song*) | Each press plays the next piece of the song. The Launchpad shows which pad is next: it goes **from dark to bright** and you press when it is at its brightest. If you press nothing, the song stays silent. |
 | **Ritme** (*Rhythm*) | The song keeps playing. The pad of the piece that is sounding lights up and you hit it in time. Scoring is PERFECT / GOED (*good*) / OK / MIS (*miss*), with a combo and a grade (S–D). |
 | **Volg de stip** (*Follow the dot*) | Same order as *Speel het liedje*, but the guidance is only on screen (a dot with a shrinking ring, plus a note lane). The Launchpad itself only shows the light show. |
 | **Jam** | Each pad plays its own piece. Drum pads are free to play, and there is a **4-track looper**. |
@@ -50,7 +50,11 @@ Difficulty (*Moeilijkheid*) is musical:
 | Moeilijk (*Hard*) | 1 beat (never faster than ~0.32 s) |
 | Expert | a beat plus strong off-beats (never faster than ~0.2 s) |
 
-**Pad layout styles** (Settings → *Indeling van de pads*):
+**Hulp op de Launchpad** (*hints on the Launchpad*), on the Play tab and in Settings → Spelen:
+on = the next pad fades from dark to bright on the Launchpad itself, so you never have to look at the screen;
+off = guidance only on screen. Style: *Donker → licht* (fade) or *Knipperen* (blink).
+
+**Pad layout styles** (Settings → Spelen → *Automatische indeling*):
 
 | Style | Result |
 |---|---|
@@ -62,7 +66,20 @@ Difficulty (*Moeilijkheid*) is musical:
 Other options on the Play tab:
 - **Begin bij** (*Start at*): start from any section to practise one part. Clicking the progress bar does the same.
 - **Demo** lets the computer play the song for you.
-- **Sessie opnemen** (*Record session*): everything you play is saved as a WAV afterwards.
+- The red dot next to the title records your **session**: everything you play is saved as a WAV afterwards.
+
+## Versions (presets per song)
+
+Every song can have as many **versions** as you like: the same song in a different pad order, with different colours and lights.
+The version bar sits on the Play tab and in the Studio.
+
+- **Automatisch** (*Automatic*) is the layout PadPlay makes itself.
+- Click a version to play it; the last one you played opens again next time.
+- **+** → **Leeg beginnen** (*Start empty*): an empty Launchpad. The song plays from the start and every pad you press
+  becomes your new version. Or pick an automatic style for a new version in a different order.
+- Changes to the active version are saved into it automatically. Unsaved changes are never lost: before you switch
+  they are kept as a new version. **Ctrl+S** saves the current layout as a new version.
+- Double-click a version to rename it; right-click to rename, duplicate or delete it.
 
 ## Drums apart (pro layout)
 
@@ -83,7 +100,7 @@ Quantise (off, 1/16, 1/8, 1/4), metronome, song tempo. Loops replay both the sou
 ## Buttons on the Launchpad
 
 Every button around the grid has a function, and you can change all of them in
-Settings → **Knoppen boven en rechts** (*Top and right buttons*), separately for the play modes and for Jam.
+Settings → **Knoppen** (*Buttons*), separately for the play modes and for Jam.
 
 Default top row, left to right:
 
@@ -109,6 +126,10 @@ When nothing is loaded the Launchpad shows an idle animation (wave, plasma, star
 | **F1–F4** | switch mode |
 | **Ctrl + ← / →** | previous / next song |
 | **Ctrl+Z / Ctrl+Y** | undo / redo in the Studio |
+| **Ctrl+S** | save the current layout as a new version |
+| **Ctrl+C / Ctrl+V** | copy / paste a pad's style (colour + light effect) in the Studio |
+| **Ctrl+A** | select every pad on the page in the Studio |
+| **Delete** | remove the light effects of the selected pads |
 | **Any letter key** | taps the correct pad (Play/Follow) or the nearest target (Rhythm) |
 
 ## Studio (design every pad yourself)
@@ -134,9 +155,12 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 - **Presets**: **more than 600** ready-made effects with a moving preview, in 12 categories
   (basic, rings, lines, sweeps, both sides, rainbow, particles, motion, shapes, full grid, drums, themes).
   Themes put every shape in fire, ice, neon, sunset, ocean, forest, lava, gold, candy, mint, purple, cyber, cherry, white and rainbow colours.
-  Search by name (e.g. *vuur*, *regenboog*, *hart*).
-- **Bewaren als eigen preset** (*save as your own preset*) puts your current effect under **Mijn presets** (*My presets*).
-- **Dit effect ook gebruiken op** (*also use this effect on*) copies it to this page, to every pad of the same section, or to all pads.
+  Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
+  **drag it onto any pad**.
+- **Copy a style**: drag one pad onto another to copy its **colour and light effect** together, or use the copy/paste
+  buttons (Ctrl+C / Ctrl+V).
+- **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).
+- **Ook gebruiken op** (*also use on*) copies the effect, or colour + effect, to this page, to every pad of the same section, or to all pads.
 
 ### Indeling (*Layout*)
 
@@ -145,28 +169,31 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 - **Pads**: drag a pad to another spot, click to hear it, **Koppelen** (*Link*) a piece to a pad.
 - **Kleuren per deel** (*colours per section*): one colour for every chorus, verse and so on.
 - **Tempo**: ×2, ÷2, shift the bar line, or nudge all beats by ±10 ms.
-- **Opnieuw automatisch** (*Rebuild automatically*) throws away your changes.
+- **Automatisch** goes back to the automatic layout; your saved versions stay.
 
 ### Opnemen (*Record*)
 
 Make your own choreography live: the song plays and you press pads on the Launchpad (or with the mouse).
 Every press becomes a cut point on that pad. The right-hand buttons switch pages while recording.
 Count-in, quantise (off / ½ beat / beat), metronome, start from any section, redo, apply as layout — and undo.
+Started from **+ → Leeg beginnen**, the recording starts on an empty Launchpad from the beginning and becomes a new version.
 
 ### Drums
 
 See *Drums apart* above.
 
-Everything is saved automatically, separately for each song and each difficulty.
+Everything is saved automatically, per song and per version.
 
 ## Settings
 
-- **Launchpad**: model (auto-detected or chosen manually), MIDI ports if auto-detection fails, brightness, test the lights and text.
-- **Knoppen boven en rechts**: what every top/right button does (play modes and Jam).
-- **Indeling van de pads**: the layout style.
+One category at a time, short rows with a switch or a choice; hover a label for its explanation.
+
+- **Launchpad**: connection, test lights/text, brightness, model, MIDI ports if auto-detection fails.
+- **Knoppen** (*Buttons*): what every top/right button does (play modes and Jam).
+- **Spelen** (*Play*): hints on the Launchpad (on/off, fade or blink), timing correction, leniency, count-in, automatic layout style.
+- **Licht** (*Light*): light show amount, press effects, glow, VU meter, logo pulse, idle animation.
 - **Geluid** (*Sound*): output device, volume and test sound.
-- **Spelen** (*Game*): timing correction (ms), leniency, count-in. After a Ritme game you can apply your average timing offset as the correction with one click.
-- **Lichtshow** (*Light show*): idle animation, amount, glow, VU meter, logo pulse.
+- **Gegevens** (*Data*): covers, data folder, clear the analysis cache.
 
 ## Tips
 

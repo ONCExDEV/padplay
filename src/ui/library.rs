@@ -84,7 +84,7 @@ impl App {
                 }
                 ui.checkbox(&mut self.cfg.show_covers, "Hoesjes tonen");
                 if !self.library.folders.is_empty() {
-                    ui.separator();
+                    ui.add_space(8.0);
                     ui.label(theme::overline("Mappen"));
                     let mut remove = None;
                     for (i, f) in self.library.folders.iter().enumerate() {
@@ -239,7 +239,7 @@ impl App {
                     let cr = egui::Rect::from_center_size(egui::pos2(r.left() + 32.0, r.center().y), Vec2::splat(40.0));
                     theme::paint_cover(ui.painter(), cr, tex.as_ref(), if playing { theme::ACCENT } else { theme::FAINT });
                     if resp.hovered() || playing {
-                        ui.painter().rect_filled(cr, CornerRadius::same(6), Color32::from_black_alpha(110));
+                        ui.painter().rect_filled(cr, CornerRadius::same(6), Color32::from_black_alpha(70));
                         ui.painter().text(cr.center(), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(15.0), if playing { theme::ACCENT } else { Color32::WHITE });
                     }
                 }
@@ -273,7 +273,7 @@ impl App {
                 let heart = egui::Rect::from_center_size(egui::pos2(r.right() - 28.0, r.center().y), Vec2::splat(28.0));
                 let over_heart = resp.hover_pos().is_some_and(|pp| heart.contains(pp));
                 if fav || resp.hovered() {
-                    let col = if fav { theme::ACCENT } else if over_heart { Color32::WHITE } else { theme::MUTED };
+                    let col = if fav { theme::ACCENT } else if over_heart { theme::TEXT } else { theme::MUTED };
                     p.text(heart.center(), Align2::CENTER_CENTER, if fav { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(15.0), col);
                 }
                 if resp.clicked() && over_heart {

@@ -25,6 +25,8 @@ pub struct PadOptions<'a> {
     pub right_labels: Option<[&'a str; 8]>,
     /// Tekst in de pads (editor: nummer van het stukje).
     pub pad_text: Option<&'a dyn Fn(Pad) -> Option<String>>,
+    /// Pad waar iets op losgelaten kan worden (slepen van een preset).
+    pub drop_target: Option<Pad>,
 }
 
 #[derive(Default, Debug)]
@@ -48,7 +50,7 @@ fn cell_rect(origin: Pos2, cell: f32, pad: Pad) -> Rect {
     // Kolom 0..8 = x 1..9, rij 0 = bovenrij (y=9).
     let col = pad.x as f32 - 1.0;
     let row = 9.0 - pad.y as f32;
-    let gap = cell * 0.1;
+    let gap = cell * 0.12;
     Rect::from_min_size(
         Pos2::new(origin.x + col * cell + gap / 2.0, origin.y + row * cell + gap / 2.0),
         Vec2::splat(cell - gap),
@@ -64,11 +66,14 @@ fn all_pads() -> impl Iterator<Item = Pad> {
 
 pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadState, opts: &PadOptions) -> PadResponse {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
-    let painter = ui.painter_at(rect.expand(8.0));
+    let painter = ui.painter_at(rect.expand(24.0));
     let mut out = PadResponse::default();
-    // Behuizing.
-    painter.rect(rect, CornerRadius::same(16), Color32::from_rgb(17, 18, 20), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
-    let margin = size * 0.04;
+    // Behuizing: donker, rond, met een zachte schaduw en zonder randen.
+    let radius_body = CornerRadius::same((size * 0.045).clamp(12.0, 26.0) as u8);
+    let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(46) };
+    painter.add(shadow.as_shape(rect, radius_body));
+    painter.rect_filled(rect, radius_body, theme::DEVICE);
+    let margin = size * 0.045;
     let inner = rect.shrink(margin);
     let cell = inner.width() / 9.0;
     let origin = inner.min;
@@ -83,32 +88,28 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         let kind = pad.kind();
         let lit = !c.is_off();
         let radius = match kind {
-            PadKind::Grid => CornerRadius::same((cell * 0.14) as u8),
-            PadKind::Logo => CornerRadius::same((cell * 0.2) as u8),
-            _ => CornerRadius::same((cell * 0.45) as u8),
+            PadKind::Grid => CornerRadius::same((cell * 0.16) as u8),
+            PadKind::Logo => CornerRadius::same((cell * 0.22) as u8),
+            _ => CornerRadius::same((cell * 0.5) as u8),
         };
-        let shrink = if kind == PadKind::Grid { 0.0 } else { cell * 0.1 };
+        // Randknoppen zijn kleiner en rond, zoals op de Mini MK3.
+        let shrink = if kind == PadKind::Grid { 0.0 } else { cell * 0.16 };
         let r = r.shrink(shrink);
         let col = theme::led(c);
-        if lit {
-            // Gloed eromheen.
-            let glow = col.gamma_multiply(0.16);
-            painter.rect_filled(r.expand(cell * 0.08), radius, glow);
-            painter.rect_filled(r, radius, col);
-            // Licht hoogtepunt.
-            let hl = Rect::from_min_size(r.min + Vec2::splat(r.width() * 0.12), Vec2::new(r.width() * 0.35, r.height() * 0.18));
-            painter.rect_filled(hl, CornerRadius::same(3), Color32::from_white_alpha(28));
-        } else {
-            let base = if kind == PadKind::Grid { Color32::from_rgb(33, 34, 38) } else { Color32::from_rgb(27, 28, 31) };
-            painter.rect_filled(r, radius, base);
-        }
-        if Some(pad) == out.hovered {
-            painter.rect_stroke(r, radius, Stroke::new(1.0, Color32::from_white_alpha(70)), StrokeKind::Outside);
+        let hovered = Some(pad) == out.hovered;
+        let off = if kind == PadKind::Grid { theme::DEVICE_PAD } else { theme::DEVICE_SIDE };
+        let fill = if lit { col } else if hovered { off.lerp_to_gamma(Color32::WHITE, 0.08) } else { off };
+        painter.rect_filled(r, radius, fill);
+        if lit && hovered {
+            painter.rect_filled(r, radius, Color32::from_white_alpha(30));
         }
         if opts.selected.contains(&pad) {
-            painter.rect_stroke(r.expand(1.5), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
-        let text_col = if lit && c.max_channel() > 140 { Color32::from_black_alpha(200) } else { theme::MUTED };
+        if opts.drop_target == Some(pad) {
+            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.5, theme::ACCENT), StrokeKind::Outside);
+        }
+        let text_col = if lit && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
         if let (Some(icons), Some(i)) = (opts.top_icons, pad.top_index()) {
             painter.text(r.center(), Align2::CENTER_CENTER, icons[i as usize], FontId::proportional(cell * 0.32), text_col);
         }

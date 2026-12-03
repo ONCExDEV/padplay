@@ -53,7 +53,8 @@ impl App {
 
     fn start_recording(&mut self, now: f64) {
         let Some(s) = &self.game.song else { return };
-        let from = self.editor.rec_section.and_then(|i| s.analysis.sections.get(i)).and_then(|sec| s.analysis.bars.get(sec.start_bar)).copied().unwrap_or(0.0);
+        let section = if self.editor.rec_blank { None } else { self.editor.rec_section };
+        let from = section.and_then(|i| s.analysis.sections.get(i)).and_then(|sec| s.analysis.bars.get(sec.start_bar)).copied().unwrap_or(0.0);
         let count_in = if self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
         self.game.stop();
         self.editor.rec = Some(Recording::new(from, now, count_in));
@@ -76,7 +77,24 @@ impl App {
         }
         let n = rec.presses.len();
         if !rec.started || n == 0 {
-            self.toast_info("Opname gestopt: geen drukken opgenomen");
+            self.toast_info("Geen drukken opgenomen");
+            return;
+        }
+        if self.editor.rec_blank {
+            // Lege Launchpad: de opname wordt een nieuwe versie.
+            let built = self.game.song.as_ref().and_then(|s| {
+                let end = t.unwrap_or(s.analysis.duration).min(s.analysis.duration);
+                crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &rec.presses, end)
+            });
+            if let Some(m) = built {
+                self.editor.rec_blank = false;
+                let name = self.versions.next_name();
+                self.versions.add(name.clone(), m.clone());
+                self.apply_map(m);
+                self.save_versions();
+                self.game.reset();
+                self.toast_good(format!("Nieuwe versie '{name}' · {n} drukken"));
+            }
             return;
         }
         let ok = match &mut self.game.song {
@@ -89,7 +107,7 @@ impl App {
         if ok {
             self.save_map();
             self.game.reset();
-            self.toast_good(format!("Opname toegepast: {n} drukken zijn nu je indeling"));
+            self.toast_good(format!("Opname toegepast · {n} drukken"));
         }
     }
 
@@ -124,7 +142,8 @@ impl App {
             self.editor.rec_page = i.min(map::MAX_PAGES - 1);
             return;
         }
-        let kit_hit = self.game.song.as_ref().and_then(|s| {
+        let blank = self.editor.rec_blank;
+        let kit_hit = self.game.song.as_ref().filter(|_| !blank).and_then(|s| {
             let k = s.map.kit_pad_at(pad)?;
             Some((k, s.map.kit.as_ref()?.pads.get(k)?.lights.clone()))
         });
@@ -135,12 +154,13 @@ impl App {
             return;
         }
         let Some(s) = &self.game.song else { return };
-        if s.map.in_kit_zone(pad) || !pad.is_grid() {
+        if (!blank && s.map.in_kit_zone(pad)) || !pad.is_grid() {
             return;
         }
         let Some(t) = self.rec_time(now) else { return };
         let page = self.editor.rec_page;
-        let color = s.map.group_at(page, pad).map(|g| s.map.groups[g].color).unwrap_or_else(|| rec_color(pad));
+        let existing = if blank { None } else { s.map.group_at(page, pad).map(|g| s.map.groups[g].color) };
+        let color = existing.unwrap_or_else(|| rec_color(pad));
         let q = self.cfg.rec_quantize;
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         if started && let Some(rec) = &mut self.editor.rec {
@@ -163,15 +183,22 @@ impl App {
         let grid = (avail.y - 150.0).min(avail.x * 0.5).clamp(240.0, 560.0);
         // ---- Kop: instellingen en knop ----
         let mut toggle = false;
+        let mut cancel_blank = false;
+        let blank = self.editor.rec_blank;
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 let rec = self.editor.rec.is_some();
-                if theme::record_button(ui, if rec { "Stop opname" } else { "Opnemen" }, rec, now).clicked() {
+                if theme::record_button(ui, if rec { "Stop" } else { "Opnemen" }, rec, now).clicked() {
                     toggle = true;
                 }
                 ui.add_space(12.0);
+                if blank {
+                    theme::chip(ui, theme::ACCENT, "Nieuwe versie · lege Launchpad");
+                    ui.add_space(8.0);
+                }
                 ui.add_enabled_ui(!rec, |ui| {
+                    if !blank {
                     ui.label(theme::overline("Vanaf"));
                     let secs: Vec<(Option<usize>, String)> = match &self.game.song {
                         Some(s) => std::iter::once((None, "Begin".to_string()))
@@ -186,6 +213,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
+                    }
                     ui.label(theme::overline("Op de tel"));
                     let names: Vec<&str> = RecQuantize::ALL.iter().map(|q| q.name()).collect();
                     let cur = RecQuantize::ALL.iter().position(|q| *q == self.cfg.rec_quantize).unwrap_or(0);
@@ -196,14 +224,20 @@ impl App {
                     if theme::pill(ui, "Aftellen", self.cfg.rec_count_in).on_hover_text("Eén maat tikken voordat het liedje begint").clicked() {
                         self.cfg.rec_count_in = !self.cfg.rec_count_in;
                     }
+                    theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen · Ctrl+Z = ongedaan");
                 });
+                if blank && !rec {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::button(ui, icon::CLOSE, "Annuleren").clicked() {
+                            cancel_blank = true;
+                        }
+                    });
+                }
             });
-            ui.add_space(6.0);
-            ui.label(theme::small_label(
-                "Het liedje speelt; druk op je Launchpad (of hier op het scherm) op de pad waar het stuk vanaf dat moment moet klinken. \
-                 Elke druk wordt een knipmoment. Rechterknoppen = pagina. Stop (of Esc) om de opname toe te passen — Ctrl+Z maakt het ongedaan.",
-            ));
         });
+        if cancel_blank {
+            self.editor.rec_blank = false;
+        }
         if toggle {
             if self.editor.rec.is_some() {
                 self.stop_recording(now);
@@ -217,24 +251,27 @@ impl App {
         let page = self.editor.rec_page;
         let mut frame = Frame::default();
         let rec_pads: Vec<(u8, Pad)> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| (p.1, p.2)).collect()).unwrap_or_default();
-        // Bestaande indeling zwak, opgenomen pads helderder.
-        for (_, g) in s.map.groups_on_page(page) {
-            frame.set(g.pad, g.color.scale(if self.editor.rec.is_some() { 0.08 } else { 0.25 }));
+        // Bestaande indeling zwak (niet bij een lege Launchpad), opgenomen pads helderder.
+        if !blank {
+            for (_, g) in s.map.groups_on_page(page) {
+                frame.set(g.pad, g.color.scale(if self.editor.rec.is_some() { 0.08 } else { 0.25 }));
+            }
         }
         for (pg, pad) in &rec_pads {
             if *pg == page {
-                let c = s.map.group_at(page, *pad).map(|g| s.map.groups[g].color).unwrap_or_else(|| rec_color(*pad));
-                frame.set(*pad, c.scale(0.45));
+                let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
+                frame.set(*pad, existing.unwrap_or_else(|| rec_color(*pad)).scale(0.45));
             }
         }
-        if let Some(kit) = &s.map.kit {
+        if !blank && let Some(kit) = &s.map.kit {
             for kp in &kit.pads {
                 frame.set(kp.pad, kp.color.scale(0.3));
             }
         }
         self.editor.fx_engine.render(&mut frame, now, None);
+        let used_pages = if blank { rec_pads.iter().map(|p| p.0 + 1).max().unwrap_or(1) } else { s.map.pages };
         for p in 0..8u8 {
-            frame.set(Pad::right(p), if p == page { Rgb::new(255, 40, 70).scale(0.8) } else if p < s.map.pages { Rgb::new(40, 40, 48) } else { Rgb::new(14, 14, 18) });
+            frame.set(Pad::right(p), if p == page { Rgb::new(255, 40, 70).scale(0.8) } else if p < used_pages { Rgb::new(40, 40, 48) } else { Rgb::new(14, 14, 18) });
         }
         // Tijdens het aftellen knippert de logo-rij niet; tel zichtbaar op het scherm.
         let labels: [String; 8] = std::array::from_fn(|i| format!("{}", i + 1));
@@ -286,8 +323,8 @@ impl App {
                             ui.label(theme::dim(format!("{section_name} · pagina {} · {} drukken", page + 1, presses.len())));
                         }
                         _ => {
-                            ui.label(theme::strong("Klaar om op te nemen").size(16.0));
-                            ui.label(theme::small_label("Druk op Opnemen. Je huidige indeling blijft staan tot waar je begint met drukken."));
+                            ui.label(theme::strong(if blank { "Lege Launchpad" } else { "Klaar" }).size(16.0));
+                            ui.label(theme::small_label(if blank { "Vanaf het begin · wordt een nieuwe versie" } else { "Over je huidige indeling heen" }));
                         }
                     }
                 });
@@ -309,11 +346,9 @@ impl App {
                 }
                 if let Some(tt) = t {
                     let x = inner.left() + (tt.clamp(0.0, dur) / dur) as f32 * inner.width();
-                    p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(2.0, Color32::WHITE));
+                    p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(2.0, theme::TEXT));
                 }
                 p.text(rect.right_top() + Vec2::new(-12.0, 10.0), Align2::RIGHT_TOP, fmt_time(dur), FontId::proportional(10.5), theme::FAINT);
-                ui.add_space(10.0);
-                ui.label(theme::small_label("Tip: neem eerst het refrein op op pagina 1 en de coupletten op pagina 2. Drums in de drumzone spelen mee maar tellen niet als knip."));
             });
         });
     }
@@ -331,7 +366,6 @@ impl App {
                 ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT));
                 ui.add_space(10.0);
                 ui.label(theme::strong("Drums worden gescheiden van de melodie…"));
-                ui.label(theme::small_label("Daarna krijgen kick, snare, hi-hat en overige klanken elk hun eigen pads."));
             });
             return;
         }
@@ -340,14 +374,12 @@ impl App {
             self.studio_frame = None;
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(theme::strong(theme::icon_text(icon::DRUM, "Drums apart spelen, zoals de profs")).size(17.0));
-                ui.add_space(4.0);
-                ui.label(theme::dim(
-                    "PadPlay haalt de drums uit het liedje en zet ze in een vaste zone. Daar speel je kick, snare en hi-hats \
-                     zelf, terwijl de rest van de pads de melodie speelt (zonder drums). Twee dingen tegelijk, net als echte covers.",
-                ));
+                ui.horizontal(|ui| {
+                    ui.label(theme::strong(theme::icon_text(icon::DRUM, "Drums apart spelen")).size(17.0));
+                    theme::info(ui, "De drums gaan uit het liedje naar een eigen zone; de andere pads spelen de melodie zonder drums.");
+                });
                 ui.add_space(12.0);
-                ui.label(theme::overline("Waar komen de drums?"));
+                ui.label(theme::overline("Zone"));
                 ui.add_space(2.0);
                 let names: Vec<&str> = Zone::ALL.iter().map(|z| z.name()).collect();
                 let cur = Zone::ALL.iter().position(|z| *z == self.cfg.kit_zone).unwrap_or(0);
@@ -359,8 +391,6 @@ impl App {
                     let z = self.cfg.kit_zone;
                     self.make_kit(z);
                 }
-                ui.add_space(4.0);
-                ui.label(theme::small_label("Let op: de indeling wordt opnieuw gemaakt zodat de drumzone vrij is (Ctrl+Z maakt het ongedaan)."));
             });
             return;
         }
@@ -397,8 +427,6 @@ impl App {
             ui.vertical(|ui| {
                 let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.drum_pad_state, &opts);
                 pressed = r.pressed;
-                ui.add_space(6.0);
-                ui.label(theme::small_label("Klik op een drumpad om hem te horen en in te stellen."));
             });
             self.studio_frame = Some(frame);
             ui.add_space(20.0);

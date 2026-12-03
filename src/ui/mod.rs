@@ -9,6 +9,7 @@ mod play;
 mod settings;
 mod studio;
 mod theme;
+mod versions;
 
 use crate::audio::SongBuffer;
 use crate::audio::{AudioEngine, engine::output_device_names};
@@ -17,7 +18,7 @@ use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::kit::Zone;
-use crate::song::{Library, ScanProgress, SongMap, Track, map};
+use crate::song::{Library, ScanProgress, SongMap, Track, Versions, map};
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use pad_view::PadState;
@@ -127,6 +128,14 @@ pub struct App {
     /// Drukken op de echte Launchpad terwijl de Studio open is.
     studio_events: Vec<PadEvent>,
     covers: covers::Covers,
+    /// Bewaarde versies van het geladen liedje.
+    versions: Versions,
+    versions_dirty: bool,
+    version_sync_time: f64,
+    /// Versie die nu hernoemd wordt: (index, tekst).
+    version_rename: Option<(usize, String)>,
+    /// Instellingen: gekozen categorie.
+    settings_page: settings::SettingsPage,
 }
 
 impl App {
@@ -187,6 +196,11 @@ impl App {
             editor: editor::EditorState::default(),
             studio_frame: None,
             studio_events: Vec::new(),
+            versions: Versions::default(),
+            versions_dirty: false,
+            version_sync_time: 0.0,
+            version_rename: None,
+            settings_page: settings::SettingsPage::default(),
         };
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
         if app.library.folders.is_empty() && app.library.tracks.is_empty() {
@@ -384,6 +398,16 @@ impl App {
             let job = self.load_job.take().unwrap();
             match res {
                 Ok(song) => {
+                    // Versies van dit liedje (de loader zette de actieve versie al klaar).
+                    if self.versions_dirty
+                        && let Some(old) = &self.game.song
+                    {
+                        self.versions.save(&old.key);
+                    }
+                    self.versions = Versions::load(&song.key);
+                    self.versions_dirty = false;
+                    self.version_rename = None;
+                    self.cfg.difficulty = song.map.difficulty;
                     let title = song.track.display();
                     let bpm = song.analysis.bpm;
                     if let Some(i) = self.library.find(&job.path) {
@@ -564,8 +588,21 @@ impl App {
             self.next_song(1, true);
         }
         self.poll_jobs();
+        let pointer_down = self.ctx.input(|i| i.pointer.any_down());
+        // De actieve versie volgt elke aanpassing.
+        if now - self.version_sync_time > 0.4 && self.editor.rec.is_none() {
+            self.version_sync_time = now;
+            if let Some(s) = &self.game.song
+                && self.versions.sync_active(&s.map)
+            {
+                self.versions_dirty = true;
+            }
+        }
+        if self.versions_dirty && !pointer_down {
+            self.save_versions();
+        }
         // Instellingen bewaren als ze veranderd zijn (niet tijdens slepen).
-        if self.cfg != self.saved_cfg && !self.ctx.input(|i| i.pointer.any_down()) {
+        if self.cfg != self.saved_cfg && !pointer_down {
             self.cfg.save();
             self.saved_cfg = self.cfg.clone();
         }
@@ -672,6 +709,10 @@ impl App {
         map::save(&s.key, &s.map);
         s.samples = game::loader::load_kit_samples(&s.map, s.rate);
         let title = cf.title;
+        // Een geïmporteerde cover wordt een eigen versie.
+        let m = s.map.clone();
+        self.versions.add(format!("Import: {title}"), m);
+        self.save_versions();
         self.game.reset();
         if had_kit && self.game.song.as_ref().is_some_and(|s| s.stems.is_none()) {
             // Drums opnieuw scheiden voor deze kit.
@@ -703,6 +744,18 @@ impl App {
         let now = self.now();
         let events = ctx.input(|i| i.events.clone());
         for e in events {
+            // Ctrl+C / Ctrl+V in de Studio: stijl (kleur + licht) van een pad kopiëren en plakken.
+            match &e {
+                egui::Event::Copy if self.tab == Tab::Studio => {
+                    self.studio_copy_style();
+                    continue;
+                }
+                egui::Event::Paste(_) if self.tab == Tab::Studio => {
+                    self.studio_undoable(|a| a.studio_paste_style());
+                    continue;
+                }
+                _ => {}
+            }
             let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
             use egui::Key;
             match key {
@@ -714,6 +767,9 @@ impl App {
                     }
                 }
                 Key::Y if modifiers.command && self.tab == Tab::Studio => self.studio_redo(),
+                Key::S if modifiers.command && self.game.song.is_some() => self.save_as_version(),
+                Key::A if modifiers.command && self.tab == Tab::Studio => self.studio_select_all(),
+                Key::Delete | Key::Backspace if self.tab == Tab::Studio => self.studio_undoable(|a| a.studio_clear_fx()),
                 Key::Space => self.game.toggle_pause(now),
                 Key::Escape => {
                     if self.editor.rec.is_some() {
@@ -897,7 +953,7 @@ impl App {
                     } else if let Some(s) = &self.game.song {
                         ui.label(theme::strong(short(&s.track.title, 30)));
                         let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", short(&s.track.artist, 20)) };
-                        ui.label(theme::small_label(format!("{artist}{:.0} BPM · {}", s.analysis.bpm, self.game.difficulty.name())));
+                        ui.label(theme::small_label(format!("{artist}{} · {}", self.version_name(), self.game.difficulty.name())));
                     } else {
                         ui.label(theme::dim("Geen liedje geladen"));
                         ui.label(theme::small_label("Kies of sleep een liedje"));
@@ -1008,15 +1064,15 @@ impl App {
         }
         let rect = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("padplay-drop-overlay")));
-        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(210));
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(238, 240, 243, 235));
         let inner = rect.shrink(28.0);
-        painter.rect_stroke(inner, 18.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(inner, 22.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
         painter.text(inner.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::ADD, egui::FontId::proportional(34.0), theme::ACCENT);
         painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen", egui::FontId::new(20.0, theme::semibold()), theme::TEXT);
         painter.text(
             inner.center() + Vec2::new(0.0, 40.0),
             egui::Align2::CENTER_CENTER,
-            "Een liedje opent in de Studio · een map gaat naar de bibliotheek · een .padplay-cover wordt toegepast",
+            "Liedje · map · .padplay-cover",
             egui::FontId::proportional(13.0),
             theme::MUTED,
         );
@@ -1104,6 +1160,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(s) = &self.game.song {
+            self.versions.sync_active(&s.map);
+            self.versions.save(&s.key);
+        }
         self.cfg.save();
         self.library.save();
         self.scores.save();

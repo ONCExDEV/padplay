@@ -358,6 +358,44 @@ impl SongMap {
         self.edited = true;
     }
 
+    /// Kleur én lichteffecten van groep `from` overnemen op `targets` (stijl kopiëren).
+    pub fn copy_style(&mut self, from: usize, targets: &[usize]) {
+        let Some(src) = self.groups.get(from).cloned() else { return };
+        for &t in targets {
+            if t != from && t < self.groups.len() {
+                self.groups[t].color = src.color;
+                self.groups[t].lights = src.lights.clone();
+            }
+        }
+        self.edited = true;
+    }
+
+    /// Een bewaarde stijl (kleur + lagen) op groepen zetten.
+    pub fn paste_style(&mut self, color: Rgb, lights: &[LightFx], targets: &[usize]) {
+        for &t in targets {
+            if let Some(g) = self.groups.get_mut(t) {
+                g.color = color;
+                g.lights = lights.to_vec();
+            }
+        }
+        self.edited = true;
+    }
+
+    /// Nieuwe indeling helemaal vanaf een lege Launchpad, uit een opname.
+    /// Wat na de laatste druk komt, blijft op de laatst gedrukte pad klinken.
+    pub fn from_recording(a: &Analysis, difficulty: Difficulty, presses: &[(f64, u8, Pad)], end: f64) -> Option<SongMap> {
+        let n_labels = a.label_count().max(1);
+        let label_colors: Vec<Rgb> = (0..n_labels).map(|l| SECTION_PALETTE[l % SECTION_PALETTE.len()]).collect();
+        let mut m = SongMap { version: MAP_VERSION, difficulty, slices: Vec::new(), groups: Vec::new(), pages: 1, edited: true, label_colors, style: LayoutStyle::default(), kit: None };
+        if !m.apply_recording(presses, end, a) {
+            return None;
+        }
+        if let Some(last) = m.slices.last_mut() {
+            last.end = a.duration;
+        }
+        Some(m)
+    }
+
     pub fn groups_on_page(&self, page: u8) -> impl Iterator<Item = (usize, &Group)> {
         self.groups.iter().enumerate().filter(move |(_, g)| g.page == page)
     }
@@ -943,5 +981,24 @@ mod tests {
         m.move_group(0, p1, pad1);
         assert_eq!((m.groups[1].page, m.groups[1].pad), (p0, pad0));
         assert!(m.edited);
+    }
+
+    #[test]
+    fn new_version_from_empty_launchpad() {
+        let a = song();
+        let presses = [(1.0, 0, Pad::grid(0, 0)), (2.0, 0, Pad::grid(1, 0)), (3.0, 1, Pad::grid(0, 0)), (4.0, 0, Pad::grid(0, 0))];
+        // Halverwege gestopt: de rest klinkt op de laatste pad.
+        let m = SongMap::from_recording(&a, Difficulty::Normal, &presses, 5.0).unwrap();
+        check_valid(&m, &a);
+        assert_eq!(m.groups.len(), 3, "zelfde pad + pagina = zelfde groep");
+        assert_eq!(m.pages, 2);
+        assert_eq!(m.slices[0].start, 0.0);
+        assert_eq!(m.slices[0].group, m.slices[1].group, "intro klinkt op de eerste pad");
+        assert!(SongMap::from_recording(&a, Difficulty::Normal, &[], 5.0).is_none());
+        // Stijl kopiëren neemt kleur en lichten mee.
+        let mut m = m;
+        m.groups[0].color = Rgb::new(9, 9, 9);
+        m.copy_style(0, &[1, 2]);
+        assert!(m.groups.iter().all(|g| g.color == Rgb::new(9, 9, 9) && g.lights == m.groups[0].lights));
     }
 }

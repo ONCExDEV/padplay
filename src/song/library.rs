@@ -215,7 +215,7 @@ mod tests {
         crate::audio::decode::write_wav(&sub.join("Ander.wav"), &audio).unwrap();
         std::fs::write(dir.join("notities.txt"), b"x").unwrap();
         let p = ScanProgress::default();
-        let tracks = Library::scan(&[dir.clone()], &[], &[], &p);
+        let tracks = Library::scan(std::slice::from_ref(&dir), &[], &[], &p);
         assert_eq!(tracks.len(), 2);
         assert!((tracks.iter().find(|t| t.title == "Mooi Lied").unwrap().duration - 1.0).abs() < 0.05);
         let lib = Library { folders: vec![dir.clone()], extra_files: vec![], tracks };
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(lib.search("").len(), 2);
         assert_eq!(lib.search("bestaatniet").len(), 0);
         // Tweede scan hergebruikt de gegevens.
-        let again = Library::scan(&[dir.clone()], &[], &lib.tracks, &p);
+        let again = Library::scan(std::slice::from_ref(&dir), &[], &lib.tracks, &p);
         assert_eq!(again, lib.tracks);
         let _ = std::fs::remove_dir_all(&dir);
     }

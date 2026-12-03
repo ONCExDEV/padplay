@@ -1,4 +1,6 @@
 //! Muziekanalyse: tempo, tellen, maten, delen en energie. Volledig automatisch, één keer per liedje.
+// Signaalbewerking leest het duidelijkst met indexlussen over banden en frames.
+#![allow(clippy::needless_range_loop)]
 
 pub mod dsp;
 pub mod sections;

@@ -38,7 +38,12 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     let (audio, analysis) = analysis::analyze_file(&track.path)?;
     let samples = if audio.sample_rate == rate { audio.samples } else { resample_stereo(&audio.samples, audio.sample_rate, rate) };
     let key = util::file_key(&track.path);
-    let map = map::load_or_generate(&key, &analysis, difficulty, style);
+    let mut map = map::load_or_generate(&key, &analysis, difficulty, style);
+    // De laatst gespeelde versie van dit liedje gaat weer aan.
+    let versions = crate::song::Versions::load(&key);
+    if let Some(v) = versions.active.and_then(|i| versions.list.get(i)) {
+        map = v.map.clone();
+    }
     let mut track = track.clone();
     track.bpm = Some(analysis.bpm as f32);
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
