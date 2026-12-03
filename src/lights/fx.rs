@@ -62,6 +62,15 @@ pub enum Shape {
     Bounce,
     Glitch,
     Waves,
+    // Added in v4
+    Orbit,
+    Fountain,
+    Helix,
+    Matrix,
+    Echo,
+    Shutter,
+    Fire,
+    Dissolve,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,7 +99,7 @@ impl ShapeGroup {
 }
 
 impl Shape {
-    pub const ALL: [Shape; 44] = [
+    pub const ALL: [Shape; 52] = [
         Shape::Glow,
         Shape::Pulse,
         Shape::Hold,
@@ -135,6 +144,14 @@ impl Shape {
         Shape::Bounce,
         Shape::Glitch,
         Shape::Waves,
+        Shape::Orbit,
+        Shape::Fountain,
+        Shape::Helix,
+        Shape::Matrix,
+        Shape::Echo,
+        Shape::Shutter,
+        Shape::Fire,
+        Shape::Dissolve,
     ];
 
     pub fn name(self) -> &'static str {
@@ -183,6 +200,14 @@ impl Shape {
             Shape::Bounce => "Stuiterbal",
             Shape::Glitch => "Glitch",
             Shape::Waves => "Golven",
+            Shape::Orbit => "Baan",
+            Shape::Fountain => "Fontein",
+            Shape::Helix => "Helix",
+            Shape::Matrix => "Digitale regen",
+            Shape::Echo => "Echo",
+            Shape::Shutter => "Luiken",
+            Shape::Fire => "Vlammen",
+            Shape::Dissolve => "Oplossen",
         }
     }
 
@@ -190,19 +215,19 @@ impl Shape {
         use Shape::*;
         match self {
             Glow | Pulse | Hold => ShapeGroup::Pad,
-            Ripple | Rings | Burst | Implode | Square | Diamond | Corners => ShapeGroup::Rings,
+            Ripple | Rings | Burst | Implode | Square | Diamond | Corners | Echo => ShapeGroup::Rings,
             Plus | XCross | Star | Row | Column | Laser | Comet | Lightning => ShapeGroup::Lines,
-            Sweep | Split | Wipe | Zigzag | Waves => ShapeGroup::Sweeps,
-            Rain | Sparkle | Confetti | Fireworks | Meteors => ShapeGroup::Particles,
-            Radar | Spiral | Snake | Border | Pinwheel | Bounce => ShapeGroup::Motion,
-            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch => ShapeGroup::Full,
+            Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter => ShapeGroup::Sweeps,
+            Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix => ShapeGroup::Particles,
+            Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit => ShapeGroup::Motion,
+            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve => ShapeGroup::Full,
         }
     }
 
     /// Does the direction setting change anything?
     pub fn uses_direction(self) -> bool {
         use Shape::*;
-        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce)
+        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix)
     }
 
     /// Duration in seconds at speed 1.
@@ -250,6 +275,14 @@ impl Shape {
             Bounce => 1.8,
             Glitch => 0.9,
             Waves => 1.4,
+            Orbit => 1.4,
+            Fountain => 1.4,
+            Helix => 1.4,
+            Matrix => 1.6,
+            Echo => 1.2,
+            Shutter => 0.9,
+            Fire => 1.8,
+            Dissolve => 1.2,
         }
     }
 
@@ -991,6 +1024,108 @@ impl Instance {
                 }
                 let wave = (0.5 + 0.5 * (p * 1.1 / s - a * TAU * 2.5).sin()).powf(2.5);
                 (wave * envelope(a, 0.05, 0.3), ((p - pmin) / span).clamp(0.0, 1.0))
+            }
+            Orbit => {
+                // Een lichtje dat rondjes draait om de pad, met een staartje.
+                let r = 2.4 * s.clamp(0.5, 1.6);
+                let start = hash(self.seed, 1, 2) * TAU;
+                let mut v = 0.0f32;
+                for k in 0..5 {
+                    let ang = start + (a - k as f32 * 0.02).max(0.0) * TAU * 1.6;
+                    let (bx, by) = (ox + r * ang.cos(), oy + r * ang.sin());
+                    let dd = ((col - bx).powi(2) + (row - by).powi(2)).sqrt();
+                    v = v.max(gauss(dd, 0.6) * (1.0 - k as f32 * 0.18));
+                }
+                if d < 0.5 {
+                    v = v.max(0.45 * fade);
+                }
+                (v * envelope(a, 0.05, 0.2), a)
+            }
+            Fountain => {
+                // Druppels die omhoog spuiten en weer naar beneden vallen.
+                let mut best = (0.0f32, 0.0f32);
+                for k in 0..10 {
+                    let t0 = hash(self.seed, k, 5) * 0.35;
+                    if a < t0 {
+                        continue;
+                    }
+                    let tt = (a - t0) * 1.6;
+                    let vx = (hash(self.seed, k, 6) - 0.5) * 5.0 * s.clamp(0.5, 2.0);
+                    let vy = -(8.0 + hash(self.seed, k, 7) * 5.0);
+                    let (px, py) = (ox + vx * tt, oy + vy * tt + 7.0 * tt * tt);
+                    let dd = ((col - px).powi(2) + (row - py).powi(2)).sqrt();
+                    let val = gauss(dd, 0.6) * (1.0 - (a - t0) / (1.0 - t0)).max(0.0).sqrt();
+                    if val > best.0 {
+                        best = (val, k as f32 / 10.0);
+                    }
+                }
+                if d < 0.5 && a < 0.4 {
+                    best.0 = best.0.max(1.0 - a / 0.4);
+                }
+                best
+            }
+            Helix => {
+                // Twee lijnen die om elkaar heen draaien terwijl ze wegschieten.
+                let reach = a * (pmax + 4.0);
+                if p > reach || p < -0.5 {
+                    return (0.0, 0.0);
+                }
+                let amp = 1.6 * s.clamp(0.5, 2.0);
+                let q1 = amp * (p * 0.9 - a * TAU * 2.0).sin();
+                let v = gauss(q - q1, 0.5).max(gauss(q + q1, 0.5) * 0.75);
+                (v * envelope(a, 0.0, 0.25), ((p - pmin) / span).clamp(0.0, 1.0))
+            }
+            Matrix => {
+                // Kolommen met vallende "code": felle kop, vervagende staart.
+                let c = col.round() as i32;
+                if hash(self.seed, c, 21) > 0.7 * s.clamp(0.5, 1.4) {
+                    return (0.0, 0.0);
+                }
+                let delay = hash(self.seed, c, 22) * 0.4;
+                if a < delay {
+                    return (0.0, 0.0);
+                }
+                let k = (a - delay) / (1.0 - delay);
+                let head = -1.0 + k * 13.0 * (0.8 + 0.4 * hash(self.seed, c, 23));
+                let len = 4.0;
+                let x = head - row;
+                let v = if (0.0..=len).contains(&x) { if x < 0.6 { 1.0 } else { 0.7 * (1.0 - x / len) } } else { 0.0 };
+                (v * envelope(a, 0.0, 0.15), (x / len).clamp(0.0, 1.0))
+            }
+            Echo => {
+                // Een ring die uitdijt, terugkomt en nog een keer (zachter) uitdijt.
+                let r = 5.5 * s.clamp(0.6, 1.6) * (PI * a * 2.0).sin().abs();
+                let mut v = gauss(d - r, 0.5 * s.max(0.6)) * (1.0 - a * 0.6);
+                if d < 0.5 {
+                    v = v.max(0.5 * (1.0 - a));
+                }
+                (v * envelope(a, 0.02, 0.15), d / 8.0)
+            }
+            Shutter => {
+                // Luiken die van boven en onder dichtgaan naar de rij van de pad, en weer open.
+                let close = (PI * a).sin();
+                let edge = 8.0 * (1.0 - close);
+                let dist = dy.abs();
+                let v = if dist >= edge - 0.5 { 1.0 } else { gauss(dist - edge + 0.5, 0.5) };
+                (v * (0.35 + 0.65 * close), (dist / 7.0).clamp(0.0, 1.0))
+            }
+            Fire => {
+                // Vlammen die vanaf de onderkant opflakkeren (kleur 1 = onder, kleur 2 = top).
+                let h = 7.0 - row;
+                let c = col.round() as i32;
+                let flicker = ((base_t * 6.0 + hash(self.seed, c, 31) * TAU).sin() * 0.5 + 0.5) * 0.6 + 0.4;
+                let jump = hash(self.seed, c, (base_t * 9.0) as i32 + 40);
+                let flame = 3.2 * s.clamp(0.6, 1.8) * flicker + 1.6 * jump;
+                let v = if h <= flame { 1.0 - 0.65 * h / (flame + 0.01) } else { gauss(h - flame, 0.6) * 0.45 };
+                (v * envelope(a, 0.12, 0.3), (h / (flame + 0.01)).clamp(0.0, 1.0))
+            }
+            Dissolve => {
+                // Pads gaan in willekeurige volgorde aan en daarna weer uit.
+                let (ci, ri) = (col as i32, row as i32);
+                let t_on = hash(self.seed, ci, ri + 41) * 0.45;
+                let t_off = 0.5 + hash(self.seed, ci + 13, ri) * 0.45;
+                let v = smooth((a - t_on) / 0.06).min(smooth((t_off - a) / 0.06));
+                (v, hash(self.seed, ci + 3, ri + 3))
             }
         }
     }

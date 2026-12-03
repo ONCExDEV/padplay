@@ -105,16 +105,37 @@ The version bar sits on the Play tab and in the Studio.
   they are kept as a new version. **Ctrl+S** saves the current layout as a new version.
 - Double-click a version to rename it; right-click to rename, duplicate or delete it.
 
-## Drums apart (pro layout)
+## Drumkit
 
-In the Studio → **Drums** tab (or the drum buttons on the Play tab), PadPlay splits the song into
-**melody** and **drums** (harmonic/percussive separation) and finds the drum hits (kick, snare/clap, hi-hat, other).
-It builds a **drum kit** in a fixed zone — 4×4 bottom left, 4×4 bottom right, or the left/right half — on every page.
-The melody pieces go on the rest of the grid, so you play two things at once, like the pros.
+In the Studio → **Drums** tab you add a **drum kit** in a fixed zone — 4×4 bottom left, 4×4 bottom right, or the
+left/right half (4×8) — on every page. The melody pieces go on the rest of the grid, so you play two things at once.
 
-- *Speel het liedje* / *Volg de stip*: drum hits light up on time in the drum zone (bonus score), or let them play automatically.
-- *Jam*: drum pads are free to play.
-- Per drum pad: name, type, volume, colour, light effect, length, or your own sample (wav/mp3).
+- **Built-in sounds, no download**: kick, 808 kick, hard kick, snare, tight snare, clap, rimshot, snap, closed/pedal/open
+  hi-hat, shaker, tambourine, low/mid/high tom, conga, clave, cowbell, crash, ride and zap. They are calculated by
+  PadPlay itself (like a drum machine), so they always sound clean. The layout is like a drum machine: kick, snare and
+  hi-hats on the bottom row. A closed hi-hat cuts off an open one.
+- **Drumkit maken** is ready instantly: the song plays as normal and you drum along.
+- **Met drums uit het liedje** (*with the drums taken out of the song*) first separates melody and drums
+  (harmonic/percussive separation, a few seconds). Then the melody pads play without drums, and the drum pads light up
+  right before a kick, snare or hi-hat in the song. You can turn this on later too with **Melodie zonder drums**.
+  Separation without AI is never perfect; see `docs/onderzoek-geluiden-daw.md` for the AI option.
+- Per drum pad: **Ingebouwd** (pick any sound, **pitch** ±12 semitones, **length** 25–300 %), **Uit het liedje**
+  (*from the song*, a hit cut from the drum part) or **Eigen bestand** (*your own file*, wav/mp3/flac). Also a name,
+  type, volume, colour and light effect.
+- *Speel het liedje* / *Volg de stip*: drum hits light up on time (bonus score), or let the computer play the drums.
+  *Jam*: drum pads are free to play and can be looped.
+- Adding or removing a kit keeps your own layout: pads that were in the drum zone move to a free spot.
+
+## Hold and fast repeats
+
+- **Vasthouden = doorspelen** (*hold = keep playing*): hold a pad down (longer than 0.3 s) and the song keeps playing
+  by itself until you let go. This gives no points and no misses. In Jam, holding a pad plays on into the next pieces
+  of the song.
+- **Snel herhalen** (*fast repeats*): press the pad of the piece you just played again and that piece starts again
+  (a stutter or roll). It does not count as a mistake.
+- Studio → Indeling (*Layout*) → **Tikken op deze pad** (*taps on this pad*): chop a piece into taps that all stay on
+  the **same pad**, per beat, ½ beat, ¼ beat or 2×/3×/4×. Fast passages then become quick repeated taps on one pad.
+- Both options can be switched off in Settings → Spelen.
 
 ## Looper (Jam)
 
@@ -167,16 +188,17 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 - **Padkleur** (*pad colour*): quick colours, recent colours, or any colour you like.
 - **Lichteffect** (*light effect*): what happens when the pad is pressed.
   - Up to 4 **layers** play at the same time, for example a glow plus a rainbow sweep.
-  - **Vorm** (*shape*): more than 40 shapes — glow, pulse, rings, explosion, diamond, star, laser, comet, sweep, split, wipe,
-    zigzag, waves, bounce, rain, sparkles, confetti, fireworks, meteors, radar, spiral, snake, pinwheel, corners, heart,
-    lightning, glitch, tunnel, plasma, equalizer, scanner and more.
+  - **Vorm** (*shape*): more than 50 shapes. Some examples: glow, pulse, rings, explosion, diamond, star, laser, comet,
+    sweep, split, wipe, zigzag, waves, bounce, rain, sparkles, confetti, fireworks, meteors, radar, spiral, snake,
+    pinwheel, corners, heart, lightning, glitch, tunnel, plasma, equalizer and scanner. New are orbit, fountain, helix,
+    digital rain, echo, shutters, flames and dissolve.
   - **Kleur** (*colour*): one colour, a gradient, rainbow, flowing rainbow, random or next colour on every press.
   - **Richting** (*direction*):
     - *Vanaf de pad* (*from the pad*) works from **every** pad: a pad in the middle sends the effect to **both sides**
       (a rainbow sweep goes left and right at once), a pad on the edge goes to the opposite side, a corner goes diagonally.
     - Fixed directions: up, down, left, right, the 4 diagonals, **both sides horizontal**, **both sides vertical** and **all sides**.
   - **Snelheid** (*speed*), **grootte** (*size*) and **helderheid** (*brightness*).
-- **Presets**: **more than 600** ready-made effects with a moving preview, in 12 categories
+- **Presets**: **more than 700** ready-made effects with a moving preview, in 12 categories
   (basic, rings, lines, sweeps, both sides, rainbow, particles, motion, shapes, full grid, drums, themes).
   Themes put every shape in fire, ice, neon, sunset, ocean, forest, lava, gold, candy, mint, purple, cyber, cherry, white and rainbow colours.
   Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
@@ -185,8 +207,13 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
   buttons (Ctrl+C / Ctrl+V). The style also goes onto the Windows clipboard, so you can paste it into another song.
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).
 - **Ook gebruiken op** (*also use on*) copies the effect, or colour + effect, to this page, to every pad of the same section, or to all pads.
-- **Kleurthema** (*colour theme*, palette button above the grid): recolour the whole song in one click — Standaard, Neon,
-  Zonsondergang, Oceaan, Vuur, IJs, Bos, Snoep, Cyber or Eén kleur. Each section keeps its own colour within the theme. Undo works.
+- **Kleuren** (*colours*, palette button above the grid):
+  - **Alles één kleur** (*everything one colour*) makes every pad of the song the same colour in one click.
+  - **Alle lichteffecten weg** (*remove all light effects*) leaves only the pad colours.
+  - Colour themes: Standaard, Neon, Zonsondergang, Oceaan, Vuur, IJs, Bos, Snoep and Cyber. Each section keeps its
+    own colour within the theme.
+  - Undo works.
+- An empty Launchpad (new profile) starts in one calm colour and without light effects.
 
 ### Indeling (*Layout*)
 
@@ -202,11 +229,20 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 Make your own choreography live: the song plays and you press pads on the Launchpad (or with the mouse).
 Every press becomes a cut point on that pad. The right-hand buttons switch pages while recording.
 Count-in, quantise (off / ½ beat / beat), metronome, start from any section, redo, apply as layout — and undo.
-Started from **+ → Leeg beginnen**, the recording starts on an empty Launchpad from the beginning and becomes a new version.
+Started from **+ → Leeg inspelen**, the recording starts on an empty Launchpad from the beginning and becomes a new version.
+
+**Nieuwe pads** (*new pads*) decides what newly pressed pads look like:
+- **Rustig** (*plain*, default): one calm colour and no light effects, so you colour them yourself.
+- **Eigen kleur** (*own colour*): every new pad gets the colour you pick.
+- **Per deel** (*per section*): every section of the song gets its own colour (automatic).
+- **Lichteffecten** (*light effects*): off by default; turn it on to give every new pad a light effect right away.
+
+Nothing is filled in for you: what comes before your first press and after you stop stays "not on a pad yet" (grey),
+plays by itself, and can be placed later.
 
 ### Drums
 
-See *Drums apart* above.
+See *Drumkit* above.
 
 Everything is saved automatically, per song and per version.
 

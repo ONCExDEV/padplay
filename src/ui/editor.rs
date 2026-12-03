@@ -182,6 +182,17 @@ const QUICK_COLORS: [Rgb; 16] = [
     Rgb::new(255, 255, 255),
 ];
 
+/// "Alles één kleur": de rustige standaardkleur en de snelle kleuren.
+const ONE_COLORS: [Rgb; 17] = {
+    let mut out = [map::PLAIN; 17];
+    let mut i = 0;
+    while i < 16 {
+        out[i + 1] = QUICK_COLORS[i];
+        i += 1;
+    }
+    out
+};
+
 /// Kleurkiezer: snelle kleuren, recente kleuren en een eigen kleur.
 fn color_row(ui: &mut egui::Ui, value: &mut Rgb, recent: &[Rgb]) -> bool {
     let mut changed = false;
@@ -587,10 +598,29 @@ impl App {
                     self.editor.sel_pads = s.map.groups_on_page(self.editor.page).map(|(_, g)| g.pad).collect();
                 }
                 // Kleurthema voor het hele liedje.
-                let r = theme::icon_button(ui, icon::PALETTE, "Kleurthema voor het hele liedje");
+                let r = theme::icon_button(ui, icon::PALETTE, "Kleuren voor het hele liedje");
                 let mut pick: Option<usize> = None;
+                let mut one: Option<Rgb> = None;
+                let mut no_lights = false;
                 egui::Popup::menu(&r).show(|ui| {
                     ui.set_min_width(220.0);
+                    ui.label(theme::overline("Alles één kleur"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        ui.set_max_width(220.0);
+                        for c in ONE_COLORS {
+                            if theme::swatch(ui, theme::led(c), false, 20.0).clicked() {
+                                one = Some(c);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if ui.add(egui::Button::new("Alle lichteffecten weg").frame(false)).on_hover_text("Alleen de padkleuren blijven over").clicked() {
+                        no_lights = true;
+                        ui.close();
+                    }
+                    ui.separator();
                     ui.label(theme::overline("Kleurthema"));
                     for (i, (name, colors)) in crate::device::color::COLOR_THEMES.iter().enumerate() {
                         let resp = ui.horizontal(|ui| {
@@ -618,6 +648,26 @@ impl App {
                     });
                     self.save_map();
                     self.toast_good(format!("Kleurthema: {name}"));
+                }
+                if let Some(c) = one
+                    && self.game.song.is_some()
+                {
+                    self.studio_undoable(|a| {
+                        if let Some(s) = a.game.song.as_mut() {
+                            s.map.apply_color_theme(&[c]);
+                        }
+                    });
+                    self.save_map();
+                    self.toast_good("Alle pads hebben nu dezelfde kleur");
+                }
+                if no_lights && self.game.song.is_some() {
+                    self.studio_undoable(|a| {
+                        if let Some(s) = a.game.song.as_mut() {
+                            s.map.clear_all_lights();
+                        }
+                    });
+                    self.save_map();
+                    self.toast_good("Alle lichteffecten weggehaald");
                 }
             });
         });
@@ -1677,6 +1727,42 @@ impl App {
                 {
                     self.editor.selected_group = Some(g);
                     *edit = Edit::Structure;
+                }
+            });
+            // Snelle stukjes: hetzelfde stukje in tikken op dezelfde pad.
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::overline("Tikken op deze pad"));
+                let beats: Vec<f64> = song.analysis.beats.iter().copied().filter(|&b| b > sl.start && b < sl.end).collect();
+                let period = song.analysis.beat_period();
+                let mut cuts: Option<Vec<f64>> = None;
+                for (label, tip, per_beat) in [("Per tel", "Een tik op elke tel", 1usize), ("½ tel", "Twee tikken per tel", 2), ("¼ tel", "Vier tikken per tel (heel snel)", 4)] {
+                    if theme::pill(ui, label, false).on_hover_text(tip).clicked() {
+                        // Tellen binnen het stukje, plus de onderverdeling daartussen.
+                        let mut grid: Vec<f64> = Vec::new();
+                        let first = song.analysis.beats.iter().copied().rfind(|&b| b <= sl.start).unwrap_or(sl.start);
+                        let mut t = first;
+                        while t < sl.end {
+                            let next = beats.iter().copied().find(|&b| b > t + 1e-6).unwrap_or(t + period);
+                            for k in 0..per_beat {
+                                grid.push(t + (next - t) * k as f64 / per_beat as f64);
+                            }
+                            t = next;
+                        }
+                        cuts = Some(grid);
+                    }
+                }
+                for n in [2usize, 3, 4] {
+                    if theme::pill(ui, &format!("{n}×"), false).on_hover_text(format!("In {n} gelijke tikken")).clicked() {
+                        cuts = Some((1..n).map(|k| sl.start + sl.duration() * k as f64 / n as f64).collect());
+                    }
+                }
+                if let Some(c) = cuts {
+                    if m.chop_slice(i, &c) > 0 {
+                        *edit = Edit::Structure;
+                    } else {
+                        play = Some((sl.start, sl.end));
+                    }
                 }
             });
         });

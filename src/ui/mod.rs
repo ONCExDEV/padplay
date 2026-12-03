@@ -12,14 +12,13 @@ mod studio;
 mod theme;
 mod versions;
 
-use crate::audio::SongBuffer;
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::config::Config;
 use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::kit::Zone;
-use crate::song::{Library, ScanProgress, SongMap, Track, Versions, Watcher, map};
+use crate::song::{Library, ScanProgress, Track, Versions, Watcher, map};
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use pad_view::PadState;
@@ -80,10 +79,14 @@ struct AnalyzeJob {
     rx: Receiver<(PathBuf, Option<(f32, f64)>)>,
 }
 
-/// Drumkit maken: melodie en drums scheiden, klappen zoeken, nieuwe indeling met drumzone.
+/// Melodie en drums scheiden en klappen zoeken (op de achtergrond). Daarna: een nieuwe kit in
+/// `zone`, of (bij `None`) de bestaande kit houden en alleen de klappen/melodie bijwerken.
 struct KitJob {
     key: String,
-    rx: Receiver<(Stems, SongMap, Vec<Option<SongBuffer>>)>,
+    zone: Option<Zone>,
+    /// Daarna de melodie zonder drums laten spelen.
+    melody_only: bool,
+    rx: Receiver<Stems>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -345,39 +348,83 @@ impl App {
         }
     }
 
-    /// Maak een drumkit voor het geladen liedje (op de achtergrond).
-    fn make_kit(&mut self, zone: Zone) {
+    /// Maak een drumkit met ingebouwde klanken. Met `separate` worden ook de drums uit het liedje
+    /// gehaald (melodie zonder drums + aanwijzen wanneer je welke drum speelt); dat duurt even.
+    fn make_kit(&mut self, zone: Zone, separate: bool) {
         if self.kit_job.is_some() {
             return;
         }
         let Some(s) = &self.game.song else { return };
-        let (buffer, rate, analysis, d, style, key) = (s.buffer.clone(), s.rate, s.analysis.clone(), s.map.difficulty, self.cfg.layout_style, s.key.clone());
-        let existing = s.stems.clone();
+        if separate && s.stems.is_none() {
+            self.start_separation(Some(zone), true);
+            return;
+        }
+        let hits = s.stems.as_ref().map(|x| x.hits.clone()).unwrap_or_default();
+        self.install_kit(zone, &hits, separate);
+    }
+
+    /// Melodie en drums scheiden op de achtergrond.
+    fn start_separation(&mut self, zone: Option<Zone>, melody_only: bool) {
+        if self.kit_job.is_some() {
+            return;
+        }
+        let Some(s) = &self.game.song else { return };
+        let (buffer, rate, key) = (s.buffer.clone(), s.rate, s.key.clone());
         let (tx, rx) = bounded(1);
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let stems = existing.unwrap_or_else(|| game::loader::compute_stems(&buffer, rate));
-            let kit = crate::song::kit::build_kit(&stems.hits, zone, analysis.duration);
-            let mut m = map::generate_with(&analysis, d, style, Some(kit));
-            m.edited = true;
-            let samples = game::loader::load_kit_samples(&m, rate);
-            let _ = tx.send((stems, m, samples));
+            let _ = tx.send(game::loader::compute_stems(&buffer, rate));
             ctx.request_repaint();
         });
-        self.kit_job = Some(KitJob { key, rx });
-        self.toast_info("Drums worden gescheiden… (een paar seconden)");
+        self.kit_job = Some(KitJob { key, zone, melody_only, rx });
+        self.toast_info("Drums worden uit het liedje gehaald… (een paar seconden)");
     }
 
-    /// Drumkit weghalen: nieuwe indeling zonder drumzone.
+    /// Nieuwe kit in `zone` zetten. Een eigen indeling blijft staan (pads in de zone verhuizen);
+    /// een automatische indeling wordt opnieuw gemaakt rond de drumzone.
+    fn install_kit(&mut self, zone: Zone, hits: &[crate::analysis::stems::DrumHit], melody_only: bool) {
+        let style = self.cfg.layout_style;
+        let Some(s) = &mut self.game.song else { return };
+        let mut kit = crate::song::kit::build_kit(hits, zone);
+        kit.melody_only = melody_only;
+        kit.guide_hits = !kit.hits.is_empty();
+        let n = kit.hits.len();
+        if s.map.edited {
+            s.map.set_kit(Some(kit));
+        } else {
+            s.map = map::generate_with(&s.analysis, s.map.difficulty, style, Some(kit));
+            s.map.edited = true;
+        }
+        s.samples = game::loader::load_kit_samples(&s.map, s.rate);
+        map::save(&s.key, &s.map);
+        self.game.refresh_buffers();
+        self.game.reset();
+        self.editor.kit_sel = None;
+        if melody_only && n == 0 {
+            self.toast_info("Drumkit klaar · geen duidelijke drumklappen gevonden in dit liedje");
+        } else if melody_only {
+            self.toast_good(format!("Drumkit klaar · melodie zonder drums · {n} klappen aangewezen"));
+        } else {
+            self.toast_good("Drumkit klaar · druk op een pad om te spelen");
+        }
+    }
+
+    /// Drumkit weghalen. Een eigen indeling blijft staan; een automatische wordt opnieuw gemaakt.
     fn remove_kit(&mut self) {
         let style = self.cfg.layout_style;
         if let Some(s) = &mut self.game.song {
-            s.map = map::generate_with(&s.analysis, s.map.difficulty, style, None);
-            s.map.edited = true;
+            if s.map.edited {
+                s.map.set_kit(None);
+            } else {
+                s.map = map::generate_with(&s.analysis, s.map.difficulty, style, None);
+                s.map.edited = true;
+            }
             map::save(&s.key, &s.map);
             s.samples.clear();
         }
+        self.game.refresh_buffers();
         self.game.reset();
+        self.editor.kit_sel = None;
         self.toast_good("Drumkit verwijderd");
     }
 
@@ -472,26 +519,33 @@ impl App {
             }
         }
         if let Some(job) = &self.kit_job
-            && let Ok((stems, m, samples)) = job.rx.try_recv()
+            && let Ok(stems) = job.rx.try_recv()
         {
-            let key = self.kit_job.take().unwrap().key;
-            let mut ok = false;
-            if let Some(s) = &mut self.game.song
-                && s.key == key
-            {
-                let n = m.kit.as_ref().map(|k| k.pads.len()).unwrap_or(0);
-                s.stems = Some(stems);
-                s.map = m;
-                s.samples = samples;
-                map::save(&s.key, &s.map);
-                ok = n > 0;
-            }
-            self.game.refresh_buffers();
-            self.game.reset();
-            if ok {
-                self.toast_good("Drumkit klaar: drums staan in hun eigen zone");
-            } else {
-                self.toast_bad("Geen duidelijke drums gevonden in dit liedje");
+            let job = self.kit_job.take().unwrap();
+            let hits = stems.hits.clone();
+            let mine = self.game.song.as_ref().is_some_and(|s| s.key == job.key);
+            if mine {
+                if let Some(s) = &mut self.game.song {
+                    s.stems = Some(stems);
+                }
+                match job.zone {
+                    Some(z) => self.install_kit(z, &hits, job.melody_only),
+                    None => {
+                        let (mut n, mut melody) = (0, false);
+                        if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()) {
+                            kit.melody_only |= job.melody_only;
+                            kit.hits = crate::song::kit::guide_hits(&hits, &kit.pads);
+                            kit.guide_hits = !kit.hits.is_empty();
+                            n = kit.hits.len();
+                            melody = kit.melody_only;
+                        }
+                        self.save_map();
+                        self.game.refresh_buffers();
+                        self.game.reset();
+                        let m = if melody { " · melodie zonder drums" } else { "" };
+                        self.toast_good(format!("Drums uit het liedje gehaald{m} · {n} klappen aangewezen"));
+                    }
+                }
             }
         }
         // Map gevolgd: er kwam iets bij of ging iets weg.

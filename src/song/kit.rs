@@ -2,6 +2,7 @@
 //! zelf of eigen samples, zoals profs dat doen in hun covers.
 
 use crate::analysis::stems::{DrumHit, DrumKind};
+pub use crate::audio::drums::DrumSound;
 use crate::device::{Pad, Rgb};
 use crate::lights::{Direction, LightFx, Palette, Shape};
 use serde::{Deserialize, Serialize};
@@ -45,22 +46,11 @@ impl Zone {
         c >= x && c < x + w && r >= y && r < y + h
     }
 
-    /// Hoeveel klanken per soort er passen (één of twee rijen per soort).
-    pub fn per_kind(self) -> usize {
+    /// Aantal pads in de zone.
+    #[cfg(test)]
+    pub fn size(self) -> usize {
         let (_, _, w, h) = self.rect();
-        (w as usize) * (h as usize / 4)
-    }
-
-    /// Pads voor soort `kind`, variant `v`: kicks onderaan, daarboven snares, hi-hats, overig.
-    pub fn pad_for(self, kind: DrumKind, v: usize) -> Option<Pad> {
-        let (x, y, w, h) = self.rect();
-        let rows_per_kind = (h / 4).max(1) as usize;
-        if v >= w as usize * rows_per_kind {
-            return None;
-        }
-        let row_from_bottom = kind.index() * rows_per_kind + v / w as usize;
-        let row = y as usize + h as usize - 1 - row_from_bottom;
-        Some(Pad::grid(x + (v % w as usize) as u8, row as u8))
+        w as usize * h as usize
     }
 }
 
@@ -70,6 +60,55 @@ pub enum KitSource {
     Stem { start: f64, end: f64 },
     /// Eigen geluidsbestand.
     File { path: PathBuf },
+    /// Ingebouwde klank: `tune` in halve tonen, `decay` 1 = normaal.
+    Synth {
+        sound: DrumSound,
+        #[serde(default)]
+        tune: f32,
+        #[serde(default = "one")]
+        decay: f32,
+    },
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+impl KitSource {
+    pub fn synth(sound: DrumSound) -> Self {
+        KitSource::Synth { sound, tune: 0.0, decay: 1.0 }
+    }
+
+    /// Speelt de app dit geluid uit een eigen buffer (en niet uit het liedje)?
+    pub fn own_buffer(&self) -> bool {
+        !matches!(self, KitSource::Stem { .. })
+    }
+}
+
+/// Standaardindeling van de ingebouwde klanken, rij voor rij van onder naar boven
+/// (zoals de pads van een drumcomputer: kick, snare en hi-hats onder je vingers).
+const LAYOUT: [[(DrumSound, f32); 4]; 8] = {
+    use DrumSound::*;
+    [
+        [(Kick, 0.0), (Snare, 0.0), (HatClosed, 0.0), (HatOpen, 0.0)],
+        [(Kick808, 0.0), (Clap, 0.0), (HatPedal, 0.0), (Shaker, 0.0)],
+        [(TomLow, 0.0), (TomMid, 0.0), (TomHigh, 0.0), (Rim, 0.0)],
+        [(Crash, 0.0), (Ride, 0.0), (Cowbell, 0.0), (Snap, 0.0)],
+        [(KickHard, 0.0), (SnareTight, 0.0), (Tambourine, 0.0), (Clave, 0.0)],
+        [(Conga, -5.0), (Conga, 0.0), (Conga, 7.0), (Zap, 0.0)],
+        [(Kick808, -5.0), (Clap, -3.0), (HatClosed, 3.0), (Crash, -3.0)],
+        [(TomLow, -5.0), (Snare, -4.0), (Ride, 2.0), (Cowbell, -5.0)],
+    ]
+};
+
+/// Welke klank uit de standaardindeling de klappen van een soort uit het liedje speelt.
+pub fn main_sound(kind: DrumKind) -> DrumSound {
+    match kind {
+        DrumKind::Kick => DrumSound::Kick,
+        DrumKind::Snare => DrumSound::Snare,
+        DrumKind::HiHat => DrumSound::HatClosed,
+        DrumKind::Perc => DrumSound::Rim,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,9 +172,21 @@ impl Kit {
         self.pads.iter().position(|k| k.pad == pad)
     }
 
-    /// Choke-groep: hi-hats stoppen elkaar, andere drums klinken uit.
-    pub fn choke_group(kind: DrumKind) -> Option<u8> {
-        (kind == DrumKind::HiHat).then_some(crate::audio::engine::GROUP_DRUM_KIND + kind.index() as u8)
+    /// Moet het liedje gescheiden worden (melodie zonder drums, of een pad uit het drumdeel)?
+    pub fn needs_stems(&self) -> bool {
+        self.melody_only || self.pads.iter().any(|p| !p.source.own_buffer())
+    }
+
+}
+
+impl KitPad {
+    /// Choke-groep: hi-hats stoppen elkaar (een dichte hi-hat kapt de open af), andere drums klinken uit.
+    pub fn choke_group(&self) -> Option<u8> {
+        let hat = match &self.source {
+            KitSource::Synth { sound, .. } => sound.chokes_hats(),
+            _ => self.kind == DrumKind::HiHat,
+        };
+        hat.then_some(crate::audio::engine::GROUP_DRUM_KIND + DrumKind::HiHat.index() as u8)
     }
 }
 
@@ -159,55 +210,54 @@ pub fn kind_lights(kind: DrumKind, color: Rgb) -> Vec<LightFx> {
     }
 }
 
-/// Maak een kit uit herkende drumklappen: per soort een paar varianten (op klankkleur gesorteerd),
-/// elk met een zo schoon mogelijk voorbeeld uit het liedje.
-pub fn build_kit(hits: &[DrumHit], zone: Zone, duration: f64) -> Kit {
-    let per_kind = zone.per_kind();
+/// Naam van een ingebouwde klank, met de stemming erbij als die afwijkt.
+pub fn synth_name(sound: DrumSound, tune: f32) -> String {
+    if tune.abs() < 0.05 { sound.name().to_string() } else { format!("{} {:+.0}", sound.name(), tune) }
+}
+
+/// Maak een kit die de hele zone vult met ingebouwde klanken (altijd schoon, geen download nodig).
+/// Herkende klappen uit het liedje (`hits`, mag leeg zijn) worden alleen gebruikt om aan te wijzen
+/// wanneer je welke pad speelt.
+pub fn build_kit(hits: &[DrumHit], zone: Zone) -> Kit {
+    let (x, y, w, h) = zone.rect();
     let mut pads: Vec<KitPad> = Vec::new();
-    let mut hit_pad: Vec<Option<usize>> = vec![None; hits.len()];
-    for kind in DrumKind::ALL {
-        let mut idx: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].kind == kind && hits[i].strength > 0.12).collect();
-        if idx.is_empty() {
-            continue;
-        }
-        idx.sort_by(|&a, &b| hits[a].centroid.total_cmp(&hits[b].centroid));
-        // Aantal varianten: genoeg voorbeelden per variant, max wat in de zone past.
-        let variants = idx.len().div_ceil(10).clamp(1, per_kind);
-        for v in 0..variants {
-            let lo = v * idx.len() / variants;
-            let hi = ((v + 1) * idx.len() / variants).max(lo + 1);
-            let group = &idx[lo..hi.min(idx.len())];
-            // Beste voorbeeld: hard, en met genoeg ruimte tot de volgende klap.
-            let gap_after = |i: usize| -> f64 {
-                let t = hits[i].time;
-                hits.iter().map(|h| h.time).filter(|&x| x > t + 0.01).fold(duration, f64::min) - t
-            };
-            let best = group
-                .iter()
-                .copied()
-                .max_by(|&a, &b| {
-                    let score = |i: usize| hits[i].strength as f64 * gap_after(i).min(kind.length()) / kind.length();
-                    score(a).total_cmp(&score(b))
-                })
-                .unwrap_or(group[0]);
-            let start = (hits[best].time - 0.006).max(0.0);
-            let len = (gap_after(best) - 0.012).clamp(0.06, kind.length());
-            let Some(pad) = zone.pad_for(kind, v) else { continue };
-            let color = kind_color(kind).lerp(Rgb::WHITE, v as f32 * 0.12);
-            let name = if variants > 1 { format!("{} {}", kind.name(), v + 1) } else { kind.name().to_string() };
-            let k = pads.len();
-            pads.push(KitPad { pad, name, kind, source: KitSource::Stem { start, end: (start + len).min(duration) }, color, lights: kind_lights(kind, color), gain: 1.0 });
-            for &i in group {
-                hit_pad[i] = Some(k);
-            }
+    for (r, row) in LAYOUT.iter().enumerate().take(h as usize) {
+        for (c, &(sound, tune)) in row.iter().enumerate().take(w as usize) {
+            let pad = Pad::grid(x + c as u8, y + h - 1 - r as u8);
+            let kind = sound.kind();
+            let color = kind_color(kind).lerp(Rgb::WHITE, (r % 4) as f32 * 0.1);
+            pads.push(KitPad { pad, name: synth_name(sound, tune), kind, source: KitSource::Synth { sound, tune, decay: 1.0 }, color, lights: kind_lights(kind, color), gain: 1.0 });
         }
     }
-    let hits = hits
-        .iter()
-        .zip(&hit_pad)
-        .filter_map(|(h, p)| p.map(|pad| KitHit { time: h.time, pad, strength: h.strength }))
-        .collect();
+    let hits = guide_hits(hits, &pads);
     Kit { zone, pads, hits, ..Default::default() }
+}
+
+/// Klappen uit het liedje koppelen aan de pads die ze het best spelen: eerst de hoofdklank van die
+/// soort (kick, snare, dichte hi-hat), anders de eerste pad van die soort. Losse "percussie" uit de
+/// herkenning is vaak ruis (stemmen, gitaar) en wijzen we niet aan.
+pub fn guide_hits(hits: &[DrumHit], pads: &[KitPad]) -> Vec<KitHit> {
+    let pad_for = |kind: DrumKind| -> Option<usize> {
+        pads.iter()
+            .position(|p| matches!(p.source, KitSource::Synth { sound, tune, .. } if sound == main_sound(kind) && tune.abs() < 0.05))
+            .or_else(|| pads.iter().position(|p| p.kind == kind))
+    };
+    let lookup: Vec<Option<usize>> = DrumKind::ALL.iter().map(|&k| pad_for(k)).collect();
+    hits.iter()
+        .filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc)
+        .filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength }))
+        .collect()
+}
+
+/// Het schoonste voorbeeld van een soort klap in het (gescheiden) drumdeel: hard, en met zoveel
+/// mogelijk ruimte tot de volgende klap. Geeft (begin, eind) in seconden.
+pub fn song_sample(hits: &[DrumHit], kind: DrumKind, duration: f64) -> Option<(f64, f64)> {
+    let gap_after = |t: f64| -> f64 { hits.iter().map(|h| h.time).filter(|&x| x > t + 0.01).fold(duration, f64::min) - t };
+    let score = |h: &DrumHit| h.strength as f64 * gap_after(h.time).min(kind.length()) / kind.length();
+    let best = hits.iter().filter(|h| h.kind == kind && h.strength > 0.12).max_by(|a, b| score(a).total_cmp(&score(b)))?;
+    let start = (best.time - 0.006).max(0.0);
+    let len = (gap_after(best.time) - 0.012).clamp(0.06, kind.length());
+    Some((start, (start + len).min(duration)))
 }
 
 #[cfg(test)]
@@ -221,42 +271,57 @@ mod tests {
     #[test]
     fn zone_layout() {
         let z = Zone::BottomLeft;
-        assert_eq!(z.pad_for(DrumKind::Kick, 0), Some(Pad::grid(0, 7)));
-        assert_eq!(z.pad_for(DrumKind::Snare, 3), Some(Pad::grid(3, 6)));
-        assert_eq!(z.pad_for(DrumKind::Perc, 0), Some(Pad::grid(0, 4)));
-        assert_eq!(z.pad_for(DrumKind::Kick, 4), None);
         assert!(z.contains(Pad::grid(3, 4)) && !z.contains(Pad::grid(4, 4)) && !z.contains(Pad::grid(0, 3)));
-        let h = Zone::RightHalf;
-        assert_eq!(h.per_kind(), 8);
-        assert_eq!(h.pad_for(DrumKind::Kick, 4), Some(Pad::grid(4, 6)));
-        assert_eq!(h.pad_for(DrumKind::Perc, 7), Some(Pad::grid(7, 0)));
+        assert_eq!(z.size(), 16);
+        assert_eq!(Zone::RightHalf.size(), 32);
+        // Kick linksonder, snare ernaast, net als op een drumcomputer.
+        let kit = build_kit(&[], z);
+        assert_eq!(kit.pads[kit.pad_at(Pad::grid(0, 7)).unwrap()].name, "Kick");
+        assert_eq!(kit.pads[kit.pad_at(Pad::grid(1, 7)).unwrap()].kind, DrumKind::Snare);
+        let half = build_kit(&[], Zone::RightHalf);
+        assert_eq!(half.pads.len(), 32);
+        assert!(half.pads.iter().all(|p| Zone::RightHalf.contains(p.pad)));
     }
 
     #[test]
-    fn kit_from_hits() {
+    fn kit_fills_zone_and_points_out_song_hits() {
         let mut hits = Vec::new();
         for i in 0..40 {
             let t = i as f64 * 0.5;
             hits.push(hit(t, DrumKind::Kick, 120.0 + (i % 3) as f32 * 20.0));
             hits.push(hit(t + 0.25, DrumKind::HiHat, 8000.0));
+            hits.push(hit(t + 0.1, DrumKind::Perc, 900.0));
             if i % 2 == 1 {
                 hits.push(hit(t, DrumKind::Snare, 2500.0));
             }
         }
         hits.sort_by(|a, b| a.time.total_cmp(&b.time));
-        let kit = build_kit(&hits, Zone::BottomLeft, 21.0);
-        assert!(kit.pads.iter().any(|p| p.kind == DrumKind::Kick));
-        assert!(kit.pads.iter().any(|p| p.kind == DrumKind::HiHat));
-        assert!(kit.pads.len() <= 16);
+        let kit = build_kit(&hits, Zone::BottomLeft);
+        assert_eq!(kit.pads.len(), 16);
         for p in &kit.pads {
             assert!(Zone::BottomLeft.contains(p.pad));
-            let KitSource::Stem { start, end } = p.source else { panic!() };
-            assert!(end > start && end - start <= p.kind.length() + 1e-9);
+            assert!(p.source.own_buffer());
         }
-        assert_eq!(kit.hits.len(), hits.len());
         // Geen twee pads op dezelfde plek.
         for (i, a) in kit.pads.iter().enumerate() {
             assert!(kit.pads[i + 1..].iter().all(|b| b.pad != a.pad));
         }
+        // Kick, snare en hi-hat worden aangewezen op hun hoofdpad; losse "percussie" niet.
+        assert_eq!(kit.hits.len(), 40 + 40 + 20);
+        let names: std::collections::HashSet<&str> = kit.hits.iter().map(|h| kit.pads[h.pad].name.as_str()).collect();
+        assert_eq!(names, ["Kick", "Snare", "Hi-hat dicht"].into_iter().collect());
+        // Het beste voorbeeld uit het liedje is kort genoeg voor zijn soort.
+        let (a, b) = song_sample(&hits, DrumKind::Kick, 21.0).unwrap();
+        assert!(b > a && b - a <= DrumKind::Kick.length() + 1e-9);
+    }
+
+    #[test]
+    fn open_hat_is_cut_by_closed_hat_only() {
+        let kit = build_kit(&[], Zone::BottomLeft);
+        let by = |n: &str| kit.pads.iter().find(|p| p.name == n).unwrap().choke_group();
+        assert!(by("Hi-hat open").is_some());
+        assert_eq!(by("Hi-hat open"), by("Hi-hat dicht"));
+        assert_eq!(by("Shaker"), None);
+        assert_eq!(by("Kick"), None);
     }
 }

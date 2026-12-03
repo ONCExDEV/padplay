@@ -8,14 +8,17 @@ use crate::device::{Frame, Pad, Rgb};
 use crate::game::record::{RecQuantize, Recording};
 use crate::lights::presets::{self, Category};
 use crate::song::kit::{KitSource, Zone};
-use crate::song::map;
+use crate::song::map::{self, RecColor, RecordStyle};
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-/// Kleur voor een pad die tijdens het opnemen nieuw is.
-fn rec_color(pad: Pad) -> Rgb {
-    let (c, r) = pad.grid_pos().unwrap_or((0, 0));
-    Rgb::hsv(((c as f32 * 0.125 + r as f32 * 0.37) % 1.0).abs(), 0.85, 1.0)
+/// Kleur voor een pad die tijdens het opnemen nieuw is (zoals hij straks ook wordt).
+fn rec_color(style: RecordStyle, label_color: Option<Rgb>) -> Rgb {
+    match style.color {
+        RecColor::Plain => map::PLAIN,
+        RecColor::Own(c) => c,
+        RecColor::Sections => label_color.filter(|c| *c != map::PLAIN).unwrap_or(Rgb::CYAN),
+    }
 }
 
 impl App {
@@ -84,7 +87,7 @@ impl App {
             // Lege Launchpad: de opname wordt een nieuwe versie.
             let built = self.game.song.as_ref().and_then(|s| {
                 let end = t.unwrap_or(s.analysis.duration).min(s.analysis.duration);
-                crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &rec.presses, end)
+                crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &rec.presses, end, self.cfg.rec_style)
             });
             if let Some(m) = built {
                 self.editor.rec_blank = false;
@@ -100,7 +103,7 @@ impl App {
         let ok = match &mut self.game.song {
             Some(s) => {
                 let end = t.unwrap_or(s.analysis.duration).min(s.analysis.duration);
-                s.map.apply_recording(&rec.presses, end, &s.analysis)
+                s.map.apply_recording(&rec.presses, end, &s.analysis, self.cfg.rec_style)
             }
             None => false,
         };
@@ -160,7 +163,9 @@ impl App {
         let Some(t) = self.rec_time(now) else { return };
         let page = self.editor.rec_page;
         let existing = if blank { None } else { s.map.group_at(page, pad).map(|g| s.map.groups[g].color) };
-        let color = existing.unwrap_or_else(|| rec_color(pad));
+        let label = s.analysis.section_at_bar(s.analysis.bar_at(t.max(0.0))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.label);
+        let label_color = label.and_then(|l| s.map.label_colors.get(l).copied());
+        let color = existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, label_color));
         let q = self.cfg.rec_quantize;
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         if started && let Some(rec) = &mut self.editor.rec {
@@ -224,6 +229,34 @@ impl App {
                     if theme::pill(ui, "Aftellen", self.cfg.rec_count_in).on_hover_text("Eén maat tikken voordat het liedje begint").clicked() {
                         self.cfg.rec_count_in = !self.cfg.rec_count_in;
                     }
+                    ui.add_space(8.0);
+                    // Kleur en lichten van nieuwe pads: standaard niets automatisch.
+                    ui.label(theme::overline("Nieuwe pads"));
+                    let st = &mut self.cfg.rec_style;
+                    let cur = match st.color {
+                        RecColor::Plain => 0,
+                        RecColor::Own(_) => 1,
+                        RecColor::Sections => 2,
+                    };
+                    if let Some(i) = theme::segmented(ui, &["Rustig", "Eigen kleur", "Per deel"], cur, &["Eén rustige kleur; kleur ze later zelf", "Alle nieuwe pads in de kleur die je kiest", "Elk deel van het liedje een eigen kleur (automatisch)"]) {
+                        st.color = match i {
+                            0 => RecColor::Plain,
+                            1 => RecColor::Own(match st.color {
+                                RecColor::Own(c) => c,
+                                _ => Rgb::new(52, 211, 153),
+                            }),
+                            _ => RecColor::Sections,
+                        };
+                    }
+                    if let RecColor::Own(c) = &mut st.color {
+                        let mut arr = [c.r, c.g, c.b];
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut arr).changed() {
+                            *c = Rgb::new(arr[0], arr[1], arr[2]);
+                        }
+                    }
+                    if theme::pill(ui, "Lichteffecten", st.lights).on_hover_text("Elke nieuwe pad meteen een lichteffect geven (anders kies je ze zelf)").clicked() {
+                        st.lights = !st.lights;
+                    }
                     theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen · Ctrl+Z = ongedaan");
                 });
                 if blank && !rec {
@@ -260,7 +293,7 @@ impl App {
         for (pg, pad) in &rec_pads {
             if *pg == page {
                 let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
-                frame.set(*pad, existing.unwrap_or_else(|| rec_color(*pad)).scale(0.45));
+                frame.set(*pad, existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, None)).scale(0.45));
             }
         }
         if !blank && let Some(kit) = &s.map.kit {
@@ -365,7 +398,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT()));
                 ui.add_space(10.0);
-                ui.label(theme::strong("Drums worden gescheiden van de melodie…"));
+                ui.label(theme::strong("Drums worden uit het liedje gehaald…"));
             });
             return;
         }
@@ -375,8 +408,8 @@ impl App {
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(theme::strong(theme::icon_text(icon::DRUM, "Drums apart spelen")).size(17.0));
-                    theme::info(ui, "De drums gaan uit het liedje naar een eigen zone; de andere pads spelen de melodie zonder drums.");
+                    ui.label(theme::strong(theme::icon_text(icon::DRUM, "Drumkit")).size(17.0));
+                    theme::info(ui, "Een vaste zone met drumpads: kick, snare, hi-hats, toms, bekkens en meer. De klanken zijn ingebouwd en altijd schoon; per pad kun je ze stemmen, korter of langer maken of een eigen geluid kiezen.");
                 });
                 ui.add_space(12.0);
                 ui.label(theme::overline("Zone"));
@@ -387,10 +420,20 @@ impl App {
                     self.cfg.kit_zone = Zone::ALL[i];
                 }
                 ui.add_space(12.0);
-                if theme::primary_button(ui, icon::DRUM, "Drumkit maken").clicked() {
+                ui.horizontal_wrapped(|ui| {
                     let z = self.cfg.kit_zone;
-                    self.make_kit(z);
-                }
+                    if theme::primary_button(ui, icon::DRUM, "Drumkit maken").on_hover_text("Meteen klaar. Het liedje speelt gewoon, jij drumt erbij.").clicked() {
+                        self.make_kit(z, false);
+                    }
+                    if theme::button(ui, icon::SYNC, "Met drums uit het liedje")
+                        .on_hover_text("Haalt eerst de drums uit het liedje (duurt even). De melodie-pads spelen dan zonder drums en de drumpads lichten op wanneer er een klap komt.")
+                        .clicked()
+                    {
+                        self.make_kit(z, true);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(theme::small_label("Drums uit een liedje halen lukt zonder AI nooit helemaal schoon: de melodie houdt soms een beetje drums over."));
             });
             return;
         }
@@ -460,19 +503,34 @@ impl App {
         let mut save = false;
         let mut rebuild: Option<Zone> = None;
         let mut remove = false;
+        let mut separate: Option<bool> = None;
+        let has_stems = self.game.song.as_ref().is_some_and(|s| s.stems.is_some());
+        let melody_only;
         {
             let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()) else { return };
             theme::section(ui, "Drumkit", |ui| {
-                ui.label(theme::dim(format!("{} klanken · {} klappen in het liedje · {}", kit.pads.len(), kit.hits.len(), kit.zone.name())));
+                let hits = if kit.hits.is_empty() { "geen klappen aangewezen".to_string() } else { format!("{} klappen aangewezen", kit.hits.len()) };
+                ui.label(theme::dim(format!("{} pads · {hits} · {}", kit.pads.len(), kit.zone.name())));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if theme::pill(ui, "Melodie zonder drums", kit.melody_only).on_hover_text("De melodie-pads spelen het liedje zonder drums, zodat jij de drums speelt").clicked() {
-                        kit.melody_only = !kit.melody_only;
-                        save = true;
+                    if theme::pill(ui, "Melodie zonder drums", kit.melody_only)
+                        .on_hover_text("De melodie-pads spelen het liedje zonder drums, zodat jij de drums speelt. De eerste keer worden de drums uit het liedje gehaald (duurt even).")
+                        .clicked()
+                    {
+                        if !kit.melody_only && !has_stems {
+                            separate = Some(true);
+                        } else {
+                            kit.melody_only = !kit.melody_only;
+                            save = true;
+                        }
                     }
                     if theme::pill(ui, "Drums aanwijzen", kit.guide_hits).on_hover_text("Drumpads lichten op vlak voordat een klap komt").clicked() {
-                        kit.guide_hits = !kit.guide_hits;
-                        save = true;
+                        if kit.hits.is_empty() && !has_stems {
+                            separate = Some(false);
+                        } else {
+                            kit.guide_hits = !kit.guide_hits;
+                            save = true;
+                        }
                     }
                     if theme::pill(ui, "Computer speelt drums", kit.auto_drums).on_hover_text("Jij speelt alleen de melodie, de drums gaan vanzelf").clicked() {
                         kit.auto_drums = !kit.auto_drums;
@@ -497,13 +555,17 @@ impl App {
                     }
                 });
             });
+            melody_only = kit.melody_only;
         }
         if save {
             self.save_map();
             self.game.reset();
         }
+        if let Some(melody) = separate {
+            self.start_separation(None, melody);
+        }
         if let Some(z) = rebuild {
-            self.make_kit(z);
+            self.make_kit(z, melody_only);
         }
         if remove {
             self.remove_kit();
@@ -521,12 +583,16 @@ impl App {
         };
         let mut save = false;
         let mut audition = false;
+        let mut resynth = false;
+        let mut need_separation = false;
+        let mut no_sample = false;
         let mut new_file: Option<std::path::PathBuf> = None;
         let mut new_fx: Option<crate::lights::LightFx> = None;
         let drum_presets: Vec<&presets::Preset> = presets::all().iter().filter(|p| matches!(p.category, Category::Drums | Category::Rings | Category::Lines)).collect();
         {
             let Some(s) = self.game.song.as_mut() else { return };
             let dur = s.analysis.duration;
+            let song_hits = s.stems.as_ref().map(|x| x.hits.clone());
             let Some(kp) = s.map.kit.as_mut().and_then(|kit| kit.pads.get_mut(k)) else {
                 self.editor.kit_sel = None;
                 return;
@@ -590,7 +656,79 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(theme::overline("Geluid"));
+                let src = match kp.source {
+                    KitSource::Synth { .. } => 0,
+                    KitSource::Stem { .. } => 1,
+                    KitSource::File { .. } => 2,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if theme::pill(ui, "Ingebouwd", src == 0).on_hover_text("Schone drumklank, te stemmen en korter of langer te maken").clicked() && src != 0 {
+                        let sound = crate::song::kit::main_sound(kp.kind);
+                        kp.source = KitSource::synth(sound);
+                        kp.name = crate::song::kit::synth_name(sound, 0.0);
+                        resynth = true;
+                        save = true;
+                    }
+                    if theme::pill(ui, "Uit het liedje", src == 1).on_hover_text("Een klap van deze soort uit het drumdeel van het liedje (klinkt minder schoon)").clicked() && src != 1 {
+                        match song_hits.as_ref().map(|h| crate::song::kit::song_sample(h, kp.kind, dur)) {
+                            Some(Some((start, end))) => {
+                                kp.source = KitSource::Stem { start, end };
+                                save = true;
+                                audition = true;
+                            }
+                            Some(None) => no_sample = true,
+                            None => need_separation = true,
+                        }
+                    }
+                    if theme::pill(ui, "Eigen bestand", src == 2).on_hover_text("wav, mp3, flac… (max. 12 s)").clicked() {
+                        let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
+                        new_file = rfd::FileDialog::new().add_filter("Geluid", &exts).pick_file();
+                    }
+                });
+                ui.add_space(4.0);
                 match &mut kp.source {
+                    KitSource::Synth { sound, tune, decay } => {
+                        let before = (*sound, *tune);
+                        egui::ComboBox::from_id_salt("kit_sound").width(180.0).height(420.0).selected_text(sound.name()).show_ui(ui, |ui| {
+                            for kind in DrumKind::ALL {
+                                ui.label(theme::overline(kind.name()));
+                                for s in crate::audio::drums::DrumSound::ALL.into_iter().filter(|s| s.kind() == kind) {
+                                    ui.selectable_value(sound, s, s.name());
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(theme::small_label("Toonhoogte"));
+                            let r = ui.add(egui::Slider::new(tune, -12.0..=12.0).step_by(1.0).custom_formatter(|v, _| if v == 0.0 { "normaal".into() } else { format!("{v:+.0}") }));
+                            if r.changed() {
+                                save = true;
+                            }
+                            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                                resynth = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(theme::small_label("Lengte"));
+                            let r = ui.add(egui::Slider::new(decay, 0.25..=3.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                            if r.changed() {
+                                save = true;
+                            }
+                            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                                resynth = true;
+                            }
+                        });
+                        if (*sound, *tune) != before {
+                            // Naam en soort volgen de klank, tenzij je zelf een naam gaf.
+                            if kp.name.is_empty() || kp.name == crate::song::kit::synth_name(before.0, before.1) {
+                                kp.name = crate::song::kit::synth_name(*sound, *tune);
+                            }
+                            if before.0 != *sound {
+                                kp.kind = sound.kind();
+                                resynth = true;
+                            }
+                            save = true;
+                        }
+                    }
                     KitSource::Stem { start, end } => {
                         ui.label(theme::small_label(format!("Uit het liedje · {} · {:.0} ms", fmt_time(*start), (*end - *start) * 1000.0)));
                         ui.horizontal(|ui| {
@@ -619,12 +757,14 @@ impl App {
                         });
                     }
                     KitSource::File { path } => {
-                        ui.label(theme::small_label(format!("Eigen geluid · {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())));
+                        ui.horizontal(|ui| {
+                            ui.label(theme::small_label(format!("Eigen geluid · {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())));
+                            if ui.small_button("Ander bestand…").clicked() {
+                                let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
+                                new_file = rfd::FileDialog::new().add_filter("Geluid", &exts).pick_file();
+                            }
+                        });
                     }
-                }
-                if theme::button(ui, icon::FOLDER, "Eigen geluid kiezen…").on_hover_text("wav, mp3, flac… (max. 12 s)").clicked() {
-                    let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
-                    new_file = rfd::FileDialog::new().add_filter("Geluid", &exts).pick_file();
                 }
                 ui.add_space(8.0);
                 ui.label(theme::overline("Lichteffect"));
@@ -659,6 +799,25 @@ impl App {
             }
             self.game.refresh_buffers();
             audition = true;
+        }
+        // Alleen deze ene klank opnieuw berekenen (snel, ook tijdens het schuiven).
+        if resynth
+            && new_file.is_none()
+            && let Some(s) = self.game.song.as_mut()
+            && let Some(KitSource::Synth { sound, tune, decay }) = s.map.kit.as_ref().and_then(|kit| kit.pads.get(k)).map(|p| p.source.clone())
+        {
+            let n = s.map.kit.as_ref().map(|kit| kit.pads.len()).unwrap_or(0);
+            s.samples.resize(n.max(k + 1), None);
+            s.samples[k] = Some(crate::audio::SongBuffer::new(sound.render(s.rate, tune, decay)));
+            self.game.refresh_buffers();
+            audition = true;
+        }
+        if need_separation {
+            self.toast_info("Eerst worden de drums uit het liedje gehaald; kies daarna nog een keer \"Uit het liedje\"");
+            self.start_separation(None, false);
+        }
+        if no_sample {
+            self.toast_info("Geen bruikbare klap van deze soort gevonden in het liedje");
         }
         if save {
             self.save_map();

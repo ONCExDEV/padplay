@@ -1,6 +1,7 @@
 //! Geluid: bestanden inlezen, samplefrequentie omzetten en afspelen.
 
 pub mod decode;
+pub mod drums;
 pub mod engine;
 pub mod resample;
 

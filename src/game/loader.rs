@@ -48,7 +48,8 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     track.bpm = Some(analysis.bpm as f32);
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
     track.duration = analysis.duration;
-    let stems = map.kit.is_some().then(|| compute_stems(&samples, rate));
+    // Scheiden (traag) alleen als de melodie zonder drums moet of een pad uit het drumdeel speelt.
+    let stems = map.kit.as_ref().is_some_and(|k| k.needs_stems()).then(|| compute_stems(&samples, rate));
     let kit_samples = load_kit_samples(&map, rate);
     Ok(LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems, samples: kit_samples })
 }
@@ -73,6 +74,7 @@ pub fn load_kit_samples(map: &SongMap, rate: u32) -> Vec<Option<SongBuffer>> {
         .iter()
         .map(|p| match &p.source {
             KitSource::File { path } => load_sample(path, rate),
+            KitSource::Synth { sound, tune, decay } => Some(SongBuffer::new(sound.render(rate, *tune, *decay))),
             KitSource::Stem { .. } => None,
         })
         .collect()

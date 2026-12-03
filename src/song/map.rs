@@ -15,6 +15,36 @@ pub const MAX_PAGES: u8 = 8;
 /// "Pagina" van een stukje dat nog op geen enkele pad staat (lege Launchpad / profiel).
 pub const UNPLACED: u8 = u8::MAX;
 
+/// Rustige, neutrale padkleur voor een lege Launchpad en opnames zonder automatische kleuren.
+pub const PLAIN: Rgb = Rgb::new(190, 190, 205);
+
+/// Welke kleur nieuwe pads krijgen als je inspeelt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum RecColor {
+    /// Eén rustige kleur (zelf later kleuren).
+    #[default]
+    Plain,
+    /// Een kleur die je zelf kiest.
+    Own(Rgb),
+    /// Per deel van het liedje een kleur (automatisch).
+    Sections,
+}
+
+/// Hoe nieuwe pads eruitzien als je inspeelt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordStyle {
+    pub color: RecColor,
+    /// Automatisch een lichteffect per pad (anders geen; die kies je zelf).
+    pub lights: bool,
+}
+
+impl Default for RecordStyle {
+    fn default() -> Self {
+        Self { color: RecColor::Plain, lights: false }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Difficulty {
     Easy,
@@ -247,6 +277,30 @@ impl SongMap {
         true
     }
 
+    /// Hak stukje `i` in kleine stukjes op de tijden `cuts`. Alle stukjes blijven op dezelfde pad,
+    /// zodat je in een snel deel dezelfde pad een paar keer achter elkaar tikt.
+    /// Geeft het aantal extra stukjes terug (0 = niets gedaan).
+    pub fn chop_slice(&mut self, i: usize, cuts: &[f64]) -> usize {
+        const MIN: f64 = 0.04;
+        let Some(s) = self.slices.get(i).cloned() else { return 0 };
+        let mut ts: Vec<f64> = cuts.iter().copied().filter(|&t| t > s.start + MIN && t < s.end - MIN).collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|a, b| (*a - *b).abs() < MIN);
+        if ts.is_empty() {
+            return 0;
+        }
+        let mut pieces = Vec::with_capacity(ts.len() + 1);
+        let mut a = s.start;
+        for t in ts.into_iter().chain(std::iter::once(s.end)) {
+            pieces.push(Slice { start: a, end: t, downbeat: s.downbeat && a == s.start, strength: if a == s.start { s.strength } else { s.strength * 0.8 }, ..s.clone() });
+            a = t;
+        }
+        let extra = pieces.len() - 1;
+        self.slices.splice(i..=i, pieces);
+        self.edited = true;
+        extra
+    }
+
     /// Voeg stukje `i` samen met het volgende.
     pub fn merge_with_next(&mut self, i: usize) -> bool {
         if i + 1 >= self.slices.len() {
@@ -300,6 +354,26 @@ impl SongMap {
         self.groups = new_groups;
     }
 
+    /// Drumkit erbij zetten (of weghalen) zonder de eigen indeling kwijt te raken: pads die in de
+    /// drumzone staan, verhuizen naar een vrije plek (of worden "nog niet geplaatst" als alles vol is).
+    pub fn set_kit(&mut self, kit: Option<Kit>) {
+        self.kit = kit;
+        self.edited = true;
+        if self.kit.is_none() {
+            return;
+        }
+        let movers: Vec<usize> = (0..self.groups.len()).filter(|&g| self.groups[g].placed() && self.in_kit_zone(self.groups[g].pad)).collect();
+        for g in movers {
+            let page = self.groups[g].page;
+            self.groups[g].page = UNPLACED;
+            if let Some((p, pad)) = self.free_spot(page) {
+                self.groups[g].page = p;
+                self.groups[g].pad = pad;
+                self.pages = self.pages.max(p + 1);
+            }
+        }
+    }
+
     /// Eerste vrije pad (niet in de drumzone), beginnend bij pagina `from_page`.
     pub fn free_spot(&self, from_page: u8) -> Option<(u8, Pad)> {
         // Ongeplaatst (of onzin): gewoon vooraan zoeken.
@@ -314,7 +388,16 @@ impl SongMap {
         None
     }
 
+    /// Alle lichteffecten weg; alleen de padkleuren blijven.
+    pub fn clear_all_lights(&mut self) {
+        for g in self.groups.iter_mut() {
+            g.lights.clear();
+        }
+        self.edited = true;
+    }
+
     /// Kleurthema op het hele liedje: elk deel krijgt een kleur uit het thema (lichten gaan mee).
+    /// Met één kleur wordt alles die kleur.
     pub fn apply_color_theme(&mut self, colors: &[Rgb]) {
         if colors.is_empty() {
             return;
@@ -429,29 +512,30 @@ impl SongMap {
         self.edited = true;
     }
 
-    /// Nieuwe indeling helemaal vanaf een lege Launchpad, uit een opname.
-    /// Wat na de laatste druk komt, blijft op de laatst gedrukte pad klinken.
-    pub fn from_recording(a: &Analysis, difficulty: Difficulty, presses: &[(f64, u8, Pad)], end: f64) -> Option<SongMap> {
-        let n_labels = a.label_count().max(1);
-        let label_colors: Vec<Rgb> = (0..n_labels).map(|l| SECTION_PALETTE[l % SECTION_PALETTE.len()]).collect();
-        let mut m = SongMap { version: MAP_VERSION, difficulty, slices: Vec::new(), groups: Vec::new(), pages: 1, edited: true, label_colors, style: LayoutStyle::default(), kit: None };
-        if !m.apply_recording(presses, end, a) {
+    /// Nieuwe indeling vanaf een lege Launchpad, uit een opname. Alleen wat je ingespeeld hebt
+    /// staat op een pad; wat vóór je eerste en na je laatste druk komt, staat nog op geen pad
+    /// (speelt vanzelf en kun je later zelf plaatsen).
+    pub fn from_recording(a: &Analysis, difficulty: Difficulty, presses: &[(f64, u8, Pad)], end: f64, style: RecordStyle) -> Option<SongMap> {
+        let mut m = SongMap::blank(a, difficulty);
+        if !m.apply_recording(presses, end, a, style) {
             return None;
-        }
-        if let Some(last) = m.slices.last_mut() {
-            last.end = a.duration;
         }
         Some(m)
     }
 
-    /// Lege Launchpad: dezelfde stukjes als de automatische indeling, maar nog op geen enkele pad
-    /// en zonder lichten. Herhalingen blijven bij elkaar, zodat één keer plaatsen genoeg is.
+    /// Lege Launchpad: dezelfde stukjes als de automatische indeling, maar nog op geen enkele pad,
+    /// zonder lichten en in één rustige kleur. Herhalingen blijven bij elkaar, zodat één keer
+    /// plaatsen genoeg is.
     pub fn blank(a: &Analysis, difficulty: Difficulty) -> SongMap {
         let mut m = generate_with(a, difficulty, LayoutStyle::default(), None);
         for g in m.groups.iter_mut() {
             g.page = UNPLACED;
             g.pad = Pad::grid(0, 0);
             g.lights.clear();
+            g.color = PLAIN;
+        }
+        for c in m.label_colors.iter_mut() {
+            *c = PLAIN;
         }
         m.pages = 1;
         m.edited = true;
@@ -506,7 +590,7 @@ impl SongMap {
 
     /// Een opname toepassen: elke druk (songtijd, pagina, pad) wordt een knipmoment, en het stukje
     /// vanaf die druk klinkt voortaan op die pad. Wat vóór de eerste druk en na `end` ligt, blijft.
-    pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis) -> bool {
+    pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis, style: RecordStyle) -> bool {
         let mut presses: Vec<(f64, u8, Pad)> = presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).collect();
         presses.sort_by(|x, y| x.0.total_cmp(&y.0));
         // Twee drukken vlak na elkaar: alleen de eerste telt.
@@ -540,12 +624,12 @@ impl SongMap {
         }
         let mut new_slices = before;
         if new_slices.is_empty() && first > 0.05 {
-            // Begin van het liedje vóór de eerste druk: zelfde pad als de eerste druk.
-            new_slices.push(Slice { start: 0.0, end: first, group: usize::MAX, section: 0, downbeat: true, strength: 0.5 });
+            // Begin van het liedje vóór de eerste druk: nog op geen pad (speelt vanzelf).
+            self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), label: 0 });
+            new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5 });
         } else if let Some(l) = new_slices.last_mut() {
             l.end = first;
         }
-        let first_group_fix = new_slices.iter().position(|s| s.group == usize::MAX);
         for (k, &(t, page, pad)) in presses.iter().enumerate() {
             let stop = presses.get(k + 1).map(|p| p.0).unwrap_or(end);
             if stop - t < 0.02 {
@@ -560,19 +644,24 @@ impl SongMap {
             let g = match self.group_at(page, pad) {
                 Some(g) => g,
                 None => {
-                    let color = self.label_colors.get(label).copied().unwrap_or(Rgb::CYAN);
+                    let color = match style.color {
+                        RecColor::Plain => PLAIN,
+                        RecColor::Own(c) => c,
+                        RecColor::Sections => match self.label_colors.get(label).copied() {
+                            Some(c) if c != PLAIN => c,
+                            _ => SECTION_PALETTE[label % SECTION_PALETTE.len()],
+                        },
+                    };
                     let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
-                    self.groups.push(Group { page, pad, color, lights: vec![pick_effect(energy, downbeat, k, color)], label });
+                    let lights = if style.lights { vec![pick_effect(energy, downbeat, k, color)] } else { Vec::new() };
+                    self.groups.push(Group { page, pad, color, lights, label });
                     self.groups.len() - 1
                 }
             };
             new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength });
         }
-        if let (Some(i), Some(first_new)) = (first_group_fix, new_slices.iter().find(|s| s.group != usize::MAX).map(|s| s.group)) {
-            new_slices[i].group = first_new;
-        }
         new_slices.extend(after);
-        new_slices.retain(|s| s.group != usize::MAX && s.duration() > 0.0);
+        new_slices.retain(|s| s.duration() > 0.0);
         self.slices = new_slices;
         self.remove_unused_groups();
         self.pages = self.groups.iter().filter(|g| g.placed()).map(|g| g.page + 1).max().unwrap_or(1).max(1);
@@ -972,7 +1061,7 @@ mod tests {
         for (i, g) in m.groups.iter().enumerate() {
             assert!(g.pad.is_grid());
             for h in &m.groups[i + 1..] {
-                assert!(!(g.page == h.page && g.pad == h.pad), "dubbele plek {:?}", g.pad);
+                assert!(!(g.placed() && g.page == h.page && g.pad == h.pad), "dubbele plek {:?}", g.pad);
             }
         }
         assert!(m.slices.iter().all(|s| s.group < m.groups.len()));
@@ -1050,7 +1139,7 @@ mod tests {
         let a = song();
         let mut m = generate(&a, Difficulty::Normal);
         let presses = vec![(2.0, 0, Pad::grid(0, 0)), (2.5, 0, Pad::grid(1, 0)), (3.0, 1, Pad::grid(0, 0)), (3.5, 0, Pad::grid(0, 0))];
-        assert!(m.apply_recording(&presses, 4.0, &a));
+        assert!(m.apply_recording(&presses, 4.0, &a, RecordStyle { color: RecColor::Sections, lights: true }));
         check_valid(&m, &a);
         let at = |t: f64| {
             let s = &m.slices[m.slice_at_time(t).unwrap()];
@@ -1091,19 +1180,29 @@ mod tests {
     fn new_version_from_empty_launchpad() {
         let a = song();
         let presses = [(1.0, 0, Pad::grid(0, 0)), (2.0, 0, Pad::grid(1, 0)), (3.0, 1, Pad::grid(0, 0)), (4.0, 0, Pad::grid(0, 0))];
-        // Halverwege gestopt: de rest klinkt op de laatste pad.
-        let m = SongMap::from_recording(&a, Difficulty::Normal, &presses, 5.0).unwrap();
+        let m = SongMap::from_recording(&a, Difficulty::Normal, &presses, 5.0, RecordStyle::default()).unwrap();
         check_valid(&m, &a);
-        assert_eq!(m.groups.len(), 3, "zelfde pad + pagina = zelfde groep");
+        let placed: Vec<&Group> = m.groups.iter().filter(|g| g.placed()).collect();
+        assert_eq!(placed.len(), 3, "zelfde pad + pagina = zelfde groep");
         assert_eq!(m.pages, 2);
         assert_eq!(m.slices[0].start, 0.0);
-        assert_eq!(m.slices[0].group, m.slices[1].group, "intro klinkt op de eerste pad");
-        assert!(SongMap::from_recording(&a, Difficulty::Normal, &[], 5.0).is_none());
+        // Niets zelf ingevuld: geen automatische kleuren of lichten.
+        assert!(placed.iter().all(|g| g.color == PLAIN && g.lights.is_empty()));
+        // Vóór de eerste druk en na het stoppen staat nog niets op een pad.
+        let group_at = |t: f64| &m.groups[m.slices[m.slice_at_time(t).unwrap()].group];
+        assert!(!group_at(0.5).placed(), "intro staat nog op geen pad");
+        assert!(group_at(4.5).placed());
+        assert!(!group_at(6.0).placed(), "na het stoppen staat nog niets op een pad");
+        // Eigen kleur.
+        let own = Rgb::new(10, 200, 30);
+        let m2 = SongMap::from_recording(&a, Difficulty::Normal, &presses, 5.0, RecordStyle { color: RecColor::Own(own), lights: false }).unwrap();
+        assert!(m2.groups.iter().filter(|g| g.placed()).all(|g| g.color == own));
+        assert!(SongMap::from_recording(&a, Difficulty::Normal, &[], 5.0, RecordStyle::default()).is_none());
         // Stijl kopiëren neemt kleur en lichten mee.
         let mut m = m;
         m.groups[0].color = Rgb::new(9, 9, 9);
         m.copy_style(0, &[1, 2]);
-        assert!(m.groups.iter().all(|g| g.color == Rgb::new(9, 9, 9) && g.lights == m.groups[0].lights));
+        assert!(m.groups[..3].iter().all(|g| g.color == Rgb::new(9, 9, 9) && g.lights == m.groups[0].lights));
     }
 
     #[test]
@@ -1124,6 +1223,24 @@ mod tests {
         let mut again = base.clone();
         again.shuffle_pads(42);
         assert_eq!(again, m, "zelfde seed = zelfde volgorde");
+    }
+
+    #[test]
+    fn chop_keeps_pieces_on_the_same_pad() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let (n, s0, groups) = (m.slices.len(), m.slices[0].clone(), m.groups.len());
+        let cuts: Vec<f64> = (1..4).map(|k| s0.start + s0.duration() * k as f64 / 4.0).collect();
+        assert_eq!(m.chop_slice(0, &cuts), 3);
+        assert_eq!(m.slices.len(), n + 3);
+        assert_eq!(m.groups.len(), groups, "geen nieuwe pads");
+        for w in m.slices[..4].windows(2) {
+            assert_eq!(w[0].group, w[1].group);
+            assert!((w[0].end - w[1].start).abs() < 1e-9);
+        }
+        assert!((m.slices[3].end - s0.end).abs() < 1e-9);
+        // Te dicht bij de rand of bij elkaar: niets doen.
+        assert_eq!(m.chop_slice(0, &[m.slices[0].start + 0.01]), 0);
     }
 
     #[test]

@@ -128,6 +128,8 @@ pub struct Config {
     pub rec_quantize: RecQuantize,
     /// Eén maat aftellen voor het opnemen.
     pub rec_count_in: bool,
+    /// Kleur en lichten van nieuwe pads bij het inspelen.
+    pub rec_style: crate::song::map::RecordStyle,
     /// Waar een nieuwe drumkit komt.
     pub kit_zone: Zone,
 }
@@ -162,6 +164,7 @@ impl Default for Config {
             loop_quantize: Quantize::default(),
             rec_quantize: RecQuantize::default(),
             rec_count_in: true,
+            rec_style: Default::default(),
             kit_zone: Zone::default(),
         }
     }

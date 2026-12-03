@@ -348,6 +348,8 @@ impl App {
             });
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
+            switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);
+            switch(ui, "Snel herhalen", "Nog een keer op de pad van het vorige stukje speelt dat stukje opnieuw, zonder fout", &mut gs.retrigger);
         });
         group(ui, "Timing", |ui| {
             let gs = &mut self.cfg.game;

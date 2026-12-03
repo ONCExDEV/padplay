@@ -275,11 +275,26 @@ pub struct GameSettings {
     pub pad_hints: bool,
     /// Hoe de volgende pad op de Launchpad wordt aangewezen.
     pub hint_style: HintStyle,
+    /// Pad vasthouden = het liedje speelt vanzelf door tot je loslaat.
+    pub hold_to_play: bool,
+    /// Nog een keer op de pad van het vorige stukje = dat stukje opnieuw (snel herhalen), geen fout.
+    pub retrigger: bool,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
-        Self { offset_ms: 0.0, leniency: 1.0, lead_in: 2.0, show_wrong: true, show_next_next: true, auto_page: true, pad_hints: true, hint_style: HintStyle::Fade }
+        Self {
+            offset_ms: 0.0,
+            leniency: 1.0,
+            lead_in: 2.0,
+            show_wrong: true,
+            show_next_next: true,
+            auto_page: true,
+            pad_hints: true,
+            hint_style: HintStyle::Fade,
+            hold_to_play: true,
+            retrigger: true,
+        }
     }
 }
 
@@ -363,7 +378,14 @@ pub struct Game {
     last_now: f64,
     /// Sessie-opname voor WAV-export: (starttijd, gebeurtenissen).
     session: Option<(f64, Vec<OfflineEvent>)>,
+    /// Pad die het laatste stukje speelde en sinds wanneer hij ingedrukt is (vasthouden = doorspelen).
+    hold: Option<(Pad, f64)>,
+    /// Jam: vastgehouden pad speelt door in het liedje: (pad, volgend stukje, wanneer).
+    jam_hold: Option<(Pad, usize, f64)>,
 }
+
+/// Zo lang moet je een pad vasthouden voordat het liedje vanzelf doorspeelt (een gewone tik is korter).
+pub const HOLD_DELAY: f64 = 0.3;
 
 impl Game {
     pub fn new(audio: Option<AudioEngine>) -> Self {
@@ -403,6 +425,8 @@ impl Game {
             section: None,
             loop_section: false,
             session: None,
+            hold: None,
+            jam_hold: None,
         }
     }
 
@@ -486,6 +510,8 @@ impl Game {
         self.pause_pos = 0.0;
         self.last_judgement = None;
         self.last_slice = None;
+        self.hold = None;
+        self.jam_hold = None;
         self.flashes.clear();
         self.lights.clear();
         self.next_target = 0;
@@ -683,6 +709,13 @@ impl Game {
             self.held[idx] = ev.pressed;
         }
         if !ev.pressed {
+            // Loslaten stopt het doorspelen.
+            if self.hold.is_some_and(|(p, _)| p == ev.pad) {
+                self.hold = None;
+            }
+            if self.jam_hold.is_some_and(|(p, ..)| p == ev.pad) {
+                self.jam_hold = None;
+            }
             return;
         }
         self.last_now = self.last_now.max(now);
@@ -902,7 +935,7 @@ impl Game {
                 let slot = if s.stems.is_some() { SLOT_DRUMS } else { SLOT_SONG };
                 PlayOpts::one_shot(slot, st, en, GROUP_DRUM)
             }
-            KitSource::File { .. } => {
+            KitSource::File { .. } | KitSource::Synth { .. } => {
                 if s.samples.get(k).is_none_or(|b| b.is_none()) || k + SLOT_USER as usize >= eng::MAX_SLOTS {
                     return;
                 }
@@ -910,7 +943,7 @@ impl Game {
             }
         };
         o.gain = kp.gain * (0.65 + 0.35 * vel);
-        if let Some(g) = Kit::choke_group(kp.kind) {
+        if let Some(g) = kp.choke_group() {
             o.choke = Some(g);
             o.group = g;
         }
@@ -994,6 +1027,16 @@ impl Game {
         }
         let pressed_group = song.map.group_at(self.page, pad);
         if pressed_group != Some(target_group) {
+            // Nog een keer de pad van het vorige stukje: dat stukje opnieuw (snel herhalen), geen fout.
+            let prev = self.cursor.checked_sub(1);
+            if self.settings.retrigger
+                && let (Some(pg), Some(prev)) = (pressed_group, prev)
+                && song.map.slices[prev].group == pg
+            {
+                self.retrigger(prev, now, vel);
+                self.hold = Some((pad, now));
+                return;
+            }
             self.stats.wrong += 1;
             self.stats.combo = 0;
             if self.settings.show_wrong {
@@ -1001,18 +1044,38 @@ impl Game {
             }
             return;
         }
-        self.advance_song(now, vel);
+        self.advance_song(now, vel, true);
+        self.hold = Some((pad, now));
     }
 
-    /// Speel het volgende stukje (goed gedrukt of automatisch).
-    fn advance_song(&mut self, now: f64, vel: f32) {
+    /// Stukje `i` nog een keer spelen vanaf het begin (stotteren / snel herhalen).
+    /// Het volgende stukje wordt dan verwacht als dit stukje opnieuw klaar is.
+    fn retrigger(&mut self, i: usize, now: f64, vel: f32) {
+        let Some(song) = &self.song else { return };
+        let Some(slice) = song.map.slices.get(i).cloned() else { return };
+        let g = slice.group;
+        let (pad, color) = (song.map.groups[g].pad, song.map.groups[g].color);
+        self.play_slice(i, now, true);
+        self.anchor = Some((now, slice.start));
+        self.played_until = slice.end;
+        self.effect_for_group(g, now, vel);
+        self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.12);
+    }
+
+    /// Wordt de pad van het laatste stukje lang genoeg vastgehouden om vanzelf door te spelen?
+    pub fn holding(&self, now: f64) -> bool {
+        self.settings.hold_to_play && self.hold.is_some_and(|(p, t)| self.held.get(p.index()).copied().unwrap_or(false) && now - t >= HOLD_DELAY)
+    }
+
+    /// Speel het volgende stukje (goed gedrukt of automatisch). `judge` = timing beoordelen.
+    fn advance_song(&mut self, now: f64, vel: f32, judge: bool) {
         let Some(song) = &self.song else { return };
         let i = self.cursor;
         let Some(slice) = song.map.slices.get(i).cloned() else { return };
         let placed = song.map.groups[slice.group].placed();
         let scale = 1.4 * self.settings.leniency;
         // Beoordeel de timing als er al een ritme loopt (niet voor stukjes die vanzelf spelen).
-        if placed && let Some(exp) = self.expected_time(i) {
+        if judge && placed && let Some(exp) = self.expected_time(i) {
             let diff = now - exp;
             let gap = slice.duration().max(0.4);
             if diff > gap + 0.6 {
@@ -1066,8 +1129,40 @@ impl Game {
     fn press_free(&mut self, pad: Pad, now: f64, vel: f32) {
         let Some(song) = &self.song else { return };
         let Some(g) = song.map.group_at(self.page, pad) else { return };
+        let next = song.map.representative_slice(g).map(|i| (i + 1, song.map.slices[i].duration()));
         self.play_group(g, now, vel, true);
         self.looper.record(Trigger::Group(g), vel, now);
+        // Blijf je de pad vasthouden, dan speelt het liedje na dit stukje gewoon door.
+        self.jam_hold = next.map(|(i, d)| (pad, i, now + d.max(HOLD_DELAY)));
+    }
+
+    /// Jam: vastgehouden pad → de volgende stukjes van het liedje sluiten naadloos aan.
+    fn update_jam_hold(&mut self, now: f64) {
+        let Some((pad, i, at)) = self.jam_hold else { return };
+        if !self.settings.hold_to_play || !self.held.get(pad.index()).copied().unwrap_or(false) {
+            self.jam_hold = None;
+            return;
+        }
+        if now < at {
+            return;
+        }
+        let Some(song) = &self.song else { return };
+        let Some(sl) = song.map.slices.get(i).cloned() else {
+            self.jam_hold = None;
+            return;
+        };
+        let grp = &song.map.groups[sl.group];
+        let (gpad, color, on_page) = (grp.pad, grp.color, grp.placed() && grp.page == self.page);
+        self.play_slice(i, now, true);
+        self.played_until = sl.end;
+        self.anchor = Some((now, sl.start));
+        if on_page {
+            self.flash(gpad, color.lerp(Rgb::WHITE, 0.4), now, 0.15);
+        }
+        // Volgende vanaf het geplande moment (niet vanaf nu), zodat er niets verschuift;
+        // na een hapering (venster versleept) gewoon vanaf nu verder.
+        let base = if now - at > 0.1 { now } else { at };
+        self.jam_hold = Some((pad, i + 1, base + sl.duration()));
     }
 
     /// Het stukje van een pad spelen (Jam en looper).
@@ -1139,18 +1234,21 @@ impl Game {
         match self.mode {
             Mode::Rhythm => self.update_rhythm(now),
             Mode::Song | Mode::Follow => {
-                if (self.autoplay || self.cursor_unplaced()) && self.running && !self.paused && !self.finished {
+                // Vasthouden: het liedje speelt vanzelf door (zonder punten) tot je loslaat.
+                let holding = self.holding(now);
+                if (self.autoplay || holding || self.cursor_unplaced()) && self.running && !self.paused && !self.finished {
                     let due = match self.expected_time(self.cursor) {
                         Some(e) => now >= e,
                         None => true,
                     };
                     if due {
-                        self.advance_song(now, 0.8);
+                        self.advance_song(now, 0.8, !holding);
                     }
                 }
                 self.update_kit(now);
             }
             Mode::Free => {
+                self.update_jam_hold(now);
                 for o in self.looper.update(now) {
                     match o {
                         LoopOutput::Play { trigger, vel, .. } => match trigger {
@@ -1833,8 +1931,12 @@ mod tests {
         assert_eq!(g.cursor, 12);
         assert_eq!(g.stats.counts[Judgement::Perfect as usize], 11, "{:?}", g.stats);
         assert_eq!(g.stats.combo, 11);
-        // Verkeerde pad: telt als fout, cursor blijft.
-        let wrong = Pad::all_grid().find(|p| *p != next_pad(&g)).unwrap();
+        // Verkeerde pad (niet die van het vorige stukje, dat is snel herhalen): telt als fout, cursor blijft.
+        let prev_pad = {
+            let s = g.song.as_ref().unwrap();
+            s.map.groups[s.map.slices[g.cursor - 1].group].pad
+        };
+        let wrong = Pad::all_grid().find(|p| *p != next_pad(&g) && *p != prev_pad).unwrap();
         let now = t0 + slices[12].start;
         press(&mut g, wrong, now);
         assert_eq!(g.cursor, 12);
@@ -1848,6 +1950,103 @@ mod tests {
         // De pagina volgt het volgende stukje.
         let s = g.song.as_ref().unwrap();
         assert_eq!(g.page, s.map.groups[s.map.slices[13].group].page);
+    }
+
+    /// Eerste stukje waarvan het volgende op een andere pad staat.
+    fn first_pad_change(g: &Game) -> usize {
+        let m = &g.song.as_ref().unwrap().map;
+        (0..m.slices.len() - 1).find(|&i| m.slices[i].group != m.slices[i + 1].group).unwrap()
+    }
+
+    fn play_to(g: &mut Game, upto: usize, t0: f64) -> f64 {
+        let slices = g.song.as_ref().unwrap().map.slices.clone();
+        let mut now = t0;
+        for sl in slices.iter().take(upto + 1) {
+            now = t0 + (sl.start - slices[0].start);
+            g.page = g.song.as_ref().unwrap().map.groups[sl.group].page;
+            let pad = next_pad(g);
+            press(g, pad, now);
+        }
+        now
+    }
+
+    #[test]
+    fn holding_a_pad_keeps_the_song_playing_until_release() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let slices = g.song.as_ref().unwrap().map.slices.clone();
+        let pad = next_pad(&g);
+        // Indrukken en vasthouden (geen loslaat-bericht).
+        g.handle(PadEvent { pad, pressed: true, velocity: 127 }, 10.0);
+        assert_eq!(g.cursor, 1);
+        let mut now = 10.0;
+        while now < 10.0 + (slices[4].start - slices[0].start) + 0.01 {
+            now += 0.01;
+            g.update(now);
+        }
+        assert!(g.cursor >= 5, "vasthouden speelt door: cursor {}", g.cursor);
+        // Doorspelen levert geen punten en geen fouten op.
+        assert_eq!(g.stats.counts.iter().sum::<u32>(), 0);
+        // Loslaten: het liedje wacht weer op jou.
+        g.handle(PadEvent { pad, pressed: false, velocity: 0 }, now);
+        let c = g.cursor;
+        for _ in 0..300 {
+            now += 0.01;
+            g.update(now);
+        }
+        assert_eq!(g.cursor, c);
+        // Een gewone korte tik speelt niet door.
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let first = next_pad(&g);
+        press(&mut g, first, 10.0);
+        for k in 0..300 {
+            g.update(10.0 + k as f64 * 0.01);
+        }
+        assert_eq!(g.cursor, 1);
+    }
+
+    #[test]
+    fn tapping_the_previous_pad_again_repeats_it() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let i = first_pad_change(&g);
+        let now = play_to(&mut g, i, 10.0);
+        assert_eq!(g.cursor, i + 1);
+        let prev = { let s = g.song.as_ref().unwrap(); s.map.groups[s.map.slices[i].group].pad };
+        for k in 1..=4 {
+            press(&mut g, prev, now + 0.05 * k as f64);
+        }
+        assert_eq!(g.cursor, i + 1, "snel herhalen gaat niet verder");
+        assert_eq!(g.stats.wrong, 0);
+        assert_eq!(g.last_slice.map(|x| x.0), Some(i));
+        // Uitgezet: dan is het gewoon een foute pad.
+        g.settings.retrigger = false;
+        press(&mut g, prev, now + 0.5);
+        assert_eq!(g.stats.wrong, 1);
+    }
+
+    #[test]
+    fn jam_hold_continues_into_the_next_pieces() {
+        let mut g = game(Mode::Free, Difficulty::Normal);
+        let (pad, i, d) = {
+            let m = &g.song.as_ref().unwrap().map;
+            let grp = m.groups.iter().position(|gr| gr.page == 0).unwrap();
+            let i = m.representative_slice(grp).unwrap();
+            (m.groups[grp].pad, i, m.slices[i].duration())
+        };
+        g.page = 0;
+        g.handle(PadEvent { pad, pressed: true, velocity: 127 }, 10.0);
+        assert_eq!(g.last_slice.map(|x| x.0), Some(i));
+        let mut now = 10.0;
+        while now < 10.0 + d.max(HOLD_DELAY) + 0.02 {
+            now += 0.01;
+            g.update(now);
+        }
+        assert_eq!(g.last_slice.map(|x| x.0), Some(i + 1), "na het stukje komt het volgende");
+        g.handle(PadEvent { pad, pressed: false, velocity: 0 }, now);
+        for _ in 0..500 {
+            now += 0.01;
+            g.update(now);
+        }
+        assert_eq!(g.last_slice.map(|x| x.0), Some(i + 1), "loslaten stopt");
     }
 
     #[test]

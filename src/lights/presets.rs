@@ -300,6 +300,26 @@ fn build() -> Vec<Preset> {
         p("Golven", C::Shapes, Waves),
         p("Hoge golven", C::Shapes, Waves).size(2.0),
         p("Regenboog-golven", C::Shapes, Waves).pal(RainbowFlow),
+        p("Baan", C::Shapes, Orbit),
+        p("Wijde baan", C::Shapes, Orbit).size(1.6),
+        p("Regenboog-baan", C::Shapes, Orbit).pal(RainbowFlow),
+        p("Fontein", C::Shapes, Fountain),
+        p("Witte fontein", C::Shapes, Fountain).pal(Gradient).fade_to_pad(w),
+        p("Regenboog-fontein", C::Shapes, Fountain).pal(Random),
+        p("Helix", C::Shapes, Helix),
+        p("Brede helix", C::Shapes, Helix).size(1.8),
+        p("Helix · beide kanten", C::Shapes, Helix).dir(Horizontal),
+        p("Echo", C::Shapes, Echo),
+        p("Grote echo", C::Shapes, Echo).size(1.5),
+        p("Luiken", C::Shapes, Shutter),
+        p("Snelle luiken", C::Shapes, Shutter).speed(1.7),
+        p("Digitale regen", C::Full, Matrix).pal(Gradient).cols(Rgb::new(0, 255, 60), Rgb::new(0, 80, 10)),
+        p("Digitale regen (kleur)", C::Full, Matrix),
+        p("Vlammen", C::Full, Fire).pal(Gradient).cols(FIRE_A, FIRE_B),
+        p("Blauwe vlammen", C::Full, Fire).pal(Gradient).cols(Rgb::new(0, 60, 255), Rgb::new(120, 240, 255)),
+        p("Vlammen (kleur)", C::Full, Fire),
+        p("Oplossen", C::Full, Dissolve),
+        p("Oplossen · regenboog", C::Full, Dissolve).pal(Rainbow),
         // ---- Drums: kort en krachtig ----
         p("Kick", C::Drums, Ripple).size(1.4).speed(1.3),
         p("Kick (wit)", C::Drums, Ripple).pal(Gradient).fade_to_pad(w).size(1.2).speed(1.4),
@@ -353,7 +373,8 @@ fn build() -> Vec<Preset> {
     ];
     let theme_shapes = [
         Glow, Pulse, Ripple, Rings, Burst, Implode, Diamond, Plus, XCross, Star, Laser, Comet, Lightning, Sweep, Split, Wipe, Zigzag, Waves, Rain, Sparkle,
-        Confetti, Fireworks, Meteors, Radar, Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer,
+        Confetti, Fireworks, Meteors, Radar, Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer, Orbit,
+        Fountain, Helix, Echo, Shutter, Fire, Dissolve,
     ];
     for (theme, pal, a, b) in themes {
         for s in theme_shapes {

@@ -287,7 +287,11 @@ fn paint_device(p: &egui::Painter, r: Rect, colors: &[(u8, u8, Rgb)], plus: bool
         // De plus linksboven, zoals een pad die je als eerste indrukt.
         let pr = Rect::from_min_size(inner.min, Vec2::splat(s * 2.0 + gap));
         p.rect_filled(pr, CornerRadius::same(5), theme::ACCENT());
-        p.text(pr.center(), Align2::CENTER_CENTER, icon::ADD, FontId::proportional(s * 1.1), theme::ON_ACCENT);
+        // Getekend (geen letterteken): zo staat de plus altijd precies in het midden.
+        let (c, arm, w) = (pr.center(), pr.width() * 0.24, (pr.width() * 0.09).max(1.5));
+        let stroke = egui::Stroke::new(w, theme::ON_ACCENT);
+        p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
+        p.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], stroke);
     }
 }
 
