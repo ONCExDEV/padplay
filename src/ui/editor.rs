@@ -15,6 +15,14 @@ use crate::song::{Difficulty, SongMap, map};
 use crate::util::{Rng, fmt_time};
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
+/// Gekopieerde stijl van een pad (kleur + lichtlagen), als tekst op het klembord.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StyleClip {
+    padplay_style: u32,
+    color: Rgb,
+    lights: Vec<LightFx>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StudioTab {
     #[default]
@@ -333,7 +341,13 @@ impl App {
         let (title, sub) = {
             let s = self.game.song.as_ref().unwrap();
             let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
-            (s.track.title.clone(), format!("{artist}{:.0} BPM · {} pads", s.analysis.bpm, s.map.groups.len()))
+            let open = s.map.unplaced_count();
+            let pads = if open == 0 {
+                format!("{} pads", s.map.groups.len())
+            } else {
+                format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len())
+            };
+            (s.track.title.clone(), format!("{artist}{:.0} BPM · {pads}", s.analysis.bpm))
         };
         let mut sub_tab = self.editor.sub;
         let (mut undo, mut redo, mut export, mut import) = (false, false, false, false);
@@ -696,14 +710,25 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let Some(&g) = groups.first() else { return };
         let grp = &s.map.groups[g];
-        self.editor.clip = Some((grp.color, grp.lights.clone()));
+        let clip = StyleClip { padplay_style: 1, color: grp.color, lights: grp.lights.clone() };
+        // Ook op het klembord: zo komt Ctrl+V altijd binnen, ook in een ander liedje.
+        if let Ok(text) = serde_json::to_string(&clip) {
+            self.ctx.copy_text(text);
+        }
+        self.editor.clip = Some((clip.color, clip.lights));
         self.toast_info("Stijl gekopieerd");
     }
 
-    /// Ctrl+V: gekopieerde kleur + effect op de gekozen pads zetten.
-    pub(super) fn studio_paste_style(&mut self) {
+    /// Ctrl+V: gekopieerde kleur + effect op de gekozen pads zetten. `text` = inhoud van het klembord.
+    pub(super) fn studio_paste_style(&mut self, text: Option<&str>) {
         let groups = self.selected_groups();
-        let Some((color, lights)) = self.editor.clip.clone() else { return };
+        if let Some(clip) = text.and_then(|t| serde_json::from_str::<StyleClip>(t.trim()).ok()).filter(|c| c.padplay_style == 1) {
+            self.editor.clip = Some((clip.color, clip.lights));
+        }
+        let Some((color, lights)) = self.editor.clip.clone() else {
+            self.toast_info("Kopieer eerst een pad met Ctrl+C");
+            return;
+        };
         if groups.is_empty() {
             return;
         }
@@ -1021,7 +1046,7 @@ impl App {
             self.studio_copy_style();
         }
         if paste {
-            self.studio_paste_style();
+            self.studio_undoable(|a| a.studio_paste_style(None));
         }
     }
 
@@ -1353,17 +1378,25 @@ impl App {
                 continue;
             }
             let g = &m.groups[sl.group];
-            let c = theme::led(g.color);
+            let placed = g.placed();
+            // Nog niet op een pad: grijs, zodat je ziet wat er nog te doen is.
+            let c = if placed { theme::led(g.color) } else { theme::BORDER_STRONG() };
             let r = Rect::from_x_y_ranges(x0 + 1.0..=x1 - 1.0, slice_band.y_range());
             let sel = self.editor.selected_slice == Some(i);
-            p.rect_filled(r, 4.0, if sel { c } else { c.gamma_multiply(0.45) });
+            p.rect_filled(r, 4.0, if sel || !placed { c } else { c.gamma_multiply(0.45) });
             if sel {
                 p.rect_stroke(r, 4.0, Stroke::new(1.5, theme::TEXT()), egui::StrokeKind::Outside);
                 p.rect_filled(Rect::from_x_y_ranges(x0..=x1, wave.y_range()), 0.0, theme::line(0.05));
             }
             if r.width() > 26.0 {
-                let label = if m.pages > 1 { format!("{}·{}", g.page + 1, pad_view::pad_name(g.pad)) } else { pad_view::pad_name(g.pad) };
-                p.text(r.center(), Align2::CENTER_CENTER, label, FontId::new(11.0, theme::semibold()), Color32::BLACK);
+                let (label, col) = if !placed {
+                    ("+".to_string(), theme::MUTED())
+                } else if m.pages > 1 {
+                    (format!("{}·{}", g.page + 1, pad_view::pad_name(g.pad)), Color32::BLACK)
+                } else {
+                    (pad_view::pad_name(g.pad), Color32::BLACK)
+                };
+                p.text(r.center(), Align2::CENTER_CENTER, label, FontId::new(11.0, theme::semibold()), col);
             }
             // Knippunt.
             if i > 0 {
@@ -1433,7 +1466,9 @@ impl App {
                 self.editor.selected_slice = Some(i);
                 let g = song.map.slices[i].group;
                 self.editor.selected_group = Some(g);
-                self.editor.page = song.map.groups[g].page;
+                if song.map.groups[g].placed() {
+                    self.editor.page = song.map.groups[g].page;
+                }
                 play = Some((song.map.slices[i].start, song.map.slices[i].end));
             }
         }
@@ -1527,11 +1562,16 @@ impl App {
                 }
             } else if p.is_grid() {
                 let existing = m.group_at(page, p);
+                // Gekozen stukje dat nog op geen pad staat (lege Launchpad).
+                let sel = self.editor.selected_slice.filter(|&si| si < m.slices.len());
+                let unplaced = sel.map(|si| m.slices[si].group).filter(|&g| !m.groups[g].placed());
                 if self.editor.link_mode {
-                    if let Some(si) = self.editor.selected_slice {
-                        match existing {
-                            Some(g) => m.assign_slice(si, g),
-                            None => {
+                    if let Some(si) = sel {
+                        match (existing, unplaced) {
+                            (Some(g), Some(u)) => m.merge_group_into(u, g),
+                            (Some(g), None) => m.assign_slice(si, g),
+                            (None, Some(u)) => m.place_group(u, page, p),
+                            (None, None) => {
                                 if let Some(newg) = m.detach_slice(si) {
                                     m.move_group(newg, page, p);
                                 }
@@ -1539,6 +1579,17 @@ impl App {
                         }
                         self.editor.selected_group = m.slices.get(si).map(|s| s.group);
                         *edit = Edit::Structure;
+                    }
+                } else if let (Some(si), Some(u), None) = (sel, unplaced, existing) {
+                    // Klik op een lege pad: het gekozen stukje (en zijn herhalingen) komt erop.
+                    m.place_group(u, page, p);
+                    self.editor.selected_group = Some(u);
+                    *edit = Edit::Structure;
+                    // Meteen door naar het volgende stukje dat nog nergens staat.
+                    let next = (si + 1..m.slices.len()).find(|&j| !m.groups[m.slices[j].group].placed());
+                    self.editor.selected_slice = next.or(Some(si));
+                    if let Some(j) = next {
+                        play = Some((m.slices[j].start, m.slices[j].end));
                     }
                 } else if let Some(g) = existing {
                     self.editor.selected_group = Some(g);
@@ -1562,8 +1613,28 @@ impl App {
             if link {
                 ui.label(RichText::new("Koppelen aan").color(theme::ACCENT()));
             }
-            theme::info(ui, "Sleep een pad om te verplaatsen · klik = luisteren · rechts = pagina's");
+            if let Some(g) = self.editor.selected_group.filter(|&g| m.groups.get(g).is_some_and(|g| g.placed() && g.page == page))
+                && theme::button(ui, icon::CLOSE, "Leegmaken").on_hover_text("Haal dit stukje van de pad; het speelt dan vanzelf").clicked()
+            {
+                m.unplace_group(g);
+                *edit = Edit::Structure;
+            }
+            theme::info(ui, "Sleep een pad om te verplaatsen · klik = luisteren · rechts = pagina's\nGrijze stukjes staan nog op geen pad: kies er een in de tijdlijn en klik op een lege pad");
         });
+        let open = m.unplaced_count();
+        if open > 0 {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(theme::small_label(format!("{open} {} nog niet op een pad · die spelen vanzelf", if open == 1 { "stukje" } else { "stukjes" })));
+                if theme::button(ui, icon::NEXT, "Volgende plaatsen").on_hover_text("Kies het eerste stukje dat nog nergens staat").clicked()
+                    && let Some(j) = m.slices.iter().position(|s| !m.groups[s.group].placed())
+                {
+                    self.editor.selected_slice = Some(j);
+                    self.editor.selected_group = Some(m.slices[j].group);
+                    play = Some((m.slices[j].start, m.slices[j].end));
+                }
+            });
+        }
         if let Some((a, b)) = play {
             self.preview(a, b);
         }
@@ -1580,7 +1651,8 @@ impl App {
             };
             let sl = m.slices[i].clone();
             let g = &m.groups[sl.group];
-            ui.label(theme::dim(format!("{} / {} · {} – {} · pad {} · p{}", i + 1, m.slices.len(), fmt_time(sl.start), fmt_time(sl.end), pad_view::pad_name(g.pad), g.page + 1)));
+            let place = if g.placed() { format!("pad {} · p{}", pad_view::pad_name(g.pad), g.page + 1) } else { "nog op geen pad · klik op een lege pad".into() };
+            ui.label(theme::dim(format!("{} / {} · {} – {} · {place}", i + 1, m.slices.len(), fmt_time(sl.start), fmt_time(sl.end))));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if theme::button(ui, icon::PLAY, "Afspelen").clicked() {

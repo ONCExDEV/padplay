@@ -6,6 +6,7 @@ mod editor;
 mod library;
 mod pad_view;
 mod play;
+mod profiles;
 mod settings;
 mod studio;
 mod theme;
@@ -18,7 +19,7 @@ use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::kit::Zone;
-use crate::song::{Library, ScanProgress, SongMap, Track, Versions, map};
+use crate::song::{Library, ScanProgress, SongMap, Track, Versions, Watcher, map};
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use pad_view::PadState;
@@ -31,17 +32,19 @@ use theme::icon;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Library,
+    Profiles,
     Play,
     Studio,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Library, Tab::Play, Tab::Studio, Tab::Settings];
+    const ALL: [Tab; 5] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Library => "Bibliotheek",
+            Tab::Profiles => "Profielen",
             Tab::Play => "Spelen",
             Tab::Studio => "Studio",
             Tab::Settings => "Instellingen",
@@ -51,6 +54,7 @@ impl Tab {
     fn icon(self) -> &'static str {
         match self {
             Tab::Library => icon::LIBRARY,
+            Tab::Profiles => icon::GRID,
             Tab::Play => icon::GAME,
             Tab::Studio => icon::STUDIO,
             Tab::Settings => icon::SETTINGS,
@@ -136,6 +140,16 @@ pub struct App {
     version_rename: Option<(usize, String)>,
     /// Instellingen: gekozen categorie.
     settings_page: settings::SettingsPage,
+    /// Volgt de muziekmappen: nieuwe en verwijderde liedjes verschijnen vanzelf.
+    watcher: Watcher,
+    rescan_pending: bool,
+    /// Bibliotheek: alleen liedjes uit deze map tonen.
+    folder_filter: Option<PathBuf>,
+    /// Profielen: kaartjes (opnieuw opgebouwd als er iets verandert) en het liedjeskiezer-venster.
+    profiles: Option<Vec<profiles::ProfileCard>>,
+    profile_pick: Option<String>,
+    /// Wat er moet gebeuren zodra het liedje geladen is.
+    pending_profile: Option<(PathBuf, profiles::ProfileAction)>,
 }
 
 impl App {
@@ -160,6 +174,8 @@ impl App {
         game.idle = cfg.idle;
         game.looper.quantize = cfg.loop_quantize;
         let library = Library::load();
+        let wake = ctx.clone();
+        let watcher = Watcher::start(library.folders.clone(), move || wake.request_repaint());
         let mut app = Self {
             covers: covers::Covers::new(ctx.clone()),
             ctx,
@@ -201,7 +217,14 @@ impl App {
             version_sync_time: 0.0,
             version_rename: None,
             settings_page: settings::SettingsPage::default(),
+            watcher,
+            rescan_pending: false,
+            folder_filter: None,
+            profiles: None,
+            profile_pick: None,
+            pending_profile: None,
         };
+        app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
         if app.library.folders.is_empty() && app.library.tracks.is_empty() {
             if let Some(dirs) = directories::UserDirs::new()
@@ -243,7 +266,9 @@ impl App {
     // ---------- achtergrondtaken ----------
 
     fn start_scan(&mut self) {
+        self.watcher.set_folders(&self.library.folders);
         if self.scan_job.is_some() {
+            self.rescan_pending = true;
             return;
         }
         let progress = ScanProgress::default();
@@ -433,8 +458,15 @@ impl App {
                         self.game.start(now);
                     }
                     self.toast_good(format!("Geladen: {title} · {bpm:.0} BPM"));
+                    // Vanuit Profielen: nu pas de lege Launchpad maken of de versie openen.
+                    if let Some((p, action)) = self.pending_profile.take()
+                        && p == job.path
+                    {
+                        self.run_profile_action(action);
+                    }
                 }
                 Err(e) => {
+                    self.pending_profile = None;
                     self.toast_bad(format!("Kan liedje niet laden: {e}"));
                 }
             }
@@ -462,10 +494,14 @@ impl App {
                 self.toast_bad("Geen duidelijke drums gevonden in dit liedje");
             }
         }
+        // Map gevolgd: er kwam iets bij of ging iets weg.
+        if self.watcher.changed() {
+            self.start_scan();
+        }
         if let Some(job) = &self.scan_job
             && let Ok(mut tracks) = job.rx.try_recv()
         {
-            let n_old = self.library.tracks.len();
+            let old_paths: std::collections::HashSet<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
             // Tempo's die tijdens het scannen bekend werden niet kwijtraken.
             for t in tracks.iter_mut().filter(|t| t.bpm.is_none()) {
                 if let Some(old) = self.library.tracks.iter().find(|o| o.path == t.path && o.bpm.is_some()) {
@@ -473,13 +509,24 @@ impl App {
                     t.duration = old.duration;
                 }
             }
+            let added = tracks.iter().filter(|t| !old_paths.contains(&t.path)).count();
+            let removed = old_paths.len() + added - tracks.len();
             self.library.tracks = tracks;
             self.library.save();
+            self.covers.set_art(self.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
             self.scan_job = None;
             self.filter_dirty = true;
+            self.profiles = None;
             let n = self.library.tracks.len();
-            if n != n_old {
-                self.toast_info(format!("{n} liedjes in je bibliotheek"));
+            match (added, removed) {
+                (0, 0) => {}
+                _ if old_paths.is_empty() => self.toast_info(format!("{n} liedjes in je bibliotheek")),
+                (a, 0) => self.toast_good(format!("{a} {} erbij · {n} in totaal", if a == 1 { "liedje" } else { "liedjes" })),
+                (0, r) => self.toast_info(format!("{r} {} weg · {n} in totaal", if r == 1 { "liedje" } else { "liedjes" })),
+                (a, r) => self.toast_info(format!("{a} erbij, {r} weg · {n} in totaal")),
+            }
+            if std::mem::take(&mut self.rescan_pending) {
+                self.start_scan();
             }
             // Selectie herstellen.
             if let Some(p) = &self.current_path {
@@ -755,8 +802,8 @@ impl App {
                     self.studio_copy_style();
                     continue;
                 }
-                egui::Event::Paste(_) if self.tab == Tab::Studio => {
-                    self.studio_undoable(|a| a.studio_paste_style());
+                egui::Event::Paste(text) if self.tab == Tab::Studio => {
+                    self.studio_undoable(|a| a.studio_paste_style(Some(text)));
                     continue;
                 }
                 _ => {}
@@ -1155,6 +1202,7 @@ impl eframe::App for App {
                 }
                 match self.tab {
                     Tab::Library => self.library_view(ui),
+                    Tab::Profiles => self.profiles_view(ui),
                     Tab::Play => self.play_view(ui),
                     Tab::Studio => self.editor_view(ui),
                     Tab::Settings => self.settings_view(ui),

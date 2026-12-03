@@ -13,6 +13,8 @@ impl App {
             self.versions.save(&s.key);
         }
         self.versions_dirty = false;
+        // Profielen-overzicht opnieuw opbouwen.
+        self.profiles = None;
     }
 
     /// Naam van wat er nu gespeeld wordt.
@@ -25,7 +27,7 @@ impl App {
     }
 
     /// Eigen aanpassingen die nog geen versie zijn eerst bewaren, zodat er nooit iets verloren gaat.
-    fn protect_unsaved(&mut self) {
+    pub(super) fn protect_unsaved(&mut self) {
         let Some(s) = &self.game.song else { return };
         if self.versions.active.is_none() && s.map.edited && self.versions.find(&s.map).is_none() {
             let name = self.versions.next_name();
@@ -147,6 +149,7 @@ impl App {
         let mut delete: Option<usize> = None;
         let mut rename_done: Option<(usize, String)> = None;
         let mut new_blank = false;
+        let mut new_empty = false;
         let mut new_shuffle = false;
         let mut new_auto: Option<LayoutStyle> = None;
         let names: Vec<String> = self.versions.list.iter().map(|v| v.name.clone()).collect();
@@ -198,7 +201,11 @@ impl App {
             let add = theme::add_button(ui, "Nieuwe versie", 30.0);
             egui::Popup::menu(&add).show(|ui| {
                 ui.set_min_width(220.0);
-                if ui.button(theme::icon_text(icon::RECORD, "Leeg beginnen")).on_hover_text("Lege Launchpad, zelf inspelen vanaf het begin").clicked() {
+                if ui.button(theme::icon_text(icon::GRID, "Lege Launchpad")).on_hover_text("Alle stukjes liggen klaar; jij zet ze op de pads").clicked() {
+                    new_empty = true;
+                    ui.close();
+                }
+                if ui.button(theme::icon_text(icon::RECORD, "Leeg inspelen")).on_hover_text("Lege Launchpad, live inspelen vanaf het begin").clicked() {
                     new_blank = true;
                     ui.close();
                 }
@@ -249,6 +256,9 @@ impl App {
         }
         if new_blank {
             self.new_blank_version();
+        }
+        if new_empty {
+            self.new_blank_profile();
         }
         if new_shuffle {
             self.new_shuffled_version();

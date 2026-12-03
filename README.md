@@ -17,8 +17,9 @@ The **Launchpad Mini MK3** is the main target. Without a Launchpad you can play 
 ## Getting started
 
 1. Start `padplay.exe` (or `cargo run --release`). It opens as a normal window, without a console.
+   PadPlay runs once at a time: starting it again brings the open window to the front.
 2. The first time, PadPlay looks in your *Music* folder by itself. You can also:
-   - pick a different folder via **Map toevoegen** (*Add folder*), or
+   - pick a folder to follow via **Map volgen** (*Follow folder*), or
    - drag songs, whole folders or `.padplay` covers into the window.
 3. **Double-click** a song. It is analysed (once, usually in under a second) and opens on the **Spelen** (*Play*) tab.
 4. Plug in your Launchpad. It is detected on its own (plug and play). Unplugging and plugging back in works too.
@@ -27,6 +28,13 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 
 ## Library
 
+- **Map volgen** (*Follow folder*): PadPlay keeps watching the folder (every few seconds, also on a network drive).
+  Songs that are added to it or removed from it show up or disappear in the library by themselves. Nothing is copied
+  or downloaded. With more than one folder, a folder picker next to the sort order shows one folder at a time.
+- **Names from a database**: files with a meaningless name (like `085a20…de2c.mp3`) get their real title and artist
+  from a SQLite database in the folder or up to two folders above it, with the tables `assets(path, track_id)` and
+  `tracks(id, title, artist, artwork)` (like the music server of muziekserver). The database is only read, never changed.
+  Covers that are already stored next to it in an `art` folder are used too.
 - Album covers (from the file tags, or `cover.jpg` / `folder.jpg` next to the song).
 - **Favourites** (heart), **recently played**, **edited in the Studio**.
 - Sort by title, artist, BPM, length or date added; search across title and artist.
@@ -69,6 +77,18 @@ Other options on the Play tab:
 - **Demo** lets the computer play the song for you.
 - The red dot next to the title records your **session**: everything you play is saved as a WAV afterwards.
 
+## Profielen (*Profiles*)
+
+All your own versions of all songs, as cards with a small Launchpad preview.
+
+- The **+** card (or **Nieuw profiel**): first pick a song, then you get an **empty Launchpad**. All pieces of the song
+  are ready in the Studio timeline (grey = not on a pad yet). Pick a piece and click an empty pad: the piece and its
+  repeats go on that pad, and the next grey piece is selected right away. **Volgende plaatsen** (*place next*) jumps to
+  the first piece that is still grey; **Leegmaken** (*clear*) takes a piece off its pad again.
+- Pieces that are not on a pad yet simply play by themselves when you play the song, so you can test while you build.
+- Click a card to open it in the Studio; right-click for play, another empty Launchpad for the same song, or delete.
+- A badge like `12/73` shows how many pieces are on a pad so far.
+
 ## Versions (presets per song)
 
 Every song can have as many **versions** as you like: the same song in a different pad order, with different colours and lights.
@@ -76,8 +96,9 @@ The version bar sits on the Play tab and in the Studio.
 
 - **Automatisch** (*Automatic*) is the layout PadPlay makes itself.
 - Click a version to play it; the last one you played opens again next time.
-- **+** → **Leeg beginnen** (*Start empty*): an empty Launchpad. The song plays from the start and every pad you press
-  becomes your new version. Or pick an automatic style for a new version in a different order.
+- **+** → **Lege Launchpad** (*empty Launchpad*): the same as a new profile (see *Profielen*) for the song that is open.
+- **+** → **Leeg inspelen** (*record from empty*): an empty Launchpad. The song plays from the start and every pad you
+  press becomes your new version. Or pick an automatic style for a new version in a different order.
 - **+** → **Verrassing** (*Surprise*): a new version with the pads of every page shuffled. Same pads, same colours,
   a new order to learn.
 - Changes to the active version are saved into it automatically. Unsaved changes are never lost: before you switch
@@ -161,7 +182,7 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
   Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
   **drag it onto any pad**.
 - **Copy a style**: drag one pad onto another to copy its **colour and light effect** together, or use the copy/paste
-  buttons (Ctrl+C / Ctrl+V).
+  buttons (Ctrl+C / Ctrl+V). The style also goes onto the Windows clipboard, so you can paste it into another song.
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).
 - **Ook gebruiken op** (*also use on*) copies the effect, or colour + effect, to this page, to every pad of the same section, or to all pads.
 - **Kleurthema** (*colour theme*, palette button above the grid): recolour the whole song in one click — Standaard, Neon,

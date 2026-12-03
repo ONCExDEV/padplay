@@ -21,9 +21,18 @@ fn main() {
         cli_analyze(&args[2..]);
         return;
     }
+    // Maar één PadPlay tegelijk: twee vensters zouden elkaars bibliotheek en instellingen overschrijven.
+    let lock_path = util::data_dir().join("padplay.lock");
+    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {
+        return;
+    };
+    if lock.try_lock().is_err() {
+        focus_existing(TITLE);
+        return;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PadPlay – Launchpad covers")
+            .with_title(TITLE)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 620.0])
             .with_drag_and_drop(true)
@@ -34,7 +43,38 @@ fn main() {
     if let Err(e) = eframe::run_native("PadPlay", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc))))) {
         eprintln!("PadPlay kon niet starten: {e}");
     }
+    drop(lock);
 }
+
+const TITLE: &str = "PadPlay – Launchpad covers";
+
+/// Het venster dat al open is naar voren halen.
+#[cfg(windows)]
+fn focus_existing(title: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    const SW_RESTORE: i32 = 9;
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is een geldige, met 0 afgesloten UTF-16-string die blijft leven tijdens de aanroep;
+    // de andere aanroepen krijgen alleen het venster-handvat dat Windows zelf teruggaf.
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd != 0 {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_existing(_title: &str) {}
 
 /// Een venster-app heeft geen console; voor `--analyze` lenen we die van de terminal.
 #[cfg(windows)]

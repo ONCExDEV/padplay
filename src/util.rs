@@ -41,6 +41,11 @@ pub fn file_key(path: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    key_from(path, size, mtime)
+}
+
+/// Zelfde sleutel als `file_key`, maar met grootte en tijd die al bekend zijn (geen schijftoegang).
+pub fn key_from(path: &Path, size: u64, mtime: u64) -> String {
     let s = format!("{}|{size}|{mtime}", path.to_string_lossy().to_lowercase());
     format!("{:016x}", fnv1a(s.as_bytes()))
 }

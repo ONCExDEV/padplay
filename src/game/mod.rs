@@ -637,7 +637,13 @@ impl Game {
     fn next_page(&self) -> Option<u8> {
         let s = self.song.as_ref()?;
         let sl = s.map.slices.get(self.cursor)?;
-        Some(s.map.groups[sl.group].page)
+        let g = &s.map.groups[sl.group];
+        g.placed().then_some(g.page)
+    }
+
+    /// Staat het stukje dat nu aan de beurt is nog op geen enkele pad? Dan speelt het vanzelf.
+    fn cursor_unplaced(&self) -> bool {
+        self.song.as_ref().and_then(|s| s.map.slices.get(self.cursor).map(|sl| !s.map.groups[sl.group].placed())).unwrap_or(false)
     }
 
     /// De komende stukjes: (stukje, groep, tijd tot verwacht moment in s).
@@ -720,6 +726,9 @@ impl Game {
             Mode::Song | Mode::Follow => {
                 let Some(sl) = song.map.slices.get(self.cursor) else { return };
                 let g = &song.map.groups[sl.group];
+                if !g.placed() {
+                    return;
+                }
                 self.page = g.page;
                 g.pad
             }
@@ -979,6 +988,10 @@ impl Game {
         let Some(song) = &self.song else { return };
         let Some(slice) = song.map.slices.get(self.cursor) else { return };
         let target_group = slice.group;
+        if !song.map.groups[target_group].placed() {
+            // Dit stukje staat op geen pad: het speelt vanzelf, drukken telt niet als fout.
+            return;
+        }
         let pressed_group = song.map.group_at(self.page, pad);
         if pressed_group != Some(target_group) {
             self.stats.wrong += 1;
@@ -996,9 +1009,10 @@ impl Game {
         let Some(song) = &self.song else { return };
         let i = self.cursor;
         let Some(slice) = song.map.slices.get(i).cloned() else { return };
+        let placed = song.map.groups[slice.group].placed();
         let scale = 1.4 * self.settings.leniency;
-        // Beoordeel de timing als er al een ritme loopt.
-        if let Some(exp) = self.expected_time(i) {
+        // Beoordeel de timing als er al een ritme loopt (niet voor stukjes die vanzelf spelen).
+        if placed && let Some(exp) = self.expected_time(i) {
             let diff = now - exp;
             let gap = slice.duration().max(0.4);
             if diff > gap + 0.6 {
@@ -1016,8 +1030,10 @@ impl Game {
         self.play_slice(i, now, true);
         self.anchor = Some((now, slice.start));
         self.played_until = slice.end;
-        self.effect_for_group(g, now, vel);
-        self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+        if placed {
+            self.effect_for_group(g, now, vel);
+            self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+        }
         self.cursor += 1;
         // Oefenen: aan het eind van het gekozen deel terug naar het begin ervan, op de maat.
         if let Some(sec) = self.looping_section()
@@ -1123,7 +1139,7 @@ impl Game {
         match self.mode {
             Mode::Rhythm => self.update_rhythm(now),
             Mode::Song | Mode::Follow => {
-                if self.autoplay && self.running && !self.paused && !self.finished {
+                if (self.autoplay || self.cursor_unplaced()) && self.running && !self.paused && !self.finished {
                     let due = match self.expected_time(self.cursor) {
                         Some(e) => now >= e,
                         None => true,
@@ -1742,6 +1758,10 @@ pub fn make_targets(a: &Analysis, m: &SongMap, d: Difficulty, key: &str) -> Vec<
         let (pad, color) = match m.slice_at_time(t + 0.01) {
             Some(i) => {
                 let g = &m.groups[m.slices[i].group];
+                if !g.placed() {
+                    // Stukje staat (nog) op geen pad: hier valt niets te tikken.
+                    continue;
+                }
                 (g.pad, g.color)
             }
             None => (Pad::grid(rng.below(8) as u8, rng.below(8) as u8), Rgb::CYAN),
@@ -1761,7 +1781,7 @@ pub fn synthetic_song(bpm: f64, bars: usize, rate: u32, difficulty: Difficulty) 
     let map = crate::song::map::generate(&analysis, difficulty);
     let duration = analysis.duration;
     LoadedSong {
-        track: Track { path: "demo".into(), title: "Demo".into(), artist: String::new(), duration, size: 0, mtime: 0, bpm: Some(bpm as f32) },
+        track: Track { path: "demo".into(), title: "Demo".into(), artist: String::new(), duration, size: 0, mtime: 0, bpm: Some(bpm as f32), art: None },
         key: format!("demo-{bpm}"),
         analysis,
         map,
@@ -1828,6 +1848,44 @@ mod tests {
         // De pagina volgt het volgende stukje.
         let s = g.song.as_ref().unwrap();
         assert_eq!(g.page, s.map.groups[s.map.slices[13].group].page);
+    }
+
+    #[test]
+    fn blank_profile_plays_unplaced_pieces_by_itself() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let blank = SongMap::blank(&g.song.as_ref().unwrap().analysis, Difficulty::Normal);
+        g.set_map(blank);
+        // Alleen het stukje (de groep) van stukje 1 komt op een pad.
+        let target = {
+            let s = g.song.as_mut().unwrap();
+            let grp = s.map.slices[1].group;
+            assert_ne!(grp, s.map.slices[0].group, "stukje 0 en 1 horen bij verschillende groepen");
+            s.map.place_group(grp, 0, Pad::grid(3, 3));
+            Pad::grid(3, 3)
+        };
+        g.reset();
+        // Een pad drukken zolang er een ongeplaatst stukje aan de beurt is: geen fout.
+        press(&mut g, Pad::grid(0, 0), 10.0);
+        assert_eq!(g.stats.wrong, 0);
+        assert!(g.running);
+        // Het eerste stukje speelt vanzelf.
+        g.update(10.01);
+        assert_eq!(g.cursor, 1);
+        // Stukje 1 staat op een pad: wachten helpt niet, drukken wel.
+        let s1 = g.song.as_ref().unwrap().map.slices[1].clone();
+        g.update(10.01 + s1.start + 5.0);
+        assert_eq!(g.cursor, 1);
+        assert_eq!(g.page, 0);
+        press(&mut g, target, 10.01 + s1.start + 5.0);
+        assert_eq!(g.cursor, 2);
+        // Ritme: geen doelen op stukjes zonder pad.
+        let s = g.song.as_ref().unwrap();
+        let targets = make_targets(&s.analysis, &s.map, Difficulty::Normal, &s.key);
+        assert!(!targets.is_empty());
+        for t in &targets {
+            let i = s.map.slice_at_time(t.time + 0.01).unwrap();
+            assert!(s.map.groups[s.map.slices[i].group].placed(), "doel op {:.2}s hoort bij een geplaatst stukje", t.time);
+        }
     }
 
     #[test]

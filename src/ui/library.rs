@@ -17,6 +17,9 @@ impl App {
         self.filter_dirty = false;
         let tracks = &self.library.tracks;
         let mut v = self.library.search(&self.search);
+        if let Some(f) = &self.folder_filter {
+            v.retain(|&i| tracks[i].path.starts_with(f));
+        }
         match self.cfg.library_filter {
             LibraryFilter::All => {}
             LibraryFilter::Favorites => v.retain(|&i| self.cfg.favorites.contains(&tracks[i].path)),
@@ -98,25 +101,28 @@ impl App {
                         });
                     }
                     if let Some(i) = remove {
-                        self.library.folders.remove(i);
+                        let gone = self.library.folders.remove(i);
+                        if self.folder_filter.as_ref() == Some(&gone) {
+                            self.folder_filter = None;
+                        }
+                        self.filter_dirty = true;
                         self.library.save();
                         self.start_scan();
                     }
                 }
             });
-            if theme::button(ui, icon::FOLDER, "Map toevoegen").clicked() {
+            if theme::button(ui, icon::FOLDER, "Map volgen")
+                .on_hover_text("Kies een map: alles wat erin komt of eruit gaat, staat vanzelf in de bibliotheek. Niets wordt gekopieerd.")
+                .clicked()
+            {
                 add_folder = true;
             }
             if theme::primary_button(ui, icon::ADD, "Liedjes toevoegen").clicked() {
                 add_files = true;
             }
         });
-        if add_folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder() {
-            if !self.library.folders.contains(&dir) {
-                self.library.folders.push(dir);
-                self.library.save();
-            }
-            self.start_scan();
+        if add_folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies een map om te volgen").pick_folder() {
+            self.link_folder(dir);
         }
         if add_files {
             let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
@@ -169,6 +175,26 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Per map bekijken (alleen als er meer dan één bron is).
+                if self.library.folders.len() > 1 || (!self.library.folders.is_empty() && !self.library.extra_files.is_empty()) {
+                    let name = |p: &std::path::Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string_lossy().to_string());
+                    let current = self.folder_filter.as_deref().map(name).unwrap_or_else(|| "Alle mappen".into());
+                    let mut pick: Option<Option<std::path::PathBuf>> = None;
+                    egui::ComboBox::from_id_salt("lib_folder").width(150.0).selected_text(theme::icon_text(icon::FOLDER, &current)).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.folder_filter.is_none(), "Alle mappen").clicked() {
+                            pick = Some(None);
+                        }
+                        for f in &self.library.folders {
+                            if ui.selectable_label(self.folder_filter.as_ref() == Some(f), name(f)).on_hover_text(f.to_string_lossy()).clicked() {
+                                pick = Some(Some(f.clone()));
+                            }
+                        }
+                    });
+                    if let Some(p) = pick {
+                        self.folder_filter = p;
+                        self.filter_dirty = true;
+                    }
+                }
                 let mut sort = self.cfg.library_sort;
                 egui::ComboBox::from_id_salt("lib_sort").width(130.0).selected_text(theme::icon_text(icon::SORT, sort.name())).show_ui(ui, |ui| {
                     for s in LibrarySort::ALL {
@@ -320,6 +346,23 @@ impl App {
         }
     }
 
+    /// Een map gaan volgen: alles wat erin komt of eruit gaat, staat vanzelf in de bibliotheek.
+    pub(super) fn link_folder(&mut self, dir: std::path::PathBuf) {
+        if !self.library.folders.contains(&dir) {
+            self.library.folders.push(dir.clone());
+            self.library.save();
+        }
+        let named = crate::song::names::find_db(&dir).is_some();
+        self.toast_good(if named {
+            "Map gekoppeld · namen komen uit de database ernaast · nieuwe liedjes verschijnen vanzelf"
+        } else {
+            "Map gekoppeld · nieuwe en verwijderde liedjes verschijnen vanzelf"
+        });
+        self.folder_filter = None;
+        self.filter_dirty = true;
+        self.start_scan();
+    }
+
     fn empty_library(&mut self, ui: &mut egui::Ui) {
         if self.scan_job.is_some() {
             ui.add_space(ui.available_height() * 0.3);
@@ -334,11 +377,9 @@ impl App {
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             if theme::primary_button(ui, icon::FOLDER, "Muziekmap kiezen").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder()
+                && let Some(dir) = rfd::FileDialog::new().set_title("Kies een map om te volgen").pick_folder()
             {
-                self.library.folders.push(dir);
-                self.library.save();
-                self.start_scan();
+                self.link_folder(dir);
             }
             ui.add_space(10.0);
             ui.label(theme::small_label("mp3 · flac · wav · ogg · m4a · aiff"));

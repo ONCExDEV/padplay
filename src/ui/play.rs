@@ -669,6 +669,10 @@ impl App {
                         break;
                     }
                     let grp = &s.map.groups[sl.group];
+                    if !grp.placed() {
+                        // Speelt vanzelf: geen noot om te raken.
+                        continue;
+                    }
                     let c = theme::led(grp.color);
                     let w = (sl.duration() as f32 * pps).max(4.0);
                     p.rect_filled(Rect::from_min_size(Pos2::new(x, cy - 2.0), Vec2::new(w - 2.0, 4.0)), 2.0, c.gamma_multiply(0.3));

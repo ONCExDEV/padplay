@@ -5,9 +5,13 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 const SIZE: u32 = 128;
 const MAX_TEXTURES: usize = 600;
+
+/// Liedje → los hoesje (bijv. uit een naamdatabase naast de map).
+type ArtMap = Arc<RwLock<HashMap<PathBuf, PathBuf>>>;
 
 pub struct Covers {
     textures: HashMap<PathBuf, Option<egui::TextureHandle>>,
@@ -15,17 +19,20 @@ pub struct Covers {
     order: Vec<PathBuf>,
     tx: Sender<PathBuf>,
     rx: Receiver<(PathBuf, Option<egui::ColorImage>)>,
+    art: ArtMap,
 }
 
 impl Covers {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, jobs) = unbounded::<PathBuf>();
         let (done, rx) = unbounded();
+        let art: ArtMap = Arc::default();
         for _ in 0..2 {
-            let (jobs, done, ctx) = (jobs.clone(), done.clone(), ctx.clone());
+            let (jobs, done, ctx, art) = (jobs.clone(), done.clone(), ctx.clone(), art.clone());
             std::thread::spawn(move || {
                 while let Ok(p) = jobs.recv() {
-                    let img = read_cover(&p);
+                    let extra = art.read().ok().and_then(|m| m.get(&p).cloned());
+                    let img = read_cover(&p, extra.as_deref());
                     if done.send((p, img)).is_err() {
                         break;
                     }
@@ -33,7 +40,19 @@ impl Covers {
                 }
             });
         }
-        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tx, rx }
+        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tx, rx, art }
+    }
+
+    /// Losse hoesjes bijwerken; liedjes zonder hoesje worden opnieuw geprobeerd.
+    pub fn set_art(&mut self, art: HashMap<PathBuf, PathBuf>) {
+        let changed = self.art.read().map(|m| *m != art).unwrap_or(true);
+        if !changed {
+            return;
+        }
+        if let Ok(mut m) = self.art.write() {
+            *m = art;
+        }
+        self.textures.retain(|_, t| t.is_some());
     }
 
     /// Het hoesje als het er al is; vraagt het anders op.
@@ -62,9 +81,9 @@ impl Covers {
     }
 }
 
-/// Eerste afbeelding uit de tags (of cover.jpg / folder.jpg in dezelfde map), vierkant verkleind.
-pub fn read_cover(path: &Path) -> Option<egui::ColorImage> {
-    let bytes = tag_picture(path).or_else(|| folder_picture(path))?;
+/// Eerste afbeelding uit de tags, anders het losse hoesje, anders cover.jpg / folder.jpg in dezelfde map.
+pub fn read_cover(path: &Path, art: Option<&Path>) -> Option<egui::ColorImage> {
+    let bytes = tag_picture(path).or_else(|| art.and_then(|a| std::fs::read(a).ok())).or_else(|| folder_picture(path))?;
     let img = image::load_from_memory(&bytes).ok()?;
     let (w, h) = (img.width(), img.height());
     let s = w.min(h);

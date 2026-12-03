@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 pub const MAP_VERSION: u32 = 3;
 pub const MAX_PAGES: u8 = 8;
+/// "Pagina" van een stukje dat nog op geen enkele pad staat (lege Launchpad / profiel).
+pub const UNPLACED: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Difficulty {
@@ -129,6 +131,13 @@ pub struct Group {
     pub label: usize,
 }
 
+impl Group {
+    /// Staat dit stukje op een pad? (Op een lege Launchpad nog niet.)
+    pub fn placed(&self) -> bool {
+        self.page != UNPLACED
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SongMap {
     pub version: u32,
@@ -222,11 +231,18 @@ impl SongMap {
         let label = self.groups[s.group].label;
         let color = self.groups[s.group].color;
         let lights = self.groups[s.group].lights.clone();
-        let (page, pad) = self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0)));
+        // Een stukje dat nog nergens staat, blijft na het knippen ook nergens staan.
+        let (page, pad) = if self.groups[s.group].placed() {
+            self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0)))
+        } else {
+            (UNPLACED, Pad::grid(0, 0))
+        };
         self.groups.push(Group { page, pad, color, lights, label });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);
-        self.pages = self.pages.max(page + 1);
+        if page != UNPLACED {
+            self.pages = self.pages.max(page + 1);
+        }
         self.edited = true;
         true
     }
@@ -286,6 +302,8 @@ impl SongMap {
 
     /// Eerste vrije pad (niet in de drumzone), beginnend bij pagina `from_page`.
     pub fn free_spot(&self, from_page: u8) -> Option<(u8, Pad)> {
+        // Ongeplaatst (of onzin): gewoon vooraan zoeken.
+        let from_page = if from_page < MAX_PAGES { from_page } else { 0 };
         for page in (from_page..MAX_PAGES).chain(0..from_page) {
             for pad in Pad::all_grid() {
                 if self.group_at(page, pad).is_none() && !self.in_kit_zone(pad) {
@@ -426,6 +444,62 @@ impl SongMap {
         Some(m)
     }
 
+    /// Lege Launchpad: dezelfde stukjes als de automatische indeling, maar nog op geen enkele pad
+    /// en zonder lichten. Herhalingen blijven bij elkaar, zodat één keer plaatsen genoeg is.
+    pub fn blank(a: &Analysis, difficulty: Difficulty) -> SongMap {
+        let mut m = generate_with(a, difficulty, LayoutStyle::default(), None);
+        for g in m.groups.iter_mut() {
+            g.page = UNPLACED;
+            g.pad = Pad::grid(0, 0);
+            g.lights.clear();
+        }
+        m.pages = 1;
+        m.edited = true;
+        m
+    }
+
+    /// Hoeveel stukjes (groepen) nog niet op een pad staan.
+    pub fn unplaced_count(&self) -> usize {
+        self.groups.iter().filter(|g| !g.placed()).count()
+    }
+
+    /// Een stukje dat nog nergens staat op een pad zetten. Staat daar al iets, dan gaat dat
+    /// terug naar "niet geplaatst".
+    pub fn place_group(&mut self, g: usize, page: u8, pad: Pad) {
+        if g >= self.groups.len() || !pad.is_grid() || page >= MAX_PAGES {
+            return;
+        }
+        if let Some(other) = self.group_at(page, pad)
+            && other != g
+        {
+            self.groups[other].page = UNPLACED;
+        }
+        self.groups[g].page = page;
+        self.groups[g].pad = pad;
+        self.pages = self.pages.max(page + 1);
+        self.edited = true;
+    }
+
+    /// Een pad leegmaken: de stukjes erop gaan terug naar "niet geplaatst".
+    pub fn unplace_group(&mut self, g: usize) {
+        if let Some(grp) = self.groups.get_mut(g) {
+            grp.page = UNPLACED;
+            self.edited = true;
+        }
+    }
+
+    /// Alle stukjes van groep `from` voortaan op de pad van groep `to` laten klinken.
+    pub fn merge_group_into(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.groups.len() || to >= self.groups.len() {
+            return;
+        }
+        for s in self.slices.iter_mut().filter(|s| s.group == from) {
+            s.group = to;
+        }
+        self.remove_unused_groups();
+        self.edited = true;
+    }
+
     pub fn groups_on_page(&self, page: u8) -> impl Iterator<Item = (usize, &Group)> {
         self.groups.iter().enumerate().filter(move |(_, g)| g.page == page)
     }
@@ -501,7 +575,7 @@ impl SongMap {
         new_slices.retain(|s| s.group != usize::MAX && s.duration() > 0.0);
         self.slices = new_slices;
         self.remove_unused_groups();
-        self.pages = self.groups.iter().map(|g| g.page + 1).max().unwrap_or(1).max(1);
+        self.pages = self.groups.iter().filter(|g| g.placed()).map(|g| g.page + 1).max().unwrap_or(1).max(1);
         self.edited = true;
         true
     }
@@ -1050,5 +1124,40 @@ mod tests {
         let mut again = base.clone();
         again.shuffle_pads(42);
         assert_eq!(again, m, "zelfde seed = zelfde volgorde");
+    }
+
+    #[test]
+    fn blank_launchpad_place_and_merge() {
+        let a = song();
+        let mut m = SongMap::blank(&a, Difficulty::Normal);
+        assert!(!m.slices.is_empty());
+        assert_eq!(m.unplaced_count(), m.groups.len(), "alles begint ongeplaatst");
+        assert!(m.groups.iter().all(|g| g.lights.is_empty()));
+        assert_eq!(m.groups_on_page(0).count(), 0, "lege Launchpad");
+        assert_eq!(m.free_spot(UNPLACED), Some((0, Pad::grid(0, 0))));
+        // Knippen in een ongeplaatst stukje: beide helften blijven ongeplaatst.
+        let s0 = m.slices[0].clone();
+        assert!(m.split_slice(0, (s0.start + s0.end) / 2.0));
+        assert_eq!(m.unplaced_count(), m.groups.len());
+        // Plaatsen.
+        let g0 = m.slices[0].group;
+        m.place_group(g0, 0, Pad::grid(2, 3));
+        assert_eq!(m.group_at(0, Pad::grid(2, 3)), Some(g0));
+        // Een ander stukje op dezelfde pad: het vorige gaat terug.
+        let g1 = m.slices[1].group;
+        m.place_group(g1, 0, Pad::grid(2, 3));
+        assert_eq!(m.group_at(0, Pad::grid(2, 3)), Some(g1));
+        assert!(!m.groups[g0].placed());
+        // Samenvoegen: alle stukjes van g0 klinken op de pad van g1.
+        let n = m.groups.len();
+        m.merge_group_into(g0, g1);
+        assert_eq!(m.groups.len(), n - 1);
+        assert_eq!(m.slices[0].group, m.slices[1].group);
+        // Een pagina verder plaatsen telt de pagina's mee.
+        let g = m.slices.last().unwrap().group;
+        m.place_group(g, 2, Pad::grid(0, 0));
+        assert_eq!(m.pages, 3);
+        m.unplace_group(g);
+        assert!(!m.groups[g].placed());
     }
 }

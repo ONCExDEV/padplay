@@ -3,8 +3,9 @@
 pub mod kit;
 pub mod library;
 pub mod map;
+pub mod names;
 pub mod versions;
 
-pub use library::{Library, ScanProgress, Track};
+pub use library::{Library, ScanProgress, Track, Watcher};
 pub use map::{Difficulty, LayoutStyle, SongMap};
 pub use versions::Versions;

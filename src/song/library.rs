@@ -21,6 +21,9 @@ pub struct Track {
     /// Bekend tempo als het liedje al geanalyseerd is.
     #[serde(default)]
     pub bpm: Option<f32>,
+    /// Hoesje uit een naamdatabase naast de map.
+    #[serde(default)]
+    pub art: Option<PathBuf>,
 }
 
 impl Track {
@@ -91,7 +94,101 @@ pub fn read_track(path: &Path) -> Track {
             }
         }
     }
-    Track { path: path.to_path_buf(), title, artist, duration, size, mtime, bpm: None }
+    Track { path: path.to_path_buf(), title, artist, duration, size, mtime, bpm: None, art: None }
+}
+
+/// Namen uit een database naast de map toepassen (voor bestanden als `085a20…de2c.mp3`).
+fn apply_names(tracks: &mut [Track], folders: &[PathBuf]) {
+    let sets = super::names::for_folders(folders);
+    if sets.is_empty() {
+        return;
+    }
+    for t in tracks.iter_mut() {
+        let Some(file) = t.path.file_name().map(|f| f.to_string_lossy().to_lowercase()) else { continue };
+        if let Some(info) = sets.iter().filter(|(f, _)| t.path.starts_with(f)).find_map(|(_, n)| n.get(&file)) {
+            t.title = info.title.clone();
+            t.artist = info.artist.clone();
+            t.art = info.art.clone();
+        }
+    }
+}
+
+/// Kijkt op de achtergrond of er liedjes bij komen of verdwijnen in de mappen (ook netwerkschijven).
+pub struct Watcher {
+    folders: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    reset: Arc<AtomicBool>,
+    rx: crossbeam_channel::Receiver<()>,
+}
+
+impl Watcher {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+    pub fn start(folders: Vec<PathBuf>, wake: impl Fn() + Send + 'static) -> Self {
+        let folders = Arc::new(std::sync::Mutex::new(folders));
+        let reset = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (f, r) = (folders.clone(), reset.clone());
+        std::thread::Builder::new()
+            .name("map-volgen".into())
+            .spawn(move || {
+                let mut last: Option<u64> = None;
+                loop {
+                    std::thread::sleep(Self::INTERVAL);
+                    if r.swap(false, Ordering::Relaxed) {
+                        last = None;
+                    }
+                    let list = f.lock().map(|l| l.clone()).unwrap_or_default();
+                    let fp = fingerprint(&list);
+                    if last.is_some_and(|l| l != fp) {
+                        if tx.try_send(()).is_err() && tx.is_empty() {
+                            break;
+                        }
+                        wake();
+                    }
+                    last = Some(fp);
+                }
+            })
+            .ok();
+        Self { folders, reset, rx }
+    }
+
+    /// Andere mappen volgen (de app scant zelf meteen).
+    pub fn set_folders(&self, folders: &[PathBuf]) {
+        if let Ok(mut l) = self.folders.lock() {
+            *l = folders.to_vec();
+        }
+        self.reset.store(true, Ordering::Relaxed);
+    }
+
+    /// Is er sinds de vorige keer iets veranderd?
+    pub fn changed(&self) -> bool {
+        self.rx.try_recv().is_ok()
+    }
+}
+
+/// Vingerafdruk van alle audiobestanden (naam, grootte, tijd) en de naamdatabases.
+fn fingerprint(folders: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for folder in folders {
+        folder.hash(&mut h);
+        let mut n = 0usize;
+        for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
+            if entry.file_type().is_file() && is_audio_file(entry.path()) {
+                let (size, mtime) = entry
+                    .metadata()
+                    .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
+                    .unwrap_or((0, 0));
+                entry.path().hash(&mut h);
+                size.hash(&mut h);
+                mtime.hash(&mut h);
+                n += 1;
+            }
+        }
+        n.hash(&mut h);
+        super::names::stamp(folder).hash(&mut h);
+    }
+    h.finish()
 }
 
 fn split_name(stem: &str) -> (String, String) {
@@ -152,6 +249,7 @@ impl Library {
             }
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
+        apply_names(&mut out, folders);
         out.sort_by(|a, b| {
             a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
