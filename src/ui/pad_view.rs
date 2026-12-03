@@ -17,8 +17,8 @@ pub struct Guide {
 #[derive(Default)]
 pub struct PadOptions<'a> {
     pub guides: &'a [Guide],
-    /// Geselecteerde pad (editor).
-    pub selected: Option<Pad>,
+    /// Geselecteerde pads (Studio).
+    pub selected: &'a [Pad],
     /// Pictogrammen op de bovenrij tonen.
     pub top_icons: Option<[&'a str; 8]>,
     /// Tekst op de rechterknoppen.
@@ -67,7 +67,7 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
     let painter = ui.painter_at(rect.expand(8.0));
     let mut out = PadResponse::default();
     // Behuizing.
-    painter.rect(rect, CornerRadius::same(18), Color32::from_rgb(18, 19, 24), Stroke::new(1.5, Color32::from_rgb(44, 46, 58)), StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(16), Color32::from_rgb(17, 18, 20), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
     let margin = size * 0.04;
     let inner = rect.shrink(margin);
     let cell = inner.width() / 9.0;
@@ -92,21 +92,21 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         let col = theme::led(c);
         if lit {
             // Gloed eromheen.
-            let glow = col.gamma_multiply(0.22);
+            let glow = col.gamma_multiply(0.16);
             painter.rect_filled(r.expand(cell * 0.08), radius, glow);
             painter.rect_filled(r, radius, col);
             // Licht hoogtepunt.
             let hl = Rect::from_min_size(r.min + Vec2::splat(r.width() * 0.12), Vec2::new(r.width() * 0.35, r.height() * 0.18));
             painter.rect_filled(hl, CornerRadius::same(3), Color32::from_white_alpha(28));
         } else {
-            let base = if kind == PadKind::Grid { Color32::from_rgb(34, 36, 44) } else { Color32::from_rgb(30, 31, 38) };
+            let base = if kind == PadKind::Grid { Color32::from_rgb(33, 34, 38) } else { Color32::from_rgb(27, 28, 31) };
             painter.rect_filled(r, radius, base);
         }
         if Some(pad) == out.hovered {
-            painter.rect_stroke(r, radius, Stroke::new(1.5, Color32::from_white_alpha(90)), StrokeKind::Outside);
+            painter.rect_stroke(r, radius, Stroke::new(1.0, Color32::from_white_alpha(70)), StrokeKind::Outside);
         }
-        if Some(pad) == opts.selected {
-            painter.rect_stroke(r.expand(2.0), radius, Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+        if opts.selected.contains(&pad) {
+            painter.rect_stroke(r.expand(1.5), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
         let text_col = if lit && c.max_channel() > 140 { Color32::from_black_alpha(200) } else { theme::MUTED };
         if let (Some(icons), Some(i)) = (opts.top_icons, pad.top_index()) {

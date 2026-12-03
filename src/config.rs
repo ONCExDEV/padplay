@@ -3,6 +3,7 @@
 use crate::device::{ManualPorts, Model};
 use crate::game::{GameSettings, Mode};
 use crate::lights::ShowSettings;
+use crate::lights::presets::UserPreset;
 use crate::song::Difficulty;
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,10 @@ pub struct Config {
     pub auto_next: bool,
     /// Toetsenbord als Launchpad (rijen 1-8 / QWERTY…).
     pub keyboard_pads: bool,
+    /// Eigen lichteffecten die de gebruiker als preset bewaard heeft.
+    pub user_presets: Vec<UserPreset>,
+    /// Kleuren die de gebruiker onlangs gekozen heeft (Studio).
+    pub recent_colors: Vec<crate::device::Rgb>,
 }
 
 impl Default for Config {
@@ -48,6 +53,8 @@ impl Default for Config {
             scroll_title: false,
             auto_next: false,
             keyboard_pads: true,
+            user_presets: Vec::new(),
+            recent_colors: Vec::new(),
         }
     }
 }

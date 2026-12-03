@@ -1,4 +1,4 @@
-//! De app: bovenbalk, tabbladen, achtergrondtaken en de koppeling tussen Launchpad, spel en scherm.
+//! De app: zijbalk, afspeelbalk, achtergrondtaken en de koppeling tussen Launchpad, spel en scherm.
 
 mod editor;
 mod library;
@@ -13,30 +13,40 @@ use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::{Library, ScanProgress, Track};
 use crossbeam_channel::{Receiver, bounded, unbounded};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 use pad_view::PadState;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
+use theme::icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Library,
     Play,
-    Editor,
+    Studio,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Library, Tab::Play, Tab::Editor, Tab::Settings];
+    const ALL: [Tab; 4] = [Tab::Library, Tab::Play, Tab::Studio, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
-            Tab::Library => "🎵  Bibliotheek",
-            Tab::Play => "▶  Spelen",
-            Tab::Editor => "✏  Editor",
-            Tab::Settings => "⚙  Instellingen",
+            Tab::Library => "Bibliotheek",
+            Tab::Play => "Spelen",
+            Tab::Studio => "Studio",
+            Tab::Settings => "Instellingen",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Library => icon::LIBRARY,
+            Tab::Play => icon::GAME,
+            Tab::Studio => icon::STUDIO,
+            Tab::Settings => icon::SETTINGS,
         }
     }
 }
@@ -59,6 +69,13 @@ struct AnalyzeJob {
     rx: Receiver<(PathBuf, Option<(f32, f64)>)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ToastKind {
+    Info,
+    Good,
+    Bad,
+}
+
 pub struct App {
     ctx: egui::Context,
     cfg: Config,
@@ -77,7 +94,7 @@ pub struct App {
     load_job: Option<LoadJob>,
     scan_job: Option<ScanJob>,
     analyze_job: Option<AnalyzeJob>,
-    toast: Option<(String, Color32, f64)>,
+    toast: Option<(String, ToastKind, f64)>,
     device_frame: Frame,
     screen_frame: Frame,
     pad_state: PadState,
@@ -90,6 +107,10 @@ pub struct App {
     test_lights_until: f64,
     audio_devices: Vec<String>,
     editor: editor::EditorState,
+    /// Wat de Studio op de Launchpad wil laten zien (voorbeeld van de lichten).
+    studio_frame: Option<Frame>,
+    /// Drukken op de echte Launchpad terwijl de Studio open is.
+    studio_events: Vec<PadEvent>,
 }
 
 impl App {
@@ -142,24 +163,28 @@ impl App {
             test_lights_until: 0.0,
             audio_devices: output_device_names(),
             editor: editor::EditorState::default(),
+            studio_frame: None,
+            studio_events: Vec::new(),
         };
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
         if app.library.folders.is_empty() && app.library.tracks.is_empty() {
             if let Some(dirs) = directories::UserDirs::new()
                 && let Some(music) = dirs.audio_dir()
-                    && music.is_dir() {
-                        app.library.folders.push(music.to_path_buf());
-                        app.start_scan();
-                    }
+                && music.is_dir()
+            {
+                app.library.folders.push(music.to_path_buf());
+                app.start_scan();
+            }
         } else if !app.library.folders.is_empty() {
             // Op de achtergrond kijken of er nieuwe liedjes zijn.
             app.start_scan();
         }
         if let Some(last) = app.cfg.last_track.clone()
-            && let Some(i) = app.library.find(&last) {
-                app.selected = Some(i);
-                app.load_track(i, false);
-            }
+            && let Some(i) = app.library.find(&last)
+        {
+            app.selected = Some(i);
+            app.load_track(i, false);
+        }
         app
     }
 
@@ -167,8 +192,16 @@ impl App {
         self.clock.elapsed().as_secs_f64()
     }
 
-    fn toast(&mut self, text: impl Into<String>, color: Color32) {
-        self.toast = Some((text.into(), color, self.now()));
+    fn toast_info(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), ToastKind::Info, self.now()));
+    }
+
+    fn toast_good(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), ToastKind::Good, self.now()));
+    }
+
+    fn toast_bad(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), ToastKind::Bad, self.now()));
     }
 
     // ---------- achtergrondtaken ----------
@@ -198,7 +231,7 @@ impl App {
         }
         let todo: Vec<Track> = self.library.tracks.iter().filter(|t| t.bpm.is_none()).cloned().collect();
         if todo.is_empty() {
-            self.toast("Alle liedjes zijn al geanalyseerd ✔", theme::GOOD);
+            self.toast_good("Alle liedjes zijn al geanalyseerd");
             return;
         }
         let total = todo.len();
@@ -244,68 +277,71 @@ impl App {
 
     fn reload_current(&mut self) {
         if let Some(p) = self.current_path.clone()
-            && let Some(i) = self.library.find(&p) {
-                self.load_track(i, false);
-            }
+            && let Some(i) = self.library.find(&p)
+        {
+            self.load_track(i, false);
+        }
     }
 
     fn poll_jobs(&mut self) {
         if let Some(job) = &self.load_job
-            && let Ok(res) = job.rx.try_recv() {
-                let job = self.load_job.take().unwrap();
-                match res {
-                    Ok(song) => {
-                        let title = song.track.display();
-                        let bpm = song.analysis.bpm;
-                        if let Some(i) = self.library.find(&job.path) {
-                            self.library.tracks[i].bpm = Some(bpm as f32);
-                            self.library.tracks[i].duration = song.analysis.duration;
-                        }
-                        self.current_path = Some(job.path.clone());
-                        self.cfg.last_track = Some(job.path.clone());
-                        self.game.mode = self.cfg.mode;
-                        self.game.difficulty = song.map.difficulty;
-                        self.game.set_song(song);
-                        self.editor = editor::EditorState::default();
-                        self.result_handled = false;
-                        self.finished_at = None;
-                        if self.cfg.scroll_title && !job.autostart {
-                            self.device.scroll_text(&title, Rgb::CYAN, false, 6);
-                        }
-                        if job.autostart {
-                            let now = self.now();
-                            self.game.start(now);
-                        }
-                        self.toast(format!("Geladen: {title}  ({bpm:.0} BPM)"), theme::GOOD);
+            && let Ok(res) = job.rx.try_recv()
+        {
+            let job = self.load_job.take().unwrap();
+            match res {
+                Ok(song) => {
+                    let title = song.track.display();
+                    let bpm = song.analysis.bpm;
+                    if let Some(i) = self.library.find(&job.path) {
+                        self.library.tracks[i].bpm = Some(bpm as f32);
+                        self.library.tracks[i].duration = song.analysis.duration;
                     }
-                    Err(e) => {
-                        self.toast(format!("Kan liedje niet laden: {e}"), theme::BAD);
+                    self.current_path = Some(job.path.clone());
+                    self.cfg.last_track = Some(job.path.clone());
+                    self.game.mode = self.cfg.mode;
+                    self.game.difficulty = song.map.difficulty;
+                    self.game.set_song(song);
+                    self.editor = editor::EditorState::default();
+                    self.result_handled = false;
+                    self.finished_at = None;
+                    if self.cfg.scroll_title && !job.autostart {
+                        self.device.scroll_text(&title, Rgb::CYAN, false, 6);
                     }
+                    if job.autostart {
+                        let now = self.now();
+                        self.game.start(now);
+                    }
+                    self.toast_good(format!("Geladen: {title} · {bpm:.0} BPM"));
+                }
+                Err(e) => {
+                    self.toast_bad(format!("Kan liedje niet laden: {e}"));
                 }
             }
+        }
         if let Some(job) = &self.scan_job
-            && let Ok(mut tracks) = job.rx.try_recv() {
-                let n_old = self.library.tracks.len();
-                // Tempo's die tijdens het scannen bekend werden niet kwijtraken.
-                for t in tracks.iter_mut().filter(|t| t.bpm.is_none()) {
-                    if let Some(old) = self.library.tracks.iter().find(|o| o.path == t.path && o.bpm.is_some()) {
-                        t.bpm = old.bpm;
-                        t.duration = old.duration;
-                    }
-                }
-                self.library.tracks = tracks;
-                self.library.save();
-                self.scan_job = None;
-                self.filter_dirty = true;
-                let n = self.library.tracks.len();
-                if n != n_old {
-                    self.toast(format!("{n} liedjes in je bibliotheek"), theme::GOOD);
-                }
-                // Selectie herstellen.
-                if let Some(p) = &self.current_path {
-                    self.selected = self.library.find(p);
+            && let Ok(mut tracks) = job.rx.try_recv()
+        {
+            let n_old = self.library.tracks.len();
+            // Tempo's die tijdens het scannen bekend werden niet kwijtraken.
+            for t in tracks.iter_mut().filter(|t| t.bpm.is_none()) {
+                if let Some(old) = self.library.tracks.iter().find(|o| o.path == t.path && o.bpm.is_some()) {
+                    t.bpm = old.bpm;
+                    t.duration = old.duration;
                 }
             }
+            self.library.tracks = tracks;
+            self.library.save();
+            self.scan_job = None;
+            self.filter_dirty = true;
+            let n = self.library.tracks.len();
+            if n != n_old {
+                self.toast_info(format!("{n} liedjes in je bibliotheek"));
+            }
+            // Selectie herstellen.
+            if let Some(p) = &self.current_path {
+                self.selected = self.library.find(p);
+            }
+        }
         if let Some(job) = &self.analyze_job {
             let mut changed = false;
             while let Ok((path, res)) = job.rx.try_recv() {
@@ -323,25 +359,44 @@ impl App {
                 self.library.save();
                 let total = job.total;
                 self.analyze_job = None;
-                self.toast(format!("Analyse klaar ({total} liedjes)"), theme::GOOD);
+                self.toast_good(format!("Analyse klaar · {total} liedjes"));
             }
         }
     }
 
     // ---------- elke frame ----------
 
+    /// Laat de Studio de Launchpad overnemen (voorbeeld van lichten, pads kiezen)?
+    fn studio_owns_device(&self) -> bool {
+        self.tab == Tab::Studio && !self.game.running && self.game.song.is_some()
+    }
+
     fn tick(&mut self) {
         let now = self.now();
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
         self.game.lights.settings = self.cfg.show;
+        let studio = self.studio_owns_device();
         for ev in self.device.poll_events() {
-            self.game.handle(ev, now);
+            if studio && ev.pad.is_grid() {
+                self.studio_events.push(ev);
+            } else {
+                self.game.handle(ev, now);
+            }
         }
         self.handle_actions();
         self.game.update(now);
         let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
         let (mut dev, scr) = self.game.render(now, (level * 1.6).min(1.0));
+        if studio && let Some(f) = &self.studio_frame {
+            // Bovenrij en logo van het spel houden, het speelveld uit de Studio.
+            for p in Pad::all_grid() {
+                dev.set(p, f.get(p));
+            }
+            for i in 0..8 {
+                dev.set(Pad::right(i), f.get(Pad::right(i)));
+            }
+        }
         if now < self.test_lights_until {
             test_pattern(&mut dev, now);
         }
@@ -375,12 +430,14 @@ impl App {
             self.result_handled = false;
             self.finished_at = None;
         }
-        if self.cfg.auto_next && self.load_job.is_none()
+        if self.cfg.auto_next
+            && self.load_job.is_none()
             && let Some(f) = self.finished_at
-                && now - f > 4.0 {
-                    self.finished_at = None;
-                    self.next_song(1, true);
-                }
+            && now - f > 4.0
+        {
+            self.finished_at = None;
+            self.next_song(1, true);
+        }
         self.poll_jobs();
         // Instellingen bewaren als ze veranderd zijn (niet tijdens slepen).
         if self.cfg != self.saved_cfg && !self.ctx.input(|i| i.pointer.any_down()) {
@@ -458,12 +515,13 @@ impl App {
         self.filter_dirty = true;
         if added_folder {
             self.start_scan();
-            self.toast("Map toegevoegd, liedjes worden gezocht…", theme::ACCENT2);
+            self.toast_info("Map toegevoegd, liedjes worden gezocht…");
         }
         if let Some(i) = first {
+            // Een los liedje erin slepen: meteen in de Studio openen om het zelf in te richten.
             self.selected = Some(i);
             self.load_track(i, false);
-            self.tab = Tab::Play;
+            self.tab = Tab::Studio;
         }
     }
 
@@ -499,79 +557,193 @@ impl App {
 
     // ---------- tekenen ----------
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let t = self.now();
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        // Merk: klein 2×2-padje en de naam.
         ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+            let p = ui.painter();
+            let cell = 10.0;
+            for (k, c) in [theme::ACCENT, theme::TEXT, theme::TEXT, theme::TEXT].iter().enumerate() {
+                let x = r.left() + (k % 2) as f32 * (cell + 2.0);
+                let y = r.top() + (k / 2) as f32 * (cell + 2.0);
+                let col = if k == 0 { *c } else { c.gamma_multiply(0.35) };
+                p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(2), col);
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("PadPlay").size(17.0).family(theme::semibold()).color(theme::TEXT));
+        });
+        ui.add_space(22.0);
+        for tab in Tab::ALL {
+            if theme::nav_item(ui, tab.icon(), tab.name(), self.tab == tab).clicked() {
+                self.tab = tab;
+            }
+            ui.add_space(2.0);
+        }
+
+        // Onderaan: achtergrondtaken, Launchpad-status en geluid (van boven naar beneden).
+        let mut h = 96.0;
+        if self.analyze_job.is_some() {
+            h += 30.0;
+        }
+        if self.scan_job.is_some() {
+            h += 26.0;
+        }
+        ui.add_space((ui.available_height() - h).max(8.0));
+        if let Some(job) = &self.scan_job {
+            let f = job.progress.found.load(Ordering::Relaxed);
+            let d = job.progress.done.load(Ordering::Relaxed);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED));
+                ui.label(theme::small_label(format!("Bibliotheek scannen {d}/{f}")));
+            });
+            ui.add_space(4.0);
+        }
+        if let Some(job) = &self.analyze_job {
+            let d = job.done.load(Ordering::Relaxed);
+            ui.label(theme::small_label(format!("Analyseren {d}/{}", job.total)));
+            ui.add(egui::ProgressBar::new(d as f32 / job.total.max(1) as f32).desired_height(4.0).fill(theme::ACCENT));
             ui.add_space(6.0);
-            theme::rainbow_text(ui, "PadPlay", 24.0, t);
-            ui.add_space(18.0);
-            for tab in Tab::ALL {
-                let sel = self.tab == tab;
-                let txt = RichText::new(tab.name()).size(15.0);
-                let txt = if sel { txt.strong().color(Color32::WHITE) } else { txt.color(theme::MUTED) };
-                let b = egui::Button::new(txt).fill(if sel { theme::CARD_HOVER } else { Color32::TRANSPARENT }).min_size(egui::vec2(0.0, 34.0));
-                if ui.add(b).clicked() {
-                    self.tab = tab;
+        }
+        egui::Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match &self.status.connected {
+                Some(c) => {
+                    theme::dot_label(ui, theme::GOOD, "Verbonden");
+                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT));
+                }
+                None => {
+                    theme::dot_label(ui, theme::FAINT, "Geen Launchpad");
+                    ui.label(RichText::new("Speel met muis of toetsen").size(12.0).color(theme::FAINT));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                // Geluid.
-                let (txt, col) = match (&self.game.audio, &self.audio_error) {
-                    (Some(a), _) => (format!("🔊 {}", short(&a.device_name, 22)), theme::MUTED),
-                    (None, Some(e)) => (short(e, 30), theme::BAD),
-                    _ => ("🔇 geen geluid".into(), theme::BAD),
-                };
-                ui.label(RichText::new(txt).size(12.0).color(col));
-                ui.add_space(10.0);
-                // Launchpad.
-                let (dot, text) = match &self.status.connected {
-                    Some(c) => (theme::GOOD, format!("{} verbonden", c.model.name())),
-                    None => (theme::WARN, "Geen Launchpad – speel met muis/toetsen".to_string()),
-                };
-                egui::Frame::new().fill(theme::CARD).corner_radius(14).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                        let pulse = if self.status.connected.is_some() { 1.0 } else { 0.5 + 0.5 * ((t * 3.0).sin() as f32).abs() };
-                        ui.painter().circle_filled(r.center(), 5.0, dot.gamma_multiply(pulse));
-                        ui.label(RichText::new(text).size(13.0));
-                    });
-                });
-            });
+        });
+        ui.add_space(6.0);
+        let (txt, col) = match (&self.game.audio, &self.audio_error) {
+            (Some(a), _) => (short(&a.device_name, 24), theme::FAINT),
+            (None, Some(e)) => (short(e, 28), theme::BAD),
+            _ => ("Geen geluid".into(), theme::BAD),
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(icon::SPEAKER).size(12.0).color(theme::FAINT));
+            ui.label(RichText::new(txt).size(12.0).color(col));
         });
     }
-
-    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+    /// Afspeelbalk onderaan: wat er geladen is, bediening, volume en meldingen.
+    fn now_playing_bar(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
+        let full = ui.available_width();
+        let side = (full * 0.3).clamp(220.0, 380.0);
         ui.horizontal(|ui| {
-            if let Some(job) = &self.load_job {
-                ui.spinner();
-                let name = job.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                ui.label(RichText::new(format!("Laden en analyseren: {name}")).size(13.0).color(theme::MUTED));
-            } else if let Some(s) = &self.game.song {
-                ui.label(RichText::new(format!("♪ {}", s.track.display())).size(13.0));
-                ui.label(theme::small_label(format!("{:.0} BPM · {} · {}", s.analysis.bpm, crate::util::fmt_time(s.analysis.duration), self.game.difficulty.name())));
-            } else {
-                ui.label(theme::small_label("Geen liedje geladen – kies er een in de bibliotheek of sleep een bestand hierheen."));
-            }
-            if let Some(job) = &self.scan_job {
-                ui.separator();
-                ui.spinner();
-                let f = job.progress.found.load(Ordering::Relaxed);
-                let d = job.progress.done.load(Ordering::Relaxed);
-                ui.label(theme::small_label(format!("Bibliotheek scannen: {d}/{f}")));
-            }
-            if let Some(job) = &self.analyze_job {
-                ui.separator();
-                let d = job.done.load(Ordering::Relaxed);
-                ui.add(egui::ProgressBar::new(d as f32 / job.total.max(1) as f32).desired_width(160.0).text(format!("Analyse {d}/{}", job.total)));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((txt, col, t)) = &self.toast {
-                    let age = now - t;
+            ui.set_height(52.0);
+            // ---- Links: liedje ----
+            ui.allocate_ui_with_layout(Vec2::new(side, 52.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(6), theme::RAISED);
+                let col = self
+                    .game
+                    .song
+                    .as_ref()
+                    .and_then(|s| s.map.label_colors.first().copied())
+                    .map(theme::led)
+                    .unwrap_or(theme::FAINT);
+                p.text(r.center(), egui::Align2::CENTER_CENTER, icon::MUSIC, egui::FontId::proportional(18.0), col);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    if let Some(job) = &self.load_job {
+                        let name = job.path.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                        ui.label(theme::strong(short(&name, 40)));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(11.0).color(theme::MUTED));
+                            ui.label(theme::small_label("Analyseren…"));
+                        });
+                    } else if let Some(s) = &self.game.song {
+                        ui.label(theme::strong(short(&s.track.title, 40)));
+                        let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", short(&s.track.artist, 24)) };
+                        ui.label(theme::small_label(format!("{artist}{:.0} BPM · {}", s.analysis.bpm, self.game.difficulty.name())));
+                    } else {
+                        ui.label(theme::dim("Geen liedje geladen"));
+                        ui.label(theme::small_label("Kies of sleep een liedje"));
+                    }
+                });
+            });
+            // ---- Midden: bediening + voortgang ----
+            let mid = (full - 2.0 * side).max(200.0);
+            ui.allocate_ui_with_layout(Vec2::new(mid, 52.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                let has = self.game.song.is_some();
+                ui.add_enabled_ui(has, |ui| {
+                    ui.horizontal(|ui| {
+                        let w = 30.0 * 4.0 + 34.0 + 8.0 * 4.0;
+                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                        if theme::icon_button(ui, icon::RESTART, "Opnieuw (R)").clicked() {
+                            self.game.start(now);
+                        }
+                        if theme::icon_button(ui, icon::PREV, "Vorig liedje (Ctrl+←)").clicked() {
+                            self.next_song(-1, false);
+                        }
+                        let playing = self.game.running && !self.game.paused;
+                        if theme::round_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { "Pauze (spatie)" } else { "Start (spatie)" }, 34.0).clicked() {
+                            self.game.toggle_pause(now);
+                        }
+                        if theme::icon_button(ui, icon::NEXT, "Volgend liedje (Ctrl+→)").clicked() {
+                            self.next_song(1, false);
+                        }
+                        if theme::icon_button(ui, icon::STOP, "Stop (Esc)").clicked() {
+                            self.game.stop();
+                        }
+                    });
+                });
+                // Voortgang.
+                let (t, dur) = match &self.game.song {
+                    Some(s) => (self.game.song_time(now).max(0.0), s.analysis.duration.max(0.1)),
+                    None => (0.0, 0.0),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let bar_w = (ui.available_width() - 90.0).clamp(80.0, 520.0);
+                    ui.add_space(((ui.available_width() - bar_w - 90.0) / 2.0).max(0.0));
+                    ui.label(RichText::new(crate::util::fmt_time(t)).size(11.0).color(theme::FAINT));
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
+                    let y = r.center().y;
+                    let track = egui::Rect::from_min_max(egui::pos2(r.left(), y - 1.5), egui::pos2(r.right(), y + 1.5));
+                    ui.painter().rect_filled(track, CornerRadius::same(2), theme::HOVER);
+                    if dur > 0.0 {
+                        let f = (t / dur).clamp(0.0, 1.0) as f32;
+                        let done = egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * f, track.bottom()));
+                        ui.painter().rect_filled(done, CornerRadius::same(2), theme::TEXT);
+                    }
+                    ui.label(RichText::new(crate::util::fmt_time(dur)).size(11.0).color(theme::FAINT));
+                });
+            });
+            // ---- Rechts: melding + volume ----
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 52.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                let mut v = self.cfg.volume;
+                ui.spacing_mut().slider_width = 90.0;
+                ui.spacing_mut().interact_size.y = 18.0;
+                if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
+                    self.cfg.volume = v;
+                    if let Some(a) = &self.game.audio {
+                        a.set_volume(v);
+                    }
+                }
+                ui.label(RichText::new(icon::VOLUME).size(14.0).color(theme::MUTED));
+                ui.add_space(12.0);
+                if let Some((txt, kind, t0)) = &self.toast {
+                    let age = now - t0;
                     if age < 5.0 {
-                        let a = if age > 4.0 { (5.0 - age) as f32 } else { 1.0 };
-                        ui.label(RichText::new(txt).size(13.0).color(col.gamma_multiply(a)));
+                        let a = if age > 4.2 { ((5.0 - age) / 0.8) as f32 } else { 1.0 };
+                        let (ic, col) = match kind {
+                            ToastKind::Info => (icon::INFO, theme::MUTED),
+                            ToastKind::Good => (icon::CHECK, theme::GOOD),
+                            ToastKind::Bad => (icon::WARNING, theme::BAD),
+                        };
+                        let max = (ui.available_width() / 7.0) as usize;
+                        ui.label(RichText::new(short(txt, max.max(10))).size(12.5).color(theme::TEXT.gamma_multiply(a)));
+                        ui.label(RichText::new(ic).size(12.0).color(col.gamma_multiply(a)));
                     }
                 }
             });
@@ -585,9 +757,12 @@ impl App {
         }
         let rect = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("padplay-drop-overlay")));
-        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(190));
-        painter.rect_stroke(rect.shrink(20.0), 20.0, egui::Stroke::new(3.0, theme::ACCENT), egui::StrokeKind::Inside);
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen 🎵", egui::FontId::proportional(32.0), Color32::WHITE);
+        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(200));
+        let inner = rect.shrink(28.0);
+        painter.rect_stroke(inner, 14.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.text(inner.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::ADD, egui::FontId::proportional(34.0), theme::ACCENT);
+        painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen", egui::FontId::new(20.0, theme::semibold()), theme::TEXT);
+        painter.text(inner.center() + Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, "Een liedje opent direct in de Studio · een map wordt aan de bibliotheek toegevoegd", egui::FontId::proportional(13.0), theme::MUTED);
     }
 
     /// Muisklikken op de virtuele Launchpad doorgeven aan het spel.
@@ -607,7 +782,7 @@ impl App {
 }
 
 fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) }
 }
 
 /// Testpatroon voor "Test lampjes": regenboog die rondloopt, ook over de randknoppen.
@@ -630,27 +805,29 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.handle_dropped_files(&ctx);
         self.keyboard(&ctx);
-        egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 8)))
+        egui::Panel::left("nav")
+            .resizable(false)
+            .exact_size(212.0)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 10, right: 10, top: 16, bottom: 10 }).stroke(Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| {
-                self.top_bar(ui);
+                self.sidebar(ui);
             });
-        egui::Panel::bottom("bottom")
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(12, 6)))
+        egui::Panel::bottom("now_playing")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| {
-                self.bottom_bar(ui);
+                self.now_playing_bar(ui);
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(14)))
+            .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(egui::Margin { left: 28, right: 28, top: 22, bottom: 16 }))
             .show(ui, |ui| {
-                // Regenboogrand bovenaan.
-                let r = ui.max_rect();
-                let bar = egui::Rect::from_min_size(egui::pos2(r.left() - 14.0, r.top() - 14.0), egui::vec2(r.width() + 28.0, 3.0));
-                theme::rainbow_bar(ui.painter(), bar, self.now());
+                if self.tab != Tab::Studio {
+                    self.studio_frame = None;
+                }
                 match self.tab {
                     Tab::Library => self.library_view(ui),
                     Tab::Play => self.play_view(ui),
-                    Tab::Editor => self.editor_view(ui),
+                    Tab::Studio => self.editor_view(ui),
                     Tab::Settings => self.settings_view(ui),
                 }
             });

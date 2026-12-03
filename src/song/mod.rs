@@ -4,4 +4,4 @@ pub mod library;
 pub mod map;
 
 pub use library::{Library, ScanProgress, Track};
-pub use map::{Difficulty, Effect, SongMap};
+pub use map::{Difficulty, SongMap};

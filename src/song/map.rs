@@ -3,11 +3,12 @@
 
 use crate::analysis::Analysis;
 use crate::device::{Pad, Rgb, color::SECTION_PALETTE};
+use crate::lights::{Direction, LightFx, Palette, Shape};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const MAP_VERSION: u32 = 2;
+pub const MAP_VERSION: u32 = 3;
 pub const MAX_PAGES: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,47 +51,6 @@ impl Difficulty {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Effect {
-    None,
-    Glow,
-    Ripple,
-    Explosion,
-    Cross,
-    Rain,
-    Sparkle,
-    Wave,
-    Flash,
-}
-
-impl Effect {
-    pub const ALL: [Effect; 9] = [
-        Effect::Glow,
-        Effect::Ripple,
-        Effect::Explosion,
-        Effect::Cross,
-        Effect::Rain,
-        Effect::Sparkle,
-        Effect::Wave,
-        Effect::Flash,
-        Effect::None,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Effect::None => "Geen",
-            Effect::Glow => "Gloed",
-            Effect::Ripple => "Rimpeling",
-            Effect::Explosion => "Explosie",
-            Effect::Cross => "Kruis",
-            Effect::Rain => "Regen",
-            Effect::Sparkle => "Sterretjes",
-            Effect::Wave => "Golf",
-            Effect::Flash => "Flits",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Slice {
     pub start: f64,
@@ -115,7 +75,8 @@ pub struct Group {
     pub page: u8,
     pub pad: Pad,
     pub color: Rgb,
-    pub effect: Effect,
+    /// Lichteffect(en) bij het indrukken; meerdere lagen spelen tegelijk.
+    pub lights: Vec<LightFx>,
     /// Sectielabel waar deze groep bij hoort.
     pub label: usize,
 }
@@ -190,9 +151,9 @@ impl SongMap {
         self.slices[i].end = t;
         let label = self.groups[s.group].label;
         let color = self.groups[s.group].color;
-        let effect = self.groups[s.group].effect;
+        let lights = self.groups[s.group].lights.clone();
         let (page, pad) = self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 7)));
-        self.groups.push(Group { page, pad, color, effect, label });
+        self.groups.push(Group { page, pad, color, lights, label });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);
         self.pages = self.pages.max(page + 1);
@@ -227,7 +188,7 @@ impl SongMap {
         let s = self.slices.get(i)?;
         let old = &self.groups[s.group];
         let (page, pad) = self.free_spot(old.page)?;
-        let g = Group { page, pad, color: old.color, effect: old.effect, label: old.label };
+        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), label: old.label };
         self.groups.push(g);
         let new = self.groups.len() - 1;
         self.slices[i].group = new;
@@ -270,7 +231,59 @@ impl SongMap {
             self.label_colors[label] = color;
         }
         for g in self.groups.iter_mut().filter(|g| g.label == label) {
+            // Lagen die de padkleur volgden, gaan mee met de nieuwe kleur.
+            let old = g.color;
+            for fx in g.lights.iter_mut() {
+                if fx.color == old {
+                    fx.color = color;
+                }
+                if fx.color2 == old {
+                    fx.color2 = color;
+                }
+            }
             g.color = color;
+        }
+        self.edited = true;
+    }
+
+    /// Kleur van één pad veranderen; lichtlagen die de padkleur volgden gaan mee.
+    pub fn set_group_color(&mut self, g: usize, color: Rgb) {
+        let Some(grp) = self.groups.get_mut(g) else { return };
+        let old = grp.color;
+        for fx in grp.lights.iter_mut() {
+            if fx.color == old {
+                fx.color = color;
+            }
+            if fx.color2 == old {
+                fx.color2 = color;
+            }
+        }
+        grp.color = color;
+        self.edited = true;
+    }
+
+    /// Alle lichtlagen van groep `from` kopiëren naar `targets` (kleuren passen zich aan elke pad aan).
+    pub fn copy_lights(&mut self, from: usize, targets: &[usize]) {
+        let Some(src) = self.groups.get(from).cloned() else { return };
+        for &t in targets {
+            if t == from || t >= self.groups.len() {
+                continue;
+            }
+            let tc = self.groups[t].color;
+            self.groups[t].lights = src
+                .lights
+                .iter()
+                .map(|fx| {
+                    let mut f = *fx;
+                    if f.color == src.color {
+                        f.color = tc;
+                    }
+                    if f.color2 == src.color {
+                        f.color2 = tc;
+                    }
+                    f
+                })
+                .collect();
         }
         self.edited = true;
     }
@@ -401,9 +414,9 @@ pub fn generate(a: &Analysis, difficulty: Difficulty) -> SongMap {
             let base = label_colors[label % label_colors.len()];
             let color = if k % 2 == 1 { base.lerp(Rgb::WHITE, 0.12).scale(0.9) } else { base };
             let first_of_bar = keys.iter().zip(&slices).find(|(kk, _)| **kk == (label, pos)).map(|(_, s)| s.downbeat).unwrap_or(false);
-            let effect = pick_effect(energy, first_of_bar, pos);
+            let lights = vec![pick_effect(energy, first_of_bar, pos, color)];
             group_of_key.insert((label, pos), groups.len());
-            groups.push(Group { page: p, pad: Pad::grid(col, r), color, effect, label });
+            groups.push(Group { page: p, pad: Pad::grid(col, r), color, lights, label });
             if col == 7 {
                 row += 1;
             }
@@ -419,18 +432,37 @@ pub fn generate(a: &Analysis, difficulty: Difficulty) -> SongMap {
     SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors }
 }
 
-fn pick_effect(energy: f32, downbeat: bool, pos: usize) -> Effect {
+/// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.
+fn pick_effect(energy: f32, downbeat: bool, pos: usize, color: Rgb) -> LightFx {
+    let fx = |shape: Shape| LightFx::new(shape, color);
     if pos == 0 {
-        return if energy > 0.7 { Effect::Flash } else { Effect::Wave };
+        // Begin van een deel: iets groots over de hele grid.
+        return if energy > 0.7 {
+            LightFx { palette: Palette::Gradient, color: Rgb::WHITE, color2: color, ..fx(Shape::Flash) }
+        } else {
+            LightFx { size: 2.0, direction: Direction::Auto, ..fx(Shape::Sweep) }
+        };
     }
     if energy > 0.8 {
-        if downbeat { Effect::Explosion } else if pos.is_multiple_of(3) { Effect::Rain } else { Effect::Ripple }
+        if downbeat {
+            fx(Shape::Burst)
+        } else if pos.is_multiple_of(3) {
+            fx(Shape::Star)
+        } else {
+            fx(Shape::Ripple)
+        }
     } else if energy > 0.55 {
-        if downbeat { Effect::Ripple } else if pos.is_multiple_of(2) { Effect::Cross } else { Effect::Sparkle }
+        if downbeat {
+            fx(Shape::Ripple)
+        } else if pos.is_multiple_of(2) {
+            fx(Shape::Plus)
+        } else {
+            fx(Shape::Sparkle)
+        }
     } else if downbeat {
-        Effect::Ripple
+        fx(Shape::Ripple)
     } else {
-        Effect::Glow
+        fx(Shape::Glow)
     }
 }
 

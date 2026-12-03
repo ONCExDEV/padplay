@@ -19,7 +19,8 @@ use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::lights::{self, LightEngine};
 #[cfg(test)]
 use crate::song::Track;
-use crate::song::{Difficulty, Effect, SongMap};
+use crate::lights::{LightFx, Shape};
+use crate::song::{Difficulty, SongMap};
 use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
 
@@ -564,8 +565,8 @@ impl Game {
         let Some(s) = &self.song else { return };
         let grp = &s.map.groups[g];
         if self.lights.settings.press_effects && grp.page == self.page {
-            let (eff, pad, color) = (grp.effect, grp.pad, grp.color);
-            self.lights.trigger(eff, pad, color, now, 0.5 + 0.5 * vel);
+            let (layers, pad) = (grp.lights.clone(), grp.pad);
+            self.lights.trigger_layers(&layers, pad, now, 0.5 + 0.5 * vel);
         }
     }
 
@@ -677,11 +678,11 @@ impl Game {
                 let color = self.targets[i].color;
                 if self.lights.settings.press_effects {
                     let eff = match j {
-                        Judgement::Perfect => Effect::Explosion,
-                        Judgement::Great => Effect::Ripple,
-                        _ => Effect::Glow,
+                        Judgement::Perfect => Shape::Burst,
+                        Judgement::Great => Shape::Ripple,
+                        _ => Shape::Glow,
                     };
-                    self.lights.trigger(eff, pad, color, now, 0.6 + 0.4 * vel);
+                    self.lights.trigger(&LightFx::new(eff, color), pad, now, 0.6 + 0.4 * vel);
                 }
                 self.flash(pad, j.color(), now, 0.22);
             }
@@ -751,7 +752,7 @@ impl Game {
                 self.targets[i].judged = Some(Judgement::Perfect);
                 self.stats.add(Judgement::Perfect, Some(0.0));
                 self.last_judgement = Some((Judgement::Perfect, now));
-                self.lights.trigger(Effect::Ripple, pad, color, now, 0.8);
+                self.lights.trigger(&LightFx::new(Shape::Ripple, color), pad, now, 0.8);
                 self.flash(pad, Judgement::Perfect.color(), now, 0.2);
             } else if t > tg.time + miss_after {
                 let pad = tg.pad;

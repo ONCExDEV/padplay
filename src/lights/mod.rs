@@ -1,17 +1,21 @@
-//! Lichtengine: effecten bij het indrukken van pads en een automatische lichtshow op de muziek.
-//! Alles wordt per beeldje (60×/s) opnieuw berekend in een `Frame`.
+//! Light engine: effects when pads are pressed and an automatic light show on the music.
+//! Everything is recalculated every frame (60×/s) into a `Frame`.
+
+pub mod fx;
+pub mod presets;
+
+pub use fx::{Direction, Instance, LightFx, Palette, Shape};
 
 use crate::analysis::Analysis;
 use crate::device::{Frame, Pad, Rgb};
-use crate::song::Effect;
 use crate::util::Rng;
 
-/// Speelveld-coördinaten (kolom, rij-vanaf-boven) als f32.
-fn pos(p: Pad) -> (f32, f32) {
+/// Grid coordinates (column, row from the top) as f32.
+pub fn pos(p: Pad) -> (f32, f32) {
     match p.grid_pos() {
         Some((c, r)) => (c as f32, r as f32),
         None => {
-            // Rand-knoppen: projecteer net buiten het veld.
+            // Edge buttons: project just outside the grid.
             let c = p.x as f32 - 1.0;
             let r = 8.0 - p.y as f32;
             (c, r)
@@ -19,111 +23,19 @@ fn pos(p: Pad) -> (f32, f32) {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Active {
-    kind: Effect,
-    origin: (f32, f32),
-    color: Rgb,
-    start: f64,
-    duration: f64,
-    intensity: f32,
-    seed: u64,
-}
-
-impl Active {
-    fn sample(&self, col: f32, row: f32, now: f64) -> f32 {
-        let age = ((now - self.start) / self.duration) as f32;
-        if !(0.0..1.0).contains(&age) {
-            return 0.0;
-        }
-        let (ox, oy) = self.origin;
-        let dx = col - ox;
-        let dy = row - oy;
-        let d = (dx * dx + dy * dy).sqrt();
-        let fade = 1.0 - age;
-        let v = match self.kind {
-            Effect::None => 0.0,
-            Effect::Glow => {
-                let core = if d < 0.5 { 1.0 } else { (-(d * d) / 1.2).exp() * 0.55 };
-                core * fade.powf(1.5)
-            }
-            Effect::Ripple => {
-                let r = age * 9.0;
-                let ring = (-((d - r) * (d - r)) / 0.6).exp();
-                let center = if d < 0.5 { (1.0 - age * 3.0).max(0.0) } else { 0.0 };
-                (ring * fade + center).min(1.0)
-            }
-            Effect::Explosion => {
-                let r = age * 7.0;
-                let fill = if d <= r { (1.0 - d / (r + 0.01)) * 0.6 + 0.4 } else { (-((d - r) * (d - r)) / 0.3).exp() };
-                fill * fade * fade
-            }
-            Effect::Cross => {
-                let reach = age * 10.0;
-                let on_line = (dx.abs() < 0.5 || dy.abs() < 0.5) && d <= reach;
-                let diag = (dx.abs() - dy.abs()).abs() < 0.5 && d <= reach * 0.8;
-                if on_line {
-                    fade
-                } else if diag {
-                    fade * 0.45
-                } else {
-                    0.0
-                }
-            }
-            Effect::Rain => {
-                // Druppels die naar beneden vallen in kolommen rond de oorsprong.
-                let colu = col as i32;
-                if (col - ox).abs() > 3.5 {
-                    return 0.0;
-                }
-                let mut rng = Rng::new(self.seed ^ (colu as u64 + 1).wrapping_mul(0x9E37));
-                let delay = rng.float() * 0.4;
-                let speed = 10.0 + rng.float() * 6.0;
-                let t = (age - delay).max(0.0) * self.duration as f32;
-                if age < delay {
-                    return 0.0;
-                }
-                let head = t * speed - 1.0;
-                let tail = row <= head && row >= head - 2.5;
-                if tail { (1.0 - (head - row) / 2.5) * fade } else { 0.0 }
-            }
-            Effect::Sparkle => {
-                let cell = (col as u64) * 8 + row as u64;
-                let mut rng = Rng::new(self.seed ^ cell.wrapping_mul(0x51_7C_C1_B7));
-                let near = (-(d * d) / 10.0).exp();
-                let phase = rng.float();
-                let freq = 3.0 + rng.float() * 5.0;
-                let tw = ((age * freq + phase) * std::f32::consts::TAU).sin().max(0.0);
-                if rng.float() < 0.55 { tw * near * fade } else { 0.0 }
-            }
-            Effect::Wave => {
-                // Diagonale golf over het hele veld vanuit de oorsprong.
-                let front = age * 14.0 - 2.0;
-                let w = (-((d - front) * (d - front)) / 2.0).exp();
-                w * (1.0 - age * 0.6)
-            }
-            Effect::Flash => {
-                let base = if age < 0.15 { 1.0 } else { (1.0 - (age - 0.15) / 0.85).powi(2) };
-                base * (0.55 + 0.45 * (-(d * d) / 12.0).exp())
-            }
-        };
-        v * self.intensity
-    }
-}
-
-/// Instellingen voor de automatische lichtshow.
+/// Settings for the automatic light show.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ShowSettings {
-    /// 0..1: hoeveel er gebeurt.
+    /// 0..1: how much happens.
     pub intensity: f32,
-    /// Achtergrondgloed in de kleur van het huidige deel.
+    /// Background glow in the colour of the current section.
     pub background: bool,
-    /// VU-meter op de rechterkolom.
+    /// VU meter on the right-hand column.
     pub vu_meter: bool,
-    /// Logo pulseert mee op de tel.
+    /// Logo pulses on the beat.
     pub logo_pulse: bool,
-    /// Effecten bij het indrukken van pads.
+    /// Effects when pads are pressed.
     pub press_effects: bool,
 }
 
@@ -134,8 +46,9 @@ impl Default for ShowSettings {
 }
 
 pub struct LightEngine {
-    effects: Vec<Active>,
+    effects: Vec<Instance>,
     rng: Rng,
+    presses: u32,
     last_beat: Option<usize>,
     last_section: Option<usize>,
     pub settings: ShowSettings,
@@ -151,7 +64,7 @@ pub const MAX_EFFECTS: usize = 48;
 
 impl LightEngine {
     pub fn new() -> Self {
-        Self { effects: Vec::new(), rng: Rng::new(0x5EED), last_beat: None, last_section: None, settings: ShowSettings::default() }
+        Self { effects: Vec::new(), rng: Rng::new(0x5EED), presses: 0, last_beat: None, last_section: None, settings: ShowSettings::default() }
     }
 
     pub fn clear(&mut self) {
@@ -165,31 +78,29 @@ impl LightEngine {
         self.effects.len()
     }
 
-    /// Start een effect op een pad.
-    pub fn trigger(&mut self, kind: Effect, pad: Pad, color: Rgb, now: f64, intensity: f32) {
-        if kind == Effect::None {
-            return;
+    /// Start one effect on a pad.
+    pub fn trigger(&mut self, fx: &LightFx, pad: Pad, now: f64, intensity: f32) {
+        self.trigger_at(fx, pos(pad), now, intensity);
+    }
+
+    /// Start all layers of a pad at once (counts as one press).
+    pub fn trigger_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
+        for fx in layers {
+            self.trigger_at(fx, pos(pad), now, intensity);
         }
-        let duration = match kind {
-            Effect::Glow => 0.45,
-            Effect::Ripple => 0.9,
-            Effect::Explosion => 0.7,
-            Effect::Cross => 0.6,
-            Effect::Rain => 1.1,
-            Effect::Sparkle => 1.0,
-            Effect::Wave => 1.2,
-            Effect::Flash => 0.35,
-            Effect::None => 0.0,
-        };
+        self.presses = self.presses.wrapping_add(1);
+    }
+
+    fn trigger_at(&mut self, fx: &LightFx, origin: (f32, f32), now: f64, intensity: f32) {
         if self.effects.len() >= MAX_EFFECTS {
             self.effects.remove(0);
         }
         let seed = self.rng.next_u64();
-        self.effects.push(Active { kind, origin: pos(pad), color, start: now, duration, intensity: intensity.clamp(0.0, 1.5), seed });
+        self.effects.push(Instance::new(*fx, origin, now, intensity, seed, self.presses));
     }
 
-    /// Automatische lichtshow: effecten op de tellen, maten en bij nieuwe delen.
-    /// `t` is de positie in het liedje (s), `now` de klok van de lichtengine.
+    /// Automatic light show: effects on beats, bars and new sections.
+    /// `t` is the position in the song (s), `now` the light engine's clock.
     pub fn auto_show(&mut self, a: &Analysis, colors: &[Rgb], t: f64, now: f64) {
         let beat = a.beat_at(t);
         if a.beats.is_empty() || t < a.beats[0] - 0.01 {
@@ -198,10 +109,10 @@ impl LightEngine {
         if self.last_beat == Some(beat) {
             return;
         }
-        // Sprong (zoeken/terugspoelen)? Dan alleen bijwerken.
+        // Jump (seek/rewind)? Then only update.
         let jumped = self.last_beat.is_none_or(|lb| beat < lb || beat > lb + 2);
         self.last_beat = Some(beat);
-        if jumped && self.last_beat.is_some() && (t - a.beats[beat]) > 0.1 {
+        if jumped && (t - a.beats[beat]) > 0.1 {
             return;
         }
         let bar = a.bar_at(t);
@@ -221,29 +132,31 @@ impl LightEngine {
         let rp = |rng: &mut Rng| Pad::grid(rng.below(8) as u8, rng.below(8) as u8);
 
         if new_section && section.is_some() {
-            let big = if energy > 0.7 { Effect::Flash } else { Effect::Wave };
-            let origin = if big == Effect::Wave { Pad::grid(0, 7) } else { Pad::grid(3, 3) };
-            self.trigger(big, origin, color, now, 0.9 * k);
             if energy > 0.7 {
-                self.trigger(Effect::Wave, Pad::grid(7, 0), color.lerp(Rgb::WHITE, 0.3), now + 0.05, 0.8 * k);
+                self.trigger(&LightFx::new(Shape::Flash, color), Pad::grid(3, 3), now, 0.9 * k);
+                let fx = LightFx { size: 2.0, ..LightFx::new(Shape::Sweep, color.lerp(Rgb::WHITE, 0.3)) };
+                self.trigger(&fx, Pad::grid(7, 0), now + 0.05, 0.8 * k);
+            } else {
+                let fx = LightFx { size: 2.0, ..LightFx::new(Shape::Sweep, color) };
+                self.trigger(&fx, Pad::grid(0, 7), now, 0.9 * k);
             }
             return;
         }
         let hue_shift = |c: Rgb, rng: &mut Rng| c.lerp(Rgb::hsv(rng.float(), 0.9, 1.0), 0.25);
         if is_downbeat {
             let p = rp(&mut self.rng);
-            let kind = if energy > 0.8 {
-                Effect::Explosion
+            let shape = if energy > 0.8 {
+                Shape::Burst
             } else if energy > 0.5 {
-                Effect::Ripple
+                Shape::Ripple
             } else {
-                Effect::Glow
+                Shape::Glow
             };
-            self.trigger(kind, p, color, now, (0.6 + 0.4 * strength) * k);
+            self.trigger(&LightFx::new(shape, color), p, now, (0.6 + 0.4 * strength) * k);
             if energy > 0.85 && self.rng.float() < 0.5 * k {
                 let c = hue_shift(color, &mut self.rng);
                 let p = rp(&mut self.rng);
-                self.trigger(Effect::Rain, p, c, now, 0.7 * k);
+                self.trigger(&LightFx::new(Shape::Rain, c), p, now, 0.7 * k);
             }
         } else {
             let n = if energy > 0.75 { 2 } else { 1 };
@@ -252,34 +165,35 @@ impl LightEngine {
                     continue;
                 }
                 let p = rp(&mut self.rng);
-                let kind = match self.rng.below(4) {
-                    0 if energy > 0.6 => Effect::Cross,
-                    1 => Effect::Sparkle,
-                    _ => Effect::Glow,
+                let shape = match self.rng.below(4) {
+                    0 if energy > 0.6 => Shape::Plus,
+                    1 => Shape::Sparkle,
+                    _ => Shape::Glow,
                 };
                 let c = hue_shift(color, &mut self.rng);
-                self.trigger(kind, p, c, now, (0.4 + 0.5 * strength) * k);
+                self.trigger(&LightFx::new(shape, c), p, now, (0.4 + 0.5 * strength) * k);
             }
         }
     }
 
-    /// Teken achtergrond + alle actieve effecten op het speelveld (de rest van het frame blijft).
+    /// Draw the background plus all active effects on the grid (the rest of the frame is kept).
     pub fn render(&mut self, frame: &mut Frame, now: f64, background: Option<(Rgb, f32)>) {
-        self.effects.retain(|e| now - e.start < e.duration);
+        self.effects.retain(|e| e.alive(now));
         for pad in Pad::all_grid() {
             let (col, row) = pos(pad);
             let mut c = Rgb::BLACK;
             if self.settings.background
-                && let Some((bg, level)) = background {
-                    // Zachte verloop-gloed van onder naar boven, ademend met de luidheid.
-                    let h = (8.0 - row) / 8.0;
-                    let v = (0.05 + 0.12 * level) * (0.4 + 0.6 * h);
-                    c = bg.scale(v);
-                }
+                && let Some((bg, level)) = background
+            {
+                // Soft gradient glow from bottom to top, breathing with the loudness.
+                let h = (8.0 - row) / 8.0;
+                let v = (0.05 + 0.12 * level) * (0.4 + 0.6 * h);
+                c = bg.scale(v);
+            }
             for e in &self.effects {
-                let v = e.sample(col, row, now);
-                if v > 0.003 {
-                    c = c.add(e.color.scale(v.min(1.0)));
+                let s = e.sample(col, row, now);
+                if !s.is_off() {
+                    c = c.add(s);
                 }
             }
             frame.add(pad, c);
@@ -287,11 +201,11 @@ impl LightEngine {
     }
 }
 
-/// VU-meter op de rechterkolom (8 knoppen, onder = zacht).
+/// VU meter on the right-hand column (8 buttons, bottom = quiet).
 pub fn draw_vu(frame: &mut Frame, level: f32) {
     let lit = (level.clamp(0.0, 1.0) * 8.0).round() as u8;
     for i in 0..8u8 {
-        // i = 0 bovenaan
+        // i = 0 at the top
         let from_bottom = 7 - i;
         let c = if from_bottom < lit {
             if from_bottom >= 6 {
@@ -308,7 +222,7 @@ pub fn draw_vu(frame: &mut Frame, level: f32) {
     }
 }
 
-/// Logo laten pulseren op de tel. `phase` = 0..1 binnen de huidige tel.
+/// Pulse the logo on the beat. `phase` = 0..1 within the current beat.
 pub fn draw_logo(frame: &mut Frame, color: Rgb, phase: f32) {
     let v = (1.0 - phase.clamp(0.0, 1.0)).powi(2) * 0.9 + 0.1;
     frame.set(Pad::new(9, 9), color.scale(v));
@@ -319,27 +233,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_effect_lights_something_and_fades_out() {
-        for kind in Effect::ALL {
-            if kind == Effect::None {
-                continue;
-            }
+    fn every_shape_lights_something_and_fades_out() {
+        for shape in Shape::ALL {
             let mut le = LightEngine::new();
             le.settings.background = false;
-            le.trigger(kind, Pad::grid(3, 4), Rgb::CYAN, 0.0, 1.0);
+            le.trigger(&LightFx::new(shape, Rgb::CYAN), Pad::grid(3, 4), 0.0, 1.0);
             let mut max_lit = 0;
-            for step in 0..20 {
+            for step in 0..60 {
                 let mut f = Frame::default();
-                le.render(&mut f, step as f64 * 0.05, None);
+                le.render(&mut f, step as f64 * 0.04, None);
                 let lit = f.0.iter().filter(|c| !c.is_off()).count();
                 max_lit = max_lit.max(lit);
             }
-            assert!(max_lit > 0, "{kind:?} doet niets");
+            assert!(max_lit > 0, "{shape:?} doet niets");
             let mut f = Frame::default();
-            le.render(&mut f, 5.0, None);
-            assert!(f.0.iter().all(|c| c.is_off()), "{kind:?} blijft branden");
+            le.render(&mut f, 10.0, None);
+            assert!(f.0.iter().all(|c| c.is_off()), "{shape:?} blijft branden");
             assert_eq!(le.active_count(), 0);
         }
+    }
+
+    #[test]
+    fn layers_stack() {
+        let mut le = LightEngine::new();
+        let layers = [LightFx::new(Shape::Glow, Rgb::RED), LightFx::new(Shape::Flash, Rgb::BLUE)];
+        le.trigger_layers(&layers, Pad::grid(0, 0), 0.0, 1.0);
+        assert_eq!(le.active_count(), 2);
+        let mut f = Frame::default();
+        le.render(&mut f, 0.02, None);
+        let c = f.get(Pad::grid(0, 0));
+        assert!(c.r > 0 && c.b > 0, "beide lagen zichtbaar: {c:?}");
     }
 
     #[test]
@@ -360,8 +283,8 @@ mod tests {
             le.render(&mut f, t, Some((Rgb::RED, 0.5)));
             t += 1.0 / 60.0;
         }
-        // 8 seconden bij 120 BPM = 16 tellen; de meeste tellen geven een effect.
-        assert!(triggered >= 8 && triggered <= 17, "{triggered} effecten");
+        // 8 seconds at 120 BPM = 16 beats; most beats give an effect.
+        assert!((8..=17).contains(&triggered), "{triggered} effecten");
     }
 
     #[test]
