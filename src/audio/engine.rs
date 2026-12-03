@@ -29,6 +29,12 @@ pub const GROUP_DRUM: u8 = 2;
 pub const GROUP_CLICK: u8 = 3;
 /// Drumgroepen per soort (hi-hats stoppen elkaar, kicks niet), 10 + soort.
 pub const GROUP_DRUM_KIND: u8 = 10;
+/// Beat maken: 40 + spoor (zodat een spoor zichzelf kan afkappen).
+pub const GROUP_BEAT: u8 = 40;
+/// Beat maken: hi-hats van alle sporen kappen elkaar af.
+pub const GROUP_BEAT_HATS: u8 = 60;
+/// Live gespeelde noten (toetsenbord op het raster): 128 + toets.
+pub const GROUP_KEYS: u8 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayOpts {
@@ -62,6 +68,14 @@ impl PlayOpts {
 enum Cmd {
     SetBuffer(u8, Option<SongBuffer>),
     Play(PlayOpts),
+    /// Een eigen buffer spelen (noot, drumklank) zonder slot.
+    PlayBuf(SongBuffer, PlayOpts),
+    /// Op een vast moment (nanoseconden sinds de start van de engine) beginnen.
+    PlayAt(u64, PlayOpts, Option<SongBuffer>),
+    /// Een groep zacht laten uitklinken (seconden).
+    Release(u8, f32),
+    /// Alles wat nog gepland staat vergeten.
+    CancelScheduled,
     StopAll,
     SetVolume(f32),
 }
@@ -86,6 +100,8 @@ pub struct AudioEngine {
 
 #[derive(Clone, Debug)]
 struct Voice {
+    /// Eigen geluid (anders het slot).
+    own: Option<SongBuffer>,
     slot: u8,
     pos: usize,
     start: usize,
@@ -105,9 +121,14 @@ pub struct MixCore {
     pub volume: f32,
     fade_in_len: u32,
     fade_out_len: u32,
+    rate: u32,
+    /// Aantal frames dat al gemengd is (klok voor geplande stemmen).
+    frame: u64,
+    /// Geplande stemmen: (frame, opties, eigen buffer).
+    pending: Vec<(u64, PlayOpts, Option<SongBuffer>)>,
 }
 
-const MAX_VOICES: usize = 48;
+const MAX_VOICES: usize = 96;
 
 impl MixCore {
     pub fn new(rate: u32) -> Self {
@@ -117,6 +138,44 @@ impl MixCore {
             volume: 0.9,
             fade_in_len: (rate / 1000).max(1) * 2,
             fade_out_len: (rate / 1000).max(1) * 6,
+            rate: rate.max(1),
+            frame: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Plan een stem over `delay` frames.
+    pub fn schedule(&mut self, delay: u64, o: PlayOpts, own: Option<SongBuffer>) {
+        self.pending.push((self.frame + delay, o, own));
+    }
+
+    pub fn cancel_scheduled(&mut self) {
+        self.pending.clear();
+    }
+
+    /// Een groep zacht laten uitklinken in `secs` seconden.
+    pub fn release(&mut self, group: u8, secs: f32) {
+        let len = ((secs.max(0.002) * self.rate as f32) as u32).max(1);
+        for v in self.voices.iter_mut().filter(|v| v.group == group) {
+            if v.fade_out.is_none_or(|(left, _)| left > len) {
+                v.fade_out = Some((len, len));
+            }
+        }
+    }
+
+    fn fire_pending(&mut self) {
+        let now = self.frame;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].0 <= now {
+                let (_, o, own) = self.pending.swap_remove(i);
+                match own {
+                    Some(b) => self.play_buffer(b, o),
+                    None => self.play(o),
+                }
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -142,6 +201,19 @@ impl MixCore {
         }
         let Some(Some(buf)) = self.buffers.get(o.slot as usize) else { return };
         let frames = buf.len() / 2;
+        self.start_voice(o, frames, None);
+    }
+
+    /// Een eigen buffer spelen (stereo, interleaved).
+    pub fn play_buffer(&mut self, buf: SongBuffer, o: PlayOpts) {
+        if let Some(g) = o.choke {
+            self.fade(|v| v.group == g);
+        }
+        let frames = buf.len() / 2;
+        self.start_voice(o, frames, Some(buf));
+    }
+
+    fn start_voice(&mut self, o: PlayOpts, frames: usize, own: Option<SongBuffer>) {
         let end = o.end.min(frames);
         if o.start >= end {
             return;
@@ -152,6 +224,7 @@ impl MixCore {
             self.voices.remove(k);
         }
         self.voices.push(Voice {
+            own,
             slot: o.slot,
             pos: o.start,
             start: o.start,
@@ -172,6 +245,7 @@ impl MixCore {
     }
 
     pub fn stop_all(&mut self) {
+        self.pending.clear();
         self.fade(|_| true);
     }
 
@@ -182,15 +256,25 @@ impl MixCore {
 
     /// Eén stereoframe.
     pub fn next_frame(&mut self) -> (f32, f32) {
+        if !self.pending.is_empty() {
+            self.fire_pending();
+        }
+        self.frame += 1;
         let (mut l, mut r) = (0.0f32, 0.0f32);
         let (fi, fo) = (self.fade_in_len, self.fade_out_len);
         for v in &mut self.voices {
             if v.pos >= v.end {
                 continue;
             }
-            let Some(Some(buf)) = self.buffers.get(v.slot as usize) else {
-                v.pos = v.end;
-                continue;
+            let buf = match &v.own {
+                Some(b) => b,
+                None => match self.buffers.get(v.slot as usize) {
+                    Some(Some(b)) => b,
+                    _ => {
+                        v.pos = v.end;
+                        continue;
+                    }
+                },
             };
             let mut g = v.gain;
             if v.fade_in > 0 {
@@ -229,7 +313,7 @@ impl MixCore {
     }
 
     pub fn is_silent(&self) -> bool {
-        self.voices.is_empty()
+        self.voices.is_empty() && self.pending.is_empty()
     }
 }
 
@@ -242,11 +326,19 @@ struct Mixer {
 }
 
 impl Mixer {
-    fn handle_commands(&mut self) {
+    /// `now` = nanoseconden sinds de start; het eerste frame van deze callback hoort bij `now`.
+    fn handle_commands(&mut self, now: u64) {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
                 Cmd::SetBuffer(slot, b) => self.core.set_buffer(slot, b),
                 Cmd::Play(o) => self.core.play(o),
+                Cmd::PlayBuf(b, o) => self.core.play_buffer(b, o),
+                Cmd::PlayAt(at, o, own) => {
+                    let delay = at.saturating_sub(now) as u128 * self.core.rate as u128 / 1_000_000_000;
+                    self.core.schedule(delay as u64, o, own);
+                }
+                Cmd::Release(g, secs) => self.core.release(g, secs),
+                Cmd::CancelScheduled => self.core.cancel_scheduled(),
                 Cmd::StopAll => self.core.stop_all(),
                 Cmd::SetVolume(v) => self.core.volume = v.clamp(0.0, 1.5),
             }
@@ -254,8 +346,8 @@ impl Mixer {
     }
 
     fn render<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize, latency: Option<Duration>) {
-        self.handle_commands();
         let now = self.started.elapsed().as_nanos() as u64;
+        self.handle_commands(now);
         match self.core.head() {
             Some(h) => {
                 self.info.playhead.store(h as u64, Ordering::Relaxed);
@@ -379,6 +471,28 @@ impl AudioEngine {
 
     pub fn play_opts(&self, o: PlayOpts) {
         let _ = self.cmd.send(Cmd::Play(o));
+    }
+
+    /// Een eigen buffer meteen spelen.
+    pub fn play_buffer(&self, buf: SongBuffer, o: PlayOpts) {
+        let _ = self.cmd.send(Cmd::PlayBuf(buf, o));
+    }
+
+    /// Een stem op een vast moment laten beginnen (sample-precies, voor de sequencer).
+    /// Momenten in het verleden beginnen meteen.
+    pub fn play_at(&self, when: Instant, o: PlayOpts, buf: Option<SongBuffer>) {
+        let at = when.saturating_duration_since(self.started).as_nanos() as u64;
+        let _ = self.cmd.send(Cmd::PlayAt(at, o, buf));
+    }
+
+    /// Een groep zacht laten uitklinken (losgelaten toets).
+    pub fn release(&self, group: u8, secs: f32) {
+        let _ = self.cmd.send(Cmd::Release(group, secs));
+    }
+
+    /// Geplande stemmen vergeten (sequencer gestopt).
+    pub fn cancel_scheduled(&self) {
+        let _ = self.cmd.send(Cmd::CancelScheduled);
     }
 
     pub fn play_seconds(&self, start: f64, end: f64, choke: bool) {
@@ -601,6 +715,28 @@ mod tests {
         }
         c.cleanup();
         assert!(c.voices.is_empty());
+    }
+
+    #[test]
+    fn scheduled_own_buffer_starts_on_the_exact_frame_and_releases() {
+        let mut c = MixCore::new(1000);
+        c.volume = 1.0;
+        let o = PlayOpts { slot: 255, ..PlayOpts::one_shot(255, 0, usize::MAX, GROUP_KEYS) };
+        c.schedule(10, o, Some(tone(500, 0.5)));
+        let out: Vec<f32> = (0..20).map(|_| c.next_frame().0).collect();
+        assert!(out[..10].iter().all(|s| *s == 0.0), "{out:?}");
+        assert!(out[12] > 0.2, "{out:?}");
+        // Loslaten: binnen de uitklinktijd stil.
+        c.release(GROUP_KEYS, 0.05);
+        for _ in 0..60 {
+            c.next_frame();
+        }
+        c.cleanup();
+        assert!(c.is_silent());
+        // Stop vergeet ook wat nog gepland stond.
+        c.schedule(5, o, Some(tone(100, 0.5)));
+        c.stop_all();
+        assert!(c.is_silent());
     }
 
     #[test]

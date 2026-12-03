@@ -1,6 +1,7 @@
 //! De app: zwevende panelen (zijbalk, hoofdvlak, spelerbalk), achtergrondtaken en de koppeling
 //! tussen Launchpad, spel en scherm.
 
+mod beatmaker;
 mod covers;
 mod editor;
 mod library;
@@ -34,11 +35,12 @@ pub enum Tab {
     Profiles,
     Play,
     Studio,
+    Beat,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Settings];
+    const ALL: [Tab; 6] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Beat, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Tab {
             Tab::Profiles => "Profielen",
             Tab::Play => "Spelen",
             Tab::Studio => "Studio",
+            Tab::Beat => "Beat maken",
             Tab::Settings => "Instellingen",
         }
     }
@@ -56,6 +59,7 @@ impl Tab {
             Tab::Profiles => icon::GRID,
             Tab::Play => icon::GAME,
             Tab::Studio => icon::STUDIO,
+            Tab::Beat => icon::DRUM,
             Tab::Settings => icon::SETTINGS,
         }
     }
@@ -153,6 +157,10 @@ pub struct App {
     profile_pick: Option<String>,
     /// Wat er moet gebeuren zodra het liedje geladen is.
     pending_profile: Option<(PathBuf, profiles::ProfileAction)>,
+    /// Beat maken: project, sequencer, instrumenten.
+    beat: beatmaker::BeatState,
+    /// Was "Beat maken" het vorige beeldje open (om toetsen los te laten bij wisselen).
+    beat_tab_was: bool,
 }
 
 impl App {
@@ -179,7 +187,10 @@ impl App {
         let library = Library::load();
         let wake = ctx.clone();
         let watcher = Watcher::start(library.folders.clone(), move || wake.request_repaint());
+        let beat = beatmaker::BeatState::new(&cfg);
         let mut app = Self {
+            beat,
+            beat_tab_was: false,
             covers: covers::Covers::new(ctx.clone()),
             ctx,
             saved_cfg: cfg.clone(),
@@ -228,6 +239,7 @@ impl App {
             pending_profile: None,
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
+        app.beat_init();
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
         if app.library.folders.is_empty() && app.library.tracks.is_empty() {
             if let Some(dirs) = directories::UserDirs::new()
@@ -632,8 +644,15 @@ impl App {
         self.game.idle = self.cfg.idle;
         self.cfg.loop_quantize = self.game.looper.quantize;
         let studio = self.studio_owns_device();
+        let beat = self.tab == Tab::Beat;
+        if self.beat_tab_was && !beat {
+            self.beat_release_all(now);
+        }
+        self.beat_tab_was = beat;
         for ev in self.device.poll_events() {
-            if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some()) {
+            if beat && (ev.pad.is_grid() || ev.pad.right_index().is_some() || ev.pad.top_index().is_some()) {
+                self.beat_event(ev, now);
+            } else if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some()) {
                 self.studio_events.push(ev);
             } else {
                 self.game.handle(ev, now);
@@ -641,8 +660,13 @@ impl App {
         }
         self.handle_actions();
         self.game.update(now);
+        self.beat_tick(now);
         let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
         let (mut dev, scr) = self.game.render(now, (level * 1.6).min(1.0));
+        if beat {
+            // Beat maken neemt de hele Launchpad over.
+            dev = self.beat_frame(now);
+        }
         if studio && let Some(f) = &self.studio_frame {
             // Bovenrij en logo van het spel houden, het speelveld uit de Studio.
             for p in Pad::all_grid() {
@@ -849,6 +873,22 @@ impl App {
         }
         let now = self.now();
         let events = ctx.input(|i| i.events.clone());
+        if self.tab == Tab::Beat {
+            for e in &events {
+                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e
+                    && modifiers.command
+                {
+                    match key {
+                        egui::Key::Z if modifiers.shift => self.beat_redo(),
+                        egui::Key::Z => self.beat_undo(),
+                        egui::Key::Y => self.beat_redo(),
+                        _ => {}
+                    }
+                }
+            }
+            self.beat_keyboard(&events, now);
+            return;
+        }
         for e in events {
             // Ctrl+C / Ctrl+V in de Studio: stijl (kleur + licht) van een pad kopiëren en plakken.
             match &e {
@@ -1259,6 +1299,7 @@ impl eframe::App for App {
                     Tab::Profiles => self.profiles_view(ui),
                     Tab::Play => self.play_view(ui),
                     Tab::Studio => self.editor_view(ui),
+                    Tab::Beat => self.beat_view(ui),
                     Tab::Settings => self.settings_view(ui),
                 }
             });
@@ -1267,6 +1308,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.beat.proj.save(&self.beat.id);
+        self.cfg.beat_last = Some(self.beat.id.clone());
         if let Some(s) = &self.game.song {
             self.versions.sync_active(&s.map);
             self.versions.save(&s.key);

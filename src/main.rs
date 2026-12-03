@@ -4,6 +4,7 @@
 
 mod analysis;
 mod audio;
+mod beat;
 mod config;
 mod device;
 mod game;

@@ -1,6 +1,17 @@
 # Onderzoek: instrumenten, drums en een "FL Studio"-achtige PadPlay
 
-Stand: 3 december 2026. Er is nog niets gedownload of toegevoegd; dit is alleen onderzoek.
+Stand: 3 december 2026.
+
+**Update 4 december 2026:** deze punten zijn nu gebouwd:
+
+- **Stap 1:** GeneralUser GS met rustysynth, als download in de app.
+- 11 ingebouwde synths.
+- De stappen-sequencer (tab *Beat maken*) met patronen, rij, pianorol, opnemen, swing,
+  WAV-export en de Launchpad-weergaven Stappen, Drumpads en Toetsen.
+
+Nog open zijn de instrumentenwinkel (stap 2), HT-Demucs en MIDI-export.
+
+Het oorspronkelijke onderzoek staat hieronder.
 Licenties en groottes komen uit de bronnen onderaan. Controleer de licentie in het bestand zelf
 voordat iets echt in de app komt.
 

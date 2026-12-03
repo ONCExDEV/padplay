@@ -246,6 +246,46 @@ See *Drumkit* above.
 
 Everything is saved automatically, per song and per version.
 
+## Beat maken (*Make beats*)
+
+A small step sequencer in the style of FL Studio, playable on the Launchpad.
+
+- **8 tracks × 16 steps, 8 patterns (A–H).** Click or drag over the grid to place steps.
+  Right-click a step to give it an accent. *Rij* (*chain*) plays patterns one after another.
+  Undo and redo work with Ctrl+Z and Ctrl+Y.
+- **Sounds per track:**
+  - **Drum:** the built-in drum sounds, each with its own tuning and length.
+  - **Instrument:** 11 built-in synths (piano, e-piano, organ, bells, pluck, synth bass, 808,
+    lead, pad, strings, trumpet). They need no download.
+  - **SoundFont:** the 287 instruments and drum kits from GeneralUser GS (32 MB, a one-time
+    download inside the app). You can also pick any other `.sf2` file.
+- **Pianorol (*piano roll*)** for melody tracks. Choose a scale and a root note so that
+  in-scale notes stand out, and pick the length of new notes.
+- **Recording:** press record and play. Your notes land in the pattern, rounded to the
+  nearest step.
+- **Tempo, swing and metronome.** *Tik* (*tap tempo*) sets the BPM from your taps.
+- **WAV:** exports the beat as an audio file.
+- **Computer keyboard:**
+  - Space plays and stops.
+  - A W S E D F T G Y H U J K O L P play notes as piano keys.
+  - Z and X change the octave.
+
+On the Launchpad:
+
+- **Top row:**
+  - play, record;
+  - steps 1–8 or 9–16 (press the current half again to follow the playhead);
+  - three views;
+  - metronome.
+- **Right column:** mute per track.
+- **Views:**
+  - *Stappen* (*steps*): two rows per track.
+  - *Drumpads:* eight large pads to play and record. Patterns are on the bottom row.
+  - *Toetsen* (*keys*): the selected track as a keyboard in the chosen scale.
+
+GeneralUser GS is by S. Christian Collins and can be used freely in music
+([license](https://github.com/mrbumpy409/GeneralUser-GS)).
+
 ## Settings
 
 One category at a time, short rows with a switch or a choice; hover a label for its explanation.
