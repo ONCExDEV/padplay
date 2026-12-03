@@ -1,22 +1,40 @@
-//! Speelscherm: virtuele Launchpad, modus, moeilijkheid, score en de baan met wat er aankomt.
+//! Speelscherm: virtuele Launchpad, modus, moeilijkheid, score, looper (Jam) en de baan met wat
+//! er aankomt.
 
+use super::App;
 use super::pad_view::{self, Guide, PadOptions};
 use super::theme::{self, icon};
-use super::App;
 use crate::device::Pad;
-use crate::game::{Judgement, Mode};
+use crate::game::{ButtonAction, Judgement, LoopState, Mode, Quantize};
 use crate::song::Difficulty;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-pub const TOP_ICONS: [&str; 8] = [icon::RESTART, icon::PLAY, icon::PREV, icon::NEXT, icon::MUSIC, icon::TARGET, icon::EYE, icon::GRID];
-
-fn mode_icon(m: Mode) -> &'static str {
+pub fn mode_icon(m: Mode) -> &'static str {
     match m {
         Mode::Song => icon::MUSIC,
         Mode::Rhythm => icon::TARGET,
         Mode::Follow => icon::EYE,
         Mode::Free => icon::GRID,
+    }
+}
+
+/// Wat er op een knop boven/rechts op het scherm staat.
+pub fn button_label(a: ButtonAction) -> String {
+    match a {
+        ButtonAction::None => String::new(),
+        ButtonAction::Restart => icon::RESTART.into(),
+        ButtonAction::PlayPause => icon::PLAY.into(),
+        ButtonAction::Stop => icon::STOP.into(),
+        ButtonAction::PrevSong => icon::PREV.into(),
+        ButtonAction::NextSong => icon::NEXT.into(),
+        ButtonAction::Mode(m) => mode_icon(m).into(),
+        ButtonAction::NextMode => icon::SYNC.into(),
+        ButtonAction::LoopsMute => icon::VOLUME.into(),
+        ButtonAction::LoopsClear => icon::DELETE.into(),
+        ButtonAction::Metronome => icon::METRONOME.into(),
+        ButtonAction::Demo => icon::BOLT.into(),
+        other => other.short(),
     }
 }
 
@@ -27,35 +45,38 @@ impl App {
             theme::empty_state(ui, icon::GAME, "Nog geen liedje geladen", "Dubbelklik een liedje in de bibliotheek, of sleep er een in dit venster.");
             ui.add_space(14.0);
             ui.vertical_centered(|ui| {
-                if theme::button(ui, icon::LIBRARY, "Naar de bibliotheek").clicked() {
+                if theme::primary_button(ui, icon::LIBRARY, "Naar de bibliotheek").clicked() {
                     self.tab = super::Tab::Library;
                 }
             });
             return;
         }
         let avail = ui.available_size();
-        let lane_h = 112.0;
-        let side_w = (avail.x * 0.36).clamp(320.0, 440.0);
-        let pad_size = (avail.y - lane_h - 30.0).min(avail.x - side_w - 32.0).clamp(240.0, 720.0);
+        let lane_h = 116.0;
+        let side_w = (avail.x * 0.4).clamp(330.0, 480.0);
+        let pad_size = (avail.y - lane_h - 36.0).min(avail.x - side_w - 32.0).clamp(240.0, 720.0);
 
         ui.horizontal_top(|ui| {
             // ---- Virtuele Launchpad ----
             ui.vertical(|ui| {
                 let guides = self.guides(now);
-                let right_labels = self.right_labels();
-                let labels: [&str; 8] = std::array::from_fn(|i| right_labels[i].as_str());
-                let opts = PadOptions { guides: &guides, top_icons: Some(TOP_ICONS), right_labels: Some(labels), ..Default::default() };
+                let jam = self.game.mode == Mode::Free;
+                let top: [String; 8] = std::array::from_fn(|i| button_label(self.game.buttons.top(jam)[i]));
+                let right: [String; 8] = std::array::from_fn(|i| self.right_label(i));
+                let top_refs: [&str; 8] = std::array::from_fn(|i| top[i].as_str());
+                let right_refs: [&str; 8] = std::array::from_fn(|i| right[i].as_str());
+                let opts = PadOptions { guides: &guides, top_icons: Some(top_refs), right_labels: Some(right_refs), ..Default::default() };
                 let frame = self.screen_frame.clone();
                 let r = pad_view::launchpad(ui, &frame, pad_size, &mut self.pad_state, &opts);
                 self.feed_pad_response(&r);
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 let help = match r.hovered {
-                    Some(h) => hover_help(h),
+                    Some(h) => self.hover_help(h),
                     None => match self.game.mode {
                         Mode::Follow => "Volg de stip: de ring krimpt tot het moment daar is.".into(),
                         Mode::Song => "Druk op de witte pad. Zwak gekleurd = de pad daarna.".into(),
                         Mode::Rhythm => "Raak de pads op het moment dat ze fel oplichten.".into(),
-                        Mode::Free => "Elke gekleurde pad speelt een stukje van het liedje.".into(),
+                        Mode::Free => "Elke pad speelt een stukje. Rechts: loops opnemen en afspelen.".into(),
                     },
                 };
                 ui.label(theme::small_label(help));
@@ -63,81 +84,149 @@ impl App {
             ui.add_space(24.0);
             // ---- Rechterkant ----
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(side_w + 120.0));
-                self.song_header(ui);
-                ui.add_space(16.0);
-                self.mode_picker(ui, now);
-                ui.add_space(16.0);
-                if self.game.finished && self.game.song.is_some() {
-                    self.results(ui);
-                } else {
-                    self.stats_card(ui, now);
-                }
+                ui.set_width(ui.available_width().min(side_w + 140.0));
+                egui::ScrollArea::vertical().id_salt("play_side").max_height(pad_size + 24.0).auto_shrink([false, true]).show(ui, |ui| {
+                    self.song_header(ui);
+                    ui.add_space(16.0);
+                    self.mode_picker(ui, now);
+                    ui.add_space(16.0);
+                    if self.game.finished && self.game.song.is_some() {
+                        self.results(ui);
+                    } else if self.game.mode == Mode::Free {
+                        self.looper_card(ui, now);
+                    } else {
+                        self.stats_card(ui, now);
+                    }
+                });
             });
         });
         ui.add_space(12.0);
         self.note_lane(ui, now, lane_h);
     }
 
-    fn right_labels(&self) -> [String; 8] {
-        let mut out: [String; 8] = Default::default();
-        if let Some(s) = &self.game.song
-            && s.map.pages > 1
-            && self.game.mode != Mode::Rhythm
-        {
-            for p in 0..s.map.pages.min(8) {
-                out[p as usize] = format!("{}", p + 1);
+    fn right_label(&self, i: usize) -> String {
+        let jam = self.game.mode == Mode::Free;
+        let a = self.game.buttons.right(jam)[i];
+        // In Ritme/Volg is de rechterkolom een VU-meter.
+        if self.cfg.show.vu_meter && matches!(self.game.mode, Mode::Rhythm | Mode::Follow) {
+            return String::new();
+        }
+        if let ButtonAction::Page(p) = a {
+            let pages = self.game.song.as_ref().map(|s| s.map.pages).unwrap_or(1);
+            if p >= pages || pages <= 1 {
+                return String::new();
             }
         }
-        out
+        button_label(a)
+    }
+
+    fn hover_help(&self, p: Pad) -> String {
+        let jam = self.game.mode == Mode::Free;
+        if let Some(i) = p.top_index() {
+            return self.game.buttons.top(jam)[i as usize].name();
+        }
+        if let Some(i) = p.right_index() {
+            return self.game.buttons.right(jam)[i as usize].name();
+        }
+        if p.is_grid() {
+            if let Some(s) = &self.game.song
+                && let Some(k) = s.map.kit_pad_at(p)
+                && let Some(kp) = s.map.kit.as_ref().and_then(|kit| kit.pads.get(k))
+            {
+                return format!("Drum: {}", kp.name);
+            }
+            return format!("Pad {}", pad_view::pad_name(p));
+        }
+        "Logo".into()
     }
 
     /// Volg-stippen voor het scherm.
     fn guides(&self, now: f64) -> Vec<Guide> {
         let g = &self.game;
         let Some(s) = &g.song else { return Vec::new() };
-        match g.mode {
-            Mode::Song | Mode::Follow if !g.finished => {
-                let mut out = Vec::new();
-                for (k, (_, grp, dt)) in g.upcoming(2, now).into_iter().enumerate() {
-                    let group = &s.map.groups[grp];
-                    if group.page != g.page {
-                        continue;
-                    }
-                    if k == 1 && g.mode == Mode::Song {
-                        break;
-                    }
-                    let progress = match dt {
-                        Some(d) => 1.0 - (d as f32 / 1.2).clamp(0.0, 1.0),
-                        None => 0.85 + 0.15 * ((now * 4.0).sin() as f32),
-                    };
-                    let color = theme::led(group.color);
-                    if k == 0 {
-                        out.push(Guide { pad: group.pad, progress, color });
-                    } else if g.mode == Mode::Follow {
-                        out.push(Guide { pad: group.pad, progress: progress * 0.4, color: color.gamma_multiply(0.5) });
-                    }
+        let mut out = Vec::new();
+        if let Mode::Song | Mode::Follow = g.mode
+            && !g.finished
+        {
+            for (k, (_, grp, dt)) in g.upcoming(2, now).into_iter().enumerate() {
+                let group = &s.map.groups[grp];
+                if group.page != g.page {
+                    continue;
                 }
-                out.reverse();
-                out
+                if k == 1 && g.mode == Mode::Song {
+                    break;
+                }
+                let progress = match dt {
+                    Some(d) => 1.0 - (d as f32 / 1.2).clamp(0.0, 1.0),
+                    None => 0.85 + 0.15 * ((now * 4.0).sin() as f32),
+                };
+                let color = theme::led(group.color);
+                if k == 0 {
+                    out.push(Guide { pad: group.pad, progress, color });
+                } else if g.mode == Mode::Follow {
+                    out.push(Guide { pad: group.pad, progress: progress * 0.4, color: color.gamma_multiply(0.5) });
+                }
             }
-            _ => Vec::new(),
+            out.reverse();
+            // Drumklappen die eraan komen.
+            for (pad, color, dt) in g.upcoming_kit(now) {
+                out.push(Guide { pad, progress: 1.0 - (dt as f32 / 0.7).clamp(0.0, 1.0), color: theme::led(color) });
+            }
         }
+        out
     }
 
     fn song_header(&mut self, ui: &mut egui::Ui) {
+        let tex = match (&self.current_path, self.cfg.show_covers) {
+            (Some(p), true) => self.covers.get(&self.ctx, p),
+            _ => None,
+        };
         match &self.game.song {
             Some(s) => {
-                ui.label(theme::title(&s.track.title).size(24.0));
-                let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
-                ui.label(theme::dim(format!(
-                    "{artist}{:.0} BPM · {} · {} stukjes op {} pads",
-                    s.analysis.bpm,
-                    fmt_time(s.analysis.duration),
-                    s.map.slices.len(),
-                    s.map.groups.len()
-                )));
-                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    theme::cover(ui, tex.as_ref(), 76.0, theme::FAINT);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(theme::title(&s.track.title).size(24.0));
+                        let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
+                        let kit = if s.map.kit.is_some() { " · met drumkit" } else { "" };
+                        ui.label(theme::dim(format!(
+                            "{artist}{:.0} BPM · {} · {} stukjes op {} pads{kit}",
+                            s.analysis.bpm,
+                            fmt_time(s.analysis.duration),
+                            s.map.slices.len(),
+                            s.map.groups.len()
+                        )));
+                    });
+                });
+                ui.add_space(8.0);
+                // Alles wat je speelt opnemen en als WAV bewaren.
+                let now = self.now();
+                let rec = self.game.session_running();
+                let mut toggle = false;
+                ui.horizontal(|ui| {
+                    let label = match rec {
+                        Some(t0) => format!("Stop · {}", fmt_time(now - t0)),
+                        None => "Sessie opnemen".into(),
+                    };
+                    if theme::record_button(ui, &label, rec.is_some(), now).on_hover_text("Neem alles op wat je speelt (pads, drums, loops) en bewaar het als WAV").clicked() {
+                        toggle = true;
+                    }
+                    if self.wav_job.is_some() {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED));
+                        ui.label(theme::small_label("Mengen…"));
+                    }
+                });
+                if toggle {
+                    if rec.is_some() {
+                        self.finish_session(now);
+                    } else {
+                        self.game.start_session(now);
+                    }
+                }
+                let Some(s) = &self.game.song else { return };
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     let mut seen = Vec::new();
@@ -163,7 +252,7 @@ impl App {
     fn mode_picker(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.label(theme::overline("Modus"));
         ui.add_space(4.0);
-        let w = ((ui.available_width() - 8.0) / 2.0).max(140.0);
+        let w = ((ui.available_width() - 8.0) / 2.0).max(150.0);
         let mut chosen = None;
         egui::Grid::new("modes").spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
             for (k, m) in Mode::ALL.iter().enumerate() {
@@ -181,7 +270,7 @@ impl App {
             self.cfg.mode = m;
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| {
                 ui.label(theme::overline("Moeilijkheid"));
                 ui.add_space(2.0);
@@ -193,12 +282,11 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.label(theme::overline("Demo"));
-                ui.add_space(2.0);
-                let demo = self.game.autoplay;
-                let enabled = self.game.song.is_some() && self.game.mode != Mode::Free;
-                ui.add_enabled_ui(enabled, |ui| {
+            if self.game.mode != Mode::Free {
+                ui.vertical(|ui| {
+                    ui.label(theme::overline("Demo"));
+                    ui.add_space(2.0);
+                    let demo = self.game.autoplay;
                     if theme::segmented(ui, &["Uit", "Aan"], demo as usize, &["", "Laat de computer het voordoen"]).is_some() {
                         self.game.autoplay = !demo;
                         if self.game.autoplay && !self.game.running {
@@ -206,8 +294,56 @@ impl App {
                         }
                     }
                 });
-            });
+            }
         });
+        // Begin bij een deel (oefenen).
+        if self.game.mode != Mode::Free
+            && let Some(s) = &self.game.song
+        {
+            let secs: Vec<(usize, String)> = s
+                .analysis
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0)))))
+                .collect();
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(theme::overline("Begin bij"));
+                let mut pick: Option<usize> = None;
+                egui::ComboBox::from_id_salt("start_from").width(200.0).selected_text("Kies een deel…").show_ui(ui, |ui| {
+                    for (i, name) in &secs {
+                        if ui.selectable_label(false, name).clicked() {
+                            pick = Some(*i);
+                        }
+                    }
+                });
+                if let Some(i) = pick {
+                    self.game.start_from(i, now);
+                }
+            });
+        }
+        // Drumkit-opties direct bij het spelen.
+        let mut changed = false;
+        if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut())
+            && self.game.mode != Mode::Rhythm
+        {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::overline("Drums"));
+                if theme::pill(ui, "Ik speel de drums", !kit.auto_drums).on_hover_text("Uit = de computer speelt de drums mee, jij de melodie").clicked() {
+                    kit.auto_drums = !kit.auto_drums;
+                    changed = true;
+                }
+                if theme::pill(ui, "Aanwijzen", kit.guide_hits).on_hover_text("Drumklappen lichten op voordat ze komen").clicked() {
+                    kit.guide_hits = !kit.guide_hits;
+                    changed = true;
+                }
+            });
+        }
+        if changed && let Some(s) = &self.game.song {
+            crate::song::map::save(&s.key, &s.map);
+        }
     }
 
     fn stats_card(&mut self, ui: &mut egui::Ui, now: f64) {
@@ -238,7 +374,7 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 for j in Judgement::ALL {
                     theme::dot_label(ui, theme::led(j.color()).gamma_multiply(0.8), format!("{} {}", cap(j.name()), g.stats.counts[j as usize]));
@@ -248,6 +384,12 @@ impl App {
                 }
             });
             if let Some(s) = &g.song {
+                if s.map.kit.as_ref().is_some_and(|k| !k.auto_drums) && g.mode != Mode::Rhythm {
+                    let (hit, miss) = g.drum_stats;
+                    let pct = if hit + miss > 0 { hit as f32 / (hit + miss) as f32 * 100.0 } else { 0.0 };
+                    ui.add_space(4.0);
+                    theme::dot_label(ui, theme::WARN, format!("Drums: {hit} raak · {miss} gemist · {pct:.0}%"));
+                }
                 let (done, total) = match g.mode {
                     Mode::Song | Mode::Follow => (g.cursor, s.map.slices.len()),
                     Mode::Rhythm => (g.targets.iter().filter(|t| t.judged.is_some()).count(), g.targets.len()),
@@ -265,6 +407,138 @@ impl App {
         });
     }
 
+    /// Jam: vier loopsporen, metronoom en kwantiseren.
+    fn looper_card(&mut self, ui: &mut egui::Ui, now: f64) {
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(theme::strong(theme::icon_text(icon::LOOP, "Looper")).size(15.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Maatteller: vier tellen.
+                    let phase = self.game.looper.bar_phase(now);
+                    for k in (0..4).rev() {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                        let on = phase.is_some_and(|(_, b)| b == k);
+                        let col = if on {
+                            if k == 0 { theme::ACCENT } else { theme::TEXT }
+                        } else {
+                            theme::HOVER
+                        };
+                        ui.painter().circle_filled(r.center(), 4.5, col);
+                    }
+                    ui.label(theme::small_label(format!("{:.0} BPM", self.game.looper.bpm)));
+                });
+            });
+            ui.add_space(8.0);
+            for i in 0..4 {
+                let (state, prog, bars, n) = {
+                    let t = &self.game.looper.tracks[i];
+                    (t.state, t.progress(now), t.bars, t.events.len())
+                };
+                ui.horizontal(|ui| {
+                    // Grote knop met de toestand.
+                    let (icon_s, col, tip) = match state {
+                        LoopState::Empty => (icon::RECORD, theme::REC, "Opnemen (start direct of op de volgende maat)"),
+                        LoopState::Armed => (icon::RECORD, theme::WARN, "Wacht op de maat… klik om te annuleren"),
+                        LoopState::Recording => (icon::STOP, theme::REC, "Stop opnemen: de loop speelt meteen"),
+                        LoopState::Playing => (icon::VOLUME, theme::ACCENT, "Dempen"),
+                        LoopState::Muted => (icon::PLAY, theme::MUTED, "Weer aan"),
+                    };
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                    let blink = matches!(state, LoopState::Armed | LoopState::Recording) && ((now * 4.0).sin() > 0.0);
+                    let fill = match state {
+                        LoopState::Recording if blink => theme::REC,
+                        LoopState::Playing => theme::ACCENT_DIM,
+                        _ if resp.hovered() => theme::HOVER,
+                        _ => theme::BG,
+                    };
+                    ui.painter().circle_filled(r.center(), 18.0, fill);
+                    if state == LoopState::Playing || state == LoopState::Muted {
+                        // Voortgangsring.
+                        let pts: Vec<Pos2> = (0..=48)
+                            .map(|k| {
+                                let a = -std::f32::consts::FRAC_PI_2 + prog * std::f32::consts::TAU * k as f32 / 48.0;
+                                r.center() + Vec2::new(a.cos(), a.sin()) * 17.0
+                            })
+                            .collect();
+                        ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0, col)));
+                    }
+                    let icol = if state == LoopState::Recording && blink { Color32::WHITE } else { col };
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon_s, FontId::proportional(14.0), icol);
+                    if resp.on_hover_text(tip).clicked() {
+                        self.game.looper.press(i, now);
+                    }
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.label(theme::strong(format!("Loop {}", i + 1)));
+                        let desc = match state {
+                            LoopState::Empty => "Leeg".to_string(),
+                            LoopState::Armed => "Klaar om op te nemen".to_string(),
+                            LoopState::Recording => format!("Opnemen… {n} drukken"),
+                            LoopState::Playing => format!("{bars} maat{} · {n} drukken", if bars == 1 { "" } else { "en" }),
+                            LoopState::Muted => "Gedempt".to_string(),
+                        };
+                        ui.label(theme::small_label(desc));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(state != LoopState::Empty, |ui| {
+                            if theme::icon_button_sized(ui, icon::DELETE, "Loop wissen", 28.0, false).clicked() {
+                                self.game.looper.clear(i);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let met = self.game.looper.metronome;
+                if theme::pill(ui, &theme::icon_text(icon::METRONOME, "Metronoom"), met).clicked() {
+                    self.game.looper.toggle_metronome(now);
+                }
+                let any = self.game.looper.tracks.iter().any(|t| t.state != LoopState::Empty);
+                ui.add_enabled_ui(any, |ui| {
+                    if theme::button(ui, icon::VOLUME, "Alles dempen").clicked() {
+                        self.game.looper.toggle_all();
+                    }
+                    if theme::button(ui, icon::DELETE, "Alles wissen").clicked() {
+                        self.game.looper.clear_all();
+                        if let Some(a) = &self.game.audio {
+                            a.stop_all();
+                        }
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(theme::overline("Op de maat leggen"));
+                let names: Vec<&str> = Quantize::ALL.iter().map(|q| q.name()).collect();
+                let cur = Quantize::ALL.iter().position(|q| *q == self.game.looper.quantize).unwrap_or(0);
+                if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
+                    self.game.looper.quantize = Quantize::ALL[i];
+                }
+            });
+            let any_empty = self.game.looper.tracks.iter().all(|t| t.state == LoopState::Empty);
+            if any_empty {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(theme::overline("Tempo"));
+                    let mut bpm = self.game.looper.bpm;
+                    if ui.add(egui::DragValue::new(&mut bpm).range(40.0..=260.0).speed(0.5).suffix(" BPM")).changed() {
+                        self.game.looper.set_tempo(bpm);
+                    }
+                    if let Some(s) = &self.game.song
+                        && ui.small_button("Liedje").on_hover_text("Tempo van het liedje").clicked()
+                    {
+                        self.game.looper.set_tempo(s.analysis.bpm);
+                    }
+                });
+            }
+            ui.add_space(6.0);
+            ui.label(theme::small_label("Op de Launchpad: knoppen rechts = loop 1–4, dempen en metronoom (aan te passen in Instellingen)."));
+        });
+    }
+
     fn results(&mut self, ui: &mut egui::Ui) {
         let g = &self.game;
         theme::card(ui, |ui| {
@@ -273,7 +547,7 @@ impl App {
             if g.stats.total() > 0 {
                 ui.horizontal(|ui| {
                     let grade = g.stats.grade();
-                    ui.label(RichText::new(grade).size(56.0).family(theme::semibold()).color(theme::TEXT));
+                    ui.label(RichText::new(grade).size(56.0).family(theme::semibold()).color(theme::ACCENT));
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.add_space(10.0);
@@ -293,6 +567,10 @@ impl App {
                         "Je timing zat netjes in het midden.".into()
                     };
                     ui.label(theme::small_label(hint));
+                }
+                let (hit, miss) = g.drum_stats;
+                if hit + miss > 0 {
+                    ui.label(theme::small_label(format!("Drums: {hit} van de {} geraakt.", hit + miss)));
                 }
             } else if g.autoplay {
                 ui.label(theme::dim("Demo afgelopen."));
@@ -318,7 +596,7 @@ impl App {
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         let p = ui.painter_at(rect);
-        p.rect(rect, CornerRadius::same(10), theme::RAISED, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED);
         let Some(s) = &self.game.song else { return };
         let dur = s.analysis.duration.max(0.1);
         let t = self.game.song_time(now);
@@ -341,27 +619,31 @@ impl App {
             let x = over.left() + i as f32 * 2.0;
             let h = (v * over.height() * 0.48).max(0.5);
             let played = (i as f64 / n as f64) * dur < t;
-            let c = if played { theme::TEXT.gamma_multiply(0.85) } else { Color32::from_rgb(70, 73, 80) };
+            let c = if played { theme::TEXT.gamma_multiply(0.85) } else { Color32::from_rgb(70, 70, 78) };
             p.line_segment([Pos2::new(x, over.center().y - h), Pos2::new(x, over.center().y + h)], Stroke::new(1.2, c));
         }
         let px = over.left() + (t.clamp(0.0, dur) / dur) as f32 * over.width();
         p.line_segment([Pos2::new(px, over.top() - 2.0), Pos2::new(px, over.bottom() + 3.0)], Stroke::new(1.5, theme::ACCENT));
-        // Klik op het overzicht in vrije modus: dat stukje spelen.
+        // Klik op het overzicht: in Jam dat stukje horen, anders vanaf dat deel beginnen.
         if resp.clicked()
-            && self.game.mode == Mode::Free
             && let Some(pos) = resp.interact_pointer_pos()
-            && over.contains(pos)
+            && over.expand(4.0).contains(pos)
         {
             let tt = ((pos.x - over.left()) / over.width()) as f64 * dur;
-            if let (Some(i), Some(a)) = (s.map.slice_at_time(tt), &self.game.audio) {
-                let sl = &s.map.slices[i];
-                a.play_seconds(sl.start, sl.end, true);
+            if self.game.mode == Mode::Free {
+                if let (Some(i), Some(a)) = (s.map.slice_at_time(tt), &self.game.audio) {
+                    let sl = &s.map.slices[i];
+                    a.play_seconds(sl.start, sl.end, true);
+                }
+            } else if let Some(sec) = s.analysis.section_at_bar(s.analysis.bar_at(tt)) {
+                self.game.start_from(sec, now);
+                return;
             }
         }
 
         // Noot-baan.
         let lane = Rect::from_min_max(Pos2::new(rect.left() + 14.0, over.bottom() + 14.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 10.0));
-        p.rect_filled(lane, CornerRadius::same(6), theme::SURFACE);
+        p.rect_filled(lane, CornerRadius::same(8), theme::PANEL);
         let hit_x = lane.left() + lane.width() * 0.12;
         let pps = 260.0f32; // pixels per seconde
         p.line_segment([Pos2::new(hit_x, lane.top() + 3.0), Pos2::new(hit_x, lane.bottom() - 3.0)], Stroke::new(2.0, theme::TEXT.gamma_multiply(0.6)));
@@ -375,6 +657,21 @@ impl App {
                 }
                 let base_start = s.map.slices.get(g.cursor).map(|x| x.start).unwrap_or(0.0);
                 let first_dt = g.expected_time(g.cursor).map(|e| e - now).unwrap_or(0.0);
+                // Drumklappen als kleine streepjes onderin.
+                if let Some(kit) = &s.map.kit
+                    && kit.guide_hits
+                    && !kit.auto_drums
+                {
+                    let st = g.song_time(now);
+                    for h in kit.hits.iter().filter(|h| h.time >= st - 0.2).take(80) {
+                        let x = hit_x + ((h.time - st) as f32) * pps;
+                        if x > lane.right() {
+                            break;
+                        }
+                        let c = kit.pads.get(h.pad).map(|k| theme::led(k.color)).unwrap_or(theme::MUTED);
+                        p.rect_filled(Rect::from_center_size(Pos2::new(x, lane.bottom() - 6.0), Vec2::new(3.0, 6.0)), 1.0, c);
+                    }
+                }
                 for i in g.cursor..(g.cursor + 40).min(s.map.slices.len()) {
                     let sl = &s.map.slices[i];
                     let dt = first_dt + (sl.start - base_start);
@@ -412,7 +709,27 @@ impl App {
                 }
             }
             Mode::Free => {
-                p.text(lane.center(), Align2::CENTER_CENTER, "Vrij spelen: klik op de golfvorm of op de pads om stukjes te horen", FontId::proportional(12.5), theme::FAINT);
+                // Loops als balkjes met een loper.
+                let lp = &g.looper;
+                let rows: Vec<(usize, f32, LoopState)> = lp.tracks.iter().enumerate().filter(|(_, t)| t.state != LoopState::Empty).map(|(i, t)| (i, t.progress(now), t.state)).collect();
+                if rows.is_empty() {
+                    p.text(lane.center(), Align2::CENTER_CENTER, "Jam: speel op de pads en neem loops op met de knoppen rechts", FontId::proportional(12.5), theme::FAINT);
+                } else {
+                    let h = (lane.height() - 8.0) / 4.0;
+                    for (i, prog, state) in rows {
+                        let y = lane.top() + 4.0 + i as f32 * h;
+                        let bar = Rect::from_min_size(Pos2::new(lane.left() + 70.0, y + h * 0.3), Vec2::new(lane.width() - 84.0, h * 0.4));
+                        p.text(Pos2::new(lane.left() + 10.0, y + h / 2.0), Align2::LEFT_CENTER, format!("Loop {}", i + 1), FontId::proportional(11.5), theme::MUTED);
+                        p.rect_filled(bar, CornerRadius::same(4), theme::HOVER);
+                        let col = match state {
+                            LoopState::Playing => theme::ACCENT,
+                            LoopState::Recording | LoopState::Armed => theme::REC,
+                            _ => theme::FAINT,
+                        };
+                        let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * prog, bar.height()));
+                        p.rect_filled(done, CornerRadius::same(4), col.gamma_multiply(0.6));
+                    }
+                }
             }
         }
     }
@@ -420,7 +737,7 @@ impl App {
 
 /// Kaart voor één speelmodus.
 fn mode_card(ui: &mut egui::Ui, m: Mode, selected: bool, width: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 58.0), Sense::click());
     let p = ui.painter();
     let fill = if selected {
         theme::ACCENT_DIM
@@ -429,17 +746,18 @@ fn mode_card(ui: &mut egui::Ui, m: Mode, selected: bool, width: f32) -> egui::Re
     } else {
         theme::RAISED
     };
-    let stroke = if selected { Stroke::new(1.0, theme::ACCENT) } else { Stroke::new(1.0, theme::BORDER) };
-    p.rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
-    p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::CENTER_CENTER, mode_icon(m), FontId::proportional(17.0), if selected { theme::ACCENT } else { theme::MUTED });
-    p.text(rect.left_top() + Vec2::new(38.0, 10.0), Align2::LEFT_TOP, m.name(), FontId::new(14.0, theme::semibold()), theme::TEXT);
+    p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), fill);
+    let ic = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(30.0));
+    p.circle_filled(ic.center(), 15.0, if selected { theme::ACCENT } else { theme::BG });
+    p.text(ic.center(), Align2::CENTER_CENTER, mode_icon(m), FontId::proportional(14.0), if selected { theme::ON_ACCENT } else { theme::MUTED });
+    p.text(rect.left_top() + Vec2::new(48.0, 11.0), Align2::LEFT_TOP, m.name(), FontId::new(14.0, theme::semibold()), theme::TEXT);
     let sub = match m {
         Mode::Song => "Jij bepaalt het tempo",
         Mode::Rhythm => "Op de maat, met score",
         Mode::Follow => "Aanwijzingen op scherm",
-        Mode::Free => "Elke pad een stukje",
+        Mode::Free => "Vrij spelen + looper",
     };
-    p.text(rect.left_top() + Vec2::new(38.0, 29.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), theme::MUTED);
+    p.text(rect.left_top() + Vec2::new(48.0, 31.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), theme::MUTED);
     resp
 }
 
@@ -453,23 +771,4 @@ fn cap(s: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
-}
-
-fn hover_help(p: Pad) -> String {
-    if let Some(i) = p.top_index() {
-        return match i {
-            0 => "Opnieuw beginnen".into(),
-            1 => "Start / pauze".into(),
-            2 => "Vorig liedje".into(),
-            3 => "Volgend liedje".into(),
-            k => format!("Modus: {}", Mode::ALL[(k - 4) as usize].name()),
-        };
-    }
-    if let Some(i) = p.right_index() {
-        return format!("Pagina {}", i + 1);
-    }
-    if p.is_grid() {
-        return format!("Pad {}", pad_view::pad_name(p));
-    }
-    "Logo".into()
 }

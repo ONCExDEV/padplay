@@ -53,6 +53,15 @@ pub enum Shape {
     Equalizer,
     Scanner,
     Plasma,
+    // Added in v2
+    Heart,
+    Lightning,
+    Pinwheel,
+    Corners,
+    Zigzag,
+    Bounce,
+    Glitch,
+    Waves,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,7 +90,7 @@ impl ShapeGroup {
 }
 
 impl Shape {
-    pub const ALL: [Shape; 36] = [
+    pub const ALL: [Shape; 44] = [
         Shape::Glow,
         Shape::Pulse,
         Shape::Hold,
@@ -118,6 +127,14 @@ impl Shape {
         Shape::Equalizer,
         Shape::Scanner,
         Shape::Plasma,
+        Shape::Heart,
+        Shape::Lightning,
+        Shape::Pinwheel,
+        Shape::Corners,
+        Shape::Zigzag,
+        Shape::Bounce,
+        Shape::Glitch,
+        Shape::Waves,
     ];
 
     pub fn name(self) -> &'static str {
@@ -158,6 +175,14 @@ impl Shape {
             Shape::Equalizer => "Equalizer",
             Shape::Scanner => "Scanner",
             Shape::Plasma => "Plasma",
+            Shape::Heart => "Hart",
+            Shape::Lightning => "Bliksem",
+            Shape::Pinwheel => "Windmolen",
+            Shape::Corners => "Hoeken",
+            Shape::Zigzag => "Zigzag",
+            Shape::Bounce => "Stuiterbal",
+            Shape::Glitch => "Glitch",
+            Shape::Waves => "Golven",
         }
     }
 
@@ -165,19 +190,19 @@ impl Shape {
         use Shape::*;
         match self {
             Glow | Pulse | Hold => ShapeGroup::Pad,
-            Ripple | Rings | Burst | Implode | Square | Diamond => ShapeGroup::Rings,
-            Plus | XCross | Star | Row | Column | Laser | Comet => ShapeGroup::Lines,
-            Sweep | Split | Wipe => ShapeGroup::Sweeps,
+            Ripple | Rings | Burst | Implode | Square | Diamond | Corners => ShapeGroup::Rings,
+            Plus | XCross | Star | Row | Column | Laser | Comet | Lightning => ShapeGroup::Lines,
+            Sweep | Split | Wipe | Zigzag | Waves => ShapeGroup::Sweeps,
             Rain | Sparkle | Confetti | Fireworks | Meteors => ShapeGroup::Particles,
-            Radar | Spiral | Snake | Border => ShapeGroup::Motion,
-            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma => ShapeGroup::Full,
+            Radar | Spiral | Snake | Border | Pinwheel | Bounce => ShapeGroup::Motion,
+            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch => ShapeGroup::Full,
         }
     }
 
     /// Does the direction setting change anything?
     pub fn uses_direction(self) -> bool {
         use Shape::*;
-        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill)
+        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce)
     }
 
     /// Duration in seconds at speed 1.
@@ -217,20 +242,48 @@ impl Shape {
             Equalizer => 1.8,
             Scanner => 1.4,
             Plasma => 2.2,
+            Heart => 0.9,
+            Lightning => 0.6,
+            Pinwheel => 1.4,
+            Corners => 1.0,
+            Zigzag => 1.0,
+            Bounce => 1.8,
+            Glitch => 0.9,
+            Waves => 1.4,
         }
     }
 
-    /// Direction that "Automatic" means for this shape.
-    fn auto_dir(self, origin: (f32, f32)) -> (f32, f32) {
+    /// What "from the pad" means for this shape: a travel direction plus, per axis, whether the
+    /// effect spreads to both sides (mirror). A pad in the middle sends the effect left and right,
+    /// a pad on an edge to the other side, a corner diagonally across.
+    fn auto_motion(self, origin: (f32, f32)) -> ((f32, f32), (bool, bool)) {
         match self {
-            Shape::Rain | Shape::Scanner => (0.0, 1.0),
-            Shape::Fill => (0.0, -1.0),
+            Shape::Rain | Shape::Scanner => ((0.0, 1.0), (false, false)),
+            Shape::Fill => ((0.0, -1.0), (false, false)),
             _ => {
-                // From the pad towards its mirror image across the grid:
-                // top right → bottom left, right edge → left, and so on.
-                let v = (7.0 - 2.0 * origin.0, 7.0 - 2.0 * origin.1);
-                let len = (v.0 * v.0 + v.1 * v.1).sqrt();
-                if len < 0.5 { (1.0, 0.0) } else { (v.0 / len, v.1 / len) }
+                // -1..1: how far the pad sits from the centre on each axis (sign = towards which side).
+                let cx = (7.0 - 2.0 * origin.0) / 7.0;
+                let cy = (7.0 - 2.0 * origin.1) / 7.0;
+                const CENTRAL: f32 = 0.3;
+                let (mx, my) = (cx.abs() < CENTRAL, cy.abs() < CENTRAL);
+                let (mut wx, mut wy) = (cx.abs(), cy.abs());
+                if mx && my {
+                    // Middle of the grid: spread horizontally, to the left and to the right.
+                    wx = 1.0;
+                    wy = 0.0;
+                } else {
+                    // A central axis still contributes a little, so the front bends (V-shape).
+                    if mx {
+                        wx = wx.max(0.12);
+                    }
+                    if my {
+                        wy = wy.max(0.12);
+                    }
+                }
+                let sx = if mx { 1.0 } else { cx.signum() };
+                let sy = if my { 1.0 } else { cy.signum() };
+                let len = (wx * wx + wy * wy).sqrt().max(1e-4);
+                ((sx * wx / len, sy * wy / len), (mx, my))
             }
         }
     }
@@ -285,10 +338,16 @@ pub enum Direction {
     UpRight,
     DownLeft,
     DownRight,
+    /// From the pad to the left and the right at the same time.
+    Horizontal,
+    /// From the pad up and down at the same time.
+    Vertical,
+    /// From the pad to every side.
+    Outward,
 }
 
 impl Direction {
-    pub const ALL: [Direction; 9] = [
+    pub const ALL: [Direction; 12] = [
         Direction::Auto,
         Direction::Up,
         Direction::Down,
@@ -298,6 +357,9 @@ impl Direction {
         Direction::UpRight,
         Direction::DownLeft,
         Direction::DownRight,
+        Direction::Horizontal,
+        Direction::Vertical,
+        Direction::Outward,
     ];
 
     pub fn name(self) -> &'static str {
@@ -311,6 +373,9 @@ impl Direction {
             Direction::UpRight => "Rechtsboven",
             Direction::DownLeft => "Linksonder",
             Direction::DownRight => "Rechtsonder",
+            Direction::Horizontal => "Links en rechts",
+            Direction::Vertical => "Omhoog en omlaag",
+            Direction::Outward => "Alle kanten",
         }
     }
 
@@ -326,22 +391,30 @@ impl Direction {
             Direction::UpRight => "↗",
             Direction::DownLeft => "↙",
             Direction::DownRight => "↘",
+            Direction::Horizontal => "↔",
+            Direction::Vertical => "↕",
+            Direction::Outward => "✶",
         }
     }
 
-    /// Unit vector in grid coordinates (x = column to the right, y = row downwards).
-    pub fn vector(self, shape: Shape, origin: (f32, f32)) -> (f32, f32) {
+    /// Unit vector in grid coordinates (x = column to the right, y = row downwards) plus,
+    /// per axis, whether the effect spreads to both sides of the pad.
+    pub fn motion(self, shape: Shape, origin: (f32, f32)) -> ((f32, f32), (bool, bool)) {
         const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        let fixed = |v: (f32, f32)| (v, (false, false));
         match self {
-            Direction::Auto => shape.auto_dir(origin),
-            Direction::Up => (0.0, -1.0),
-            Direction::Down => (0.0, 1.0),
-            Direction::Left => (-1.0, 0.0),
-            Direction::Right => (1.0, 0.0),
-            Direction::UpLeft => (-D, -D),
-            Direction::UpRight => (D, -D),
-            Direction::DownLeft => (-D, D),
-            Direction::DownRight => (D, D),
+            Direction::Auto => shape.auto_motion(origin),
+            Direction::Up => fixed((0.0, -1.0)),
+            Direction::Down => fixed((0.0, 1.0)),
+            Direction::Left => fixed((-1.0, 0.0)),
+            Direction::Right => fixed((1.0, 0.0)),
+            Direction::UpLeft => fixed((-D, -D)),
+            Direction::UpRight => fixed((D, -D)),
+            Direction::DownLeft => fixed((-D, D)),
+            Direction::DownRight => fixed((D, D)),
+            Direction::Horizontal => ((1.0, 0.0), (true, false)),
+            Direction::Vertical => ((0.0, 1.0), (false, true)),
+            Direction::Outward => ((D, D), (true, true)),
         }
     }
 }
@@ -432,6 +505,27 @@ fn hash(seed: u64, a: i32, b: i32) -> f32 {
     Rng::new(k).float()
 }
 
+/// Position of a cell along the travel direction (p) and across it (q), seen from `origin`.
+/// Mirrored axes use the distance instead of the signed offset, so the effect goes both ways.
+fn project(origin: (f32, f32), dir: (f32, f32), mirror: (bool, bool), col: f32, row: f32) -> (f32, f32) {
+    let mut dx = col - origin.0;
+    let mut dy = row - origin.1;
+    if mirror.0 {
+        dx = dx.abs();
+    }
+    if mirror.1 {
+        dy = dy.abs();
+    }
+    let (ux, uy) = dir;
+    (dx * ux + dy * uy, -dx * uy + dy * ux)
+}
+
+/// Mirror a coordinate back into 0..=7 (bouncing off the edges).
+fn reflect(x: f32) -> f32 {
+    let m = x.rem_euclid(14.0);
+    if m > 7.0 { 14.0 - m } else { m }
+}
+
 /// Rise at the start and fall at the end (0..1 over the lifetime).
 fn envelope(a: f32, rise: f32, fall: f32) -> f32 {
     let up = if rise > 0.0 { smooth(a / rise) } else { 1.0 };
@@ -439,15 +533,16 @@ fn envelope(a: f32, rise: f32, fall: f32) -> f32 {
     up.min(down)
 }
 
-/// Grid corners, used to project directional effects.
-const CORNERS: [(f32, f32); 4] = [(0.0, 0.0), (7.0, 0.0), (0.0, 7.0), (7.0, 7.0)];
-
 /// A running effect.
 #[derive(Clone, Debug)]
 pub struct Instance {
     pub fx: LightFx,
     pub origin: (f32, f32),
     pub dir: (f32, f32),
+    /// Spread to both sides on the x / y axis.
+    pub mirror: (bool, bool),
+    /// Range of the projection along `dir` over the whole grid.
+    prange: (f32, f32),
     pub start: f64,
     pub duration: f64,
     pub intensity: f32,
@@ -460,11 +555,21 @@ pub struct Instance {
 
 impl Instance {
     pub fn new(fx: LightFx, origin: (f32, f32), start: f64, intensity: f32, seed: u64, n: u32) -> Self {
-        let dir = fx.direction.vector(fx.shape, origin);
+        let (dir, mirror) = fx.direction.motion(fx.shape, origin);
+        let mut prange = (f32::MAX, f32::MIN);
+        for r in 0..8 {
+            for c in 0..8 {
+                let (p, _) = project(origin, dir, mirror, c as f32, r as f32);
+                prange.0 = prange.0.min(p);
+                prange.1 = prange.1.max(p);
+            }
+        }
         Self {
             fx,
             origin,
             dir,
+            mirror,
+            prange,
             start,
             duration: fx.duration(),
             intensity: intensity.clamp(0.0, 1.5),
@@ -515,11 +620,8 @@ impl Instance {
         let w = 0.5 * s;
         let (ux, uy) = self.dir;
         // Projection along the direction (p) and across it (q).
-        let p = dx * ux + dy * uy;
-        let q = -dx * uy + dy * ux;
-        let proj = |x: f32, y: f32| (x - ox) * ux + (y - oy) * uy;
-        let pmax = CORNERS.iter().map(|c| proj(c.0, c.1)).fold(f32::MIN, f32::max);
-        let pmin = CORNERS.iter().map(|c| proj(c.0, c.1)).fold(f32::MAX, f32::min);
+        let (p, q) = project(self.origin, self.dir, self.mirror, col, row);
+        let (pmin, pmax) = self.prange;
         let span = (pmax - pmin).max(1.0);
         let base_t = a * self.fx.shape.base_duration() as f32;
         let core = |d: f32| -> f32 {
@@ -814,9 +916,88 @@ impl Instance {
                 let env = envelope(a, 0.15, 0.3);
                 (env * (0.55 + 0.45 * vv / 4.0), vv / 8.0 + 0.5)
             }
+            Heart => {
+                // A heart in the middle of the grid that pops up and fades away.
+                let pop = 0.75 + 0.35 * smooth(a / 0.25) - 0.1 * smooth((a - 0.25) / 0.3);
+                let sc = 3.4 * pop * s.clamp(0.6, 1.4);
+                let x = (col - 3.5) / sc;
+                let y = -(row - 3.6) / sc;
+                let f = (x * x + y * y - 1.0).powi(3) - x * x * y * y * y;
+                let v = if f <= 0.0 { 1.0 } else { (1.0 - f * 6.0).max(0.0) * 0.4 };
+                (v * envelope(a, 0.08, 0.35), ((x * x + y * y).sqrt() * 0.7).min(1.0))
+            }
+            Lightning => {
+                // A jagged bolt from top to bottom through the pad's column, then flickering.
+                let mut x = ox.round();
+                let target_row = row.round() as i32;
+                for r in 0..target_row.max(0) {
+                    let step = (hash(self.seed, r, 77) * 3.0).floor() - 1.0;
+                    x = (x + step).clamp(0.0, 7.0);
+                }
+                let reach = (a / 0.22).min(1.0) * 8.0;
+                if row > reach {
+                    return (0.0, 0.0);
+                }
+                let off = (col - x).abs();
+                let flicker = if a < 0.22 { 1.0 } else if ((a * 14.0) as i32) % 3 == 0 { 0.25 } else { 1.0 };
+                let v = if off < 0.5 { 1.0 } else if off < 1.5 { 0.22 * s.min(2.0) } else { 0.0 };
+                (v * flicker * fade.powf(0.8), row / 7.0)
+            }
+            Pinwheel => {
+                let theta = dy.atan2(dx);
+                let arms = (3.0 + s).round();
+                let v = ((theta * arms - a * TAU * 1.5).cos() * 0.5 + 0.5).powf(5.0);
+                let v = if d < 0.6 { 1.0 } else { v * (1.0 - d / 11.0).max(0.0) };
+                (v * envelope(a, 0.1, 0.25), (theta / TAU + 0.5).fract())
+            }
+            Corners => {
+                let dmin = CORNER_POINTS.iter().map(|c| ((col - c.0).powi(2) + (row - c.1).powi(2)).sqrt()).fold(f32::MAX, f32::min);
+                let r = a * 7.5;
+                (gauss(dmin - r, 0.55 * s) * fade.powf(0.6), dmin / 6.0)
+            }
+            Zigzag => {
+                let tri = |x: f32| ((x.rem_euclid(4.0)) - 2.0).abs();
+                let front = -2.0 + a * (pmax + 5.0);
+                let line = p - tri(q) * 0.8 * s.clamp(0.5, 2.0);
+                let v = gauss(line - front, 0.45 * s.max(0.6));
+                (v * envelope(a, 0.0, 0.2), ((p - pmin) / span).clamp(0.0, 1.0))
+            }
+            Bounce => {
+                // A ball that leaves the pad and bounces off the edges, with a short tail.
+                let side = (hash(self.seed, 3, 9) - 0.5) * 1.2;
+                let (vx, vy) = (ux - uy * side, uy + ux * side);
+                let speed = 16.0;
+                let mut v = 0.0f32;
+                for k in 0..4 {
+                    let tt = (a - k as f32 * 0.025).max(0.0);
+                    let bx = reflect(ox + vx * speed * tt);
+                    let by = reflect(oy + vy * speed * tt);
+                    let dd = ((col - bx).powi(2) + (row - by).powi(2)).sqrt();
+                    v = v.max(gauss(dd, 0.6 * s) * (1.0 - k as f32 * 0.28));
+                }
+                (v * envelope(a, 0.0, 0.2), a)
+            }
+            Glitch => {
+                let k = (a * 14.0) as i32;
+                let (ci, ri) = (col as i32, row as i32);
+                let block = hash(self.seed, ci / 2 + k * 13, ri + k * 7);
+                let on = block < 0.12 * s.clamp(0.5, 3.0) || hash(self.seed, ci + k * 3, ri / 2 + k) < 0.06;
+                (if on { fade.powf(0.5) } else { 0.0 }, hash(self.seed, ci + k, ri))
+            }
+            Waves => {
+                let reach = a * (pmax + 6.0);
+                if p > reach {
+                    return (0.0, 0.0);
+                }
+                let wave = (0.5 + 0.5 * (p * 1.1 / s - a * TAU * 2.5).sin()).powf(2.5);
+                (wave * envelope(a, 0.05, 0.3), ((p - pmin) / span).clamp(0.0, 1.0))
+            }
         }
     }
 }
+
+/// The four corners of the grid.
+const CORNER_POINTS: [(f32, f32); 4] = [(0.0, 0.0), (7.0, 0.0), (0.0, 7.0), (7.0, 7.0)];
 
 #[cfg(test)]
 mod tests {
@@ -869,6 +1050,46 @@ mod tests {
         assert!(inst.sample(0.0, 7.0, early).is_off());
         assert!(!inst.sample(0.0, 7.0, late).is_off(), "eindigt linksonder");
         assert!(inst.sample(7.0, 0.0, late).is_off());
+    }
+
+    #[test]
+    fn sweep_from_the_middle_goes_both_ways() {
+        let fx = LightFx { palette: Palette::Rainbow, ..LightFx::new(Shape::Sweep, Rgb::RED) };
+        for origin in [(3.0, 3.0), (4.0, 4.0), (3.0, 4.0)] {
+            let inst = Instance::new(fx, origin, 0.0, 1.0, 1, 0);
+            let lit = |c: f32, r: f32| (0..40).any(|k| !inst.sample(c, r, inst.duration * k as f64 / 40.0).is_off());
+            assert!(lit(0.0, origin.1), "links bereikt vanaf {origin:?}");
+            assert!(lit(7.0, origin.1), "rechts bereikt vanaf {origin:?}");
+            // Halverwege zijn beide kanten tegelijk aan (spiegelbeeld).
+            let t = inst.duration * 0.55;
+            let l = inst.sample(origin.0 - 2.0, origin.1, t);
+            let r = inst.sample(origin.0 + 2.0, origin.1, t);
+            assert_eq!(l.is_off(), r.is_off(), "symmetrisch vanaf {origin:?}");
+        }
+    }
+
+    #[test]
+    fn edge_pad_sweeps_to_the_other_side() {
+        let fx = LightFx::new(Shape::Sweep, Rgb::GREEN);
+        // Midden van de rechterrand → naar links.
+        let inst = Instance::new(fx, (7.0, 3.0), 0.0, 1.0, 1, 0);
+        let early = inst.duration * 0.12;
+        assert!(!inst.sample(7.0, 3.0, early).is_off());
+        assert!(inst.sample(0.0, 3.0, early).is_off());
+        assert!((0..40).any(|k| !inst.sample(0.0, 3.0, inst.duration * k as f64 / 40.0).is_off()));
+        // Bovenrand midden → omlaag.
+        let inst = Instance::new(fx, (3.0, 0.0), 0.0, 1.0, 1, 0);
+        assert!((0..40).any(|k| !inst.sample(3.0, 7.0, inst.duration * k as f64 / 40.0).is_off()));
+    }
+
+    #[test]
+    fn explicit_both_sides_directions() {
+        for (dir, a, b) in [(Direction::Horizontal, (0.0, 2.0), (7.0, 2.0)), (Direction::Vertical, (5.0, 0.0), (5.0, 7.0))] {
+            let fx = LightFx { direction: dir, ..LightFx::new(Shape::Wipe, Rgb::BLUE) };
+            let inst = Instance::new(fx, (5.0, 2.0), 0.0, 1.0, 1, 0);
+            let t = inst.duration * 0.58;
+            assert!(!inst.sample(a.0, a.1, t).is_off() && !inst.sample(b.0, b.1, t).is_off(), "{dir:?}");
+        }
     }
 
     #[test]

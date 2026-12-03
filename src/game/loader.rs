@@ -1,11 +1,23 @@
 //! Een liedje klaarmaken om te spelen: decoderen, analyseren (of uit de cache), omzetten naar de
-//! samplefrequentie van de geluidskaart en de indeling laden. Draait op een achtergrondthread.
+//! samplefrequentie van de geluidskaart, de indeling laden en (als er een drumkit is) melodie en
+//! drums scheiden. Draait op een achtergrondthread.
 
+use crate::analysis::stems::{self, DrumHit};
 use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
-use crate::song::{Difficulty, SongMap, Track, map};
+use crate::song::kit::KitSource;
+use crate::song::{Difficulty, LayoutStyle, SongMap, Track, map};
 use crate::util;
+use std::path::Path;
+
+/// Melodie- en drumdeel van een liedje (stereo, op de samplefrequentie van de geluidskaart).
+#[derive(Clone)]
+pub struct Stems {
+    pub melody: SongBuffer,
+    pub drums: SongBuffer,
+    pub hits: Vec<DrumHit>,
+}
 
 #[derive(Clone)]
 pub struct LoadedSong {
@@ -16,18 +28,49 @@ pub struct LoadedSong {
     /// Stereo, interleaved, op `rate`.
     pub buffer: SongBuffer,
     pub rate: u32,
+    /// Alleen als er een drumkit is (of de gebruiker er een maakt).
+    pub stems: Option<Stems>,
+    /// Eigen samples per kitpad (zelfde volgorde als `map.kit.pads`).
+    pub samples: Vec<Option<SongBuffer>>,
 }
 
-pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty) -> anyhow::Result<LoadedSong> {
+pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: LayoutStyle) -> anyhow::Result<LoadedSong> {
     let (audio, analysis) = analysis::analyze_file(&track.path)?;
     let samples = if audio.sample_rate == rate { audio.samples } else { resample_stereo(&audio.samples, audio.sample_rate, rate) };
     let key = util::file_key(&track.path);
-    let map = map::load_or_generate(&key, &analysis, difficulty);
+    let map = map::load_or_generate(&key, &analysis, difficulty, style);
     let mut track = track.clone();
     track.bpm = Some(analysis.bpm as f32);
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
     track.duration = analysis.duration;
-    Ok(LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate })
+    let stems = map.kit.is_some().then(|| compute_stems(&samples, rate));
+    let kit_samples = load_kit_samples(&map, rate);
+    Ok(LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems, samples: kit_samples })
+}
+
+/// Melodie en drums scheiden (een paar seconden werk).
+pub fn compute_stems(buffer: &[f32], rate: u32) -> Stems {
+    let sep = stems::separate(buffer, rate);
+    Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits }
+}
+
+/// Een eigen geluid inlezen (max. 12 s) op de samplefrequentie van de geluidskaart.
+pub fn load_sample(path: &Path, rate: u32) -> Option<SongBuffer> {
+    let a = crate::audio::decode_file(path).ok()?;
+    let mut s = if a.sample_rate == rate { a.samples } else { resample_stereo(&a.samples, a.sample_rate, rate) };
+    s.truncate(rate as usize * 2 * 12);
+    Some(SongBuffer::new(s))
+}
+
+pub fn load_kit_samples(map: &SongMap, rate: u32) -> Vec<Option<SongBuffer>> {
+    let Some(kit) = &map.kit else { return Vec::new() };
+    kit.pads
+        .iter()
+        .map(|p| match &p.source {
+            KitSource::File { path } => load_sample(path, rate),
+            KitSource::Stem { .. } => None,
+        })
+        .collect()
 }
 
 /// Alleen analyseren (voor "alles analyseren" in de bibliotheek). Geeft tempo en echte lengte terug.

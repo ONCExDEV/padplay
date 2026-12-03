@@ -1,10 +1,12 @@
 //! De "cover-indeling" van een liedje: in welke stukjes het geknipt is, welk stukje op welke pad
-//! zit, kleuren, lichteffecten en pagina's. Automatisch gemaakt, daarna volledig aan te passen.
+//! zit, kleuren, lichteffecten, pagina's en (optioneel) een drumkit. Automatisch gemaakt, daarna
+//! volledig aan te passen of zelf in te spelen.
 
+use super::kit::Kit;
 use crate::analysis::Analysis;
 use crate::device::{Pad, Rgb, color::SECTION_PALETTE};
 use crate::lights::{Direction, LightFx, Palette, Shape};
-use crate::util;
+use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -46,7 +48,53 @@ impl Difficulty {
             Difficulty::Easy => "1 maat per knop",
             Difficulty::Normal => "halve maat per knop",
             Difficulty::Hard => "1 tel per knop",
-            Difficulty::Expert => "halve tel per knop",
+            Difficulty::Expert => "tel + accenten",
+        }
+    }
+
+    /// Kortste stukje (s): zo wordt het nooit onspeelbaar snel.
+    pub fn min_slice(self) -> f64 {
+        match self {
+            Difficulty::Easy => 0.9,
+            Difficulty::Normal => 0.45,
+            Difficulty::Hard => 0.32,
+            Difficulty::Expert => 0.2,
+        }
+    }
+}
+
+/// Hoe de stukjes over de pads verdeeld worden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum LayoutStyle {
+    /// Elke maat of frase vormt een vormpje (blok, U, zigzag); makkelijk te onthouden.
+    #[default]
+    Patterns,
+    /// Delen afwisselend links en rechts (couplet links, refrein rechts).
+    Halves,
+    /// Klassiek: rij na rij.
+    Rows,
+    /// Verspreid over de grid (vast per liedje): meer bewegen, meer uitdaging.
+    Scatter,
+}
+
+impl LayoutStyle {
+    pub const ALL: [LayoutStyle; 4] = [LayoutStyle::Patterns, LayoutStyle::Halves, LayoutStyle::Rows, LayoutStyle::Scatter];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LayoutStyle::Patterns => "Patronen",
+            LayoutStyle::Halves => "Twee helften",
+            LayoutStyle::Rows => "Rijen",
+            LayoutStyle::Scatter => "Uitdaging",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            LayoutStyle::Patterns => "Elke maat vormt een herkenbaar vormpje; herhalingen gebruiken dezelfde pads",
+            LayoutStyle::Halves => "Delen afwisselend links en rechts, zoals couplet links en refrein rechts",
+            LayoutStyle::Rows => "Rij na rij, van links naar rechts",
+            LayoutStyle::Scatter => "Verspreid over de hele grid, vast per liedje",
         }
     }
 }
@@ -92,6 +140,12 @@ pub struct SongMap {
     pub edited: bool,
     /// Kleur per sectielabel (aanpasbaar).
     pub label_colors: Vec<Rgb>,
+    /// Hoe de pads verdeeld zijn.
+    #[serde(default)]
+    pub style: LayoutStyle,
+    /// Drumkit in een vaste zone (op elke pagina hetzelfde).
+    #[serde(default)]
+    pub kit: Option<Kit>,
 }
 
 impl SongMap {
@@ -100,7 +154,17 @@ impl SongMap {
         self.groups.iter().position(|g| g.page == page && g.pad == pad)
     }
 
-    /// Eerste stukje van een groep (wat er klinkt in vrij spelen).
+    /// Kitpad op deze plek (zelfde op elke pagina).
+    pub fn kit_pad_at(&self, pad: Pad) -> Option<usize> {
+        self.kit.as_ref().and_then(|k| k.pad_at(pad))
+    }
+
+    /// Hoort deze pad bij de drumzone?
+    pub fn in_kit_zone(&self, pad: Pad) -> bool {
+        self.kit.as_ref().is_some_and(|k| k.zone.contains(pad))
+    }
+
+    /// Eerste stukje van een groep (wat er klinkt in Jam).
     pub fn representative_slice(&self, group: usize) -> Option<usize> {
         self.slices.iter().position(|s| s.group == group)
     }
@@ -109,14 +173,20 @@ impl SongMap {
         self.slices.iter().position(|s| t >= s.start && t < s.end)
     }
 
+    /// Eerste stukje van deel `section` (om vanaf daar te oefenen).
+    pub fn first_slice_of_section(&self, section: usize) -> Option<usize> {
+        self.slices.iter().position(|s| s.section == section)
+    }
+
     /// Plaats de groep `g` op een andere pad; als daar al iets staat wisselen ze van plek.
     pub fn move_group(&mut self, g: usize, page: u8, pad: Pad) {
         if let Some(other) = self.group_at(page, pad)
-            && other != g {
-                let (op, opad) = (self.groups[g].page, self.groups[g].pad);
-                self.groups[other].page = op;
-                self.groups[other].pad = opad;
-            }
+            && other != g
+        {
+            let (op, opad) = (self.groups[g].page, self.groups[g].pad);
+            self.groups[other].page = op;
+            self.groups[other].pad = opad;
+        }
         self.groups[g].page = page;
         self.groups[g].pad = pad;
         self.pages = self.pages.max(page + 1);
@@ -152,7 +222,7 @@ impl SongMap {
         let label = self.groups[s.group].label;
         let color = self.groups[s.group].color;
         let lights = self.groups[s.group].lights.clone();
-        let (page, pad) = self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 7)));
+        let (page, pad) = self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0)));
         self.groups.push(Group { page, pad, color, lights, label });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);
@@ -214,11 +284,11 @@ impl SongMap {
         self.groups = new_groups;
     }
 
-    /// Eerste vrije pad, beginnend bij pagina `from_page`.
+    /// Eerste vrije pad (niet in de drumzone), beginnend bij pagina `from_page`.
     pub fn free_spot(&self, from_page: u8) -> Option<(u8, Pad)> {
         for page in (from_page..MAX_PAGES).chain(0..from_page) {
             for pad in Pad::all_grid() {
-                if self.group_at(page, pad).is_none() {
+                if self.group_at(page, pad).is_none() && !self.in_kit_zone(pad) {
                     return Some((page, pad));
                 }
             }
@@ -291,12 +361,89 @@ impl SongMap {
     pub fn groups_on_page(&self, page: u8) -> impl Iterator<Item = (usize, &Group)> {
         self.groups.iter().enumerate().filter(move |(_, g)| g.page == page)
     }
+
+    /// Een opname toepassen: elke druk (songtijd, pagina, pad) wordt een knipmoment, en het stukje
+    /// vanaf die druk klinkt voortaan op die pad. Wat vóór de eerste druk en na `end` ligt, blijft.
+    pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis) -> bool {
+        let mut presses: Vec<(f64, u8, Pad)> = presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).collect();
+        presses.sort_by(|x, y| x.0.total_cmp(&y.0));
+        // Twee drukken vlak na elkaar: alleen de eerste telt.
+        presses.dedup_by(|b, a| b.0 - a.0 < 0.06);
+        let Some(&(first, _, _)) = presses.first() else { return false };
+        let end = end.min(a.duration);
+        let mut before: Vec<Slice> = Vec::new();
+        let mut after: Vec<Slice> = Vec::new();
+        for s in &self.slices {
+            if s.end <= first + 1e-9 {
+                before.push(s.clone());
+            } else if s.start < first {
+                let mut t = s.clone();
+                t.end = first;
+                before.push(t);
+            }
+            if s.start >= end - 1e-9 {
+                after.push(s.clone());
+            } else if s.end > end {
+                let mut t = s.clone();
+                t.start = end;
+                after.push(t);
+            }
+        }
+        // Te kleine restjes bij het vorige/volgende stukje voegen.
+        if before.last().is_some_and(|s| s.duration() < 0.05) {
+            before.pop();
+            if let Some(l) = before.last_mut() {
+                l.end = first;
+            }
+        }
+        let mut new_slices = before;
+        if new_slices.is_empty() && first > 0.05 {
+            // Begin van het liedje vóór de eerste druk: zelfde pad als de eerste druk.
+            new_slices.push(Slice { start: 0.0, end: first, group: usize::MAX, section: 0, downbeat: true, strength: 0.5 });
+        } else if let Some(l) = new_slices.last_mut() {
+            l.end = first;
+        }
+        let first_group_fix = new_slices.iter().position(|s| s.group == usize::MAX);
+        for (k, &(t, page, pad)) in presses.iter().enumerate() {
+            let stop = presses.get(k + 1).map(|p| p.0).unwrap_or(end);
+            if stop - t < 0.02 {
+                continue;
+            }
+            let bar = a.bar_at(t);
+            let section = a.section_at_bar(bar).unwrap_or(0);
+            let label = a.sections.get(section).map(|s| s.label).unwrap_or(0);
+            let downbeat = a.bars.get(bar).is_some_and(|b| (t - b).abs() < 0.06);
+            let beat = a.beat_at(t);
+            let strength = a.beat_strength.get(beat).copied().unwrap_or(0.5);
+            let g = match self.group_at(page, pad) {
+                Some(g) => g,
+                None => {
+                    let color = self.label_colors.get(label).copied().unwrap_or(Rgb::CYAN);
+                    let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
+                    self.groups.push(Group { page, pad, color, lights: vec![pick_effect(energy, downbeat, k, color)], label });
+                    self.groups.len() - 1
+                }
+            };
+            new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength });
+        }
+        if let (Some(i), Some(first_new)) = (first_group_fix, new_slices.iter().find(|s| s.group != usize::MAX).map(|s| s.group)) {
+            new_slices[i].group = first_new;
+        }
+        new_slices.extend(after);
+        new_slices.retain(|s| s.group != usize::MAX && s.duration() > 0.0);
+        self.slices = new_slices;
+        self.remove_unused_groups();
+        self.pages = self.groups.iter().map(|g| g.page + 1).max().unwrap_or(1).max(1);
+        self.edited = true;
+        true
+    }
 }
 
-/// Tijden waarop geknipt wordt, op basis van tellen en maten.
+/// Tijden waarop geknipt wordt, op basis van tellen, maten en (Expert) sterke tussentellen.
 fn cut_times(a: &Analysis, difficulty: Difficulty) -> Vec<(f64, bool)> {
     let mut cuts: Vec<(f64, bool)> = Vec::new();
     let per = difficulty.beats_per_slice();
+    let half = a.beat_period() / 2.0;
     for (bi, &bar_start) in a.bars.iter().enumerate() {
         let bar_end = a.bar_end(bi);
         cuts.push((bar_start, true));
@@ -304,36 +451,41 @@ fn cut_times(a: &Analysis, difficulty: Difficulty) -> Vec<(f64, bool)> {
             continue;
         }
         // Tellen binnen deze maat.
-        let beats: Vec<f64> = a.beats.iter().copied().filter(|&b| b > bar_start + 0.02 && b < bar_end - 0.02).collect();
         let mut grid: Vec<f64> = vec![bar_start];
-        grid.extend(beats);
-        if per < 1.0 {
-            // halve tellen: midden tussen elke twee tellen
-            let mut fine = Vec::new();
-            for (k, &t) in grid.iter().enumerate() {
-                fine.push(t);
-                let next = grid.get(k + 1).copied().unwrap_or(bar_end);
-                fine.push((t + next) / 2.0);
-            }
-            grid = fine;
-        }
-        let step = (per / if per < 1.0 { 0.5 } else { 1.0 }).max(1.0) as usize;
-        let step = if per < 1.0 { 1 } else { step };
+        grid.extend(a.beats.iter().copied().filter(|&b| b > bar_start + 0.02 && b < bar_end - 0.02));
+        let step = if per >= 2.0 { 2 } else { 1 };
         for (k, &t) in grid.iter().enumerate().skip(1) {
             if k % step == 0 {
                 cuts.push((t, false));
             }
         }
+        if difficulty == Difficulty::Expert {
+            // Tussentellen alleen waar de muziek echt een accent heeft.
+            for (k, &t) in grid.iter().enumerate() {
+                let next = grid.get(k + 1).copied().unwrap_or(bar_end);
+                let mid = (t + next) / 2.0;
+                let accent = a.onsets.iter().any(|&(ot, s)| s >= 0.3 && (ot - mid).abs() < half * 0.35);
+                if accent {
+                    cuts.push((mid, false));
+                }
+            }
+        }
     }
     cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
     cuts.dedup_by(|x, y| (x.0 - y.0).abs() < 0.05);
-    // Te korte stukjes (< 0,12 s) samenvoegen.
+    // Te korte stukjes overslaan (maatstrepen gaan voor).
+    let min = difficulty.min_slice().min(a.beat_period() * per * 0.75);
     let mut out: Vec<(f64, bool)> = Vec::new();
     for c in cuts {
         if let Some(last) = out.last()
-            && c.0 - last.0 < 0.12 {
+            && c.0 - last.0 < min
+        {
+            if c.1 && !last.1 && out.len() > 1 {
+                out.pop();
+            } else {
                 continue;
             }
+        }
         out.push(c);
     }
     if out.first().is_none_or(|c| c.0 > 0.0) {
@@ -342,8 +494,103 @@ fn cut_times(a: &Analysis, difficulty: Difficulty) -> Vec<(f64, bool)> {
     out
 }
 
-/// Maak automatisch een complete indeling voor een liedje.
+/// Bezetting van de pads per pagina tijdens het indelen.
+struct Occupancy {
+    used: Vec<[bool; 64]>,
+    blocked: [bool; 64],
+}
+
+impl Occupancy {
+    fn new(kit: Option<&Kit>) -> Self {
+        let mut blocked = [false; 64];
+        if let Some(k) = kit {
+            for (i, b) in blocked.iter_mut().enumerate() {
+                *b = k.zone.contains(Pad::grid((i % 8) as u8, (i / 8) as u8));
+            }
+        }
+        Self { used: vec![[false; 64]; MAX_PAGES as usize], blocked }
+    }
+
+    fn free(&self, page: usize, c: usize, r: usize) -> bool {
+        c < 8 && r < 8 && !self.blocked[r * 8 + c] && !self.used[page][r * 8 + c]
+    }
+
+    fn take(&mut self, page: usize, c: usize, r: usize) {
+        self.used[page][r * 8 + c] = true;
+    }
+
+    /// Eerste plek (rij voor rij) waar een blok w×h past, binnen kolommen `cols`.
+    fn find_block(&self, page: usize, w: usize, h: usize, cols: (usize, usize)) -> Option<(usize, usize)> {
+        for r in 0..=8usize.saturating_sub(h) {
+            for c in cols.0..=cols.1.saturating_sub(w) {
+                if (0..h).all(|dy| (0..w).all(|dx| self.free(page, c + dx, r + dy))) {
+                    return Some((c, r));
+                }
+            }
+        }
+        None
+    }
+
+    fn first_free(&self, from_page: usize) -> Option<(usize, usize, usize)> {
+        for page in from_page..MAX_PAGES as usize {
+            for r in 0..8 {
+                for c in 0..8 {
+                    if self.free(page, c, r) {
+                        return Some((page, c, r));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Volgorde van de cellen binnen een blokje: verschillende vormpjes per soort deel.
+fn tile_order(w: usize, h: usize, pattern: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(w * h);
+    if h == 1 {
+        if pattern % 4 == 3 {
+            out.extend((0..w).rev().map(|x| (x, 0)));
+        } else {
+            out.extend((0..w).map(|x| (x, 0)));
+        }
+        return out;
+    }
+    match pattern % 4 {
+        // Z: boven links→rechts, onder links→rechts.
+        0 => (0..h).for_each(|y| out.extend((0..w).map(|x| (x, y)))),
+        // U: boven links→rechts, onder terug (rondje).
+        1 => (0..h).for_each(|y| {
+            if y % 2 == 0 {
+                out.extend((0..w).map(|x| (x, y)));
+            } else {
+                out.extend((0..w).rev().map(|x| (x, y)));
+            }
+        }),
+        // N: kolom voor kolom, steeds omlaag.
+        2 => (0..w).for_each(|x| out.extend((0..h).map(|y| (x, y)))),
+        // Spiegel-Z: rechts→links.
+        _ => (0..h).for_each(|y| out.extend((0..w).rev().map(|x| (x, y)))),
+    }
+    out
+}
+
+fn tile_size(n: usize) -> (usize, usize) {
+    match n {
+        0 | 1 => (1, 1),
+        2 => (2, 1),
+        3 | 4 => (2, 2),
+        _ => (n.div_ceil(2).min(4), 2),
+    }
+}
+
+/// Maak automatisch een complete indeling voor een liedje (standaardstijl, geen drumkit).
 pub fn generate(a: &Analysis, difficulty: Difficulty) -> SongMap {
+    generate_with(a, difficulty, LayoutStyle::default(), None)
+}
+
+/// Maak automatisch een indeling met een gekozen stijl en eventueel een drumkit.
+pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, kit: Option<Kit>) -> SongMap {
     let cuts = cut_times(a, difficulty);
     let n_labels = a.label_count().max(1);
     let label_colors: Vec<Rgb> = (0..n_labels).map(|l| SECTION_PALETTE[l % SECTION_PALETTE.len()]).collect();
@@ -372,68 +619,130 @@ pub fn generate(a: &Analysis, difficulty: Difficulty) -> SongMap {
         slices.push(Slice { start, end, group: 0, section, downbeat, strength });
     }
 
-    // Groepen: unieke sleutels in volgorde van eerste verschijning, per label gebundeld.
+    // Unieke sleutels per label, in volgorde van eerste verschijning.
     let mut label_order: Vec<usize> = Vec::new();
     for (label, _) in &keys {
         if !label_order.contains(label) {
             label_order.push(*label);
         }
     }
+    let downbeat_of: HashMap<(usize, usize), bool> = keys.iter().zip(&slices).rev().map(|(k, s)| (*k, s.downbeat)).collect();
+    let mut occ = Occupancy::new(kit.as_ref());
+    let halves_ok = style == LayoutStyle::Halves && !matches!(kit.as_ref().map(|k| k.zone), Some(super::kit::Zone::LeftHalf | super::kit::Zone::RightHalf));
+    let mut rng = Rng::new(a.duration.to_bits() ^ a.beats.len() as u64);
     let mut group_of_key: HashMap<(usize, usize), usize> = HashMap::new();
     let mut groups: Vec<Group> = Vec::new();
-    let mut page: u8 = 0;
-    let mut row: u8 = 0;
-    for &label in &label_order {
+    let mut page = 0usize;
+    let mut last_pad: Option<(usize, usize)> = None;
+    for (rank, &label) in label_order.iter().enumerate() {
         let mut positions: Vec<usize> = keys.iter().filter(|k| k.0 == label).map(|k| k.1).collect();
         positions.sort_unstable();
         positions.dedup();
-        let rows_needed = positions.len().div_ceil(8) as u8;
-        if row > 0 && row + rows_needed.min(8) > 8 {
-            page += 1;
-            row = 0;
-        }
-        let energy = a
-            .sections
-            .iter()
-            .filter(|s| s.label == label)
-            .map(|s| s.energy)
-            .fold(0.0f32, f32::max);
-        for (k, &pos) in positions.iter().enumerate() {
-            if row >= 8 {
-                page += 1;
-                row = 0;
-            }
-            let col = (k % 8) as u8;
-            let (p, r) = if page >= MAX_PAGES {
-                // Meer dan 8 pagina's: pads delen (komt bijna nooit voor).
-                let idx = groups.len() % 64;
-                (MAX_PAGES - 1, (idx / 8) as u8)
-            } else {
-                (page, row)
+        let energy = a.sections.iter().filter(|s| s.label == label).map(|s| s.energy).fold(0.0f32, f32::max);
+        let base = label_colors[label % label_colors.len()];
+        // Blokjes: 4 stukjes per blok, bij Expert per maat (max 8).
+        let mut tiles: Vec<Vec<usize>> = Vec::new();
+        for &pos in &positions {
+            let db = downbeat_of.get(&(label, pos)).copied().unwrap_or(false);
+            let new_tile = match tiles.last() {
+                None => true,
+                Some(t) if difficulty == Difficulty::Expert => (db && !t.is_empty()) || t.len() >= 8,
+                Some(t) => t.len() >= 4,
             };
-            let base = label_colors[label % label_colors.len()];
-            let color = if k % 2 == 1 { base.lerp(Rgb::WHITE, 0.12).scale(0.9) } else { base };
-            let first_of_bar = keys.iter().zip(&slices).find(|(kk, _)| **kk == (label, pos)).map(|(_, s)| s.downbeat).unwrap_or(false);
-            let lights = vec![pick_effect(energy, first_of_bar, pos, color)];
-            group_of_key.insert((label, pos), groups.len());
-            groups.push(Group { page: p, pad: Pad::grid(col, r), color, lights, label });
-            if col == 7 {
-                row += 1;
+            if new_tile {
+                tiles.push(Vec::new());
             }
+            tiles.last_mut().unwrap().push(pos);
         }
-        if !positions.len().is_multiple_of(8) {
-            row += 1;
+        let cols = if halves_ok { if rank % 2 == 0 { (0, 4) } else { (4, 8) } } else { (0, 8) };
+        for (ti, tile) in tiles.iter().enumerate() {
+            let color = if ti % 2 == 1 { base.lerp(Rgb::WHITE, 0.14).scale(0.92) } else { base };
+            let mut spots: Vec<(usize, usize, usize)> = Vec::with_capacity(tile.len());
+            match style {
+                LayoutStyle::Rows => {
+                    for _ in tile {
+                        if let Some(s) = occ.first_free(page) {
+                            occ.take(s.0, s.1, s.2);
+                            page = s.0;
+                            spots.push(s);
+                        }
+                    }
+                }
+                LayoutStyle::Scatter => {
+                    for _ in tile {
+                        let mut best: Option<(usize, usize, usize)> = None;
+                        for _ in 0..40 {
+                            let (c, r) = (rng.below(8), rng.below(8));
+                            if !occ.free(page, c, r) {
+                                continue;
+                            }
+                            let ok = last_pad.is_none_or(|(lc, lr)| {
+                                let d = ((c as f32 - lc as f32).powi(2) + (r as f32 - lr as f32).powi(2)).sqrt();
+                                (2.0..=5.5).contains(&d)
+                            });
+                            best = Some((page, c, r));
+                            if ok {
+                                break;
+                            }
+                        }
+                        let s = best.or_else(|| occ.first_free(page));
+                        if let Some(s) = s {
+                            occ.take(s.0, s.1, s.2);
+                            page = s.0;
+                            last_pad = Some((s.1, s.2));
+                            spots.push(s);
+                        }
+                    }
+                }
+                LayoutStyle::Patterns | LayoutStyle::Halves => {
+                    let (w, h) = tile_size(tile.len());
+                    let mut placed = None;
+                    for p in page..MAX_PAGES as usize {
+                        let found = occ.find_block(p, w, h, cols).or_else(|| if cols != (0, 8) { occ.find_block(p, w, h, (0, 8)) } else { None });
+                        if let Some((c, r)) = found {
+                            placed = Some((p, c, r));
+                            break;
+                        }
+                    }
+                    match placed {
+                        Some((p, c, r)) => {
+                            page = p;
+                            for &(dx, dy) in tile_order(w, h, rank).iter().take(tile.len()) {
+                                occ.take(p, c + dx, r + dy);
+                                spots.push((p, c + dx, r + dy));
+                            }
+                        }
+                        None => {
+                            for _ in tile {
+                                if let Some(s) = occ.first_free(page) {
+                                    occ.take(s.0, s.1, s.2);
+                                    page = s.0;
+                                    spots.push(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (k, &pos) in tile.iter().enumerate() {
+                // Meer dan alle pagina's vol (zeldzaam): pads delen.
+                let (p, c, r) = spots.get(k).copied().unwrap_or_else(|| (MAX_PAGES as usize - 1, groups.len() % 8, (groups.len() / 8) % 8));
+                let first_of_bar = downbeat_of.get(&(label, pos)).copied().unwrap_or(false);
+                let lights = vec![pick_effect(energy, first_of_bar, pos, color)];
+                group_of_key.insert((label, pos), groups.len());
+                groups.push(Group { page: p as u8, pad: Pad::grid(c as u8, r as u8), color, lights, label });
+            }
         }
     }
     for (s, k) in slices.iter_mut().zip(&keys) {
         s.group = group_of_key[k];
     }
     let pages = groups.iter().map(|g| g.page + 1).max().unwrap_or(1);
-    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors }
+    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit }
 }
 
 /// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.
-fn pick_effect(energy: f32, downbeat: bool, pos: usize, color: Rgb) -> LightFx {
+pub fn pick_effect(energy: f32, downbeat: bool, pos: usize, color: Rgb) -> LightFx {
     let fx = |shape: Shape| LightFx::new(shape, color);
     if pos == 0 {
         // Begin van een deel: iets groots over de hele grid.
@@ -472,13 +781,15 @@ pub fn map_path(key: &str, difficulty: Difficulty) -> std::path::PathBuf {
     util::sub_dir("maps").join(format!("{key}-{difficulty:?}.json"))
 }
 
-/// Laad een eerder aangepaste indeling, of maak een nieuwe.
-pub fn load_or_generate(key: &str, a: &Analysis, difficulty: Difficulty) -> SongMap {
+/// Laad een eerder aangepaste indeling, of maak een nieuwe in de gekozen stijl.
+pub fn load_or_generate(key: &str, a: &Analysis, difficulty: Difficulty, style: LayoutStyle) -> SongMap {
     if let Some(m) = util::load_json::<SongMap>(&map_path(key, difficulty))
-        && m.version == MAP_VERSION && !m.slices.is_empty() {
-            return m;
-        }
-    generate(a, difficulty)
+        && m.version == MAP_VERSION
+        && !m.slices.is_empty()
+    {
+        return m;
+    }
+    generate_with(a, difficulty, style, None)
 }
 
 pub fn save(key: &str, map: &SongMap) {
@@ -489,13 +800,41 @@ pub fn delete_saved(key: &str, difficulty: Difficulty) {
     let _ = std::fs::remove_file(map_path(key, difficulty));
 }
 
+/// Een cover om te delen: de indeling plus waar hij bij hoort.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CoverFile {
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub duration: f64,
+    pub map: SongMap,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis;
+    use crate::song::kit::{Kit, Zone};
 
     fn song() -> Analysis {
         analysis::analyze(&analysis::tests::synth_song(120.0, 32, 22050))
+    }
+
+    fn check_valid(m: &SongMap, a: &Analysis) {
+        assert!(!m.slices.is_empty());
+        assert_eq!(m.slices[0].start, 0.0);
+        assert!((m.slices.last().unwrap().end - a.duration).abs() < 1e-9);
+        for w in m.slices.windows(2) {
+            assert!((w[0].end - w[1].start).abs() < 1e-9, "gat tussen stukjes");
+        }
+        for (i, g) in m.groups.iter().enumerate() {
+            assert!(g.pad.is_grid());
+            for h in &m.groups[i + 1..] {
+                assert!(!(g.page == h.page && g.pad == h.pad), "dubbele plek {:?}", g.pad);
+            }
+        }
+        assert!(m.slices.iter().all(|s| s.group < m.groups.len()));
+        assert!(m.pages >= 1 && m.pages <= MAX_PAGES);
     }
 
     #[test]
@@ -503,32 +842,86 @@ mod tests {
         let a = song();
         for d in Difficulty::ALL {
             let m = generate(&a, d);
-            assert!(!m.slices.is_empty());
-            assert_eq!(m.slices[0].start, 0.0);
-            assert!((m.slices.last().unwrap().end - a.duration).abs() < 1e-9);
-            for w in m.slices.windows(2) {
-                assert!((w[0].end - w[1].start).abs() < 1e-9, "gat tussen stukjes");
-            }
+            check_valid(&m, &a);
             // Gemiddelde lengte past bij de moeilijkheid (120 BPM → 0,5 s per tel).
             let avg = a.duration / m.slices.len() as f64;
             let expected = 0.5 * d.beats_per_slice();
-            assert!((avg - expected).abs() < expected * 0.35, "{d:?}: gem {avg:.2}s, verwacht {expected:.2}s");
+            if d == Difficulty::Expert {
+                assert!((0.24..=0.55).contains(&avg), "Expert: gem {avg:.2}s");
+            } else {
+                assert!((avg - expected).abs() < expected * 0.35, "{d:?}: gem {avg:.2}s, verwacht {expected:.2}s");
+            }
+            // Nooit sneller dan het minimum.
+            let shortest = m.slices[..m.slices.len() - 1].iter().map(|s| s.duration()).fold(f64::MAX, f64::min);
+            assert!(shortest >= d.min_slice().min(0.5 * d.beats_per_slice() * 0.75) - 1e-6, "{d:?}: {shortest}");
         }
     }
 
     #[test]
-    fn repeated_sections_share_pads() {
+    fn every_style_is_valid_and_repeats_share_pads() {
         let a = song();
-        let m = generate(&a, Difficulty::Normal);
-        // Veel minder groepen dan stukjes, want delen herhalen zich.
-        assert!(m.groups.len() * 2 <= m.slices.len(), "{} groepen, {} stukjes", m.groups.len(), m.slices.len());
-        // Geen twee groepen op dezelfde plek.
-        for (i, g) in m.groups.iter().enumerate() {
-            for h in &m.groups[i + 1..] {
-                assert!(!(g.page == h.page && g.pad == h.pad), "dubbele plek");
+        for style in LayoutStyle::ALL {
+            for d in Difficulty::ALL {
+                let m = generate_with(&a, d, style, None);
+                check_valid(&m, &a);
+                assert!(m.groups.len() * 2 <= m.slices.len(), "{style:?} {d:?}: {} groepen, {} stukjes", m.groups.len(), m.slices.len());
             }
         }
-        assert!(m.pages >= 1 && m.pages <= MAX_PAGES);
+    }
+
+    #[test]
+    fn patterns_keep_consecutive_pads_close() {
+        let a = song();
+        let m = generate_with(&a, Difficulty::Hard, LayoutStyle::Patterns, None);
+        // Opeenvolgende stukjes liggen bijna altijd naast elkaar (zelfde blokje).
+        let mut near = 0;
+        let mut total = 0;
+        for w in m.slices.windows(2) {
+            let (g0, g1) = (&m.groups[w[0].group], &m.groups[w[1].group]);
+            if g0.page == g1.page && g0.label == g1.label {
+                total += 1;
+                if g0.pad.distance(g1.pad) <= 1.5 {
+                    near += 1;
+                }
+            }
+        }
+        assert!(near * 10 >= total * 6, "{near}/{total} dichtbij");
+        // Rijen-stijl is anders dan patronen.
+        let rows = generate_with(&a, Difficulty::Hard, LayoutStyle::Rows, None);
+        assert_ne!(rows.groups.iter().map(|g| g.pad).collect::<Vec<_>>(), m.groups.iter().map(|g| g.pad).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn kit_zone_stays_free() {
+        let a = song();
+        for zone in Zone::ALL {
+            let kit = Kit { zone, ..Default::default() };
+            let m = generate_with(&a, Difficulty::Normal, LayoutStyle::Patterns, Some(kit));
+            check_valid(&m, &a);
+            assert!(m.groups.iter().all(|g| !zone.contains(g.pad)), "{zone:?}");
+            assert!(m.free_spot(0).is_some_and(|(_, p)| !zone.contains(p)));
+        }
+    }
+
+    #[test]
+    fn recording_becomes_the_layout() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let presses = vec![(2.0, 0, Pad::grid(0, 0)), (2.5, 0, Pad::grid(1, 0)), (3.0, 1, Pad::grid(0, 0)), (3.5, 0, Pad::grid(0, 0))];
+        assert!(m.apply_recording(&presses, 4.0, &a));
+        check_valid(&m, &a);
+        let at = |t: f64| {
+            let s = &m.slices[m.slice_at_time(t).unwrap()];
+            let g = &m.groups[s.group];
+            (g.page, g.pad, s.start)
+        };
+        assert_eq!(at(2.1), (0, Pad::grid(0, 0), 2.0));
+        assert_eq!(at(2.6), (0, Pad::grid(1, 0), 2.5));
+        assert_eq!(at(3.2), (1, Pad::grid(0, 0), 3.0));
+        assert_eq!(at(3.7).0, 0);
+        assert!(m.pages >= 2);
+        // Na het einde van de opname is alles zoals het was.
+        assert!(m.slice_at_time(5.0).is_some());
     }
 
     #[test]

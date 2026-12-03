@@ -16,18 +16,26 @@ pub enum Category {
     Particles,
     Motion,
     Full,
+    Shapes,
+    Mirror,
+    Drums,
+    Themes,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 12] = [
         Category::Basic,
         Category::Rings,
         Category::Lines,
         Category::Sweeps,
+        Category::Mirror,
         Category::Rainbow,
         Category::Particles,
         Category::Motion,
+        Category::Shapes,
+        Category::Drums,
         Category::Full,
+        Category::Themes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -40,13 +48,17 @@ impl Category {
             Category::Particles => "Deeltjes",
             Category::Motion => "Beweging",
             Category::Full => "Hele grid",
+            Category::Shapes => "Figuren",
+            Category::Mirror => "Beide kanten",
+            Category::Drums => "Drums",
+            Category::Themes => "Thema's",
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Preset {
-    pub name: &'static str,
+    pub name: String,
     pub category: Category,
     pub fx: LightFx,
     /// Colour 1 comes from the pad (otherwise the preset's own colour).
@@ -78,8 +90,8 @@ pub struct UserPreset {
 
 struct B(Preset);
 
-fn p(name: &'static str, category: Category, shape: Shape) -> B {
-    B(Preset { name, category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false })
+fn p(name: impl Into<String>, category: Category, shape: Shape) -> B {
+    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false })
 }
 
 impl B {
@@ -266,8 +278,97 @@ fn build() -> Vec<Preset> {
         p("Bos", C::Full, Plasma).pal(Gradient).cols(FOREST_A, FOREST_B),
         p("Neon", C::Full, Plasma).pal(Gradient).cols(NEON_A, NEON_B),
         p("Zonsondergang", C::Full, Fill).pal(Gradient).cols(SUNSET_A, SUNSET_B),
+        p("Hart vullen", C::Full, Heart).size(1.2),
+        p("Glitch", C::Full, Glitch),
+        p("Regenboog-glitch", C::Full, Glitch).pal(Rainbow),
+        // ---- Figuren ----
+        p("Hart", C::Shapes, Heart),
+        p("Kloppend hart", C::Shapes, Heart).speed(1.6),
+        p("Roze hart", C::Shapes, Heart).cols(Rgb::new(255, 30, 120), Rgb::new(255, 160, 200)).pal(Gradient),
+        p("Bliksem", C::Shapes, Lightning),
+        p("Witte bliksem", C::Shapes, Lightning).pal(Gradient).fade_to_pad(w),
+        p("Snelle bliksem", C::Shapes, Lightning).speed(1.8),
+        p("Windmolen", C::Shapes, Pinwheel),
+        p("Snelle windmolen", C::Shapes, Pinwheel).speed(1.7),
+        p("Regenboog-windmolen", C::Shapes, Pinwheel).pal(Rainbow),
+        p("Hoeken", C::Shapes, Corners),
+        p("Hoeken (verloop)", C::Shapes, Corners).pal(Gradient).to(w),
+        p("Zigzag", C::Shapes, Zigzag),
+        p("Brede zigzag", C::Shapes, Zigzag).size(2.0),
+        p("Stuiterbal", C::Shapes, Bounce),
+        p("Grote stuiterbal", C::Shapes, Bounce).size(1.8),
+        p("Golven", C::Shapes, Waves),
+        p("Hoge golven", C::Shapes, Waves).size(2.0),
+        p("Regenboog-golven", C::Shapes, Waves).pal(RainbowFlow),
+        // ---- Drums: kort en krachtig ----
+        p("Kick", C::Drums, Ripple).size(1.4).speed(1.3),
+        p("Kick (wit)", C::Drums, Ripple).pal(Gradient).fade_to_pad(w).size(1.2).speed(1.4),
+        p("Diepe kick", C::Drums, Burst).size(1.6).speed(0.9),
+        p("Snare", C::Drums, Plus).speed(1.5),
+        p("Snare-kruis", C::Drums, XCross).speed(1.5),
+        p("Clap", C::Drums, Star).speed(1.6),
+        p("Hi-hat", C::Drums, Glow).size(0.6).speed(1.8),
+        p("Open hi-hat", C::Drums, Glow).size(1.2).speed(1.1),
+        p("Crash", C::Drums, Flash).speed(1.2).bright(0.8),
+        p("Ride", C::Drums, Sparkle).size(0.8).speed(1.6),
+        p("Tom", C::Drums, Square).speed(1.4),
+        p("Rimshot", C::Drums, Diamond).speed(1.8),
+        p("Shaker", C::Drums, Sparkle).size(0.5).speed(2.0),
+        p("808", C::Drums, Tunnel).speed(1.2),
     ];
-    list.into_iter().map(|b| b.0).collect()
+    let mut out: Vec<Preset> = list.into_iter().map(|b| b.0).collect();
+
+    // ---- Beide kanten: elke vorm met richting ook naar twee/alle kanten ----
+    let mirror_shapes = [Sweep, Laser, Comet, Wipe, Split, Zigzag, Waves, Bounce, Rain, Meteors, Scanner, Fill];
+    for s in mirror_shapes {
+        for d in [Horizontal, Vertical, Outward] {
+            for (suffix, pal) in [("", Solid), (" · regenboog", Rainbow)] {
+                let mut b = p(format!("{} · {}{suffix}", s.name(), d.name().to_lowercase()), C::Mirror, s).dir(d).pal(pal);
+                if s == Sweep || s == Wipe {
+                    b = b.size(2.0);
+                }
+                out.push(b.0);
+            }
+        }
+    }
+
+    // ---- Thema's: vaste kleuren op veel vormen ----
+    let themes: [(&str, Palette, Rgb, Rgb); 16] = [
+        ("Vuur", Gradient, FIRE_A, FIRE_B),
+        ("IJs", Gradient, ICE_A, w),
+        ("Neon", Gradient, NEON_A, NEON_B),
+        ("Zonsondergang", Gradient, SUNSET_A, SUNSET_B),
+        ("Oceaan", Gradient, OCEAN_A, OCEAN_B),
+        ("Bos", Gradient, FOREST_A, FOREST_B),
+        ("Lava", Gradient, LAVA_A, LAVA_B),
+        ("Goud", Gradient, Rgb::new(255, 120, 0), Rgb::new(255, 230, 120)),
+        ("Snoep", Gradient, Rgb::new(255, 80, 200), Rgb::new(120, 220, 255)),
+        ("Mint", Gradient, Rgb::new(0, 200, 120), Rgb::new(200, 255, 230)),
+        ("Paars", Gradient, Rgb::new(90, 0, 255), Rgb::new(255, 0, 255)),
+        ("Cyber", Gradient, Rgb::new(255, 230, 0), Rgb::new(0, 255, 255)),
+        ("Kers", Gradient, Rgb::new(160, 0, 30), Rgb::new(255, 100, 120)),
+        ("Wit", Solid, w, w),
+        ("Regenboog", Rainbow, Rgb::RED, w),
+        ("Regenboogstroom", RainbowFlow, Rgb::RED, w),
+    ];
+    let theme_shapes = [
+        Glow, Pulse, Ripple, Rings, Burst, Implode, Diamond, Plus, XCross, Star, Laser, Comet, Lightning, Sweep, Split, Wipe, Zigzag, Waves, Rain, Sparkle,
+        Confetti, Fireworks, Meteors, Radar, Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer,
+    ];
+    for (theme, pal, a, b) in themes {
+        for s in theme_shapes {
+            let name = format!("{theme} · {}", s.name().to_lowercase());
+            if out.iter().any(|x| x.name == name) {
+                continue;
+            }
+            let mut bp = p(name, C::Themes, s).pal(pal).cols(a, b);
+            if matches!(s, Sweep | Wipe | Waves) {
+                bp = bp.size(2.0);
+            }
+            out.push(bp.0);
+        }
+    }
+    out
 }
 
 /// All built-in presets.
@@ -306,7 +407,7 @@ mod tests {
     #[test]
     fn many_unique_presets_that_all_light_up() {
         let list = all();
-        assert!(list.len() >= 100, "{} presets", list.len());
+        assert!(list.len() >= 600, "{} presets", list.len());
         for (i, a) in list.iter().enumerate() {
             assert!(list[i + 1..].iter().all(|b| b.name != a.name), "dubbele naam {}", a.name);
             let fx = a.apply(Rgb::new(255, 0, 140));
@@ -326,6 +427,6 @@ mod tests {
     fn presets_are_recognised() {
         let p = find("Regenboog-sweep").unwrap();
         let fx = p.apply(Rgb::RED);
-        assert_eq!(matching(&fx).map(|m| m.name), Some("Regenboog-sweep"));
+        assert_eq!(matching(&fx).map(|m| m.name.as_str()), Some("Regenboog-sweep"));
     }
 }

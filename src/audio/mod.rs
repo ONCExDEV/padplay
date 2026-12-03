@@ -1,4 +1,4 @@
-//! Geluid: bestanden inlezen, samplerate omzetten en afspelen.
+//! Geluid: bestanden inlezen, samplefrequentie omzetten en afspelen.
 
 pub mod decode;
 pub mod engine;

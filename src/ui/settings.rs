@@ -4,6 +4,8 @@ use super::App;
 use super::theme::{self, icon};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{ManualPorts, Model, Rgb};
+use crate::game::{ButtonAction, ButtonMap, IdleStyle};
+use crate::song::LayoutStyle;
 use eframe::egui::{self, RichText};
 
 /// Eén regel: label (met uitleg) links, bediening rechts.
@@ -33,6 +35,8 @@ impl App {
                         ui.set_width(col_w);
                         self.launchpad_settings(ui);
                         ui.add_space(12.0);
+                        self.button_settings(ui);
+                        ui.add_space(12.0);
                         self.light_settings(ui);
                     });
                     ui.add_space(12.0);
@@ -42,11 +46,17 @@ impl App {
                         ui.add_space(12.0);
                         self.game_settings(ui);
                         ui.add_space(12.0);
+                        self.layout_settings(ui);
+                        ui.add_space(12.0);
                         self.data_settings(ui);
                     });
                 });
             } else {
                 self.launchpad_settings(ui);
+                ui.add_space(12.0);
+                self.button_settings(ui);
+                ui.add_space(12.0);
+                self.layout_settings(ui);
                 ui.add_space(12.0);
                 self.audio_settings(ui);
                 ui.add_space(12.0);
@@ -259,8 +269,112 @@ impl App {
         });
     }
 
+    /// Indeling van de pads: hoe de stukjes over de grid worden verdeeld.
+    fn layout_settings(&mut self, ui: &mut egui::Ui) {
+        let mut regen = false;
+        theme::section(ui, "Indeling van de pads", |ui| {
+            ui.label(theme::small_label("Geldt voor liedjes die je niet zelf hebt aangepast in de Studio."));
+            ui.add_space(6.0);
+            for style in LayoutStyle::ALL {
+                let on = self.cfg.layout_style == style;
+                let r = ui.horizontal(|ui| {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
+                    let p = ui.painter();
+                    let fill = if on { theme::HOVER } else if resp.hovered() { theme::RAISED } else { egui::Color32::TRANSPARENT };
+                    p.rect_filled(rect, egui::CornerRadius::same(theme::CARD_RADIUS), fill);
+                    let dot = rect.left_center() + egui::vec2(18.0, 0.0);
+                    p.circle_stroke(dot, 7.0, egui::Stroke::new(1.5, if on { theme::ACCENT } else { theme::MUTED }));
+                    if on {
+                        p.circle_filled(dot, 3.5, theme::ACCENT);
+                    }
+                    let font = if on { egui::FontId::new(14.0, theme::semibold()) } else { egui::FontId::proportional(14.0) };
+                    p.text(rect.left_top() + egui::vec2(36.0, 7.0), egui::Align2::LEFT_TOP, style.name(), font, theme::TEXT);
+                    p.text(rect.left_top() + egui::vec2(36.0, 26.0), egui::Align2::LEFT_TOP, style.description(), egui::FontId::proportional(12.0), theme::MUTED);
+                    resp
+                });
+                if r.inner.clicked() && !on {
+                    self.cfg.layout_style = style;
+                    regen = true;
+                }
+            }
+        });
+        if regen {
+            // Opnieuw indelen met de nieuwe stijl (eigen aanpassingen blijven staan).
+            self.set_difficulty(self.cfg.difficulty);
+            self.toast_good(format!("Indeling: {}", self.cfg.layout_style.name()));
+        }
+    }
+
+    /// Wat de knoppen boven en rechts van de Launchpad doen.
+    fn button_settings(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Knoppen boven en rechts", |ui| {
+            ui.label(theme::small_label("Kies per knop wat hij doet. Jam heeft een eigen indeling, zodat je daar kunt loopen."));
+            ui.add_space(6.0);
+            let current = (0..ButtonMap::PRESETS.len()).find(|i| ButtonMap::preset(*i) == self.cfg.buttons);
+            let mut names: Vec<&str> = ButtonMap::PRESETS.to_vec();
+            if current.is_none() {
+                names.push("Eigen");
+            }
+            let sel = current.unwrap_or(names.len() - 1);
+            row(ui, "Voorinstelling", "", |ui| {
+                if let Some(i) = theme::segmented(ui, &names, sel, &[])
+                    && i < ButtonMap::PRESETS.len()
+                {
+                    self.cfg.buttons = ButtonMap::preset(i);
+                }
+            });
+            let id = ui.scope_id().with("buttons_jam");
+            let mut jam = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+            if let Some(i) = theme::segmented(ui, &["Speelmodi", "Jam"], jam as usize, &["Speel het liedje, Ritme en Volg de stip", "Vrij spelen en loopen"]) {
+                jam = i == 1;
+                ui.data_mut(|d| d.insert_temp(id, jam));
+            }
+            ui.add_space(8.0);
+            let choices = ButtonAction::choices();
+            let edit = |ui: &mut egui::Ui, label: &str, slots: &mut [ButtonAction; 8], salt: &str| {
+                ui.vertical(|ui| {
+                    ui.label(theme::overline(label));
+                    for (i, a) in slots.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(theme::small_label(format!("{}", i + 1)));
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.5, theme::led(a.color()));
+                            egui::ComboBox::from_id_salt((salt, i)).width(150.0).selected_text(a.name()).show_ui(ui, |ui| {
+                                for c in &choices {
+                                    ui.selectable_value(a, *c, c.name());
+                                }
+                            });
+                        });
+                    }
+                });
+            };
+            let b = &mut self.cfg.buttons;
+            ui.horizontal_top(|ui| {
+                if jam {
+                    edit(ui, "Bovenrij", &mut b.jam_top, "jt");
+                    ui.add_space(16.0);
+                    edit(ui, "Rechterkolom", &mut b.jam_right, "jr");
+                } else {
+                    edit(ui, "Bovenrij", &mut b.play_top, "pt");
+                    ui.add_space(16.0);
+                    edit(ui, "Rechterkolom", &mut b.play_right, "pr");
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(theme::small_label("Tip: zet in Jam vier knoppen op Loop 1–4. Eén druk neemt op, nog een druk speelt af, nog een dempt."));
+        });
+    }
+
     fn light_settings(&mut self, ui: &mut egui::Ui) {
+        let mut idle = self.cfg.idle;
         theme::section(ui, "Lichtshow", |ui| {
+            row(ui, "Als er niets speelt", "Animatie op de Launchpad zonder liedje", |ui| {
+                egui::ComboBox::from_id_salt("idle").width(160.0).selected_text(idle.name()).show_ui(ui, |ui| {
+                    for s in IdleStyle::ALL {
+                        ui.selectable_value(&mut idle, s, s.name());
+                    }
+                });
+            });
             let s = &mut self.cfg.show;
             row(ui, "Hoeveelheid", "Hoe druk de automatische lichtshow is", |ui| {
                 ui.add(egui::Slider::new(&mut s.intensity, 0.0..=1.0).show_value(false));
@@ -272,6 +386,7 @@ impl App {
             ui.add_space(4.0);
             ui.label(theme::small_label("Het effect per pad stel je in de Studio in."));
         });
+        self.cfg.idle = idle;
     }
 
     fn data_settings(&mut self, ui: &mut egui::Ui) {

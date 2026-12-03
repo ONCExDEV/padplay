@@ -1,5 +1,6 @@
-// In release geen zwart consolevenster naast de app.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Nooit een zwart consolevenster naast de app (ook niet bij `cargo run`).
+// Alleen `--analyze` koppelt zich aan de console van waaruit hij gestart is.
+#![windows_subsystem = "windows"]
 
 mod analysis;
 mod audio;
@@ -16,6 +17,7 @@ use eframe::egui;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 2 && args[1] == "--analyze" {
+        attach_console();
         cli_analyze(&args[2..]);
         return;
     }
@@ -34,21 +36,48 @@ fn main() {
     }
 }
 
-/// Klein regenboog-raster als vensterpictogram.
+/// Een venster-app heeft geen console; voor `--analyze` lenen we die van de terminal.
+#[cfg(windows)]
+fn attach_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: eenvoudige Win32-aanroep zonder pointers.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+/// Vensterpictogram: 2×2 afgeronde pads, één in de accentkleur.
 fn app_icon() -> egui::IconData {
-    let n = 32u32;
+    let n = 64u32;
     let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+    let cell = 28.0f32;
+    let gap = 8.0f32;
+    let radius = 7.0f32;
     for y in 0..n {
         for x in 0..n {
-            let (cx, cy) = (x % 8, y % 8);
-            let inside = cx >= 1 && cy >= 1;
-            let h = ((x / 8 + y / 8) as f32) / 8.0;
-            let c = device::Rgb::hsv(h, 0.85, 1.0);
-            if inside {
-                rgba.extend_from_slice(&[c.r, c.g, c.b, 255]);
-            } else {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut px = [0u8, 0, 0, 0];
+            for k in 0..4u32 {
+                let ox = (k % 2) as f32 * (cell + gap);
+                let oy = (k / 2) as f32 * (cell + gap);
+                // Afstand tot een afgeronde rechthoek.
+                let qx = ((fx - ox - cell / 2.0).abs() - (cell / 2.0 - radius)).max(0.0);
+                let qy = ((fy - oy - cell / 2.0).abs() - (cell / 2.0 - radius)).max(0.0);
+                let dist = (qx * qx + qy * qy).sqrt() - radius;
+                let alpha = (0.5 - dist).clamp(0.0, 1.0);
+                if alpha > 0.0 {
+                    let c = if k == 0 { [52u8, 211, 153] } else { [235u8, 236, 240] };
+                    px = [c[0], c[1], c[2], (alpha * 255.0) as u8];
+                }
             }
+            rgba.extend_from_slice(&px);
         }
     }
     egui::IconData { rgba, width: n, height: n }

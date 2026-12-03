@@ -1,7 +1,8 @@
-﻿//! Muziekanalyse: tempo, tellen, maten, delen en energie. Volledig automatisch, één keer per liedje.
+//! Muziekanalyse: tempo, tellen, maten, delen en energie. Volledig automatisch, één keer per liedje.
 
 pub mod dsp;
 pub mod sections;
+pub mod stems;
 pub mod tempo;
 
 use crate::audio::AudioData;

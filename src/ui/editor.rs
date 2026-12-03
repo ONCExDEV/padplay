@@ -20,6 +20,30 @@ pub enum StudioTab {
     #[default]
     Light,
     Arrange,
+    Record,
+    Drums,
+}
+
+impl StudioTab {
+    pub const ALL: [StudioTab; 4] = [StudioTab::Light, StudioTab::Arrange, StudioTab::Record, StudioTab::Drums];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StudioTab::Light => "Licht",
+            StudioTab::Arrange => "Indeling",
+            StudioTab::Record => "Opnemen",
+            StudioTab::Drums => "Drums",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            StudioTab::Light => "Kleur en lichteffect per pad",
+            StudioTab::Arrange => "Knippen, pads verplaatsen en tempo",
+            StudioTab::Record => "Speel het liedje en kies de pads live op je Launchpad",
+            StudioTab::Drums => "Drums in een eigen zone, met eigen geluiden",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -39,7 +63,7 @@ pub struct EditorState {
     layer: usize,
     filter: PresetFilter,
     preset_search: String,
-    fx_engine: LightEngine,
+    pub fx_engine: LightEngine,
     new_preset_name: String,
     rng: Rng,
     // ---- Indeling ----
@@ -56,6 +80,22 @@ pub struct EditorState {
     context_t: f64,
     /// (begin, eind, starttijd) van het voorbeeld dat nu speelt.
     audio_preview: Option<(f64, f64, f64)>,
+    // ---- Ongedaan maken ----
+    pub undo: Vec<SongMap>,
+    pub redo: Vec<SongMap>,
+    /// Er werd vorig beeldje al iets veranderd (slepen = één stap).
+    pub changing: bool,
+    // ---- Opnemen ----
+    pub rec: Option<crate::game::record::Recording>,
+    /// Deel waar de opname begint (None = begin van het liedje).
+    pub rec_section: Option<usize>,
+    pub rec_last_beat: Option<i64>,
+    /// Pagina waarop opgenomen wordt.
+    pub rec_page: u8,
+    // ---- Drums ----
+    pub kit_sel: Option<usize>,
+    pub drum_pad_state: PadState,
+    pub rec_pad_state: PadState,
 }
 
 impl Default for EditorState {
@@ -82,6 +122,16 @@ impl Default for EditorState {
             arrange_pad_state: PadState::default(),
             context_t: 0.0,
             audio_preview: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            changing: false,
+            rec: None,
+            rec_section: None,
+            rec_last_beat: None,
+            rec_page: 0,
+            kit_sel: None,
+            drum_pad_state: PadState::default(),
+            rec_pad_state: PadState::default(),
         }
     }
 }
@@ -254,15 +304,53 @@ impl App {
             (s.track.title.clone(), format!("{artist}{:.0} BPM · {} pads · {status}", s.analysis.bpm, s.map.groups.len()))
         };
         let mut sub_tab = self.editor.sub;
+        let (mut undo, mut redo, mut export, mut import) = (false, false, false, false);
+        let (can_undo, can_redo) = (!self.editor.undo.is_empty(), !self.editor.redo.is_empty());
         theme::page_header(ui, &title, &sub, |ui| {
-            let cur = if sub_tab == StudioTab::Light { 0 } else { 1 };
-            if let Some(i) = theme::segmented(ui, &["Licht", "Indeling"], cur, &["Kleur en lichteffect per pad", "Knippen, pads verplaatsen en tempo"]) {
-                sub_tab = if i == 0 { StudioTab::Light } else { StudioTab::Arrange };
+            if theme::icon_button(ui, icon::IMPORT, "Cover importeren (.padplay)").clicked() {
+                import = true;
+            }
+            if theme::icon_button(ui, icon::EXPORT, "Cover delen: bewaar indeling, lichten en drums als .padplay").clicked() {
+                export = true;
+            }
+            ui.add_enabled_ui(can_redo, |ui| {
+                if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
+                    redo = true;
+                }
+            });
+            ui.add_enabled_ui(can_undo, |ui| {
+                if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
+                    undo = true;
+                }
+            });
+            ui.add_space(8.0);
+            let names: Vec<&str> = StudioTab::ALL.iter().map(|t| t.name()).collect();
+            let tips: Vec<&str> = StudioTab::ALL.iter().map(|t| t.tip()).collect();
+            let cur = StudioTab::ALL.iter().position(|t| *t == sub_tab).unwrap_or(0);
+            if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
+                sub_tab = StudioTab::ALL[i];
             }
         });
+        if undo {
+            self.studio_undo();
+        }
+        if redo {
+            self.studio_redo();
+        }
+        if export {
+            self.export_cover();
+        }
+        if import && let Some(p) = rfd::FileDialog::new().add_filter("PadPlay-cover", &["padplay"]).pick_file() {
+            self.import_cover(&p);
+        }
         if sub_tab != self.editor.sub {
+            if self.editor.rec.is_some() {
+                self.stop_recording(now);
+            }
             self.editor.sub = sub_tab;
         }
+        // Alles wat in dit beeldje aan de indeling verandert, wordt één stap om ongedaan te maken.
+        let before = self.game.song.as_ref().map(|s| s.map.clone());
         match self.editor.sub {
             StudioTab::Light => self.light_view(ui, now),
             StudioTab::Arrange => {
@@ -270,17 +358,37 @@ impl App {
                 self.studio_events.clear();
                 self.arrange_view(ui, now);
             }
+            StudioTab::Record => self.record_view(ui, now),
+            StudioTab::Drums => self.drums_view(ui, now),
+        }
+        let after_changed = match (&before, &self.game.song) {
+            (Some(b), Some(s)) => *b != s.map,
+            _ => false,
+        };
+        if after_changed {
+            if !self.editor.changing
+                && let Some(b) = before
+            {
+                self.editor.undo.push(b);
+                if self.editor.undo.len() > 60 {
+                    self.editor.undo.remove(0);
+                }
+                self.editor.redo.clear();
+            }
+            self.editor.changing = ui.input(|i| i.pointer.any_down());
+        } else if !ui.input(|i| i.pointer.any_down()) {
+            self.editor.changing = false;
         }
     }
 
-    fn save_map(&mut self) {
+    pub(super) fn save_map(&mut self) {
         if let Some(s) = &mut self.game.song {
             s.map.edited = true;
             map::save(&s.key, &s.map);
         }
     }
 
-    fn preview(&mut self, start: f64, end: f64) {
+    pub(super) fn preview(&mut self, start: f64, end: f64) {
         if let Some(a) = &self.game.audio {
             a.play_seconds(start, end, true);
         }
@@ -579,7 +687,7 @@ impl App {
                         ui.horizontal(|ui| {
                             egui::Grid::new("fx_dir").spacing(Vec2::new(3.0, 3.0)).show(ui, |ui| {
                                 use Direction::*;
-                                for row in [[UpLeft, Up, UpRight], [Left, Auto, Right], [DownLeft, Down, DownRight]] {
+                                for row in [[UpLeft, Up, UpRight], [Left, Auto, Right], [DownLeft, Down, DownRight], [Horizontal, Vertical, Outward]] {
                                     for d in row {
                                         if theme::icon_button_sized(ui, d.arrow(), d.name(), 28.0, fx.direction == d).clicked() {
                                             fx.direction = d;
@@ -593,7 +701,11 @@ impl App {
                                 ui.add_space(4.0);
                                 ui.label(RichText::new(fx.direction.name()).color(theme::TEXT));
                                 let tip = if fx.shape.uses_direction() {
-                                    if fx.direction == Direction::Auto { "Vanaf de pad naar de overkant" } else { "Altijd dezelfde kant op" }
+                                    match fx.direction {
+                                        Direction::Auto => "Vanaf de pad; vanuit het midden naar beide kanten",
+                                        Direction::Horizontal | Direction::Vertical | Direction::Outward => "Vanaf de pad naar beide kanten",
+                                        _ => "Altijd dezelfde kant op",
+                                    }
                                 } else {
                                     "Deze vorm heeft geen richting"
                                 };
@@ -711,10 +823,10 @@ impl App {
 
     fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
         // Zoeken + filters.
-        egui::Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::RAISED).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::SEARCH).color(theme::FAINT));
-                ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoek in presets").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
+                ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoek in presets (bv. vuur, regenboog, hart)").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
                 if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
                     self.editor.preset_search.clear();
                 }
@@ -725,13 +837,7 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             let mut chip = |ui: &mut egui::Ui, f: PresetFilter, text: &str| {
                 let sel = self.editor.filter == f;
-                let t = if sel { RichText::new(text).color(Color32::WHITE) } else { RichText::new(text).color(theme::MUTED) };
-                let b = egui::Button::new(t.size(12.5))
-                    .fill(if sel { theme::HOVER } else { Color32::TRANSPARENT })
-                    .stroke(if sel { Stroke::new(1.0, theme::BORDER_STRONG) } else { Stroke::new(1.0, theme::BORDER) })
-                    .corner_radius(CornerRadius::same(12))
-                    .min_size(Vec2::new(0.0, 24.0));
-                if ui.add(b).clicked() {
+                if theme::pill(ui, text, sel).clicked() {
                     self.editor.filter = f;
                 }
             };
@@ -791,11 +897,14 @@ impl App {
         let card_w = if w > 520.0 { 112.0 } else { 100.0 };
         let per_row = ((w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
         let card_w = ((w - 8.0 * (per_row as f32 - 1.0)) / per_row as f32).floor() - 1.0;
-        egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            for chunk in cards.chunks(per_row) {
+        let rows: Vec<&[(String, LightFx, bool)]> = cards.chunks(per_row).collect();
+        ui.label(theme::small_label(format!("{} effecten", cards.len())));
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]).show_rows(ui, card_w + 18.0 + 8.0, rows.len(), |ui, range| {
+            for chunk in &rows[range] {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    for (name, fx, mine) in chunk {
+                    for (name, fx, mine) in chunk.iter() {
                         let selected = current.is_some_and(|c| c == *fx);
                         let r = preset_card(ui, name, fx, origin, now, selected, card_w);
                         if r.clicked() {

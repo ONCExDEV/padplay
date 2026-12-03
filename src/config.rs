@@ -1,13 +1,63 @@
 //! Instellingen die bewaard blijven tussen sessies (%APPDATA%\PadPlay\config.json).
 
 use crate::device::{ManualPorts, Model};
-use crate::game::{GameSettings, Mode};
+use crate::game::record::RecQuantize;
+use crate::game::{ButtonMap, GameSettings, IdleStyle, Mode, Quantize};
 use crate::lights::ShowSettings;
 use crate::lights::presets::UserPreset;
-use crate::song::Difficulty;
+use crate::song::kit::Zone;
+use crate::song::{Difficulty, LayoutStyle};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// Sortering van de bibliotheek.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LibrarySort {
+    #[default]
+    Title,
+    Artist,
+    Bpm,
+    Duration,
+    Added,
+}
+
+impl LibrarySort {
+    pub const ALL: [LibrarySort; 5] = [LibrarySort::Title, LibrarySort::Artist, LibrarySort::Bpm, LibrarySort::Duration, LibrarySort::Added];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LibrarySort::Title => "Titel",
+            LibrarySort::Artist => "Artiest",
+            LibrarySort::Bpm => "Tempo",
+            LibrarySort::Duration => "Duur",
+            LibrarySort::Added => "Nieuwste",
+        }
+    }
+}
+
+/// Welke liedjes de bibliotheek laat zien.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Favorites,
+    Recent,
+    Edited,
+}
+
+impl LibraryFilter {
+    pub const ALL: [LibraryFilter; 4] = [LibraryFilter::All, LibraryFilter::Favorites, LibraryFilter::Recent, LibraryFilter::Edited];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LibraryFilter::All => "Alles",
+            LibraryFilter::Favorites => "Favorieten",
+            LibraryFilter::Recent => "Recent",
+            LibraryFilter::Edited => "Bewerkt",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +85,27 @@ pub struct Config {
     pub user_presets: Vec<UserPreset>,
     /// Kleuren die de gebruiker onlangs gekozen heeft (Studio).
     pub recent_colors: Vec<crate::device::Rgb>,
+    /// Hoe nieuwe indelingen gemaakt worden.
+    pub layout_style: LayoutStyle,
+    /// Wat de knoppen boven en rechts doen.
+    pub buttons: ButtonMap,
+    /// Animatie op de Launchpad zonder liedje.
+    pub idle: IdleStyle,
+    pub favorites: Vec<PathBuf>,
+    /// Laatst gespeelde liedjes, nieuwste eerst.
+    pub recent: Vec<PathBuf>,
+    pub library_sort: LibrarySort,
+    pub library_filter: LibraryFilter,
+    /// Hoesjes tonen in de bibliotheek.
+    pub show_covers: bool,
+    /// Looper: drukken op het raster leggen.
+    pub loop_quantize: Quantize,
+    /// Opnemen in de Studio: drukken op de tel leggen.
+    pub rec_quantize: RecQuantize,
+    /// Eén maat aftellen voor het opnemen.
+    pub rec_count_in: bool,
+    /// Waar een nieuwe drumkit komt.
+    pub kit_zone: Zone,
 }
 
 impl Default for Config {
@@ -55,6 +126,18 @@ impl Default for Config {
             keyboard_pads: true,
             user_presets: Vec::new(),
             recent_colors: Vec::new(),
+            layout_style: LayoutStyle::default(),
+            buttons: ButtonMap::default(),
+            idle: IdleStyle::default(),
+            favorites: Vec::new(),
+            recent: Vec::new(),
+            library_sort: LibrarySort::default(),
+            library_filter: LibraryFilter::default(),
+            show_covers: true,
+            loop_quantize: Quantize::default(),
+            rec_quantize: RecQuantize::default(),
+            rec_count_in: true,
+            kit_zone: Zone::default(),
         }
     }
 }
@@ -70,6 +153,24 @@ impl Config {
 
     pub fn save(&self) {
         let _ = util::save_json(&Self::path(), self);
+    }
+
+    pub fn is_favorite(&self, p: &PathBuf) -> bool {
+        self.favorites.contains(p)
+    }
+
+    pub fn toggle_favorite(&mut self, p: &PathBuf) {
+        if let Some(i) = self.favorites.iter().position(|f| f == p) {
+            self.favorites.remove(i);
+        } else {
+            self.favorites.push(p.clone());
+        }
+    }
+
+    pub fn push_recent(&mut self, p: &PathBuf) {
+        self.recent.retain(|r| r != p);
+        self.recent.insert(0, p.clone());
+        self.recent.truncate(50);
     }
 }
 
@@ -87,5 +188,21 @@ mod tests {
         let partial: Config = serde_json::from_str(r#"{"volume":0.3}"#).unwrap();
         assert_eq!(partial.volume, 0.3);
         assert_eq!(partial.difficulty, Difficulty::Normal);
+        assert_eq!(partial.buttons, ButtonMap::standard());
+    }
+
+    #[test]
+    fn favorites_and_recent() {
+        let mut c = Config::default();
+        let a = PathBuf::from("a.mp3");
+        let b = PathBuf::from("b.mp3");
+        c.toggle_favorite(&a);
+        assert!(c.is_favorite(&a));
+        c.toggle_favorite(&a);
+        assert!(!c.is_favorite(&a));
+        c.push_recent(&a);
+        c.push_recent(&b);
+        c.push_recent(&a);
+        assert_eq!(c.recent, vec![a, b]);
     }
 }

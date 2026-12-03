@@ -71,6 +71,13 @@ impl Pad {
         }
     }
 
+    #[cfg(test)]
+    pub fn distance(self, other: Pad) -> f32 {
+        let dx = self.x as f32 - other.x as f32;
+        let dy = self.y as f32 - other.y as f32;
+        (dx * dx + dy * dy).sqrt()
+    }
+
     pub fn is_grid(self) -> bool {
         self.kind() == PadKind::Grid
     }
@@ -92,12 +99,6 @@ impl Pad {
 
     pub fn all_grid() -> impl Iterator<Item = Pad> {
         (0..8u8).flat_map(|row| (0..8u8).map(move |col| Pad::grid(col, row)))
-    }
-
-    pub fn distance(self, other: Pad) -> f32 {
-        let dx = self.x as f32 - other.x as f32;
-        let dy = self.y as f32 - other.y as f32;
-        (dx * dx + dy * dy).sqrt()
     }
 }
 
