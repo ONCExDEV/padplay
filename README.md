@@ -193,7 +193,8 @@ One category at a time, short rows with a switch or a choice; hover a label for 
 - **Spelen** (*Play*): hints on the Launchpad (on/off, fade or blink), timing correction, leniency, count-in, automatic layout style.
 - **Licht** (*Light*): light show amount, press effects, glow, VU meter, logo pulse, idle animation.
 - **Geluid** (*Sound*): output device, volume and test sound.
-- **Gegevens** (*Data*): covers, data folder, clear the analysis cache.
+- **Weergave** (*Appearance*): theme — **Systeem** (follows Windows), **Licht** (light) or **Donker** (dark) — and album covers.
+- **Gegevens** (*Data*): data folder, clear the analysis cache.
 
 ## Tips
 

@@ -2,7 +2,7 @@
 //! schakelaar of keuze. Uitleg staat in de (i) of bij het aanwijzen, niet in lange zinnen.
 
 use super::App;
-use super::theme::{self, icon};
+use super::theme::{self, ThemeMode, icon};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{ManualPorts, Model, Rgb};
 use crate::game::{ButtonAction, ButtonMap, HintStyle, IdleStyle};
@@ -17,11 +17,12 @@ pub enum SettingsPage {
     Play,
     Light,
     Sound,
+    Look,
     Data,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 6] = [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Data];
+    const ALL: [SettingsPage; 7] = [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Data];
 
     fn name(self) -> &'static str {
         match self {
@@ -30,6 +31,7 @@ impl SettingsPage {
             SettingsPage::Play => "Spelen",
             SettingsPage::Light => "Licht",
             SettingsPage::Sound => "Geluid",
+            SettingsPage::Look => "Weergave",
             SettingsPage::Data => "Gegevens",
         }
     }
@@ -41,6 +43,7 @@ impl SettingsPage {
             SettingsPage::Play => icon::GAME,
             SettingsPage::Light => icon::BOLT,
             SettingsPage::Sound => icon::SPEAKER,
+            SettingsPage::Look => icon::EYE,
             SettingsPage::Data => icon::FOLDER,
         }
     }
@@ -50,7 +53,7 @@ impl SettingsPage {
 fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
-        let r = ui.label(RichText::new(label).color(theme::TEXT));
+        let r = ui.label(RichText::new(label).color(theme::TEXT()));
         if !help.is_empty() {
             r.on_hover_text(help);
         }
@@ -106,6 +109,7 @@ impl App {
                         }
                         SettingsPage::Light => self.light_settings(ui),
                         SettingsPage::Sound => self.audio_settings(ui),
+                        SettingsPage::Look => self.look_settings(ui),
                         SettingsPage::Data => self.data_settings(ui),
                     }
                 });
@@ -332,15 +336,15 @@ impl App {
                 let on = self.cfg.layout_style == style;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
                 let p = ui.painter();
-                let fill = if on { theme::PANEL } else if resp.hovered() { theme::HOVER } else { egui::Color32::TRANSPARENT };
+                let fill = if on { theme::PANEL() } else if resp.hovered() { theme::HOVER() } else { egui::Color32::TRANSPARENT };
                 p.rect_filled(rect, egui::CornerRadius::same(10), fill);
                 let dot = rect.left_center() + egui::vec2(18.0, 0.0);
-                p.circle_stroke(dot, 7.0, egui::Stroke::new(1.5, if on { theme::ACCENT } else { theme::FAINT }));
+                p.circle_stroke(dot, 7.0, egui::Stroke::new(1.5, if on { theme::ACCENT() } else { theme::FAINT() }));
                 if on {
-                    p.circle_filled(dot, 3.5, theme::ACCENT);
+                    p.circle_filled(dot, 3.5, theme::ACCENT());
                 }
                 let font = if on { egui::FontId::new(14.0, theme::semibold()) } else { egui::FontId::proportional(14.0) };
-                p.text(rect.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, style.name(), font, theme::TEXT);
+                p.text(rect.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, style.name(), font, theme::TEXT());
                 if resp.on_hover_text(style.description()).clicked() && !on {
                     self.cfg.layout_style = style;
                     regen = true;
@@ -385,7 +389,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_min_height(32.0);
                     let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 10.0, theme::DEVICE);
+                    ui.painter().circle_filled(r.center(), 10.0, theme::DEVICE());
                     ui.painter().circle_filled(r.center(), 6.0, if *a == ButtonAction::None { theme::DEVICE_SIDE } else { theme::led(a.color()) });
                     ui.label(theme::dim(format!("{}", i + 1)));
                     egui::ComboBox::from_id_salt((salt, i)).width(ui.available_width() - 8.0).selected_text(a.name()).show_ui(ui, |ui| {
@@ -435,9 +439,23 @@ impl App {
         self.cfg.idle = idle;
     }
 
-    fn data_settings(&mut self, ui: &mut egui::Ui) {
+    fn look_settings(&mut self, ui: &mut egui::Ui) {
+        group(ui, "Thema", |ui| {
+            row(ui, "Thema", "Systeem = zoals Windows", |ui| {
+                let names: Vec<&str> = ThemeMode::ALL.iter().map(|t| t.name()).collect();
+                let cur = ThemeMode::ALL.iter().position(|t| *t == self.cfg.theme).unwrap_or(0);
+                if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
+                    self.cfg.theme = ThemeMode::ALL[i];
+                }
+            });
+        });
         group(ui, "Bibliotheek", |ui| {
             switch(ui, "Hoesjes tonen", "", &mut self.cfg.show_covers);
+        });
+    }
+
+    fn data_settings(&mut self, ui: &mut egui::Ui) {
+        group(ui, "Bibliotheek", |ui| {
             row(ui, "Liedjes", "", |ui| {
                 ui.label(theme::dim(format!("{}", self.library.tracks.len())));
             });

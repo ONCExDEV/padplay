@@ -194,7 +194,7 @@ impl App {
                 }
                 ui.add_space(12.0);
                 if blank {
-                    theme::chip(ui, theme::ACCENT, "Nieuwe versie · lege Launchpad");
+                    theme::chip(ui, theme::ACCENT(), "Nieuwe versie · lege Launchpad");
                     ui.add_space(8.0);
                 }
                 ui.add_enabled_ui(!rec, |ui| {
@@ -319,7 +319,7 @@ impl App {
                                 ui.painter().circle_filled(rr.center(), 6.0, theme::REC.gamma_multiply(a));
                                 ui.label(RichText::new("OPNAME").family(theme::semibold()).color(theme::REC));
                             });
-                            ui.label(RichText::new(fmt_time(tt.max(0.0))).size(40.0).family(theme::semibold()).color(theme::TEXT));
+                            ui.label(RichText::new(fmt_time(tt.max(0.0))).size(40.0).family(theme::semibold()).color(theme::TEXT()));
                             ui.label(theme::dim(format!("{section_name} · pagina {} · {} drukken", page + 1, presses.len())));
                         }
                         _ => {
@@ -333,7 +333,7 @@ impl App {
                 let w = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED);
+                p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
                 let inner = rect.shrink2(Vec2::new(12.0, 12.0));
                 for &(a, b, c) in &bands {
                     let x0 = inner.left() + (a / dur) as f32 * inner.width();
@@ -346,9 +346,9 @@ impl App {
                 }
                 if let Some(tt) = t {
                     let x = inner.left() + (tt.clamp(0.0, dur) / dur) as f32 * inner.width();
-                    p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(2.0, theme::TEXT));
+                    p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(2.0, theme::TEXT()));
                 }
-                p.text(rect.right_top() + Vec2::new(-12.0, 10.0), Align2::RIGHT_TOP, fmt_time(dur), FontId::proportional(10.5), theme::FAINT);
+                p.text(rect.right_top() + Vec2::new(-12.0, 10.0), Align2::RIGHT_TOP, fmt_time(dur), FontId::proportional(10.5), theme::FAINT());
             });
         });
     }
@@ -363,7 +363,7 @@ impl App {
             self.studio_frame = None;
             ui.add_space(ui.available_height() * 0.3);
             ui.vertical_centered(|ui| {
-                ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT));
+                ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT()));
                 ui.add_space(10.0);
                 ui.label(theme::strong("Drums worden gescheiden van de melodie…"));
             });

@@ -181,7 +181,7 @@ impl App {
                 let mut toggle = false;
                 let mixing = self.wav_job.is_some();
                 ui.horizontal(|ui| {
-                    theme::cover(ui, tex.as_ref(), 64.0, theme::FAINT);
+                    theme::cover(ui, tex.as_ref(), 64.0, theme::FAINT());
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
@@ -192,14 +192,14 @@ impl App {
                     // Alles wat je speelt opnemen en als WAV bewaren.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if mixing {
-                            ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED));
+                            ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
                         } else if let Some(t0) = rec {
                             if theme::record_button(ui, &format!("Stop · {}", fmt_time(now - t0)), true, now).clicked() {
                                 toggle = true;
                             }
                         } else {
                             let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { theme::PRESSED } else { theme::HOVER });
+                            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { theme::PRESSED() } else { theme::HOVER() });
                             ui.painter().circle_filled(r.center(), 6.5, theme::REC);
                             if resp.on_hover_text("Sessie opnemen als WAV").clicked() {
                                 toggle = true;
@@ -219,7 +219,7 @@ impl App {
             }
             None => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().color(theme::MUTED));
+                    ui.add(egui::Spinner::new().color(theme::MUTED()));
                     ui.label(theme::dim("Liedje wordt geladen en geanalyseerd…"));
                 });
             }
@@ -328,7 +328,7 @@ impl App {
                 let stat = |ui: &mut egui::Ui, label: &str, value: String| {
                     ui.vertical(|ui| {
                         ui.label(theme::overline(label));
-                        ui.label(RichText::new(value).size(28.0).family(theme::semibold()).color(theme::TEXT));
+                        ui.label(RichText::new(value).size(28.0).family(theme::semibold()).color(theme::TEXT()));
                     });
                 };
                 stat(ui, "Score", format!("{}", g.stats.score));
@@ -354,7 +354,7 @@ impl App {
                     theme::dot_label(ui, theme::led(j.color()).gamma_multiply(0.8), format!("{} {}", cap(j.name()), g.stats.counts[j as usize]));
                 }
                 if matches!(g.mode, Mode::Song | Mode::Follow) {
-                    theme::dot_label(ui, theme::FAINT, format!("Fout {}", g.stats.wrong));
+                    theme::dot_label(ui, theme::FAINT(), format!("Fout {}", g.stats.wrong));
                 }
             });
             if let Some(s) = &g.song {
@@ -371,7 +371,7 @@ impl App {
                 };
                 if total > 0 {
                     ui.add_space(8.0);
-                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_height(4.0).fill(theme::ACCENT));
+                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_height(4.0).fill(theme::ACCENT()));
                 }
                 if let Some(best) = self.scores.get(&s.key, g.mode, g.difficulty) {
                     ui.add_space(4.0);
@@ -395,9 +395,9 @@ impl App {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         let on = phase.is_some_and(|(_, b)| b == k);
                         let col = if on {
-                            if k == 0 { theme::ACCENT } else { theme::TEXT }
+                            if k == 0 { theme::ACCENT() } else { theme::TEXT() }
                         } else {
-                            theme::HOVER
+                            theme::HOVER()
                         };
                         ui.painter().circle_filled(r.center(), 4.5, col);
                     }
@@ -416,16 +416,16 @@ impl App {
                         LoopState::Empty => (icon::RECORD, theme::REC, "Opnemen (start direct of op de volgende maat)"),
                         LoopState::Armed => (icon::RECORD, theme::WARN, "Wacht op de maat… klik om te annuleren"),
                         LoopState::Recording => (icon::STOP, theme::REC, "Stop opnemen: de loop speelt meteen"),
-                        LoopState::Playing => (icon::VOLUME, theme::ACCENT, "Dempen"),
-                        LoopState::Muted => (icon::PLAY, theme::MUTED, "Weer aan"),
+                        LoopState::Playing => (icon::VOLUME, theme::ACCENT(), "Dempen"),
+                        LoopState::Muted => (icon::PLAY, theme::MUTED(), "Weer aan"),
                     };
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                     let blink = matches!(state, LoopState::Armed | LoopState::Recording) && ((now * 4.0).sin() > 0.0);
                     let fill = match state {
                         LoopState::Recording if blink => theme::REC,
-                        LoopState::Playing => theme::ACCENT_DIM,
-                        _ if resp.hovered() => theme::HOVER,
-                        _ => theme::PANEL,
+                        LoopState::Playing => theme::ACCENT_DIM(),
+                        _ if resp.hovered() => theme::HOVER(),
+                        _ => theme::PANEL(),
                     };
                     ui.painter().circle_filled(r.center(), 18.0, fill);
                     if state == LoopState::Playing || state == LoopState::Muted {
@@ -520,7 +520,7 @@ impl App {
             if g.stats.total() > 0 {
                 ui.horizontal(|ui| {
                     let grade = g.stats.grade();
-                    ui.label(RichText::new(grade).size(56.0).family(theme::semibold()).color(theme::ACCENT));
+                    ui.label(RichText::new(grade).size(56.0).family(theme::semibold()).color(theme::ACCENT()));
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.add_space(10.0);
@@ -569,7 +569,7 @@ impl App {
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED);
+        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
         let Some(s) = &self.game.song else { return };
         let dur = s.analysis.duration.max(0.1);
         let t = self.game.song_time(now);
@@ -592,11 +592,11 @@ impl App {
             let x = over.left() + i as f32 * 2.0;
             let h = (v * over.height() * 0.48).max(0.5);
             let played = (i as f64 / n as f64) * dur < t;
-            let c = if played { theme::TEXT.gamma_multiply(0.85) } else { Color32::from_rgb(196, 200, 207) };
+            let c = if played { theme::TEXT().gamma_multiply(0.85) } else { theme::BORDER_STRONG() };
             p.line_segment([Pos2::new(x, over.center().y - h), Pos2::new(x, over.center().y + h)], Stroke::new(1.2, c));
         }
         let px = over.left() + (t.clamp(0.0, dur) / dur) as f32 * over.width();
-        p.line_segment([Pos2::new(px, over.top() - 2.0), Pos2::new(px, over.bottom() + 3.0)], Stroke::new(1.5, theme::ACCENT));
+        p.line_segment([Pos2::new(px, over.top() - 2.0), Pos2::new(px, over.bottom() + 3.0)], Stroke::new(1.5, theme::ACCENT()));
         // Klik op het overzicht: in Jam dat stukje horen, anders vanaf dat deel beginnen.
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
@@ -616,10 +616,10 @@ impl App {
 
         // Noot-baan.
         let lane = Rect::from_min_max(Pos2::new(rect.left() + 14.0, over.bottom() + 14.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 10.0));
-        p.rect_filled(lane, CornerRadius::same(8), theme::PANEL);
+        p.rect_filled(lane, CornerRadius::same(8), theme::PANEL());
         let hit_x = lane.left() + lane.width() * 0.12;
         let pps = 260.0f32; // pixels per seconde
-        p.line_segment([Pos2::new(hit_x, lane.top() + 3.0), Pos2::new(hit_x, lane.bottom() - 3.0)], Stroke::new(2.0, theme::TEXT.gamma_multiply(0.6)));
+        p.line_segment([Pos2::new(hit_x, lane.top() + 3.0), Pos2::new(hit_x, lane.bottom() - 3.0)], Stroke::new(2.0, theme::TEXT().gamma_multiply(0.6)));
         let cy = lane.center().y;
         let r = (lane.height() * 0.36).min(15.0);
         let g = &self.game;
@@ -641,7 +641,7 @@ impl App {
                         if x > lane.right() {
                             break;
                         }
-                        let c = kit.pads.get(h.pad).map(|k| theme::led(k.color)).unwrap_or(theme::MUTED);
+                        let c = kit.pads.get(h.pad).map(|k| theme::led(k.color)).unwrap_or(theme::MUTED());
                         p.rect_filled(Rect::from_center_size(Pos2::new(x, lane.bottom() - 6.0), Vec2::new(3.0, 6.0)), 1.0, c);
                     }
                 }
@@ -660,7 +660,7 @@ impl App {
                     let rr = if big { r } else { r * 0.8 };
                     p.circle_filled(Pos2::new(x, cy), rr, c);
                     if big {
-                        p.circle_stroke(Pos2::new(x, cy), rr + 2.5, Stroke::new(2.0, theme::TEXT));
+                        p.circle_stroke(Pos2::new(x, cy), rr + 2.5, Stroke::new(2.0, theme::TEXT()));
                     }
                     let label = if grp.page != g.page { format!("{}·{}", grp.page + 1, pad_view::pad_name(grp.pad)) } else { pad_view::pad_name(grp.pad) };
                     p.text(Pos2::new(x, cy), Align2::CENTER_CENTER, label, FontId::new(rr * 0.68, theme::semibold()), Color32::BLACK);
@@ -686,18 +686,18 @@ impl App {
                 let lp = &g.looper;
                 let rows: Vec<(usize, f32, LoopState)> = lp.tracks.iter().enumerate().filter(|(_, t)| t.state != LoopState::Empty).map(|(i, t)| (i, t.progress(now), t.state)).collect();
                 if rows.is_empty() {
-                    p.text(lane.center(), Align2::CENTER_CENTER, "Speel vrij · loops met de knoppen rechts", FontId::proportional(12.5), theme::FAINT);
+                    p.text(lane.center(), Align2::CENTER_CENTER, "Speel vrij · loops met de knoppen rechts", FontId::proportional(12.5), theme::FAINT());
                 } else {
                     let h = (lane.height() - 8.0) / 4.0;
                     for (i, prog, state) in rows {
                         let y = lane.top() + 4.0 + i as f32 * h;
                         let bar = Rect::from_min_size(Pos2::new(lane.left() + 70.0, y + h * 0.3), Vec2::new(lane.width() - 84.0, h * 0.4));
-                        p.text(Pos2::new(lane.left() + 10.0, y + h / 2.0), Align2::LEFT_CENTER, format!("Loop {}", i + 1), FontId::proportional(11.5), theme::MUTED);
-                        p.rect_filled(bar, CornerRadius::same(4), theme::HOVER);
+                        p.text(Pos2::new(lane.left() + 10.0, y + h / 2.0), Align2::LEFT_CENTER, format!("Loop {}", i + 1), FontId::proportional(11.5), theme::MUTED());
+                        p.rect_filled(bar, CornerRadius::same(4), theme::HOVER());
                         let col = match state {
-                            LoopState::Playing => theme::ACCENT,
+                            LoopState::Playing => theme::ACCENT(),
                             LoopState::Recording | LoopState::Armed => theme::REC,
-                            _ => theme::FAINT,
+                            _ => theme::FAINT(),
                         };
                         let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * prog, bar.height()));
                         p.rect_filled(done, CornerRadius::same(4), col.gamma_multiply(0.6));
@@ -712,7 +712,7 @@ impl App {
 fn opt_row(ui: &mut egui::Ui, label: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
-        ui.label(RichText::new(label).color(theme::TEXT));
+        ui.label(RichText::new(label).color(theme::TEXT()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
 }
@@ -722,24 +722,24 @@ fn mode_card(ui: &mut egui::Ui, m: Mode, selected: bool, width: f32) -> egui::Re
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 58.0), Sense::click());
     let p = ui.painter();
     let fill = if selected {
-        theme::ACCENT_DIM
+        theme::ACCENT_DIM()
     } else if resp.hovered() {
-        theme::HOVER
+        theme::HOVER()
     } else {
-        theme::RAISED
+        theme::RAISED()
     };
     p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), fill);
     let ic = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(30.0));
-    p.circle_filled(ic.center(), 15.0, if selected { theme::ACCENT } else { theme::PANEL });
-    p.text(ic.center(), Align2::CENTER_CENTER, mode_icon(m), FontId::proportional(14.0), if selected { theme::ON_ACCENT } else { theme::MUTED });
-    p.text(rect.left_top() + Vec2::new(48.0, 11.0), Align2::LEFT_TOP, m.name(), FontId::new(14.0, theme::semibold()), theme::TEXT);
+    p.circle_filled(ic.center(), 15.0, if selected { theme::ACCENT() } else { theme::PANEL() });
+    p.text(ic.center(), Align2::CENTER_CENTER, mode_icon(m), FontId::proportional(14.0), if selected { theme::ON_ACCENT } else { theme::MUTED() });
+    p.text(rect.left_top() + Vec2::new(48.0, 11.0), Align2::LEFT_TOP, m.name(), FontId::new(14.0, theme::semibold()), theme::TEXT());
     let sub = match m {
         Mode::Song => "Jij bepaalt het tempo",
         Mode::Rhythm => "Op de maat, met score",
         Mode::Follow => "Aanwijzingen op scherm",
         Mode::Free => "Vrij spelen + looper",
     };
-    p.text(rect.left_top() + Vec2::new(48.0, 31.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), theme::MUTED);
+    p.text(rect.left_top() + Vec2::new(48.0, 31.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), theme::MUTED());
     resp
 }
 

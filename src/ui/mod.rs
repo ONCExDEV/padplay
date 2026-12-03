@@ -140,9 +140,9 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply(&cc.egui_ctx);
-        let ctx = cc.egui_ctx.clone();
         let cfg = Config::load();
+        theme::apply(&cc.egui_ctx, theme::wants_dark(cfg.theme, &cc.egui_ctx));
+        let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
         let device = DeviceManager::start(Arc::new(move || waker_ctx.request_repaint()), cfg.manual_ports.clone(), cfg.preferred_model);
         device.set_brightness(cfg.brightness);
@@ -519,6 +519,11 @@ impl App {
         let now = self.now();
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
+        // Thema: direct wisselen bij een andere keuze, of als Windows wisselt (bij "Systeem").
+        let dark = theme::wants_dark(self.cfg.theme, &self.ctx);
+        if dark != theme::is_dark() {
+            theme::set_dark(&self.ctx, dark);
+        }
         self.game.lights.settings = self.cfg.show;
         if self.game.buttons != self.cfg.buttons {
             self.game.buttons = self.cfg.buttons.clone();
@@ -808,11 +813,11 @@ impl App {
             for k in 0..4 {
                 let x = r.left() + (k % 2) as f32 * (cell + 2.0);
                 let y = r.top() + (k / 2) as f32 * (cell + 2.0);
-                let col = if k == 0 { theme::ACCENT } else { theme::TEXT.gamma_multiply(0.35) };
+                let col = if k == 0 { theme::ACCENT() } else { theme::TEXT().gamma_multiply(0.35) };
                 p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(3), col);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT));
+            ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT()));
         });
         ui.add_space(18.0);
         for tab in Tab::ALL {
@@ -859,19 +864,19 @@ impl App {
                 let playing = self.current_path.as_ref() == Some(p);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), egui::Sense::click());
                 if resp.hovered() || playing {
-                    ui.painter().rect_filled(rect, CornerRadius::same(10), if playing { theme::HOVER } else { theme::RAISED });
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), if playing { theme::HOVER() } else { theme::RAISED() });
                 }
                 let tex = if self.cfg.show_covers { self.covers.get(&self.ctx, p) } else { None };
                 let cr = egui::Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::splat(36.0));
-                theme::paint_cover(ui.painter(), cr, tex.as_ref(), theme::FAINT);
+                theme::paint_cover(ui.painter(), cr, tex.as_ref(), theme::FAINT());
                 let x = cr.right() + 10.0;
                 let w = rect.right() - x - 6.0;
                 let tf = egui::FontId::new(13.5, theme::semibold());
                 let af = egui::FontId::proportional(12.0);
                 let title = library::fit(ui, &title, &tf, w);
                 let artist = library::fit(ui, &artist, &af, w);
-                ui.painter().text(egui::pos2(x, rect.top() + 15.0), egui::Align2::LEFT_CENTER, title, tf, if playing { theme::ACCENT } else { theme::TEXT });
-                ui.painter().text(egui::pos2(x, rect.top() + 33.0), egui::Align2::LEFT_CENTER, artist, af, theme::MUTED);
+                ui.painter().text(egui::pos2(x, rect.top() + 15.0), egui::Align2::LEFT_CENTER, title, tf, if playing { theme::ACCENT() } else { theme::TEXT() });
+                ui.painter().text(egui::pos2(x, rect.top() + 33.0), egui::Align2::LEFT_CENTER, artist, af, theme::MUTED());
                 if resp.clicked() {
                     load = Some(*i);
                 }
@@ -891,7 +896,7 @@ impl App {
             let d = job.progress.done.load(Ordering::Relaxed);
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED));
+                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED()));
                 ui.label(theme::small_label(format!("Bibliotheek scannen {d}/{f}")));
             });
             ui.add_space(4.0);
@@ -899,7 +904,7 @@ impl App {
         if self.kit_job.is_some() {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED));
+                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED()));
                 ui.label(theme::small_label("Drums scheiden…"));
             });
             ui.add_space(4.0);
@@ -907,19 +912,19 @@ impl App {
         if let Some(job) = &self.analyze_job {
             let d = job.done.load(Ordering::Relaxed);
             ui.label(theme::small_label(format!("Analyseren {d}/{}", job.total)));
-            ui.add(egui::ProgressBar::new(d as f32 / job.total.max(1) as f32).desired_height(4.0).fill(theme::ACCENT));
+            ui.add(egui::ProgressBar::new(d as f32 / job.total.max(1) as f32).desired_height(4.0).fill(theme::ACCENT()));
             ui.add_space(6.0);
         }
-        egui::Frame::new().fill(theme::RAISED).corner_radius(12).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::RAISED()).corner_radius(12).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match &self.status.connected {
                 Some(c) => {
                     theme::dot_label(ui, theme::GOOD, "Verbonden");
-                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT));
+                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT()));
                 }
                 None => {
-                    theme::dot_label(ui, theme::FAINT, "Geen Launchpad");
-                    ui.label(RichText::new("Speel met muis of toetsen").size(12.0).color(theme::FAINT));
+                    theme::dot_label(ui, theme::FAINT(), "Geen Launchpad");
+                    ui.label(RichText::new("Speel met muis of toetsen").size(12.0).color(theme::FAINT()));
                 }
             }
         });
@@ -939,7 +944,7 @@ impl App {
                     (Some(p), true) => self.covers.get(&self.ctx, p),
                     _ => None,
                 };
-                theme::cover(ui, tex.as_ref(), 52.0, theme::FAINT);
+                theme::cover(ui, tex.as_ref(), 52.0, theme::FAINT());
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.add_space(9.0);
@@ -947,7 +952,7 @@ impl App {
                         let name = job.path.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                         ui.label(theme::strong(short(&name, 30)));
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(11.0).color(theme::MUTED));
+                            ui.add(egui::Spinner::new().size(11.0).color(theme::MUTED()));
                             ui.label(theme::small_label("Analyseren…"));
                         });
                     } else if let Some(s) = &self.game.song {
@@ -1004,9 +1009,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let bar_w = (ui.available_width() - 100.0).clamp(80.0, 560.0);
                     ui.add_space(((ui.available_width() - bar_w - 100.0) / 2.0).max(0.0));
-                    ui.label(RichText::new(crate::util::fmt_time(t)).size(11.0).color(theme::FAINT));
+                    ui.label(RichText::new(crate::util::fmt_time(t)).size(11.0).color(theme::FAINT()));
                     let frac = if dur > 0.0 { (t / dur) as f32 } else { 0.0 };
-                    let r = theme::progress_bar(ui, bar_w, frac, theme::TEXT);
+                    let r = theme::progress_bar(ui, bar_w, frac, theme::TEXT());
                     // Klik op de balk: beginnen bij het deel van het liedje daar.
                     if r.clicked()
                         && self.game.mode != Mode::Free
@@ -1018,7 +1023,7 @@ impl App {
                             self.game.start_from(sec, now);
                         }
                     }
-                    ui.label(RichText::new(crate::util::fmt_time(dur)).size(11.0).color(theme::FAINT));
+                    ui.label(RichText::new(crate::util::fmt_time(dur)).size(11.0).color(theme::FAINT()));
                 });
             });
             // ---- Rechts: melding + volume ----
@@ -1033,22 +1038,22 @@ impl App {
                         a.set_volume(v);
                     }
                 }
-                ui.label(RichText::new(icon::VOLUME).size(14.0).color(theme::MUTED));
+                ui.label(RichText::new(icon::VOLUME).size(14.0).color(theme::MUTED()));
                 ui.add_space(12.0);
                 if let Some((txt, kind, t0)) = &self.toast {
                     let age = now - t0;
                     if age < 5.0 {
                         let a = if age > 4.2 { ((5.0 - age) / 0.8) as f32 } else { 1.0 };
                         let (ic, col) = match kind {
-                            ToastKind::Info => (icon::INFO, theme::MUTED),
+                            ToastKind::Info => (icon::INFO, theme::MUTED()),
                             ToastKind::Good => (icon::CHECK, theme::GOOD),
                             ToastKind::Bad => (icon::WARNING, theme::BAD),
                         };
                         let max = (ui.available_width() / 7.5) as usize;
-                        egui::Frame::new().fill(theme::RAISED.gamma_multiply(a)).corner_radius(theme::PILL).inner_margin(Margin::symmetric(12, 5)).show(ui, |ui| {
+                        egui::Frame::new().fill(theme::RAISED().gamma_multiply(a)).corner_radius(theme::PILL).inner_margin(Margin::symmetric(12, 5)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(ic).size(12.0).color(col.gamma_multiply(a)));
-                                ui.label(RichText::new(short(txt, max.max(10))).size(12.5).color(theme::TEXT.gamma_multiply(a)));
+                                ui.label(RichText::new(short(txt, max.max(10))).size(12.5).color(theme::TEXT().gamma_multiply(a)));
                             });
                         });
                     }
@@ -1066,15 +1071,15 @@ impl App {
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("padplay-drop-overlay")));
         painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(238, 240, 243, 235));
         let inner = rect.shrink(28.0);
-        painter.rect_stroke(inner, 22.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
-        painter.text(inner.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::ADD, egui::FontId::proportional(34.0), theme::ACCENT);
-        painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen", egui::FontId::new(20.0, theme::semibold()), theme::TEXT);
+        painter.rect_stroke(inner, 22.0, Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
+        painter.text(inner.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::ADD, egui::FontId::proportional(34.0), theme::ACCENT());
+        painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen", egui::FontId::new(20.0, theme::semibold()), theme::TEXT());
         painter.text(
             inner.center() + Vec2::new(0.0, 40.0),
             egui::Align2::CENTER_CENTER,
             "Liedje · map · .padplay-cover",
             egui::FontId::proportional(13.0),
-            theme::MUTED,
+            theme::MUTED(),
         );
     }
 
@@ -1128,18 +1133,18 @@ impl eframe::App for App {
         const GAP: i8 = 8;
         egui::Panel::bottom("now_playing")
             .resizable(false)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: GAP, right: GAP, top: 0, bottom: GAP }))
+            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: GAP, top: 0, bottom: GAP }))
             .show(ui, |ui| {
                 theme::panel(ui, Margin::symmetric(14, 8), |ui| self.now_playing_bar(ui));
             });
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(256.0)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP }))
+            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP }))
             .show(ui, |ui| {
                 theme::panel(ui, Margin { left: 10, right: 10, top: 16, bottom: 10 }, |ui| self.sidebar(ui));
             });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(GAP))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin::same(GAP))).show(ui, |ui| {
             theme::panel(ui, Margin { left: 28, right: 28, top: 22, bottom: 16 }, |ui| {
                 if self.tab != Tab::Studio {
                     self.studio_frame = None;

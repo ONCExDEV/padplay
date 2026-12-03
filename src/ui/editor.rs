@@ -236,7 +236,7 @@ fn paint_preview(painter: &egui::Painter, rect: Rect, fx: &LightFx, origin: (f32
     let inst = Instance::new(*fx, origin, 0.0, 1.0, seed ^ loop_n as u64, loop_n);
     let cell = rect.width() / 8.0;
     let gap = (cell * 0.12).max(1.0);
-    painter.rect_filled(rect.expand(gap), CornerRadius::same((cell * 0.4) as u8), theme::DEVICE);
+    painter.rect_filled(rect.expand(gap), CornerRadius::same((cell * 0.4) as u8), theme::DEVICE());
     for r in 0..8 {
         for c in 0..8 {
             let col = inst.sample(c as f32, r as f32, t);
@@ -276,15 +276,15 @@ fn preset_card(ui: &mut egui::Ui, name: &str, fx: &LightFx, origin: (f32, f32), 
     }
     let p = ui.painter();
     let fill = if selected {
-        theme::ACCENT_DIM
+        theme::ACCENT_DIM()
     } else if resp.hovered() {
-        theme::HOVER
+        theme::HOVER()
     } else {
-        theme::RAISED
+        theme::RAISED()
     };
     p.rect_filled(rect, CornerRadius::same(10), fill);
     if selected {
-        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.5, theme::ACCENT()), egui::StrokeKind::Inside);
     }
     let inner = Rect::from_min_size(rect.min + Vec2::splat(7.0), Vec2::splat(w - 14.0));
     let seed = crate::util::fnv1a(name.as_bytes());
@@ -303,7 +303,7 @@ fn preset_card(ui: &mut egui::Ui, name: &str, fx: &LightFx, origin: (f32, f32), 
         }
         label = chars.iter().collect::<String>() + "…";
     }
-    p.text(Pos2::new(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, label, font, theme::TEXT);
+    p.text(Pos2::new(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, label, font, theme::TEXT());
     resp.on_hover_text(format!("{name}\n{}\nKlik = op gekozen pads · sleep = naar een pad", fx.summary()))
 }
 
@@ -314,7 +314,7 @@ impl App {
             if self.load_job.is_some() {
                 ui.add_space(ui.available_height() * 0.3);
                 ui.vertical_centered(|ui| {
-                    ui.add(egui::Spinner::new().size(22.0).color(theme::MUTED));
+                    ui.add(egui::Spinner::new().size(22.0).color(theme::MUTED()));
                     ui.add_space(8.0);
                     ui.label(theme::dim("Liedje wordt geanalyseerd…"));
                 });
@@ -777,7 +777,7 @@ impl App {
                 let name = presets::matching(fx).map(|p| p.name.to_string()).unwrap_or_else(|| fx.summary());
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                 let p = ui.painter();
-                let fill = if sel { theme::PRESSED } else if resp.hovered() { theme::HOVER } else { Color32::TRANSPARENT };
+                let fill = if sel { theme::PRESSED() } else if resp.hovered() { theme::HOVER() } else { Color32::TRANSPARENT };
                 p.rect_filled(rect, CornerRadius::same(8), fill);
                 let sw = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(12.0));
                 p.rect_filled(sw, CornerRadius::same(3), theme::led(fx.color));
@@ -785,11 +785,11 @@ impl App {
                     let sw2 = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(12.0));
                     p.rect_filled(sw2, CornerRadius::same(3), theme::led(fx.color2));
                 }
-                p.text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, format!("{}  {}", i + 1, name), FontId::proportional(13.0), theme::TEXT);
+                p.text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, format!("{}  {}", i + 1, name), FontId::proportional(13.0), theme::TEXT());
                 let del = Rect::from_center_size(rect.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(22.0));
                 let over_del = resp.hover_pos().is_some_and(|pp| del.contains(pp));
                 if resp.hovered() {
-                    p.text(del.center(), Align2::CENTER_CENTER, icon::DELETE, FontId::proportional(12.0), if over_del { theme::BAD } else { theme::MUTED });
+                    p.text(del.center(), Align2::CENTER_CENTER, icon::DELETE, FontId::proportional(12.0), if over_del { theme::BAD } else { theme::MUTED() });
                 }
                 if resp.clicked() {
                     if over_del {
@@ -871,7 +871,7 @@ impl App {
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(fx.direction.name()).color(theme::TEXT));
+                                ui.label(RichText::new(fx.direction.name()).color(theme::TEXT()));
                             });
                         });
                     });
@@ -1006,9 +1006,9 @@ impl App {
 
     fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
         // Zoeken + filters.
-        egui::Frame::new().fill(theme::RAISED).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::SEARCH).color(theme::FAINT));
+                ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
                 ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoeken").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
                 if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
                     self.editor.preset_search.clear();
@@ -1264,7 +1264,7 @@ impl App {
         let t_of = |x: f32| t0 + ((x - rect.left()) / zoom) as f64;
 
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED);
+        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
         let sec_band = Rect::from_min_size(rect.min + Vec2::new(0.0, 4.0), Vec2::new(width, 18.0));
         let wave = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 26.0), Pos2::new(rect.right(), rect.bottom() - 40.0));
         let slice_band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 36.0), Pos2::new(rect.right(), rect.bottom() - 6.0));
@@ -1282,7 +1282,7 @@ impl App {
             let c = theme::led(m.label_colors.get(sec.label).copied().unwrap_or_default());
             let r = Rect::from_x_y_ranges(x0.max(rect.left()) + 1.0..=x1.min(rect.right()) - 1.0, sec_band.y_range());
             p.rect_filled(Rect::from_min_size(r.min + Vec2::new(0.0, 14.0), Vec2::new(r.width(), 2.0)), 1.0, c);
-            p.text(Pos2::new(r.left() + 4.0, r.top() + 6.0), Align2::LEFT_CENTER, &sec.name, FontId::proportional(11.0), theme::MUTED);
+            p.text(Pos2::new(r.left() + 4.0, r.top() + 6.0), Align2::LEFT_CENTER, &sec.name, FontId::proportional(11.0), theme::MUTED());
         }
         // Tellen en maten.
         for (i, &b) in a.beats.iter().enumerate() {
@@ -1291,7 +1291,7 @@ impl App {
                 continue;
             }
             let is_bar = i >= a.downbeat_phase && (i - a.downbeat_phase) % 4 == 0;
-            let c = if is_bar { Color32::from_black_alpha(22) } else { Color32::from_black_alpha(8) };
+            let c = if is_bar { theme::line(0.14) } else { theme::line(0.05) };
             p.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())], Stroke::new(1.0, c));
         }
         // Golfvorm.
@@ -1307,7 +1307,7 @@ impl App {
             if ia < ib {
                 let v = wf[ia..ib].iter().cloned().fold(0.0f32, f32::max);
                 let h = v * wave.height() * 0.48;
-                p.line_segment([Pos2::new(x, wave.center().y - h), Pos2::new(x, wave.center().y + h)], Stroke::new(step - 0.6, Color32::from_rgb(184, 189, 197)));
+                p.line_segment([Pos2::new(x, wave.center().y - h), Pos2::new(x, wave.center().y + h)], Stroke::new(step - 0.6, theme::BORDER_STRONG()));
             }
             x += step;
         }
@@ -1325,8 +1325,8 @@ impl App {
             let sel = self.editor.selected_slice == Some(i);
             p.rect_filled(r, 4.0, if sel { c } else { c.gamma_multiply(0.45) });
             if sel {
-                p.rect_stroke(r, 4.0, Stroke::new(1.5, theme::TEXT), egui::StrokeKind::Outside);
-                p.rect_filled(Rect::from_x_y_ranges(x0..=x1, wave.y_range()), 0.0, Color32::from_black_alpha(8));
+                p.rect_stroke(r, 4.0, Stroke::new(1.5, theme::TEXT()), egui::StrokeKind::Outside);
+                p.rect_filled(Rect::from_x_y_ranges(x0..=x1, wave.y_range()), 0.0, theme::line(0.05));
             }
             if r.width() > 26.0 {
                 let label = if m.pages > 1 { format!("{}·{}", g.page + 1, pad_view::pad_name(g.pad)) } else { pad_view::pad_name(g.pad) };
@@ -1341,7 +1341,7 @@ impl App {
                 let active = near || self.editor.drag_cut == Some(i);
                 p.line_segment(
                     [Pos2::new(x0, wave.top()), Pos2::new(x0, slice_band.bottom())],
-                    Stroke::new(if active { 2.0 } else { 1.0 }, if active { theme::ACCENT } else { Color32::from_black_alpha(40) }),
+                    Stroke::new(if active { 2.0 } else { 1.0 }, if active { theme::ACCENT() } else { theme::line(0.25) }),
                 );
             }
         }
@@ -1351,15 +1351,15 @@ impl App {
                 let pos = pos - audio.output_latency();
                 if pos >= s0 - 0.05 && pos <= s1 + 0.05 {
                     let x = x_of(pos);
-                    p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, theme::TEXT));
+                    p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, theme::TEXT()));
                 }
             } else {
                 self.editor.audio_preview = None;
             }
         }
         // Tijd-labels.
-        p.text(Pos2::new(rect.left() + 6.0, rect.bottom() - 38.0), Align2::LEFT_BOTTOM, fmt_time(t0), FontId::proportional(10.5), theme::FAINT);
-        p.text(Pos2::new(rect.right() - 6.0, rect.bottom() - 38.0), Align2::RIGHT_BOTTOM, fmt_time(t0 + view), FontId::proportional(10.5), theme::FAINT);
+        p.text(Pos2::new(rect.left() + 6.0, rect.bottom() - 38.0), Align2::LEFT_BOTTOM, fmt_time(t0), FontId::proportional(10.5), theme::FAINT());
+        p.text(Pos2::new(rect.right() - 6.0, rect.bottom() - 38.0), Align2::RIGHT_BOTTOM, fmt_time(t0 + view), FontId::proportional(10.5), theme::FAINT());
         let _ = now;
 
         // ---- Interactie ----
@@ -1527,7 +1527,7 @@ impl App {
                 self.editor.link_mode = !link;
             }
             if link {
-                ui.label(RichText::new("Koppelen aan").color(theme::ACCENT));
+                ui.label(RichText::new("Koppelen aan").color(theme::ACCENT()));
             }
             theme::info(ui, "Sleep een pad om te verplaatsen · klik = luisteren · rechts = pagina's");
         });

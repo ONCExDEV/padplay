@@ -72,7 +72,7 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
     let radius_body = CornerRadius::same((size * 0.045).clamp(12.0, 26.0) as u8);
     let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(46) };
     painter.add(shadow.as_shape(rect, radius_body));
-    painter.rect_filled(rect, radius_body, theme::DEVICE);
+    painter.rect_filled(rect, radius_body, theme::DEVICE());
     let margin = size * 0.045;
     let inner = rect.shrink(margin);
     let cell = inner.width() / 9.0;
@@ -107,7 +107,7 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
             painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
         if opts.drop_target == Some(pad) {
-            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.5, theme::ACCENT), StrokeKind::Outside);
+            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.5, theme::ACCENT()), StrokeKind::Outside);
         }
         let text_col = if lit && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
         if let (Some(icons), Some(i)) = (opts.top_icons, pad.top_index()) {

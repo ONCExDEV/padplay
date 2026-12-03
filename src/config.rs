@@ -59,9 +59,33 @@ impl LibraryFilter {
     }
 }
 
+/// Thema van de app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    /// Volgt Windows (licht of donker).
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeMode::System => "Systeem",
+            ThemeMode::Light => "Licht",
+            ThemeMode::Dark => "Donker",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Licht, donker of zoals Windows.
+    pub theme: ThemeMode,
     pub mode: Mode,
     pub difficulty: Difficulty,
     pub game: GameSettings,
@@ -111,6 +135,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            theme: ThemeMode::System,
             mode: Mode::Song,
             difficulty: Difficulty::Normal,
             game: GameSettings::default(),

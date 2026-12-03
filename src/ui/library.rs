@@ -89,7 +89,7 @@ impl App {
                     let mut remove = None;
                     for (i, f) in self.library.folders.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(short_path(&f.to_string_lossy(), 34)).size(12.5).color(theme::MUTED)).on_hover_text(f.to_string_lossy());
+                            ui.label(RichText::new(short_path(&f.to_string_lossy(), 34)).size(12.5).color(theme::MUTED())).on_hover_text(f.to_string_lossy());
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if theme::icon_button_sized(ui, icon::CLOSE, "Map uit de bibliotheek halen", 22.0, false).clicked() {
                                     remove = Some(i);
@@ -144,9 +144,9 @@ impl App {
 
         // Zoeken, filters en sortering.
         ui.horizontal(|ui| {
-            egui::Frame::new().fill(theme::RAISED).corner_radius(theme::PILL + 2).inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT));
+                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
                     let search = egui::TextEdit::singleline(&mut self.search).hint_text("Wat wil je spelen?").frame(egui::Frame::NONE).desired_width(260.0);
                     if ui.add(search).changed() {
                         self.filter_dirty = true;
@@ -195,11 +195,11 @@ impl App {
             let (r, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
             let p = ui.painter();
             let f = FontId::new(11.0, theme::semibold());
-            p.text(egui::pos2(r.left() + title_x, r.center().y), Align2::LEFT_CENTER, "TITEL", f.clone(), theme::FAINT);
+            p.text(egui::pos2(r.left() + title_x, r.center().y), Align2::LEFT_CENTER, "TITEL", f.clone(), theme::FAINT());
             for (x, t) in cols.iter().zip(["BPM", "DUUR", "BESTE"]) {
-                p.text(egui::pos2(r.left() + x * width, r.center().y), Align2::LEFT_CENTER, t, f.clone(), theme::FAINT);
+                p.text(egui::pos2(r.left() + x * width, r.center().y), Align2::LEFT_CENTER, t, f.clone(), theme::FAINT());
             }
-            p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, theme::BORDER));
+            p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, theme::BORDER()));
         }
         if shown == 0 {
             ui.add_space(30.0);
@@ -227,9 +227,9 @@ impl App {
                 let playing = current.as_ref() == Some(&t.path);
                 let fav = self.cfg.favorites.contains(&t.path);
                 let bg = if selected {
-                    theme::HOVER
+                    theme::HOVER()
                 } else if resp.hovered() {
-                    theme::RAISED
+                    theme::RAISED()
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -237,10 +237,10 @@ impl App {
                 if covers {
                     let tex = self.covers.get(&ctx, &t.path);
                     let cr = egui::Rect::from_center_size(egui::pos2(r.left() + 32.0, r.center().y), Vec2::splat(40.0));
-                    theme::paint_cover(ui.painter(), cr, tex.as_ref(), if playing { theme::ACCENT } else { theme::FAINT });
+                    theme::paint_cover(ui.painter(), cr, tex.as_ref(), if playing { theme::ACCENT() } else { theme::FAINT() });
                     if resp.hovered() || playing {
                         ui.painter().rect_filled(cr, CornerRadius::same(6), Color32::from_black_alpha(70));
-                        ui.painter().text(cr.center(), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(15.0), if playing { theme::ACCENT } else { Color32::WHITE });
+                        ui.painter().text(cr.center(), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(15.0), if playing { theme::ACCENT() } else { Color32::WHITE });
                     }
                 }
                 let x0 = r.left() + title_x;
@@ -250,16 +250,16 @@ impl App {
                 let title = fit(ui, &t.title, &tf, tw);
                 let artist = fit(ui, if t.artist.is_empty() { "Onbekende artiest" } else { &t.artist }, &af, tw);
                 let p = ui.painter();
-                p.text(egui::pos2(x0, r.center().y - 9.0), Align2::LEFT_CENTER, title, tf, if playing { theme::ACCENT } else { theme::TEXT });
-                p.text(egui::pos2(x0, r.center().y + 10.0), Align2::LEFT_CENTER, artist, af, theme::MUTED);
+                p.text(egui::pos2(x0, r.center().y - 9.0), Align2::LEFT_CENTER, title, tf, if playing { theme::ACCENT() } else { theme::TEXT() });
+                p.text(egui::pos2(x0, r.center().y + 10.0), Align2::LEFT_CENTER, artist, af, theme::MUTED());
                 let mf = FontId::proportional(13.5);
-                p.text(egui::pos2(r.left() + cols[0] * width, r.center().y), Align2::LEFT_CENTER, t.bpm.map(|b| format!("{b:.0}")).unwrap_or_else(|| "–".into()), mf.clone(), theme::MUTED);
+                p.text(egui::pos2(r.left() + cols[0] * width, r.center().y), Align2::LEFT_CENTER, t.bpm.map(|b| format!("{b:.0}")).unwrap_or_else(|| "–".into()), mf.clone(), theme::MUTED());
                 p.text(
                     egui::pos2(r.left() + cols[1] * width, r.center().y),
                     Align2::LEFT_CENTER,
                     if t.duration > 0.0 { fmt_time(t.duration) } else { "–".into() },
                     mf.clone(),
-                    theme::MUTED,
+                    theme::MUTED(),
                 );
                 let key = t.key();
                 let best = crate::game::Mode::ALL
@@ -267,13 +267,13 @@ impl App {
                     .filter_map(|m| self.scores.get(&key, *m, self.cfg.difficulty).map(|b| (b.score, b.grade.clone())))
                     .max_by_key(|b| b.0);
                 if let Some((score, grade)) = best {
-                    p.text(egui::pos2(r.left() + cols[2] * width, r.center().y), Align2::LEFT_CENTER, format!("{grade} · {score}"), mf, theme::MUTED);
+                    p.text(egui::pos2(r.left() + cols[2] * width, r.center().y), Align2::LEFT_CENTER, format!("{grade} · {score}"), mf, theme::MUTED());
                 }
                 // Hartje rechts.
                 let heart = egui::Rect::from_center_size(egui::pos2(r.right() - 28.0, r.center().y), Vec2::splat(28.0));
                 let over_heart = resp.hover_pos().is_some_and(|pp| heart.contains(pp));
                 if fav || resp.hovered() {
-                    let col = if fav { theme::ACCENT } else if over_heart { theme::TEXT } else { theme::MUTED };
+                    let col = if fav { theme::ACCENT() } else if over_heart { theme::TEXT() } else { theme::MUTED() };
                     p.text(heart.center(), Align2::CENTER_CENTER, if fav { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(15.0), col);
                 }
                 if resp.clicked() && over_heart {
@@ -324,7 +324,7 @@ impl App {
         if self.scan_job.is_some() {
             ui.add_space(ui.available_height() * 0.3);
             ui.vertical_centered(|ui| {
-                ui.add(egui::Spinner::new().size(22.0).color(theme::MUTED));
+                ui.add(egui::Spinner::new().size(22.0).color(theme::MUTED()));
                 ui.add_space(8.0);
                 ui.label(theme::dim("Je muziek wordt gezocht…"));
             });

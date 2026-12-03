@@ -1,28 +1,141 @@
-//! Rustig, professioneel licht thema in de stijl van moderne muziek-apps: een zachtgrijze achtergrond
-//! met zwevende, witte, ronde panelen, zonder lijnen, en één groene accentkleur.
+//! Rustig, professioneel thema in de stijl van moderne muziek-apps: zwevende, ronde panelen zonder
+//! lijnen en één groene accentkleur, in een lichte en een donkere variant (of die van Windows).
 //! Segoe UI als letter en Segoe Fluent Icons voor pictogrammen.
 //! Kleur hoort bij de pads en de lichten, niet bij de bediening.
 
+pub use crate::config::ThemeMode;
 use crate::device::Rgb;
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText, Sense, Stroke, Vec2};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// ---- Thema ----
+
+/// Donker of niet; bij "Systeem" volgt PadPlay Windows.
+pub fn wants_dark(mode: ThemeMode, ctx: &egui::Context) -> bool {
+    match mode {
+        ThemeMode::System => ctx.system_theme() != Some(egui::Theme::Light),
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+    }
+}
+
+struct Palette {
+    bg: Color32,
+    panel: Color32,
+    raised: Color32,
+    hover: Color32,
+    pressed: Color32,
+    border: Color32,
+    border_strong: Color32,
+    text: Color32,
+    muted: Color32,
+    faint: Color32,
+    accent: Color32,
+    accent_dim: Color32,
+    device: Color32,
+}
+
+const LIGHT: Palette = Palette {
+    bg: Color32::from_rgb(238, 240, 243),
+    panel: Color32::from_rgb(255, 255, 255),
+    raised: Color32::from_rgb(245, 246, 248),
+    hover: Color32::from_rgb(236, 238, 241),
+    pressed: Color32::from_rgb(226, 229, 233),
+    border: Color32::from_rgb(230, 232, 236),
+    border_strong: Color32::from_rgb(205, 209, 215),
+    text: Color32::from_rgb(22, 24, 29),
+    muted: Color32::from_rgb(104, 110, 120),
+    faint: Color32::from_rgb(158, 163, 172),
+    accent: Color32::from_rgb(16, 178, 122),
+    accent_dim: Color32::from_rgb(222, 246, 236),
+    device: Color32::from_rgb(26, 27, 31),
+};
+
+const DARK: Palette = Palette {
+    bg: Color32::from_rgb(10, 11, 13),
+    panel: Color32::from_rgb(21, 22, 26),
+    raised: Color32::from_rgb(30, 32, 37),
+    hover: Color32::from_rgb(38, 40, 46),
+    pressed: Color32::from_rgb(50, 53, 60),
+    border: Color32::from_rgb(42, 44, 50),
+    border_strong: Color32::from_rgb(64, 67, 75),
+    text: Color32::from_rgb(238, 240, 244),
+    muted: Color32::from_rgb(152, 157, 167),
+    faint: Color32::from_rgb(102, 107, 117),
+    accent: Color32::from_rgb(34, 208, 145),
+    accent_dim: Color32::from_rgb(20, 56, 44),
+    device: Color32::from_rgb(8, 8, 10),
+};
+
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+fn pal() -> &'static Palette {
+    if DARK_MODE.load(Ordering::Relaxed) { &DARK } else { &LIGHT }
+}
+
+pub fn is_dark() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
 
 // ---- Kleuren ----
+// Functies (geen constanten), zodat licht/donker direct wisselt.
 /// Vensterachtergrond (tussen de panelen).
-pub const BG: Color32 = Color32::from_rgb(238, 240, 243);
+#[allow(non_snake_case)]
+pub fn BG() -> Color32 {
+    pal().bg
+}
 /// Panelen (zijbalk, hoofdvlak, spelerbalk).
-pub const PANEL: Color32 = Color32::from_rgb(255, 255, 255);
+#[allow(non_snake_case)]
+pub fn PANEL() -> Color32 {
+    pal().panel
+}
 /// Kaarten en velden binnen een paneel.
-pub const RAISED: Color32 = Color32::from_rgb(245, 246, 248);
-pub const HOVER: Color32 = Color32::from_rgb(236, 238, 241);
-pub const PRESSED: Color32 = Color32::from_rgb(226, 229, 233);
-pub const BORDER: Color32 = Color32::from_rgb(230, 232, 236);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(205, 209, 215);
-pub const TEXT: Color32 = Color32::from_rgb(22, 24, 29);
-pub const MUTED: Color32 = Color32::from_rgb(104, 110, 120);
-pub const FAINT: Color32 = Color32::from_rgb(158, 163, 172);
-pub const ACCENT: Color32 = Color32::from_rgb(16, 178, 122);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(222, 246, 236);
+#[allow(non_snake_case)]
+pub fn RAISED() -> Color32 {
+    pal().raised
+}
+#[allow(non_snake_case)]
+pub fn HOVER() -> Color32 {
+    pal().hover
+}
+#[allow(non_snake_case)]
+pub fn PRESSED() -> Color32 {
+    pal().pressed
+}
+#[allow(non_snake_case)]
+pub fn BORDER() -> Color32 {
+    pal().border
+}
+#[allow(non_snake_case)]
+pub fn BORDER_STRONG() -> Color32 {
+    pal().border_strong
+}
+#[allow(non_snake_case)]
+pub fn TEXT() -> Color32 {
+    pal().text
+}
+#[allow(non_snake_case)]
+pub fn MUTED() -> Color32 {
+    pal().muted
+}
+#[allow(non_snake_case)]
+pub fn FAINT() -> Color32 {
+    pal().faint
+}
+#[allow(non_snake_case)]
+pub fn ACCENT() -> Color32 {
+    pal().accent
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_DIM() -> Color32 {
+    pal().accent_dim
+}
+/// Behuizing van de Launchpad op het scherm (altijd donker, zoals het echte apparaat).
+#[allow(non_snake_case)]
+pub fn DEVICE() -> Color32 {
+    pal().device
+}
 /// Tekst op een accentvlak.
 pub const ON_ACCENT: Color32 = Color32::WHITE;
 pub const GOOD: Color32 = Color32::from_rgb(16, 170, 116);
@@ -30,8 +143,7 @@ pub const WARN: Color32 = Color32::from_rgb(214, 140, 20);
 pub const BAD: Color32 = Color32::from_rgb(222, 64, 64);
 /// Opnemen.
 pub const REC: Color32 = Color32::from_rgb(230, 40, 80);
-/// De Launchpad zelf (behuizing en uit-pads) blijft donker, zoals het echte apparaat.
-pub const DEVICE: Color32 = Color32::from_rgb(26, 27, 31);
+/// Uit-pads en randknoppen van de Launchpad op het scherm.
 pub const DEVICE_PAD: Color32 = Color32::from_rgb(48, 50, 56);
 pub const DEVICE_SIDE: Color32 = Color32::from_rgb(40, 42, 47);
 pub const DEVICE_TEXT: Color32 = Color32::from_rgb(160, 164, 172);
@@ -140,48 +252,9 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-pub fn apply(ctx: &egui::Context) {
+/// Eenmalig: letters en afstanden. Daarna `set_dark` voor de kleuren.
+pub fn apply(ctx: &egui::Context, dark: bool) {
     install_fonts(ctx);
-    let mut v = egui::Visuals::light();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    // Geen lijnen: pop-ups zweven met een zachte schaduw.
-    v.window_stroke = Stroke::NONE;
-    v.extreme_bg_color = RAISED;
-    v.faint_bg_color = RAISED;
-    v.override_text_color = None;
-    v.selection.bg_fill = ACCENT_DIM;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = ACCENT;
-    v.window_shadow = egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(28) };
-    v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(30) };
-    let r = CornerRadius::same(10);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = r;
-        w.expansion = 0.0;
-        w.bg_stroke = Stroke::NONE;
-    }
-    v.widgets.noninteractive.bg_fill = RAISED;
-    v.widgets.noninteractive.weak_bg_fill = RAISED;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    // bg_fill = sliderrails en vinkjes, weak_bg_fill = knoppen.
-    v.widgets.inactive.bg_fill = Color32::from_rgb(222, 225, 230);
-    v.widgets.inactive.weak_bg_fill = HOVER;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(210, 214, 220);
-    v.widgets.hovered.weak_bg_fill = PRESSED;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(216, 220, 226);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.open.weak_bg_fill = HOVER;
-    v.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
-    v.slider_trailing_fill = true;
-    v.handle_shape = egui::style::HandleShape::Circle;
-    v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
-    v.menu_corner_radius = CornerRadius::same(12);
-    ctx.set_theme(egui::Theme::Light);
-    ctx.set_visuals_of(egui::Theme::Light, v);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         s.spacing.button_padding = Vec2::new(14.0, 6.0);
@@ -195,8 +268,61 @@ pub fn apply(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Heading, FontId::new(24.0, semibold()));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
-        s.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     });
+    set_dark(ctx, dark);
+}
+
+/// Licht of donker zetten (direct, zonder herstart).
+pub fn set_dark(ctx: &egui::Context, dark: bool) {
+    DARK_MODE.store(dark, Ordering::Relaxed);
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = BG();
+    v.window_fill = PANEL();
+    // Geen lijnen: pop-ups zweven met een zachte schaduw.
+    v.window_stroke = Stroke::NONE;
+    v.extreme_bg_color = RAISED();
+    v.faint_bg_color = RAISED();
+    v.override_text_color = None;
+    v.selection.bg_fill = ACCENT_DIM();
+    v.selection.stroke = Stroke::new(1.0, ACCENT());
+    v.hyperlink_color = ACCENT();
+    let shade = if dark { 120 } else { 28 };
+    v.window_shadow = egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(shade) };
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(shade + 2) };
+    let r = CornerRadius::same(10);
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = r;
+        w.expansion = 0.0;
+        w.bg_stroke = Stroke::NONE;
+    }
+    v.widgets.noninteractive.bg_fill = RAISED();
+    v.widgets.noninteractive.weak_bg_fill = RAISED();
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT());
+    // bg_fill = sliderrails en vinkjes, weak_bg_fill = knoppen.
+    // Sliderrails en vinkjes: iets dieper dan het vlak eromheen.
+    v.widgets.inactive.bg_fill = PRESSED();
+    v.widgets.inactive.weak_bg_fill = HOVER();
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT());
+    v.widgets.hovered.bg_fill = BORDER_STRONG();
+    v.widgets.hovered.weak_bg_fill = PRESSED();
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT());
+    v.widgets.active.bg_fill = ACCENT();
+    v.widgets.active.weak_bg_fill = BORDER_STRONG();
+    v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT());
+    v.widgets.open.weak_bg_fill = HOVER();
+    v.widgets.open.fg_stroke = Stroke::new(1.0, TEXT());
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
+    v.menu_corner_radius = CornerRadius::same(12);
+    let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+    ctx.set_visuals_of(theme, v);
+    ctx.set_theme(theme);
+}
+
+/// Grijs voor golfvormen en hulplijnen dat in beide thema's rustig oogt.
+pub fn line(alpha: f32) -> Color32 {
+    TEXT().gamma_multiply(alpha)
 }
 /// LED-kleur naar schermkleur (iets opgehelderd, want LEDs ogen feller dan pixels).
 pub fn led(c: Rgb) -> Color32 {
@@ -207,24 +333,24 @@ pub fn led(c: Rgb) -> Color32 {
 // ---- Tekst ----
 
 pub fn title(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(22.0).family(semibold()).color(TEXT)
+    RichText::new(text).size(22.0).family(semibold()).color(TEXT())
 }
 
 pub fn strong(text: impl Into<String>) -> RichText {
-    RichText::new(text).family(semibold()).color(TEXT)
+    RichText::new(text).family(semibold()).color(TEXT())
 }
 
 pub fn dim(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(MUTED)
+    RichText::new(text).color(MUTED())
 }
 
 pub fn small_label(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(12.0).color(MUTED)
+    RichText::new(text).size(12.0).color(MUTED())
 }
 
 /// Kopje boven een groep instellingen: klein, rustig, in hoofdletters.
 pub fn overline(text: &str) -> RichText {
-    RichText::new(text.to_uppercase()).size(11.0).family(semibold()).color(FAINT)
+    RichText::new(text.to_uppercase()).size(11.0).family(semibold()).color(FAINT())
 }
 
 pub fn icon_text(icon: &str, text: &str) -> String {
@@ -236,7 +362,7 @@ pub fn icon_text(icon: &str, text: &str) -> String {
 /// Zwevend, rond paneel dat de beschikbare ruimte vult (zijbalk, hoofdvlak, spelerbalk).
 pub fn panel<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(PANEL())
         .corner_radius(CornerRadius::same(PANEL_RADIUS))
         .inner_margin(margin)
         .show(ui, |ui| {
@@ -248,7 +374,7 @@ pub fn panel<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::U
 
 /// Kaart: iets lichter, rond vlak.
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new().fill(RAISED).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(16)).show(ui, add).inner
+    egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(16)).show(ui, add).inner
 }
 
 /// Kaart met een kopje.
@@ -264,7 +390,7 @@ pub fn section<R>(ui: &mut egui::Ui, heading: &str, add: impl FnOnce(&mut egui::
 /// Hoofdknop: mintgroene pil.
 pub fn primary_button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
     let b = egui::Button::new(RichText::new(icon_text(icon, text)).color(ON_ACCENT).family(semibold()))
-        .fill(if ui.is_enabled() { ACCENT } else { HOVER })
+        .fill(if ui.is_enabled() { ACCENT() } else { HOVER() })
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(PILL))
         .min_size(Vec2::new(0.0, 32.0));
@@ -278,14 +404,14 @@ pub fn button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
 
 /// Pil die aan of uit staat (filters, opties).
 pub fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    let txt = if on { RichText::new(text).color(ON_ACCENT).family(semibold()) } else { RichText::new(text).color(TEXT) };
-    ui.add(egui::Button::new(txt).fill(if on { ACCENT } else { HOVER }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 30.0)))
+    let txt = if on { RichText::new(text).color(ON_ACCENT).family(semibold()) } else { RichText::new(text).color(TEXT()) };
+    ui.add(egui::Button::new(txt).fill(if on { ACCENT() } else { HOVER() }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 30.0)))
 }
 
 /// Opneemknop: rode pil, knippert tijdens opnemen.
 pub fn record_button(ui: &mut egui::Ui, text: &str, recording: bool, t: f64) -> egui::Response {
     let a = if recording { 0.65 + 0.35 * ((t * 4.0).sin() as f32).abs() } else { 1.0 };
-    let fill = if recording { REC.gamma_multiply(a) } else { HOVER };
+    let fill = if recording { REC.gamma_multiply(a) } else { HOVER() };
     let col = if recording { Color32::WHITE } else { REC };
     let b = egui::Button::new(RichText::new(icon_text(icon::RECORD, text)).color(col).family(semibold())).fill(fill).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 32.0));
     ui.add(b)
@@ -299,24 +425,24 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Respon
 pub fn icon_button_sized(ui: &mut egui::Ui, icon: &str, tooltip: &str, size: f32, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let fill = if active {
-        ACCENT_DIM
+        ACCENT_DIM()
     } else if resp.is_pointer_button_down_on() {
-        PRESSED
+        PRESSED()
     } else if resp.hovered() {
-        HOVER
+        HOVER()
     } else {
         Color32::TRANSPARENT
     };
     let p = ui.painter();
     p.circle_filled(rect.center(), size / 2.0, fill);
     let col = if !ui.is_enabled() {
-        FAINT
+        FAINT()
     } else if active {
-        ACCENT
+        ACCENT()
     } else if resp.hovered() {
-        TEXT
+        TEXT()
     } else {
-        MUTED
+        MUTED()
     };
     p.text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(size * 0.47), col);
     if tooltip.is_empty() { resp } else { resp.on_hover_text(tooltip) }
@@ -327,15 +453,15 @@ pub fn round_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, size: f32) -> 
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let enabled = ui.is_enabled();
     let fill = if !enabled {
-        HOVER
+        HOVER()
     } else if resp.hovered() {
-        Color32::from_rgb(52, 55, 62)
+        TEXT().lerp_to_gamma(MUTED(), 0.25)
     } else {
-        TEXT
+        TEXT()
     };
     let r = if resp.hovered() && enabled { size / 2.0 + 1.0 } else { size / 2.0 };
     ui.painter().circle_filled(rect.center(), r, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(size * 0.4), if enabled { Color32::WHITE } else { FAINT });
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(size * 0.4), if enabled { PANEL() } else { FAINT() });
     resp.on_hover_text(tooltip)
 }
 
@@ -348,7 +474,7 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let fill = Color32::from_rgb(214, 218, 224).lerp_to_gamma(ACCENT, t);
+    let fill = BORDER_STRONG().lerp_to_gamma(ACCENT(), t);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(11), fill);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
@@ -359,22 +485,22 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 
 /// Klein (i)-pictogram met uitleg bij aanwijzen, in plaats van lange zinnen.
 pub fn info(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(icon::INFO).size(13.0).color(FAINT)).on_hover_text(text);
+    ui.label(RichText::new(icon::INFO).size(13.0).color(FAINT())).on_hover_text(text);
 }
 
 /// Grote ronde knop met een plus (nieuwe versie e.d.).
 pub fn add_button(ui: &mut egui::Ui, tooltip: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let fill = if resp.hovered() { ACCENT } else { ACCENT_DIM };
+    let fill = if resp.hovered() { ACCENT() } else { ACCENT_DIM() };
     ui.painter().circle_filled(rect.center(), size / 2.0, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::ADD, FontId::proportional(size * 0.42), if resp.hovered() { Color32::WHITE } else { ACCENT });
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::ADD, FontId::proportional(size * 0.42), if resp.hovered() { Color32::WHITE } else { ACCENT() });
     resp.on_hover_text(tooltip)
 }
 
 /// Gesegmenteerde keuze als pillen in een rond vlak. Geeft de gekozen index terug als die verandert.
 pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips: &[&str]) -> Option<usize> {
     let mut out = None;
-    egui::Frame::new().fill(HOVER).corner_radius(CornerRadius::same(PILL + 2)).inner_margin(Margin::same(3)).show(ui, |ui| {
+    egui::Frame::new().fill(HOVER()).corner_radius(CornerRadius::same(PILL + 2)).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             // In een rij van rechts naar links omgekeerd tekenen, zodat de volgorde klopt.
@@ -383,8 +509,8 @@ pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips:
             for i in order {
                 let o = &options[i];
                 let sel = i == selected;
-                let txt = if sel { RichText::new(*o).color(TEXT).family(semibold()) } else { RichText::new(*o).color(MUTED) };
-                let b = egui::Button::new(txt).fill(if sel { PANEL } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 28.0));
+                let txt = if sel { RichText::new(*o).color(TEXT()).family(semibold()) } else { RichText::new(*o).color(MUTED()) };
+                let b = egui::Button::new(txt).fill(if sel { PANEL() } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 28.0));
                 let mut r = ui.add(b);
                 if let Some(t) = tooltips.get(i).filter(|t| !t.is_empty()) {
                     r = r.on_hover_text(*t);
@@ -404,12 +530,12 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::same(10), HOVER);
+        p.rect_filled(rect, CornerRadius::same(10), HOVER());
     } else if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(10), RAISED);
+        p.rect_filled(rect, CornerRadius::same(10), RAISED());
     }
-    let col = if selected || resp.hovered() { TEXT } else { MUTED };
-    p.text(rect.left_center() + Vec2::new(16.0, 0.0), egui::Align2::LEFT_CENTER, icon, FontId::proportional(17.0), if selected { ACCENT } else { col });
+    let col = if selected || resp.hovered() { TEXT() } else { MUTED() };
+    p.text(rect.left_center() + Vec2::new(16.0, 0.0), egui::Align2::LEFT_CENTER, icon, FontId::proportional(17.0), if selected { ACCENT() } else { col });
     let font = if selected { FontId::new(14.5, semibold()) } else { FontId::proportional(14.5) };
     p.text(rect.left_center() + Vec2::new(46.0, 0.0), egui::Align2::LEFT_CENTER, text, font, col);
     resp
@@ -421,13 +547,13 @@ pub fn dot_label(ui: &mut egui::Ui, color: Color32, text: impl Into<String>) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (r, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 4.0, color);
-        ui.label(RichText::new(text).size(12.5).color(MUTED));
+        ui.label(RichText::new(text).size(12.5).color(MUTED()));
     });
 }
 
 /// Een sectie-chip: rustig rond vlak met een kleurstip.
 pub fn chip(ui: &mut egui::Ui, color: Color32, text: &str) {
-    egui::Frame::new().fill(HOVER).corner_radius(CornerRadius::same(PILL)).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
+    egui::Frame::new().fill(HOVER()).corner_radius(CornerRadius::same(PILL)).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
         dot_label(ui, color, text);
     });
 }
@@ -438,9 +564,9 @@ pub fn swatch(ui: &mut egui::Ui, color: Color32, selected: bool, size: f32) -> e
     let p = ui.painter();
     p.circle_filled(rect.center(), size / 2.0 - 2.0, color);
     if selected {
-        p.circle_stroke(rect.center(), size / 2.0 - 0.5, Stroke::new(2.0, TEXT));
+        p.circle_stroke(rect.center(), size / 2.0 - 0.5, Stroke::new(2.0, TEXT()));
     } else if resp.hovered() {
-        p.circle_stroke(rect.center(), size / 2.0 - 0.5, Stroke::new(1.0, BORDER_STRONG));
+        p.circle_stroke(rect.center(), size / 2.0 - 0.5, Stroke::new(1.0, BORDER_STRONG()));
     }
     resp
 }
@@ -450,8 +576,8 @@ pub fn empty_state(ui: &mut egui::Ui, icon: &str, heading: &str, text: &str) {
     ui.add_space((ui.available_height() * 0.28).max(40.0));
     ui.vertical_centered(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 36.0, RAISED);
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(30.0), MUTED);
+        ui.painter().circle_filled(r.center(), 36.0, RAISED());
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(30.0), MUTED());
         ui.add_space(12.0);
         ui.label(strong(heading).size(18.0));
         ui.add_space(2.0);
@@ -479,12 +605,12 @@ pub fn progress_bar(ui: &mut egui::Ui, width: f32, frac: f32, color: Color32) ->
     let y = r.center().y;
     let h = if resp.hovered() { 5.0 } else { 4.0 };
     let track = egui::Rect::from_min_max(egui::pos2(r.left(), y - h / 2.0), egui::pos2(r.right(), y + h / 2.0));
-    ui.painter().rect_filled(track, CornerRadius::same(3), HOVER);
+    ui.painter().rect_filled(track, CornerRadius::same(3), HOVER());
     let f = frac.clamp(0.0, 1.0);
     let done = egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * f, track.bottom()));
-    ui.painter().rect_filled(done, CornerRadius::same(3), if resp.hovered() { ACCENT } else { color });
+    ui.painter().rect_filled(done, CornerRadius::same(3), if resp.hovered() { ACCENT() } else { color });
     if resp.hovered() {
-        ui.painter().circle_filled(egui::pos2(done.right(), y), 6.0, TEXT);
+        ui.painter().circle_filled(egui::pos2(done.right(), y), 6.0, TEXT());
     }
     resp
 }
@@ -504,7 +630,7 @@ pub fn paint_cover(p: &egui::Painter, r: egui::Rect, tex: Option<&egui::TextureH
             p.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(t.id(), uv));
         }
         None => {
-            p.rect_filled(r, radius, HOVER);
+            p.rect_filled(r, radius, HOVER());
             p.text(r.center(), egui::Align2::CENTER_CENTER, icon::MUSIC, FontId::proportional(r.width() * 0.4), tint);
         }
     }
