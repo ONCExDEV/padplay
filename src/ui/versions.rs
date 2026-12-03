@@ -122,6 +122,20 @@ impl App {
         self.toast_good(format!("Nieuwe versie '{name}'"));
     }
 
+    /// Nieuwe versie: dezelfde stukjes, kleuren en lichten, maar de pads in een willekeurige volgorde.
+    pub(super) fn new_shuffled_version(&mut self) {
+        self.protect_unsaved();
+        let Some(s) = &self.game.song else { return };
+        let mut m = s.map.clone();
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+        m.shuffle_pads(seed);
+        let name = format!("Verrassing {}", self.versions.list.iter().filter(|v| v.name.starts_with("Verrassing")).count() + 1);
+        self.versions.add(name.clone(), m.clone());
+        self.apply_map(m);
+        self.save_versions();
+        self.toast_good(format!("Nieuwe versie '{name}'"));
+    }
+
     /// Rij met versies: Automatisch, bewaarde versies en een plus voor een nieuwe.
     pub(super) fn versions_bar(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.game.song else { return };
@@ -133,6 +147,7 @@ impl App {
         let mut delete: Option<usize> = None;
         let mut rename_done: Option<(usize, String)> = None;
         let mut new_blank = false;
+        let mut new_shuffle = false;
         let mut new_auto: Option<LayoutStyle> = None;
         let names: Vec<String> = self.versions.list.iter().map(|v| v.name.clone()).collect();
         ui.horizontal_wrapped(|ui| {
@@ -187,6 +202,10 @@ impl App {
                     new_blank = true;
                     ui.close();
                 }
+                if ui.button(theme::icon_text(icon::DICE, "Verrassing")).on_hover_text("Deze versie, maar de pads in een willekeurige volgorde").clicked() {
+                    new_shuffle = true;
+                    ui.close();
+                }
                 ui.add_space(4.0);
                 ui.label(theme::overline("Automatisch"));
                 for st in LayoutStyle::ALL {
@@ -230,6 +249,9 @@ impl App {
         }
         if new_blank {
             self.new_blank_version();
+        }
+        if new_shuffle {
+            self.new_shuffled_version();
         }
         if let Some(st) = new_auto {
             self.new_auto_version(st);

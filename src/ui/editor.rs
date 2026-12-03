@@ -572,6 +572,39 @@ impl App {
                 {
                     self.editor.sel_pads = s.map.groups_on_page(self.editor.page).map(|(_, g)| g.pad).collect();
                 }
+                // Kleurthema voor het hele liedje.
+                let r = theme::icon_button(ui, icon::PALETTE, "Kleurthema voor het hele liedje");
+                let mut pick: Option<usize> = None;
+                egui::Popup::menu(&r).show(|ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(theme::overline("Kleurthema"));
+                    for (i, (name, colors)) in crate::device::color::COLOR_THEMES.iter().enumerate() {
+                        let resp = ui.horizontal(|ui| {
+                            for c in colors {
+                                let (sw, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                ui.painter().circle_filled(sw.center(), 6.0, theme::led(*c));
+                            }
+                            ui.add_space(4.0);
+                            ui.add(egui::Button::new(*name).frame(false))
+                        });
+                        if resp.inner.clicked() {
+                            pick = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(i) = pick
+                    && self.game.song.is_some()
+                {
+                    let (name, colors) = crate::device::color::COLOR_THEMES[i];
+                    self.studio_undoable(|a| {
+                        if let Some(s) = a.game.song.as_mut() {
+                            s.map.apply_color_theme(&colors);
+                        }
+                    });
+                    self.save_map();
+                    self.toast_good(format!("Kleurthema: {name}"));
+                }
             });
         });
     }

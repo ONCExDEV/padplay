@@ -296,6 +296,17 @@ impl SongMap {
         None
     }
 
+    /// Kleurthema op het hele liedje: elk deel krijgt een kleur uit het thema (lichten gaan mee).
+    pub fn apply_color_theme(&mut self, colors: &[Rgb]) {
+        if colors.is_empty() {
+            return;
+        }
+        for label in 0..self.label_colors.len() {
+            self.set_label_color(label, colors[label % colors.len()]);
+        }
+        self.edited = true;
+    }
+
     pub fn set_label_color(&mut self, label: usize, color: Rgb) {
         if label < self.label_colors.len() {
             self.label_colors[label] = color;
@@ -354,6 +365,25 @@ impl SongMap {
                     f
                 })
                 .collect();
+        }
+        self.edited = true;
+    }
+
+    /// Willekeurige volgorde: de pads per pagina door elkaar husselen (zelfde stukjes, kleuren en lichten).
+    /// Dezelfde `seed` geeft altijd dezelfde volgorde.
+    pub fn shuffle_pads(&mut self, seed: u64) {
+        let mut rng = crate::util::Rng::new(seed | 1);
+        for page in 0..self.pages {
+            let idx: Vec<usize> = self.groups.iter().enumerate().filter(|(_, g)| g.page == page).map(|(i, _)| i).collect();
+            let mut pads: Vec<Pad> = idx.iter().map(|&i| self.groups[i].pad).collect();
+            // Fisher–Yates.
+            for k in (1..pads.len()).rev() {
+                let j = rng.below(k + 1);
+                pads.swap(k, j);
+            }
+            for (&i, p) in idx.iter().zip(pads) {
+                self.groups[i].pad = p;
+            }
         }
         self.edited = true;
     }
@@ -1000,5 +1030,25 @@ mod tests {
         m.groups[0].color = Rgb::new(9, 9, 9);
         m.copy_style(0, &[1, 2]);
         assert!(m.groups.iter().all(|g| g.color == Rgb::new(9, 9, 9) && g.lights == m.groups[0].lights));
+    }
+
+    #[test]
+    fn shuffle_keeps_pads_and_changes_order() {
+        let a = song();
+        let base = generate(&a, Difficulty::Normal);
+        let mut m = base.clone();
+        m.shuffle_pads(42);
+        check_valid(&m, &a);
+        for page in 0..m.pages {
+            let mut before: Vec<Pad> = base.groups.iter().filter(|g| g.page == page).map(|g| g.pad).collect();
+            let mut after: Vec<Pad> = m.groups.iter().filter(|g| g.page == page).map(|g| g.pad).collect();
+            before.sort_by_key(|p| (p.x, p.y));
+            after.sort_by_key(|p| (p.x, p.y));
+            assert_eq!(before, after, "zelfde pads in gebruik");
+        }
+        assert!(m.groups.iter().zip(&base.groups).any(|(a, b)| a.pad != b.pad), "volgorde is anders");
+        let mut again = base.clone();
+        again.shuffle_pads(42);
+        assert_eq!(again, m, "zelfde seed = zelfde volgorde");
     }
 }

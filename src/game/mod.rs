@@ -335,6 +335,10 @@ pub struct Game {
     pub paused: bool,
     pub finished: bool,
     pub autoplay: bool,
+    /// Oefenen: gekozen deel (None = hele liedje).
+    pub section: Option<usize>,
+    /// Oefenen: het gekozen deel steeds herhalen.
+    pub loop_section: bool,
     pub stats: Stats,
     /// Drumklappen: (geraakt, gemist).
     pub drum_stats: (u32, u32),
@@ -396,6 +400,8 @@ impl Game {
             kit_next: 0,
             kit_judged: Vec::new(),
             last_now: 0.0,
+            section: None,
+            loop_section: false,
             session: None,
         }
     }
@@ -413,6 +419,8 @@ impl Game {
         self.looper = Looper::new(song.analysis.bpm);
         self.looper.quantize = q;
         self.song = Some(song);
+        self.section = None;
+        self.loop_section = false;
         self.reset();
     }
 
@@ -508,6 +516,7 @@ impl Game {
     /// Begin bij een bepaald deel van het liedje (om te oefenen).
     pub fn start_from(&mut self, section: usize, now: f64) {
         self.start(now);
+        self.section = Some(section);
         let Some(s) = &self.song else { return };
         let t0 = s.analysis.sections.get(section).and_then(|sec| s.analysis.bars.get(sec.start_bar)).copied().unwrap_or(0.0);
         match self.mode {
@@ -533,6 +542,28 @@ impl Game {
             }
             self.kit_next = k;
         }
+    }
+
+    /// Het deel dat herhaald wordt (alleen als herhalen aan staat).
+    pub fn looping_section(&self) -> Option<usize> {
+        self.section.filter(|_| self.loop_section && self.mode != Mode::Free)
+    }
+
+    /// Begin en eind (s) van een deel.
+    pub fn section_span(&self, section: usize) -> Option<(f64, f64)> {
+        let a = &self.song.as_ref()?.analysis;
+        let sec = a.sections.get(section)?;
+        Some((a.bars.get(sec.start_bar).copied().unwrap_or(0.0), a.bar_end(sec.end_bar.saturating_sub(1))))
+    }
+
+    /// Drumklappen vanaf `t` weer laten meetellen (na terugspringen).
+    fn rewind_kit(&mut self, t: f64) {
+        let Some(kit) = self.kit() else { return };
+        let k = kit.hits.iter().position(|h| h.time >= t - 0.01).unwrap_or(kit.hits.len());
+        for (j, judged) in self.kit_judged.iter_mut().enumerate() {
+            *judged = j < k;
+        }
+        self.kit_next = k;
     }
 
     pub fn toggle_pause(&mut self, now: f64) {
@@ -988,6 +1019,24 @@ impl Game {
         self.effect_for_group(g, now, vel);
         self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
         self.cursor += 1;
+        // Oefenen: aan het eind van het gekozen deel terug naar het begin ervan, op de maat.
+        if let Some(sec) = self.looping_section()
+            && slice.section == sec
+            && self.song.as_ref().is_some_and(|s| s.map.slices.get(self.cursor).is_none_or(|n| n.section != sec))
+            && let Some(first) = self.song.as_ref().and_then(|s| s.map.first_slice_of_section(sec))
+        {
+            let first_start = self.song.as_ref().map(|s| s.map.slices[first].start).unwrap_or(0.0);
+            self.cursor = first;
+            // Het eerste stukje wordt verwacht als het huidige klaar is.
+            self.anchor = Some((now + slice.duration(), first_start));
+            self.rewind_kit(first_start);
+            if self.settings.auto_page
+                && let Some(p) = self.next_page()
+            {
+                self.page = p;
+            }
+            return;
+        }
         if self.cursor >= total {
             self.finished = true;
             self.running = false;
@@ -1204,6 +1253,21 @@ impl Game {
         }
         while self.next_target < self.targets.len() && self.targets[self.next_target].judged.is_some() {
             self.next_target += 1;
+        }
+        // Oefenen: aan het eind van het deel opnieuw vanaf het begin ervan (score blijft staan).
+        if let Some(sec) = self.looping_section()
+            && self.audio_started
+            && let Some((_, end)) = self.section_span(sec)
+            && t >= end
+        {
+            let (stats, drums) = (self.stats.clone(), self.drum_stats);
+            self.start_from(sec, now);
+            if let Some((start, _)) = self.section_span(sec) {
+                self.anchor = Some((now, start));
+            }
+            self.stats = stats;
+            self.drum_stats = drums;
+            return;
         }
         if t >= duration - 0.05 && self.audio_started {
             self.finished = true;
@@ -1976,5 +2040,36 @@ mod tests {
         let (dev, screen) = g.render(exp - 0.05, 0.0);
         assert!(dev.get(next).max_channel() < 80, "Launchpad wijst niets aan");
         assert!(screen.get(next).max_channel() > 200, "scherm wel");
+    }
+
+    #[test]
+    fn practice_loop_repeats_section() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let n_sections = g.song.as_ref().unwrap().analysis.sections.len();
+        assert!(n_sections >= 2, "testliedje heeft meerdere delen");
+        let sec = 1;
+        g.start_from(sec, 0.0);
+        g.loop_section = true;
+        let first = g.song.as_ref().unwrap().map.first_slice_of_section(sec).unwrap();
+        assert_eq!(g.cursor, first);
+        let in_sec = g.song.as_ref().unwrap().map.slices.iter().filter(|s| s.section == sec).count();
+        // Het hele deel spelen, en daarna nog één keer: we zijn weer aan het begin van het deel.
+        let mut now = 1.0;
+        for _ in 0..in_sec {
+            let pad = next_pad(&g);
+            press(&mut g, pad, now);
+            now += 1.0;
+        }
+        assert_eq!(g.cursor, first, "terug naar het begin van het deel");
+        assert!(!g.finished);
+        // Herhalen uit: gewoon doorgaan na het deel.
+        g.loop_section = false;
+        for _ in 0..in_sec {
+            let pad = next_pad(&g);
+            press(&mut g, pad, now);
+            now += 1.0;
+        }
+        let s = g.song.as_ref().unwrap();
+        assert!(g.finished || s.map.slices[g.cursor].section != sec, "na het deel verder");
     }
 }

@@ -202,6 +202,7 @@ pub mod icon {
     pub const COPY: &str = "\u{E8C8}";
     pub const PASTE: &str = "\u{E77F}";
     pub const METRONOME: &str = "\u{E916}";
+    pub const PALETTE: &str = "\u{E790}";
 }
 
 /// Lettertypen: Segoe UI (+ semibold) en Segoe Fluent Icons uit Windows zelf.

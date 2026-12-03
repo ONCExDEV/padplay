@@ -140,6 +140,20 @@ pub const SECTION_PALETTE: [Rgb; 10] = [
     Rgb::new(0, 255, 220),   // turquoise
 ];
 
+/// Kleurthema's voor een heel liedje (Studio): naam + kleuren per deel.
+pub const COLOR_THEMES: [(&str, [Rgb; 5]); 10] = [
+    ("Standaard", [SECTION_PALETTE[0], SECTION_PALETTE[1], SECTION_PALETTE[2], SECTION_PALETTE[3], SECTION_PALETTE[4]]),
+    ("Neon", [Rgb::new(255, 0, 200), Rgb::new(0, 255, 255), Rgb::new(180, 255, 0), Rgb::new(140, 0, 255), Rgb::new(255, 255, 0)]),
+    ("Zonsondergang", [Rgb::new(255, 90, 0), Rgb::new(255, 30, 90), Rgb::new(255, 170, 30), Rgb::new(170, 20, 160), Rgb::new(255, 120, 120)]),
+    ("Oceaan", [Rgb::new(0, 120, 255), Rgb::new(0, 230, 220), Rgb::new(30, 60, 200), Rgb::new(0, 200, 140), Rgb::new(120, 200, 255)]),
+    ("Vuur", [Rgb::new(255, 30, 0), Rgb::new(255, 110, 0), Rgb::new(255, 200, 0), Rgb::new(200, 0, 0), Rgb::new(255, 160, 80)]),
+    ("IJs", [Rgb::new(150, 230, 255), Rgb::new(255, 255, 255), Rgb::new(60, 140, 255), Rgb::new(170, 170, 255), Rgb::new(0, 220, 255)]),
+    ("Bos", [Rgb::new(0, 200, 60), Rgb::new(150, 255, 0), Rgb::new(0, 120, 40), Rgb::new(220, 200, 0), Rgb::new(0, 255, 160)]),
+    ("Snoep", [Rgb::new(255, 120, 200), Rgb::new(120, 220, 255), Rgb::new(255, 230, 120), Rgb::new(190, 140, 255), Rgb::new(140, 255, 190)]),
+    ("Cyber", [Rgb::new(0, 255, 140), Rgb::new(255, 0, 90), Rgb::new(0, 160, 255), Rgb::new(255, 220, 0), Rgb::new(170, 0, 255)]),
+    ("Eén kleur", [Rgb::new(0, 200, 255), Rgb::new(0, 150, 255), Rgb::new(0, 230, 255), Rgb::new(0, 120, 230), Rgb::new(60, 210, 255)]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

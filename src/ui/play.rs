@@ -282,18 +282,34 @@ impl App {
                         .enumerate()
                         .map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0)))))
                         .collect();
-                    let mut pick: Option<usize> = None;
-                    opt_row(ui, "Begin bij", |ui| {
-                        egui::ComboBox::from_id_salt("start_from").width(180.0).selected_text("Kies een deel").show_ui(ui, |ui| {
+                    let mut pick: Option<Option<usize>> = None;
+                    let cur = self.game.section;
+                    let cur_name = cur.and_then(|c| secs.iter().find(|(i, _)| *i == c)).map(|(_, n)| n.clone()).unwrap_or_else(|| "Hele liedje".into());
+                    opt_row(ui, "Oefenen", |ui| {
+                        egui::ComboBox::from_id_salt("start_from").width(180.0).selected_text(cur_name).show_ui(ui, |ui| {
+                            if ui.selectable_label(cur.is_none(), "Hele liedje").clicked() {
+                                pick = Some(None);
+                            }
                             for (i, name) in &secs {
-                                if ui.selectable_label(false, name).clicked() {
-                                    pick = Some(*i);
+                                if ui.selectable_label(cur == Some(*i), name).clicked() {
+                                    pick = Some(Some(*i));
                                 }
                             }
                         });
                     });
-                    if let Some(i) = pick {
-                        self.game.start_from(i, now);
+                    match pick {
+                        Some(Some(i)) => self.game.start_from(i, now),
+                        Some(None) => {
+                            self.game.section = None;
+                            self.game.loop_section = false;
+                            self.game.stop();
+                        }
+                        None => {}
+                    }
+                    if self.game.section.is_some() {
+                        opt_row(ui, "Deel herhalen", |ui| {
+                            theme::toggle(ui, &mut self.game.loop_section).on_hover_text("Na het deel meteen weer vanaf het begin ervan");
+                        });
                     }
                 }
             }

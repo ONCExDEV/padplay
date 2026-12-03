@@ -18,11 +18,21 @@ pub enum SettingsPage {
     Light,
     Sound,
     Look,
+    Keys,
     Data,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 7] = [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Data];
+    const ALL: [SettingsPage; 8] = [
+        SettingsPage::Launchpad,
+        SettingsPage::Buttons,
+        SettingsPage::Play,
+        SettingsPage::Light,
+        SettingsPage::Sound,
+        SettingsPage::Look,
+        SettingsPage::Keys,
+        SettingsPage::Data,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -32,6 +42,7 @@ impl SettingsPage {
             SettingsPage::Light => "Licht",
             SettingsPage::Sound => "Geluid",
             SettingsPage::Look => "Weergave",
+            SettingsPage::Keys => "Sneltoetsen",
             SettingsPage::Data => "Gegevens",
         }
     }
@@ -44,6 +55,7 @@ impl SettingsPage {
             SettingsPage::Light => icon::BOLT,
             SettingsPage::Sound => icon::SPEAKER,
             SettingsPage::Look => icon::EYE,
+            SettingsPage::Keys => icon::KEYBOARD,
             SettingsPage::Data => icon::FOLDER,
         }
     }
@@ -79,6 +91,40 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(18.0);
 }
 
+/// Overzicht van alle sneltoetsen.
+fn shortcuts(ui: &mut egui::Ui) {
+    let key_row = |ui: &mut egui::Ui, keys: &str, what: &str| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            ui.label(RichText::new(what).color(theme::TEXT()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Frame::new().fill(theme::PANEL()).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                    ui.label(RichText::new(keys).monospace().size(12.5).color(theme::MUTED()));
+                });
+            });
+        });
+    };
+    group(ui, "Spelen", |ui| {
+        key_row(ui, "Spatie", "Start / pauze");
+        key_row(ui, "R", "Opnieuw beginnen");
+        key_row(ui, "Esc", "Stoppen");
+        key_row(ui, "F1 – F4", "Modus kiezen");
+        key_row(ui, "Ctrl + ← / →", "Vorig / volgend liedje");
+        key_row(ui, "Letters", "Pad tikken (zonder Launchpad)");
+    });
+    group(ui, "Versies", |ui| {
+        key_row(ui, "Ctrl + S", "Bewaren als nieuwe versie");
+    });
+    group(ui, "Studio", |ui| {
+        key_row(ui, "Ctrl + Z / Y", "Ongedaan maken / opnieuw");
+        key_row(ui, "Ctrl + C / V", "Stijl kopiëren / plakken");
+        key_row(ui, "Ctrl + A", "Alle pads op de pagina");
+        key_row(ui, "Delete", "Effect van gekozen pads weg");
+        key_row(ui, "Ctrl + klik", "Meer pads kiezen");
+        key_row(ui, "Slepen", "Preset of stijl naar een pad");
+    });
+}
+
 impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
         theme::page_header(ui, "Instellingen", "", |_| {});
@@ -110,6 +156,7 @@ impl App {
                         SettingsPage::Light => self.light_settings(ui),
                         SettingsPage::Sound => self.audio_settings(ui),
                         SettingsPage::Look => self.look_settings(ui),
+                        SettingsPage::Keys => shortcuts(ui),
                         SettingsPage::Data => self.data_settings(ui),
                     }
                 });

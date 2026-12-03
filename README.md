@@ -41,7 +41,7 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 | **Volg de stip** (*Follow the dot*) | Same order as *Speel het liedje*, but the guidance is only on screen (a dot with a shrinking ring, plus a note lane). The Launchpad itself only shows the light show. |
 | **Jam** | Each pad plays its own piece. Drum pads are free to play, and there is a **4-track looper**. |
 
-Difficulty (*Moeilijkheid*) is musical:
+Difficulty (*Niveau*) is musical:
 
 | Level | One pad press = |
 |---|---|
@@ -64,7 +64,8 @@ off = guidance only on screen. Style: *Donker → licht* (fade) or *Knipperen* (
 | **Uitdaging** (*Challenge*) | Spread over the whole grid, but fixed per song. |
 
 Other options on the Play tab:
-- **Begin bij** (*Start at*): start from any section to practise one part. Clicking the progress bar does the same.
+- **Oefenen** (*Practise*): start from any section. Turn on **Deel herhalen** (*repeat section*) and that part loops
+  until you stop, in time with the music, so you can drill a hard bit. Clicking the progress bar also jumps to a spot.
 - **Demo** lets the computer play the song for you.
 - The red dot next to the title records your **session**: everything you play is saved as a WAV afterwards.
 
@@ -77,6 +78,8 @@ The version bar sits on the Play tab and in the Studio.
 - Click a version to play it; the last one you played opens again next time.
 - **+** → **Leeg beginnen** (*Start empty*): an empty Launchpad. The song plays from the start and every pad you press
   becomes your new version. Or pick an automatic style for a new version in a different order.
+- **+** → **Verrassing** (*Surprise*): a new version with the pads of every page shuffled. Same pads, same colours,
+  a new order to learn.
 - Changes to the active version are saved into it automatically. Unsaved changes are never lost: before you switch
   they are kept as a new version. **Ctrl+S** saves the current layout as a new version.
 - Double-click a version to rename it; right-click to rename, duplicate or delete it.
@@ -161,6 +164,8 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
   buttons (Ctrl+C / Ctrl+V).
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).
 - **Ook gebruiken op** (*also use on*) copies the effect, or colour + effect, to this page, to every pad of the same section, or to all pads.
+- **Kleurthema** (*colour theme*, palette button above the grid): recolour the whole song in one click — Standaard, Neon,
+  Zonsondergang, Oceaan, Vuur, IJs, Bos, Snoep, Cyber or Eén kleur. Each section keeps its own colour within the theme. Undo works.
 
 ### Indeling (*Layout*)
 
@@ -194,6 +199,7 @@ One category at a time, short rows with a switch or a choice; hover a label for 
 - **Licht** (*Light*): light show amount, press effects, glow, VU meter, logo pulse, idle animation.
 - **Geluid** (*Sound*): output device, volume and test sound.
 - **Weergave** (*Appearance*): theme — **Systeem** (follows Windows), **Licht** (light) or **Donker** (dark) — and album covers.
+- **Sneltoetsen** (*Shortcuts*): every keyboard shortcut at a glance.
 - **Gegevens** (*Data*): data folder, clear the analysis cache.
 
 ## Tips
