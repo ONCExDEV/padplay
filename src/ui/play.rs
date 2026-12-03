@@ -645,7 +645,9 @@ impl App {
                     return;
                 }
                 let base_start = s.map.slices.get(g.cursor).map(|x| x.start).unwrap_or(0.0);
-                let first_dt = g.expected_time(g.cursor).map(|e| e - now).unwrap_or(0.0);
+                // Druk je niet, dan blijft het liedje stil: de volgende stip wacht dan op de lijn
+                // in plaats van eroverheen te schuiven.
+                let first_dt = g.expected_time(g.cursor).map(|e| (e - now).max(0.0)).unwrap_or(0.0);
                 // Drumklappen als kleine streepjes onderin.
                 if let Some(kit) = &s.map.kit
                     && kit.guide_hits
