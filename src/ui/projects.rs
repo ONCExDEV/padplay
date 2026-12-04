@@ -26,6 +26,8 @@ pub struct ProjectsState {
     list: Option<Vec<Summary>>,
     import: Option<ImportJob>,
     import_error: Option<String>,
+    /// Herimport miste bestanden: titel en ontbrekende bestanden (vorige versie behouden).
+    import_kept: Option<(String, Vec<String>)>,
     player: Option<Player>,
     pad_state: PadState,
     show_diag: bool,
@@ -90,7 +92,12 @@ impl App {
             match r {
                 Ok(o) => {
                     self.projects.import_error = None;
-                    if o.already {
+                    self.projects.import_kept = None;
+                    if !o.kept_previous.is_empty() {
+                        let n = o.kept_previous.len();
+                        self.toast_info(format!("'{}': {n} {} ontbrak, vorige versie behouden", o.title, if n == 1 { "bestand" } else { "bestanden" }));
+                        self.projects.import_kept = Some((o.title.clone(), o.kept_previous.clone()));
+                    } else if o.already {
                         self.toast_info(format!("'{}' was al geïmporteerd", o.title));
                     } else {
                         self.toast_good(format!("'{}' geïmporteerd · {}", o.title, o.status.label()));
@@ -151,6 +158,7 @@ impl App {
             return;
         }
         self.projects.import_error = None;
+        self.projects.import_kept = None;
         self.projects.import = Some(importer::start(path));
         self.tab = Tab::Projects;
     }
@@ -276,6 +284,29 @@ impl App {
             });
             if close {
                 self.projects.import_error = None;
+            }
+            ui.add_space(10.0);
+        }
+        if let Some((title, missing)) = self.projects.import_kept.clone() {
+            let mut close = false;
+            theme::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::WARNING).color(theme::WARN));
+                    ui.label(theme::strong(format!("Vorige versie van '{title}' behouden")));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, icon::CLOSE, "Sluiten").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.label(theme::dim("Deze import mist bestanden die de bestaande versie wel heeft. Het bestaande project, met zijn samples en lichtbestanden, is niet gewijzigd. Ontbrekend:"));
+                for m in &missing {
+                    ui.label(theme::small_label(m));
+                }
+            });
+            if close {
+                self.projects.import_kept = None;
             }
             ui.add_space(10.0);
         }

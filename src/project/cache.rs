@@ -87,6 +87,20 @@ impl Fingerprint {
         self.reusable() && stored == Some(self)
     }
 
+    /// Verwijzingen die nu ontbreken maar in `previous` wel gevonden waren (leesbare namen).
+    pub fn newly_missing(&self, previous: &Fingerprint) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .assets
+            .iter()
+            .filter(|a| a.resolution == Resolution::Missing)
+            .filter(|a| previous.assets.iter().any(|p| p.reference == a.reference && p.resolution != Resolution::Missing))
+            .map(|a| display_reference(&a.reference))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn load(project_dir: &Path) -> Option<Self> {
         crate::util::load_json(&project_dir.join(FILE))
     }
@@ -110,6 +124,12 @@ fn sha256_file(p: &Path) -> anyhow::Result<(u64, String)> {
         h.update(&buf[..n]);
     }
     Ok((total, hex(&h.finalize())))
+}
+
+/// `relatief|absoluut` → het relatieve pad, anders het absolute.
+fn display_reference(r: &str) -> String {
+    let (rel, abs) = r.split_once('|').unwrap_or((r, ""));
+    if rel.is_empty() { abs } else { rel }.to_string()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -154,6 +174,14 @@ mod tests {
         let amb = Fingerprint::build(b"set", 3, &r, &cancel).unwrap();
         assert!(!amb.reusable());
         assert!(!amb.matches(Some(&amb.clone())));
+        // Nieuw ontbrekend ten opzichte van een vorige versie waarin het bestand er wel was.
+        std::fs::remove_file(dir.join("one.wav")).unwrap();
+        let r2 = Resolver::new(&dir);
+        r2.resolve(Some("one.wav"), None);
+        r2.resolve(Some("gone.wav"), None);
+        let now = Fingerprint::build(b"set", 3, &r2, &cancel).unwrap();
+        assert_eq!(now.newly_missing(&fp), vec!["one.wav".to_string()], "gone.wav ontbrak al");
+        assert!(fp.newly_missing(&now).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

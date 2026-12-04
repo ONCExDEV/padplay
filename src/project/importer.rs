@@ -30,6 +30,9 @@ pub struct Outcome {
     pub status: Compat,
     /// Was al eerder geïmporteerd (niets opnieuw gedaan).
     pub already: bool,
+    /// Niet leeg: deze import miste bestanden die de bestaande versie wél had. De vorige
+    /// versie (met assets en cache) is behouden; dit zijn de ontbrekende bestanden.
+    pub kept_previous: Vec<String>,
 }
 
 pub struct ImportJob {
@@ -202,10 +205,26 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     let existing = library.join(&id);
     if existing.join("project.json").is_file()
         && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
-        && s.meta.converter >= CONVERTER_VERSION
-        && fingerprint.matches(Fingerprint::load(&existing).as_ref())
     {
-        return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true });
+        let stored = Fingerprint::load(&existing);
+        if s.meta.converter >= CONVERTER_VERSION && fingerprint.matches(stored.as_ref()) {
+            return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
+        }
+        // Mist deze bron iets wat de bestaande versie wél had? Dan die versie houden.
+        let lost = match &stored {
+            Some(prev) => fingerprint.newly_missing(prev),
+            // Oudere import zonder vingerafdruk: vergelijk de lijsten met ontbrekende bestanden.
+            None => {
+                let before = crate::util::load_json::<crate::project::model::Project>(&existing.join("project.json")).map(|p| p.report.missing_files).unwrap_or_default();
+                let mut l: Vec<String> = conv.project.report.missing_files.iter().filter(|m| !before.contains(m)).cloned().collect();
+                l.sort();
+                l.dedup();
+                l
+            }
+        };
+        if !lost.is_empty() {
+            return Ok(Outcome { id, title: s.meta.title, status: s.status, already: false, kept_previous: lost });
+        }
     }
 
     // 4. Gebruikte samples kopiëren.
@@ -243,22 +262,32 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     store::write(&stage, &project)?;
     fingerprint.save(&stage)?;
     check()?;
-    let final_dir = library.join(&id);
-    // Een bestaande versie (verouderd, of met andere bronbestanden) eerst opzij zetten, zodat
-    // hij terugkomt als het vervangen mislukt; daarna ruimt de tijdelijke map hem op.
-    let old = tmp.0.join("previous");
-    let moved = final_dir.exists() && std::fs::rename(&final_dir, &old).is_ok();
-    if final_dir.exists() {
-        let _ = std::fs::remove_dir_all(&final_dir);
-    }
-    if let Err(e) = std::fs::rename(&stage, &final_dir) {
-        if moved {
-            let _ = std::fs::rename(&old, &final_dir);
-        }
-        return Err(anyhow::Error::new(e).context("kan het project niet opslaan"));
-    }
+    // De back-up staat naast de projecten (niet in de tijdelijke importmap), zodat hij bij een
+    // mislukte terugzetactie blijft bestaan. De bibliotheek toont alleen mappen met een hex-ID.
+    let backup = library.join(format!(".backup-{id}-{nanos}"));
+    publish(&stage, &library.join(&id), &backup, &|a, b| std::fs::rename(a, b))?;
     step(tx, "Klaar", 1.0);
-    Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false })
+    Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
+}
+
+/// Zet `stage` op de plek van `final_dir`. Een bestaande versie gaat eerst naar `backup`; lukt
+/// dat niet, dan stopt de import zonder iets te veranderen. Mislukt daarna het plaatsen, dan
+/// komt de oude versie terug; mislukt ook dat, dan blijft de back-up staan voor herstel.
+fn publish(stage: &Path, final_dir: &Path, backup: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> anyhow::Result<()> {
+    let had_previous = final_dir.exists();
+    if had_previous {
+        rename(final_dir, backup).map_err(|e| anyhow::anyhow!("de vorige versie kan niet veilig opzij gezet worden ({e}); er is niets veranderd"))?;
+    }
+    if let Err(e) = rename(stage, final_dir) {
+        if had_previous && let Err(e2) = rename(backup, final_dir) {
+            bail!("kan het project niet opslaan ({e}) en de vorige versie niet terugzetten ({e2}). De vorige versie staat veilig in {}", backup.display());
+        }
+        bail!("kan het project niet opslaan ({e}); de vorige versie is ongewijzigd");
+    }
+    if had_previous {
+        let _ = std::fs::remove_dir_all(backup);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,38 +320,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Lokale fixtures uit E10 (`test-projects/padplay-compatibility/`, niet in Git).
-    fn fixtures() -> Option<PathBuf> {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-projects/padplay-compatibility");
-        if d.join("Controlled/Controlled.als").is_file() && d.join("Controlled/Samples/pulse.wav").is_file() && d.join("Missing/Controlled.als").is_file() {
-            Some(d)
-        } else {
-            eprintln!("fixtures in {} ontbreken; overgeslagen", d.display());
-            None
+    // ---------- importcache: zelfgemaakte fixtures (draaien ook in CI) ----------
+
+    /// Eigen werkmap per test, opgeruimd na afloop.
+    struct Work(PathBuf);
+    impl Work {
+        fn new(name: &str) -> Self {
+            let w = std::env::temp_dir().join(format!("padplay-cache-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&w);
+            std::fs::create_dir_all(&w).unwrap();
+            Work(w)
+        }
+        fn lib(&self) -> PathBuf {
+            self.0.join("lib")
         }
     }
-
-    /// Eigen werkmap per test, met kopieën van de fixtures (zodat de test ze mag wijzigen).
-    struct Work(PathBuf);
     impl Drop for Work {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn work(name: &str, fx: &Path, with_wav: &[&str], without_wav: &[&str]) -> Work {
-        let w = std::env::temp_dir().join(format!("padplay-cache-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&w);
-        for dir in with_wav {
-            std::fs::create_dir_all(w.join(dir).join("Samples")).unwrap();
-            std::fs::copy(fx.join("Controlled/Controlled.als"), w.join(dir).join("Controlled.als")).unwrap();
-            std::fs::copy(fx.join("Controlled/Samples/pulse.wav"), w.join(dir).join("Samples/pulse.wav")).unwrap();
+
+    /// PCM16-WAV, mono, 48 kHz, 960 frames met impulsen op frame 0 en 480 (zoals E10).
+    fn pulse_wav() -> Vec<u8> {
+        let mut pcm = vec![0i16; 960];
+        pcm[0] = 32767;
+        pcm[480] = 16384;
+        let data: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32, 1 | (1 << 16), 48_000, 96_000, 2 | (16 << 16)] {
+            w.extend_from_slice(&v.to_le_bytes());
         }
-        for dir in without_wav {
-            std::fs::create_dir_all(w.join(dir)).unwrap();
-            std::fs::copy(fx.join("Missing/Controlled.als"), w.join(dir).join("Controlled.als")).unwrap();
-        }
-        Work(w)
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        w.extend_from_slice(&data);
+        w
     }
+
+    const WAV: &str = "Samples/pulse.wav";
+    const MID: &str = "Lights/pad.mid";
+
+    /// Projectmap `dir` met `Song.als`, en (naar keuze) de WAV en het lichtbestand.
+    fn gen_project(dir: &Path, wav: bool, mid: bool) -> PathBuf {
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("Song.als", crate::project::ableton::tests::mini_set(WAV, MID).as_bytes());
+        if wav {
+            put(WAV, &pulse_wav());
+        }
+        if mid {
+            put(MID, &crate::project::midifile::tests::build(&[(0, 0x90, 36, 5), (96, 0x80, 36, 0)]));
+        }
+        dir.join("Song.als")
+    }
+
     fn import(src: &Path, lib: &Path) -> Outcome {
         let (tx, _rx) = unbounded();
         run(src, lib, &Limits::default(), &AtomicBool::new(false), &tx).expect("import")
@@ -330,87 +387,177 @@ mod tests {
     fn project(lib: &Path, id: &str) -> crate::project::model::Project {
         crate::util::load_json(&lib.join(id).join("project.json")).expect("project.json")
     }
-    /// De gekopieerde pulse.wav in de bibliotheek.
-    fn library_wav(lib: &Path, id: &str) -> Option<Vec<u8>> {
-        walkdir::WalkDir::new(lib.join(id)).into_iter().filter_map(|e| e.ok()).find(|e| e.file_name().eq_ignore_ascii_case("pulse.wav")).map(|e| std::fs::read(e.path()).unwrap())
+    /// Een gekopieerd bestand in de bibliotheek, op bestandsnaam.
+    fn library_file(lib: &Path, id: &str, name: &str) -> Option<Vec<u8>> {
+        walkdir::WalkDir::new(lib.join(id)).into_iter().filter_map(|e| e.ok()).find(|e| e.file_name().eq_ignore_ascii_case(name)).map(|e| std::fs::read(e.path()).unwrap())
+    }
+    /// Alle bestanden van een projectmap met inhoud, om "ongewijzigd" te controleren.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v: Vec<_> = walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .map(|e| (e.path().strip_prefix(dir).unwrap().to_path_buf(), std::fs::read(e.path()).unwrap()))
+            .collect();
+        v.sort();
+        v
+    }
+    /// Achtergebleven tijdelijke mappen en back-ups in de bibliotheek.
+    fn leftovers(lib: &Path) -> Vec<String> {
+        std::fs::read_dir(lib).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect()
     }
 
     #[test]
     fn cache_hit_for_unchanged_source() {
-        let Some(fx) = fixtures() else { return };
-        let w = work("hit", &fx, &["A"], &[]);
-        let lib = w.0.join("lib");
-        let first = import(&w.0.join("A/Controlled.als"), &lib);
-        assert!(!first.already);
+        let w = Work::new("hit");
+        let lib = w.lib();
+        let als = gen_project(&w.0.join("A"), true, true);
+        let first = import(&als, &lib);
+        assert!(!first.already && first.kept_previous.is_empty());
         let p = project(&lib, &first.id);
-        assert_eq!((p.bindings.len(), p.samples.len()), (1, 1));
-        assert!(p.report.missing_files.is_empty());
-        let again = import(&w.0.join("A/Controlled.als"), &lib);
+        assert_eq!((p.bindings.len(), p.samples.len(), p.lights.len()), (1, 1, 1));
+        assert!(p.report.missing_files.is_empty(), "{:?}", p.report.missing_files);
+        assert!(lib.join(&first.id).join(crate::project::cache::FILE).is_file());
+        let again = import(&als, &lib);
         assert!(again.already, "ongewijzigde bron moet uit de cache komen");
         assert_eq!(again.id, first.id);
-        // Ook vanuit een andere map met dezelfde Set en dezelfde WAV.
-        let w2 = work("hit2", &fx, &["B"], &[]);
-        let other = import(&w2.0.join("B/Controlled.als"), &lib);
-        assert!(other.already);
+        // Ook vanuit een andere map met dezelfde Set en dezelfde bestanden.
+        assert!(import(&gen_project(&w.0.join("B"), true, true), &lib).already);
+        assert!(leftovers(&lib).is_empty(), "{:?}", leftovers(&lib));
     }
 
-    /// E10: eerst met WAV, daarna dezelfde Set zonder WAV in dezelfde bibliotheek.
-    #[test]
-    fn missing_wav_is_reported_even_after_earlier_import() {
-        let Some(fx) = fixtures() else { return };
-        let w = work("missing", &fx, &["Controlled"], &["Missing"]);
-        let lib = w.0.join("lib");
-        let with = import(&w.0.join("Controlled/Controlled.als"), &lib);
-        assert_eq!(project(&lib, &with.id).samples.len(), 1);
-        let without = import(&w.0.join("Missing/Controlled.als"), &lib);
-        assert_eq!(without.id, with.id, "zelfde Set, zelfde identiteit");
-        assert!(!without.already, "ontbrekende WAV mag niet uit de cache komen");
-        let p = project(&lib, &without.id);
-        assert!(p.report.missing_files.iter().any(|m| m.contains("pulse.wav")), "{:?}", p.report.missing_files);
-        assert!(p.bindings.is_empty() && p.samples.is_empty());
-        assert!(library_wav(&lib, &without.id).is_none());
-        // Opnieuw zonder WAV: nu wel uit de cache, met dezelfde melding.
-        assert!(import(&w.0.join("Missing/Controlled.als"), &lib).already);
-        // En terug met WAV: opnieuw beoordeeld, weer speelbaar.
-        let back = import(&w.0.join("Controlled/Controlled.als"), &lib);
-        assert!(!back.already);
-        assert_eq!(project(&lib, &back.id).samples.len(), 1);
+    /// Herimport die een eerder aanwezig bestand mist: vorige versie blijft, inclusief assets en cache.
+    fn assert_keeps_previous(name: &str, wav: bool, mid: bool, missing: &str) {
+        let w = Work::new(name);
+        let lib = w.lib();
+        let full = import(&gen_project(&w.0.join("Full"), true, true), &lib);
+        let before = snapshot(&lib.join(&full.id));
+        let partial = import(&gen_project(&w.0.join("Partial"), wav, mid), &lib);
+        assert_eq!(partial.id, full.id, "zelfde Set, één projectkaart");
+        assert!(!partial.already, "deze poging is geen cachehit");
+        assert_eq!(partial.kept_previous, vec![missing.to_string()]);
+        assert_eq!(snapshot(&lib.join(&full.id)), before, "project, assets en cache ongewijzigd");
+        assert!(leftovers(&lib).is_empty(), "{:?}", leftovers(&lib));
+        // Ook een oudere import zonder cache.json blijft behouden.
+        std::fs::remove_file(lib.join(&full.id).join(crate::project::cache::FILE)).unwrap();
+        let legacy = import(&gen_project(&w.0.join("Partial"), wav, mid), &lib);
+        assert_eq!(legacy.kept_previous, vec![missing.to_string()]);
+        // In een lege bibliotheek wordt het bestand gewoon als ontbrekend gemeld.
+        let clean = w.0.join("clean");
+        let alone = import(&gen_project(&w.0.join("Partial"), wav, mid), &clean);
+        assert!(alone.kept_previous.is_empty());
+        let p = project(&clean, &alone.id);
+        assert!(p.report.missing_files.iter().any(|m| m.contains(missing)), "{:?}", p.report.missing_files);
     }
 
     #[test]
-    fn changed_wav_content_is_used() {
-        let Some(fx) = fixtures() else { return };
-        let w = work("changed", &fx, &["A"], &[]);
-        let lib = w.0.join("lib");
-        let first = import(&w.0.join("A/Controlled.als"), &lib);
-        let wav = w.0.join("A/Samples/pulse.wav");
-        let original = std::fs::read(&wav).unwrap();
-        assert_eq!(library_wav(&lib, &first.id).as_deref(), Some(original.as_slice()));
-        // Zelfde lengte en kop, andere PCM-inhoud: de laatste sample wordt een impuls.
+    fn missing_sample_keeps_previous_version() {
+        assert_keeps_previous("keep-wav", false, true, WAV);
+    }
+
+    #[test]
+    fn missing_light_file_keeps_previous_version() {
+        assert_keeps_previous("keep-mid", true, false, MID);
+    }
+
+    #[test]
+    fn full_reimport_with_changed_wav_replaces_previous_version() {
+        let w = Work::new("changed");
+        let lib = w.lib();
+        let als = gen_project(&w.0.join("A"), true, true);
+        let first = import(&als, &lib);
+        let original = pulse_wav();
+        assert_eq!(library_file(&lib, &first.id, "pulse.wav"), Some(original.clone()));
+        // Zelfde lengte en kop, andere PCM-inhoud: de laatste frame wordt een impuls.
         let mut changed = original.clone();
         let n = changed.len();
         changed[n - 2..].copy_from_slice(&0x4000i16.to_le_bytes());
-        assert_ne!(changed, original);
-        std::fs::write(&wav, &changed).unwrap();
-        let again = import(&w.0.join("A/Controlled.als"), &lib);
+        std::fs::write(w.0.join("A").join(WAV), &changed).unwrap();
+        let again = import(&als, &lib);
         assert!(!again.already, "gewijzigde WAV mag niet uit de cache komen");
+        assert!(again.kept_previous.is_empty());
         assert_eq!(again.id, first.id);
-        assert_eq!(library_wav(&lib, &again.id).as_deref(), Some(changed.as_slice()), "bibliotheek moet de bijgewerkte audio bevatten");
+        assert_eq!(library_file(&lib, &again.id, "pulse.wav"), Some(changed), "bibliotheek moet de bijgewerkte audio bevatten");
+        assert!(leftovers(&lib).is_empty(), "back-up opgeruimd na geslaagd vervangen: {:?}", leftovers(&lib));
+        assert!(import(&als, &lib).already);
     }
 
     #[test]
     fn ambiguous_sample_is_never_reused() {
-        let Some(fx) = fixtures() else { return };
-        let w = work("ambiguous", &fx, &["A"], &[]);
-        // Het relatieve pad klopt niet meer; twee bestanden met dezelfde naam elders.
+        let w = Work::new("ambiguous");
+        let dir = w.0.join("A");
+        let als = gen_project(&dir, false, true);
+        // Het relatieve pad klopt niet; twee bestanden met dezelfde naam elders.
         for d in ["X", "Y"] {
-            std::fs::create_dir_all(w.0.join("A").join(d)).unwrap();
-            std::fs::copy(w.0.join("A/Samples/pulse.wav"), w.0.join("A").join(d).join("pulse.wav")).unwrap();
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("pulse.wav"), pulse_wav()).unwrap();
         }
-        std::fs::remove_file(w.0.join("A/Samples/pulse.wav")).unwrap();
-        let lib = w.0.join("lib");
-        assert!(!import(&w.0.join("A/Controlled.als"), &lib).already);
-        assert!(!import(&w.0.join("A/Controlled.als"), &lib).already, "dubbelzinnige opzoeking moet steeds opnieuw beoordeeld worden");
+        let lib = w.lib();
+        assert!(!import(&als, &lib).already);
+        assert!(!import(&als, &lib).already, "dubbelzinnige opzoeking moet steeds opnieuw beoordeeld worden");
+    }
+
+    /// Mappen voor de publish-tests: bestaande versie, nieuwe versie, back-uplocatie.
+    fn publish_dirs(w: &Work) -> (PathBuf, PathBuf, PathBuf) {
+        let (fin, stage, backup) = (w.0.join("final"), w.0.join("stage"), w.0.join(".backup"));
+        std::fs::create_dir_all(&fin).unwrap();
+        std::fs::write(fin.join("project.json"), b"old").unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("project.json"), b"new").unwrap();
+        (fin, stage, backup)
+    }
+
+    #[test]
+    fn publish_stops_when_previous_cannot_be_set_aside() {
+        let w = Work::new("pub-aside");
+        let (fin, stage, backup) = publish_dirs(&w);
+        let e = publish(&stage, &fin, &backup, &|a, b| if a == fin.as_path() { Err(std::io::Error::other("vergrendeld")) } else { std::fs::rename(a, b) }).unwrap_err().to_string();
+        assert!(e.contains("niet veilig opzij"), "{e}");
+        assert_eq!(std::fs::read(fin.join("project.json")).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn publish_restores_previous_when_placing_fails() {
+        let w = Work::new("pub-restore");
+        let (fin, stage, backup) = publish_dirs(&w);
+        let e = publish(&stage, &fin, &backup, &|a, b| if a == stage.as_path() { Err(std::io::Error::other("schijf vol")) } else { std::fs::rename(a, b) }).unwrap_err().to_string();
+        assert!(e.contains("ongewijzigd"), "{e}");
+        assert_eq!(std::fs::read(fin.join("project.json")).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn publish_keeps_backup_when_restore_fails() {
+        let w = Work::new("pub-backup");
+        let (fin, stage, backup) = publish_dirs(&w);
+        let e = publish(&stage, &fin, &backup, &|a, b| if a == stage.as_path() || a == backup.as_path() { Err(std::io::Error::other("geweigerd")) } else { std::fs::rename(a, b) })
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("staat veilig in") && e.contains(".backup"), "{e}");
+        assert_eq!(std::fs::read(backup.join("project.json")).unwrap(), b"old", "back-up blijft bestaan voor herstel");
+    }
+
+    /// E10 met de lokale fixtures (`test-projects/padplay-compatibility/`, niet in Git).
+    #[test]
+    fn e10_local_fixtures_keep_previous_version() {
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-projects/padplay-compatibility");
+        if !fx.join("Controlled/Samples/pulse.wav").is_file() || !fx.join("Missing/Controlled.als").is_file() {
+            eprintln!("E10-fixtures in {} ontbreken; overgeslagen (de zelfgemaakte varianten draaien wel)", fx.display());
+            return;
+        }
+        let w = Work::new("e10");
+        let lib = w.lib();
+        let with = import(&fx.join("Controlled/Controlled.als"), &lib);
+        assert_eq!(project(&lib, &with.id).samples.len(), 1);
+        assert!(import(&fx.join("Controlled/Controlled.als"), &lib).already);
+        let without = import(&fx.join("Missing/Controlled.als"), &lib);
+        assert_eq!(without.id, with.id);
+        assert!(!without.already);
+        assert_eq!(without.kept_previous, vec!["Samples/pulse.wav".to_string()]);
+        assert_eq!(project(&lib, &with.id).samples.len(), 1, "vorige versie behouden");
+        let clean = import(&fx.join("Missing/Controlled.als"), &w.0.join("clean"));
+        assert!(project(&w.0.join("clean"), &clean.id).report.missing_files.iter().any(|m| m.contains("pulse.wav")));
     }
 
     /// Corpuscontrole met lokale projecten (niet in Git): importeert elk project twee keer en

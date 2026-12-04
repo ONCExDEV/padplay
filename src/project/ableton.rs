@@ -1003,8 +1003,23 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Zelfgemaakte mini-Set voor importtests (ook in CI): één pagina, pad 36 speelt
+    /// `sample` en start het lichtbestand `light` via een MIDI Launcher.
+    pub(crate) fn mini_set(sample: &str, light: &str) -> String {
+        let launcher = mx("MIDI Launcher", r#"<MxDIntParameter><Name Value="Skip Silence"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>"#, r#"{"Load MIDI":[0]}"#)
+            .replace("<ParameterList>", &format!(r#"<MxDFullFileDrop><FileRef><RelativePath Value="{light}"/></FileRef></MxDFullFileDrop><ParameterList>"#));
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Ableton MajorVersion="5" Creator="PadPlay test fixture"><LiveSet><Tracks>
+<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain><DeviceChain><Devices><InstrumentGroupDevice><Branches><InstrumentBranch><Name><EffectiveName Value="Page 1"/></Name><BranchSelectorRange><Min Value="0"/><Max Value="0"/></BranchSelectorRange><DeviceChain><MidiToAudioDeviceChain><Devices><DrumGroupDevice><Branches>{}</Branches></DrumGroupDevice></Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch></Branches></InstrumentGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack>
+<MidiTrack><Name><EffectiveName Value="Lights Channel"/></Name><DeviceChain><DeviceChain><Devices><MidiEffectGroupDevice><Branches><MidiEffectBranch><BranchSelectorRange><Min Value="0"/><Max Value="0"/></BranchSelectorRange><DeviceChain><MidiToMidiDeviceChain><Devices><MidiEffectGroupDevice><Branches><MidiEffectBranch><ZoneSettings><KeyRange><Min Value="36"/><Max Value="36"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{launcher}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch></Branches></MidiEffectGroupDevice></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch></Branches></MidiEffectGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack>
+</Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#,
+            drum_branch(36, 0, &simpler(sample, 959))
+        )
+    }
 
     fn write(dir: &Path, rel: &str, bytes: &[u8]) {
         let p = dir.join(rel);
