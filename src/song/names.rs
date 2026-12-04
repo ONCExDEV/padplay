@@ -156,7 +156,7 @@ pub fn load(db: &Path) -> Names {
         }
         let art = artwork.as_deref().map(last_segment).filter(|id| !id.is_empty()).and_then(|id| {
             let dir = art_dir.as_ref()?;
-            [format!("{id}-320.jpg"), format!("{id}-src.jpg"), format!("{id}.jpg")].into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
+            [format!("{id}-320.jpg"), format!("{id}-src.jpg"), format!("{id}-128.jpg"), format!("{id}.jpg")].into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
         });
         out.insert(file, NameInfo { title, artist: artist.unwrap_or_default().trim().to_string(), art });
     }

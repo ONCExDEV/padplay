@@ -41,7 +41,9 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
   The file names are SHA-256 fingerprints of the file contents, so only the music server's own database knows which
   song they are. `tools\namen-van-server.ps1` fetches the names from the server (read-only over `ssh dev`, only the
   tables `tracks` and `assets`, no accounts) and stores them as `padplay-namen.db` next to the local database;
-  run it again after new downloads.
+  run it again after new downloads. `tools\hoesjes-van-server.ps1` then fetches the covers: one per song in the music
+  folder (320 px when there is one), skipping covers that are already there, into the `art` folder next to the
+  database. An open PadPlay shows them within a few seconds.
 - **Songs without a name**: a song with no tags and no database entry is shown as *Naamloos liedje · 0024ab*
   (the start of its file name). The **Zonder naam** (*Without name*) filter lists them. Right-click → **Naam aanpassen**
   (*Rename*) to type a title and artist yourself; **Luisteren** (*Listen*) plays 40 seconds from the middle so you know
