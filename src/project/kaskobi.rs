@@ -29,6 +29,8 @@ pub enum Kind {
     Routing,
     /// Projectbediening (Ableton-transport, opnemen, maskers …); niet uitgevoerd.
     ProjectControl,
+    /// Oefenschakelaar in het project; alleen bekend in de uit-stand (dan doet hij niets).
+    PracticeMode,
     /// Eigen kleurtabel voor video; niet gebruikt.
     VideoPalette,
     Unknown,
@@ -48,6 +50,10 @@ pub fn identify(patch: &str) -> Adapter {
         (Kind::PageSwitcher, Support::Native, "paginaknoppen 1–8 in de rechterkolom")
     } else if has("auto-page") || has("auto page") {
         (Kind::AutoPage, Support::Native, "automatisch naar een pagina na een druk, met vertraging")
+    } else if has("wormhole") {
+        // Zelfde opgeslagen instellingen als Auto-Page (pagina, notenwaarde, ms, sync); in xenogenesis
+        // valt elke paginawissel in het arrangement 1/16 na een druk op de pad met dit device.
+        (Kind::AutoPage, Support::Native, "na een druk naar een vaste pagina (zelfde instellingen als Auto-Page)")
     } else if has("midi launcher") {
         (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
     } else if has("depths") {
@@ -62,12 +68,25 @@ pub fn identify(patch: &str) -> Adapter {
         (Kind::Routing, Support::NotNeeded, "PadPlay verbindt en vertaalt de Launchpad zelf")
     } else if has("project control") {
         (Kind::ProjectControl, Support::Unsupported, "Ableton-bediening (transport, opnemen, maskers) wordt niet uitgevoerd")
+    } else if has("practice mode") {
+        (Kind::PracticeMode, Support::Unknown, "oefenschakelaar; wat hij aan doet is onbekend")
     } else if has("video palette") {
         (Kind::VideoPalette, Support::NotNeeded, "kleurtabel voor video-opnames; de Launchpad gebruikt zijn eigen palet")
     } else {
         (Kind::Unknown, Support::Unknown, "onbekend Max for Live-device")
     };
     Adapter { kind, support, note }
+}
+
+/// Zoals [`identify`], maar met de opgeslagen toestand erbij: een device dat in het project uit
+/// staat of niets doet, telt niet als onbekend.
+pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
+    let mut a = identify(patch);
+    if a.kind == Kind::PracticeMode && blob_num(&blob(device), "Practice").is_some_and(|v| v < 0.5) {
+        a.support = Support::NotNeeded;
+        a.note = "staat uit in het project en doet dan niets";
+    }
+    a
 }
 
 /// De opgeslagen toestand van een Max-device (`MxDBlob`, hex-gecodeerde JSON).
@@ -108,6 +127,10 @@ pub fn param(device: Node<'_>, name: &str) -> Option<f64> {
 /// `live.numbox[43]` = notenwaarde uit de lijst hieronder, `live.numbox[44]` = milliseconden.
 pub fn auto_page(device: Node<'_>) -> Option<(usize, Delay)> {
     let b = blob(device);
+    // Wormhole Lite heeft een eigen aan/uit-schakelaar.
+    if blob_num(&b, "Enabler_1").is_some_and(|v| v < 0.5) {
+        return None;
+    }
     let page = blob_num(&b, "live.numbox")?;
     if !(1.0..=64.0).contains(&page) {
         return None;
@@ -161,6 +184,19 @@ mod tests {
         assert_eq!(auto_page(d.root()), Some((3, Delay::Ms(125.0))));
         let d = device(r#"{"live.numbox":[0]}"#, "");
         assert_eq!(auto_page(d.root()), None);
+        // Wormhole Lite (xenogenesis): zelfde velden plus een aan/uit-schakelaar.
+        let d = device(r#"{"Enabler_1":[1],"live.numbox":[2],"live.numbox[43]":[7],"live.numbox[44]":[25],"live.text[39]":[1]}"#, "");
+        assert_eq!(auto_page(d.root()), Some((1, Delay::Beats(0.25))));
+        let d = device(r#"{"Enabler_1":[0],"live.numbox":[2],"live.numbox[43]":[7],"live.text[39]":[1]}"#, "");
+        assert_eq!(auto_page(d.root()), None);
+    }
+
+    #[test]
+    fn practice_mode_off_is_not_needed() {
+        let d = device(r#"{"Practice":[0]}"#, "");
+        assert_eq!(adapter(d.root(), "Practice Mode").support, Support::NotNeeded);
+        let d = device(r#"{"Practice":[1]}"#, "");
+        assert_eq!(adapter(d.root(), "Practice Mode").support, Support::Unknown);
     }
 
     #[test]
@@ -176,6 +212,7 @@ mod tests {
     fn identifies_devices_without_versions() {
         assert_eq!(identify("Page Switcher").kind, Kind::PageSwitcher);
         assert_eq!(identify("MIDI Launcher-1").kind, Kind::MidiLauncher);
+        assert_eq!(identify("Wormhole Lite").kind, Kind::AutoPage);
         assert_eq!(identify("Input Manager v8.2").kind, Kind::Routing);
         assert_eq!(identify("Resonator v3.0.1").support, Support::Unsupported);
         assert_eq!(identify("Iets Anders").support, Support::Unknown);

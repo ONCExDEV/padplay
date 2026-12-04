@@ -304,6 +304,10 @@ impl App {
                                     theme::chip(ui, theme::ACCENT(), "Tutorial");
                                 }
                             });
+                            if s.meta.converter < crate::project::model::CONVERTER_VERSION {
+                                ui.add_space(4.0);
+                                ui.label(theme::small_label("Omgezet met een oudere PadPlay. Importeer het project opnieuw voor de verbeterde omzetting."));
+                            }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let confirming = self.projects.confirm_delete.as_deref() == Some(s.id.as_str());

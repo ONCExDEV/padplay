@@ -7,7 +7,7 @@
 use super::ableton::{self, Resolver};
 use super::archive::extract_zip;
 use super::limits::Limits;
-use super::model::Compat;
+use super::model::{CONVERTER_VERSION, Compat};
 use super::store;
 use super::xml::{self, Doc};
 use anyhow::{Context, bail};
@@ -179,6 +179,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     let als_name = als.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     if library.join(&id).join("project.json").is_file()
         && let Some(s) = crate::util::load_json::<store::Summary>(&library.join(&id).join("summary.json"))
+        && s.meta.converter >= CONVERTER_VERSION
     {
         return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true });
     }
@@ -225,6 +226,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     project.meta.source_file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.asset_bytes = bytes_copied;
+    project.meta.converter = CONVERTER_VERSION;
     project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
     store::write(&stage, &project)?;
     check()?;

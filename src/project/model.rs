@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 /// Versie van het opgeslagen formaat (`project.json`).
 pub const FORMAT_VERSION: u32 = 1;
 
+/// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
+/// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
+pub const CONVERTER_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
     pub format_version: u32,
@@ -41,6 +45,9 @@ pub struct Meta {
     pub imported_at: u64,
     /// Totale grootte van de gekopieerde bestanden (bytes).
     pub asset_bytes: u64,
+    /// Met welke versie van de omzetting dit project gemaakt is (0 = vóór versie 2).
+    #[serde(default)]
+    pub converter: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

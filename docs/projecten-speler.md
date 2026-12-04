@@ -127,6 +127,13 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
 - **Lichten**: MIDI Launcher-lichtbestanden per pad, via `KeyRange` binnen de pagina-rack van het lichtenspoor.
 - **Paginaknoppen**: uit Page Switcher (rechterkolom).
 - **Auto-Page**: doelpagina en vertraging, synchroon of in milliseconden, uit de opgeslagen toestand (getest). Een uitgeschakeld device wordt genegeerd.
+- **Wormhole Lite** (xenogenesis): heeft dezelfde opgeslagen velden als Auto-Page, plus een aan/uit-schakelaar. Het wordt dus net zo behandeld.
+  - Aangetoond in het arrangement: elke paginawissel valt 1/16 na een druk op de pad met dit device (tel 78 → 78,26 en 127,5 → 127,69).
+- **Practice Mode**: telt als "niet nodig" als hij in het project uit staat. Staat hij aan, dan blijft hij "onbekend".
+- **Pitch (MidiPitcher)**:
+  - Met toonhoogte 0 en het volle bereik is het alleen een notenfilter vóór het volgende effect (de Resonator). Dat telt als "niet nodig".
+  - Een Pitch die echt transponeert wordt apart gemeld als niet ondersteund.
+- **Opnieuw omzetten**: elk project onthoudt met welke versie van de omzetting het gemaakt is (`CONVERTER_VERSION`). Importeer je een ouder omgezet project opnieuw, dan wordt het opnieuw omgezet in plaats van "staat er al".
 - **Tutorial**: noten uit de arrangement-clip van het tutorialspoor (ook herhalende clips), met de gidskleur uit Set Notes.
 - **Automatisch spelen**:
   - noten uit de arrangement-clip van het audiospoor;

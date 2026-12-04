@@ -88,6 +88,11 @@ impl Resolver {
     }
 }
 
+/// Ableton's Pitch-device dat niets verandert: toonhoogte 0 en het hele bereik 0–127 door.
+fn pitcher_passes_through(d: Node<'_>) -> bool {
+    d.val_f64("Pitch/Manual").unwrap_or(0.0) == 0.0 && d.val_f64("Lowest/Manual").unwrap_or(0.0) <= 0.0 && d.val_f64("Range/Manual").unwrap_or(127.0) >= 127.0
+}
+
 /// Nette naam van een device (Max-devices: naam van de patch).
 pub fn device_name(d: Node<'_>) -> String {
     if d.tag().starts_with("MxDevice") {
@@ -614,7 +619,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         walk(devs, &mut |d| {
             let name = device_name(d);
             if d.tag().starts_with("MxDevice") {
-                let a = kaskobi::identify(&name);
+                let a = kaskobi::adapter(d, &name);
                 if name.to_ascii_lowercase().contains("midi manager") {
                     manager = Some(name.clone());
                 }
@@ -635,8 +640,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     "StereoGain" => (Support::Approximated, "alleen het volume"),
                     "Limiter" => (Support::Approximated, "versterking toegepast; begrenzing door PadPlay"),
                     "Eq8" => (Support::Unsupported, "EQ wordt niet toegepast"),
+                    // Pitch op 0 over het hele notenbereik laat alles ongewijzigd door: zo'n keten dient
+                    // alleen om (via het toetsbereik) te kiezen welke pads naar het volgende effect gaan.
+                    "MidiPitcher" if pitcher_passes_through(d) => (Support::NotNeeded, "toonhoogte 0: alleen een notenfilter voor het volgende effect"),
+                    "MidiPitcher" => (Support::Unsupported, "transponeert noten; wordt niet nagebootst"),
+                    "MidiVelocity" => (Support::Unsupported, "past de aanslag (de lichtkleur) aan; wordt niet nagebootst"),
                     _ => (Support::Unsupported, "Ableton-effect wordt niet nagebootst"),
                 };
+                let name = if d.tag() == "MidiPitcher" && support == Support::Unsupported { format!("{name} (transponeert)") } else { name };
                 if d.tag() == "Limiter" {
                     b.flags.limiter = true;
                 }
