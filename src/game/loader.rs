@@ -42,7 +42,11 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     // De laatst gespeelde versie van dit liedje gaat weer aan.
     let versions = crate::song::Versions::load(&key);
     if let Some(v) = versions.active.and_then(|i| versions.list.get(i)) {
-        map = v.map.clone();
+        let mut m = v.map.clone();
+        let _ = m.sanitize();
+        if !m.slices.is_empty() {
+            map = m;
+        }
     }
     let mut track = track.clone();
     track.bpm = Some(analysis.bpm as f32);

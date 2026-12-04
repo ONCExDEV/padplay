@@ -22,9 +22,58 @@ pub struct ManualPorts {
     pub model: Option<Model>,
 }
 
+/// Hoe ver de verbinding met de Launchpad is. Alleen `Ready` en `Unverified` betekenen dat
+/// zowel de lampjes (uitvoer) als de knoppen (invoer) open zijn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkState {
+    /// Nog geen Launchpad gevonden.
+    #[default]
+    Searching,
+    /// Poorten worden geopend en het apparaat wordt in Programmer-modus gezet.
+    Initializing,
+    /// Uitvoer en invoer open; wachten op antwoord van het apparaat.
+    Testing,
+    /// Uitvoer en invoer werken (antwoord of knopdruk ontvangen).
+    Ready,
+    /// Uitvoer en invoer open, maar het apparaat antwoordde (nog) niet. Een knopdruk bevestigt.
+    Unverified,
+    /// Lampjes werken, maar geen enkele invoerpoort kon open: knoppen doen niets.
+    LightsOnly,
+    /// De poort is bezet, waarschijnlijk door een ander programma.
+    InUse,
+    /// Was verbonden, maar het apparaat verdween of een bericht faalde.
+    Interrupted,
+}
+
+impl LinkState {
+    pub fn label(self) -> &'static str {
+        match self {
+            LinkState::Searching => "Launchpad zoeken",
+            LinkState::Initializing => "Instellen",
+            LinkState::Testing => "Verbinding controleren",
+            LinkState::Ready => "Klaar",
+            LinkState::Unverified => "Verbonden",
+            LinkState::LightsOnly => "Alleen lampjes",
+            LinkState::InUse => "In gebruik",
+            LinkState::Interrupted => "Verbinding onderbroken",
+        }
+    }
+
+    /// Lampjes én knoppen zijn open.
+    pub fn is_usable(self) -> bool {
+        matches!(self, LinkState::Ready | LinkState::Unverified | LinkState::Testing)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DeviceStatus {
+    /// Alleen gevuld als lampjes én knoppen open zijn (zie `state`).
     pub connected: Option<PortChoice>,
+    /// Het gevonden apparaat, ook als de verbinding maar half werkt.
+    pub device: Option<PortChoice>,
+    pub state: LinkState,
+    /// Invoerpoorten die daadwerkelijk open zijn.
+    pub inputs_open: Vec<String>,
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     pub message: String,
@@ -124,9 +173,29 @@ struct Connection {
     choice: PortChoice,
     proto: Protocol,
     out: MidiOutputConnection,
-    _inputs: Vec<MidiInputConnection<()>>,
+    inputs: Vec<(String, MidiInputConnection<()>)>,
+    /// Waarom invoerpoorten niet open gingen (poortnaam, fout).
+    input_errors: Vec<(String, String)>,
+    /// Er kwam iets binnen op een invoerpoort (antwoord op de inquiry of een knop).
+    alive: Arc<AtomicBool>,
+    opened_at: Instant,
     sent: Frame,
     force_full: bool,
+}
+
+/// Hoe lang we op het antwoord van het apparaat wachten voor we "niet bevestigd" tonen.
+const VERIFY_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Lijkt deze fout op een poort die al door een ander programma gebruikt wordt?
+/// Windows (WinMM) staat maar één programma per MIDI-poort toe en geeft dan een algemene fout.
+fn looks_busy(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("in use") || e.contains("busy") || e.contains("allocated") || e.contains("could not create") || e.contains("access")
+}
+
+/// Is dit een antwoord op een Universal Device Inquiry (`F0 7E <id> 06 02 …`)?
+fn is_inquiry_reply(msg: &[u8]) -> bool {
+    msg.len() >= 5 && msg[0] == 0xF0 && msg[1] == 0x7E && msg[3] == 0x06 && msg[4] == 0x02
 }
 
 struct Worker {
@@ -143,6 +212,7 @@ struct Worker {
     text_until: Option<Instant>,
     /// Er is een knop ingedrukt (onderbreekt lopende tekst).
     input_seen: Arc<AtomicBool>,
+    last_state_check: Instant,
 }
 
 const TICK: Duration = Duration::from_millis(8);
@@ -156,7 +226,7 @@ impl Worker {
         manual: Option<ManualPorts>,
         prefer: Option<Model>,
     ) -> Self {
-        Self { shared, cmd, events, waker, manual, prefer, conn: None, last_scan: None, budget: 0.0, text_until: None, input_seen: Arc::new(AtomicBool::new(false)) }
+        Self { shared, cmd, events, waker, manual, prefer, conn: None, last_scan: None, budget: 0.0, text_until: None, input_seen: Arc::new(AtomicBool::new(false)), last_state_check: Instant::now() }
     }
 
     fn run(mut self) {
@@ -205,6 +275,10 @@ impl Worker {
             if scan_due {
                 self.last_scan = Some(Instant::now());
                 self.scan();
+            } else if self.conn.is_some() && self.last_state_check.elapsed() > Duration::from_millis(200) {
+                // Antwoord van het apparaat snel tonen, niet pas bij de volgende scan.
+                self.last_state_check = Instant::now();
+                self.update_state();
             }
 
             self.push_frame();
@@ -235,11 +309,22 @@ impl Worker {
             s.outputs = outs.clone();
         });
         if let Some(c) = &self.conn {
-            if !outs.contains(&c.choice.out_name) {
+            let gone_out = !outs.contains(&c.choice.out_name);
+            let gone_in = c.inputs.iter().any(|(n, _)| !ins.contains(n));
+            if gone_out || gone_in {
                 self.disconnect(false);
-                self.set_status(|s| s.message = "Launchpad losgekoppeld".into());
+                self.set_status(|s| {
+                    s.state = LinkState::Interrupted;
+                    s.message = "Launchpad losgekoppeld. Steek hem weer in; hij wordt vanzelf opnieuw verbonden.".into();
+                });
                 (self.waker)();
+                return;
             }
+            // Knoppen nog niet bereikbaar: invoer opnieuw proberen (bijv. nadat Ableton sloot).
+            if self.conn.as_ref().is_some_and(|c| c.inputs.is_empty()) {
+                self.retry_inputs(&ins);
+            }
+            self.update_state();
             return;
         }
         let choice = match &self.manual {
@@ -252,26 +337,77 @@ impl Worker {
         let Some(choice) = choice else {
             self.set_status(|s| {
                 s.connected = None;
+                s.device = None;
+                s.inputs_open.clear();
+                s.state = LinkState::Searching;
                 s.message = "Geen Launchpad gevonden. Je kunt de virtuele Launchpad gebruiken.".into();
             });
             return;
         };
+        self.set_status(|s| {
+            s.device = Some(choice.clone());
+            s.state = LinkState::Initializing;
+            s.message = format!("{} instellen…", choice.model.name());
+        });
         match self.connect(choice.clone()) {
             Ok(conn) => {
                 self.conn = Some(conn);
-                self.set_status(|s| {
-                    s.connected = Some(choice.clone());
-                    s.message = format!("{} verbonden", choice.model.name());
-                });
+                self.update_state();
                 (self.waker)();
             }
             Err(e) => {
+                let busy = looks_busy(&e.to_string());
                 self.set_status(|s| {
                     s.connected = None;
-                    s.message = format!("Kon {} niet openen: {e}", choice.out_name);
+                    s.inputs_open.clear();
+                    s.state = if busy { LinkState::InUse } else { LinkState::Interrupted };
+                    s.message = if busy {
+                        format!(
+                            "{} is bezet. Waarschijnlijk gebruikt een ander programma (zoals Ableton) de Launchpad. Sluit dat programma of zet de Launchpad daar uit; PadPlay probeert het vanzelf opnieuw.",
+                            choice.model.name()
+                        )
+                    } else {
+                        format!("Kon {} niet openen: {e}", choice.out_name)
+                    };
                 });
+                (self.waker)();
             }
         }
+    }
+
+    /// Open één invoerpoort; berichten gaan naar de app, en elk bericht bevestigt de verbinding.
+    fn open_input(&self, name: &str, proto: Protocol, alive: &Arc<AtomicBool>) -> Result<MidiInputConnection<()>, String> {
+        let mut midi_in = MidiInput::new("PadPlay").map_err(|e| e.to_string())?;
+        midi_in.ignore(Ignore::None);
+        let port = midi_in
+            .ports()
+            .into_iter()
+            .find(|p| midi_in.port_name(p).ok().as_deref() == Some(name))
+            .ok_or_else(|| "poort niet gevonden".to_string())?;
+        let tx = self.events.clone();
+        let waker = self.waker.clone();
+        let seen = self.input_seen.clone();
+        let alive = alive.clone();
+        midi_in
+            .connect(
+                &port,
+                "PadPlay knoppen",
+                move |_t, msg, _| {
+                    if !alive.swap(true, Ordering::Relaxed) {
+                        waker();
+                    }
+                    if is_inquiry_reply(msg) {
+                        return;
+                    }
+                    if let Some(ev) = proto.decode(msg) {
+                        seen.store(true, Ordering::Relaxed);
+                        let _ = tx.send(ev);
+                        waker();
+                    }
+                },
+                (),
+            )
+            .map_err(|e| e.to_string())
     }
 
     fn connect(&self, choice: PortChoice) -> anyhow::Result<Connection> {
@@ -283,39 +419,91 @@ impl Worker {
             .find(|p| midi_out.port_name(p).ok().as_deref() == Some(choice.out_name.as_str()))
             .ok_or_else(|| anyhow::anyhow!("poort verdwenen"))?;
         let mut out = midi_out.connect(&port, "PadPlay licht").map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        // Eerst de invoer openen, zodat het antwoord op de inquiry niet gemist wordt.
+        let alive = Arc::new(AtomicBool::new(false));
+        let mut inputs = Vec::new();
+        let mut input_errors = Vec::new();
+        for name in &choice.in_names {
+            match self.open_input(name, proto, &alive) {
+                Ok(c) => inputs.push((name.clone(), c)),
+                Err(e) => input_errors.push((name.clone(), e)),
+            }
+        }
         for m in proto.init() {
             out.send(&m).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        if choice.model.has_rgb() && !inputs.is_empty() {
+            let _ = out.send(&Protocol::device_inquiry());
+        }
+        Ok(Connection { choice, proto, out, inputs, input_errors, alive, opened_at: Instant::now(), sent: Frame::default(), force_full: true })
+    }
 
-        let mut inputs = Vec::new();
-        for name in &choice.in_names {
-            let Ok(mut midi_in) = MidiInput::new("PadPlay") else { continue };
-            midi_in.ignore(Ignore::None);
-            let Some(port) = midi_in.ports().into_iter().find(|p| midi_in.port_name(p).ok().as_deref() == Some(name.as_str()))
-            else {
-                continue;
-            };
-            let tx = self.events.clone();
-            let waker = self.waker.clone();
-            let seen = self.input_seen.clone();
-            let p = proto;
-            let conn = midi_in.connect(
-                &port,
-                "PadPlay knoppen",
-                move |_t, msg, _| {
-                    if let Some(ev) = p.decode(msg) {
-                        seen.store(true, Ordering::Relaxed);
-                        let _ = tx.send(ev);
-                        waker();
-                    }
-                },
-                (),
-            );
-            if let Ok(c) = conn {
-                inputs.push(c);
+    /// Invoerpoorten opnieuw proberen terwijl alleen de lampjes werken.
+    fn retry_inputs(&mut self, available: &[String]) {
+        let Some(c) = &self.conn else { return };
+        let (names, proto, alive) = (c.choice.in_names.clone(), c.proto, c.alive.clone());
+        let mut opened = Vec::new();
+        let mut errors = Vec::new();
+        for name in names.iter().filter(|n| available.contains(n)) {
+            match self.open_input(name, proto, &alive) {
+                Ok(conn) => opened.push((name.clone(), conn)),
+                Err(e) => errors.push((name.clone(), e)),
             }
         }
-        Ok(Connection { choice, proto, out, _inputs: inputs, sent: Frame::default(), force_full: true })
+        let Some(c) = &mut self.conn else { return };
+        if !opened.is_empty() {
+            c.inputs = opened;
+            c.input_errors.clear();
+            c.opened_at = Instant::now();
+            if c.choice.model.has_rgb() {
+                let _ = c.out.send(&Protocol::device_inquiry());
+            }
+            (self.waker)();
+        } else if !errors.is_empty() {
+            c.input_errors = errors;
+        }
+    }
+
+    /// Bepaal de status uit wat er werkelijk open is en of het apparaat antwoordde.
+    fn update_state(&mut self) {
+        let Some(c) = &self.conn else { return };
+        let choice = c.choice.clone();
+        let open: Vec<String> = c.inputs.iter().map(|(n, _)| n.clone()).collect();
+        let alive = c.alive.load(Ordering::Relaxed);
+        let waited = c.opened_at.elapsed() >= VERIFY_TIMEOUT;
+        let name = choice.model.name();
+        let (state, message) = if open.is_empty() {
+            let busy = c.input_errors.iter().any(|(_, e)| looks_busy(e));
+            let why = if choice.in_names.is_empty() {
+                "PadPlay vond geen invoerpoort van de Launchpad.".to_string()
+            } else if busy {
+                "De invoerpoort is bezet, waarschijnlijk door een ander programma (zoals Ableton). Sluit dat programma; PadPlay probeert het vanzelf opnieuw.".to_string()
+            } else {
+                let err = c.input_errors.first().map(|(n, e)| format!(" ({n}: {e})")).unwrap_or_default();
+                format!("De invoerpoort kon niet open{err}. PadPlay probeert het vanzelf opnieuw.")
+            };
+            (if busy { LinkState::InUse } else { LinkState::LightsOnly }, format!("{name}: de lampjes werken, maar de knoppen niet. {why}"))
+        } else if alive {
+            (LinkState::Ready, format!("{name} klaar"))
+        } else if !waited || !choice.model.has_rgb() {
+            if choice.model.has_rgb() {
+                (LinkState::Testing, format!("{name}: verbinding controleren…"))
+            } else {
+                // Oudere modellen antwoorden niet op een inquiry; een knopdruk bevestigt.
+                (LinkState::Unverified, format!("{name} verbonden. Druk op een knop om de knoppen te bevestigen."))
+            }
+        } else {
+            (LinkState::Unverified, format!("{name} verbonden, maar hij antwoordde nog niet. Druk op een knop om te controleren of de knoppen werken."))
+        };
+        let usable = state.is_usable();
+        self.set_status(|s| {
+            s.device = Some(choice.clone());
+            s.connected = if usable { Some(choice.clone()) } else { None };
+            s.inputs_open = open.clone();
+            s.state = state;
+            s.message = message.clone();
+        });
     }
 
     fn disconnect(&mut self, polite: bool) {
@@ -329,9 +517,17 @@ impl Worker {
                     let _ = c.out.send(&m);
                 }
             }
+            // Invoer eerst sluiten, dan de uitvoer: alles netjes vrijgeven.
+            for (_, i) in c.inputs.drain(..) {
+                i.close();
+            }
             c.out.close();
         }
-        self.set_status(|s| s.connected = None);
+        self.set_status(|s| {
+            s.connected = None;
+            s.inputs_open.clear();
+            s.state = LinkState::Searching;
+        });
     }
 
     fn stop_text(&mut self) {
@@ -389,7 +585,10 @@ impl Worker {
         }
         if failed {
             self.disconnect(false);
-            self.set_status(|s| s.message = "Verbinding met Launchpad verbroken".into());
+            self.set_status(|s| {
+                s.state = LinkState::Interrupted;
+                s.message = "Verbinding met de Launchpad verbroken. PadPlay probeert het vanzelf opnieuw.".into();
+            });
             (self.waker)();
             return;
         }
@@ -397,5 +596,28 @@ impl Worker {
             c.sent.set(p, col);
         }
         c.force_full = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inquiry_reply_is_recognised() {
+        // Antwoord van een Mini MK3 (Programmer's Reference): F0 7E 00 06 02 00 20 29 13 01 00 00 …
+        assert!(is_inquiry_reply(&[0xF0, 0x7E, 0x00, 0x06, 0x02, 0x00, 0x20, 0x29, 0x13, 0x01, 0x00, 0x00, 0xF7]));
+        assert!(!is_inquiry_reply(&Protocol::device_inquiry()));
+        assert!(!is_inquiry_reply(&[0x90, 11, 127]));
+    }
+
+    #[test]
+    fn only_full_connections_count_as_usable() {
+        for s in [LinkState::LightsOnly, LinkState::InUse, LinkState::Interrupted, LinkState::Searching, LinkState::Initializing] {
+            assert!(!s.is_usable(), "{s:?} mag niet als verbonden gelden");
+        }
+        assert!(LinkState::Ready.is_usable());
+        assert!(looks_busy("could not create Windows MM MIDI input port"));
+        assert!(!looks_busy("poort niet gevonden"));
     }
 }

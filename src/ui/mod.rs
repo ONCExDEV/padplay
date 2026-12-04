@@ -18,7 +18,7 @@ mod versions;
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::config::Config;
 use crate::device::keys::MidiKeys;
-use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
+use crate::device::{DeviceManager, DeviceStatus, Frame, LinkState, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::kit::Zone;
@@ -731,7 +731,7 @@ impl App {
             self.status = self.device.status();
             self.status_time = now;
             // De Launchpad zelf niet als keyboard openen.
-            let lp: Vec<String> = self.status.connected.as_ref().map(|c| c.in_names.clone()).unwrap_or_default();
+            let lp: Vec<String> = self.status.device.as_ref().or(self.status.connected.as_ref()).map(|c| c.in_names.clone()).unwrap_or_default();
             self.midi_keys.set_exclude(&lp);
             self.midi_names = self.midi_keys.connected();
         }
@@ -875,6 +875,12 @@ impl App {
         let Some(s) = &mut self.game.song else { return };
         let mut m = cf.map;
         m.edited = true;
+        // Een gedeeld bestand kan beschadigd of met de hand aangepast zijn.
+        let repairs = m.sanitize();
+        if m.groups.is_empty() || m.slices.is_empty() {
+            self.toast_bad("Dit coverbestand bevat geen bruikbare pads");
+            return;
+        }
         // Stukjes voorbij het einde van dit liedje weglaten.
         let dur = s.analysis.duration;
         m.slices.retain(|sl| sl.start < dur);
@@ -897,7 +903,9 @@ impl App {
             // Drums opnieuw scheiden voor deze kit.
             self.reload_current();
         }
-        if mismatch {
+        if !repairs.is_empty() {
+            self.toast_info(format!("Cover '{title}' geïmporteerd, met reparaties: {}", repairs.join("; ")));
+        } else if mismatch {
             self.toast_info(format!("Cover '{title}' geïmporteerd · let op: gemaakt voor een liedje van een andere lengte"));
         } else {
             self.toast_good(format!("Cover '{title}' geïmporteerd"));
@@ -1121,12 +1129,22 @@ impl App {
         }
         egui::Frame::new().fill(theme::RAISED()).corner_radius(12).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            match &self.status.connected {
-                Some(c) => {
+            let st = self.status.state;
+            match (&self.status.device, st) {
+                (Some(c), LinkState::Ready) => {
                     theme::dot_label(ui, theme::GOOD, "Verbonden");
                     ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT()));
                 }
-                None => {
+                (Some(c), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => {
+                    theme::dot_label(ui, theme::ACCENT(), st.label());
+                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT()));
+                }
+                (Some(c), LinkState::LightsOnly | LinkState::InUse | LinkState::Interrupted) => {
+                    theme::dot_label(ui, theme::WARN, st.label());
+                    ui.label(RichText::new(c.model.name()).size(12.0).color(theme::MUTED()))
+                        .on_hover_text(&self.status.message);
+                }
+                _ => {
                     theme::dot_label(ui, theme::FAINT(), "Geen Launchpad");
                     ui.label(RichText::new("Speel met muis of toetsen").size(12.0).color(theme::FAINT()));
                 }

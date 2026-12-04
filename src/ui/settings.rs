@@ -4,7 +4,7 @@
 use super::App;
 use super::theme::{self, ThemeMode, icon};
 use crate::audio::{AudioEngine, engine::output_device_names};
-use crate::device::{ManualPorts, Model, Rgb};
+use crate::device::{LinkState, ManualPorts, Model, Rgb};
 use crate::game::{ButtonAction, ButtonMap, HintStyle, IdleStyle};
 use crate::song::LayoutStyle;
 use eframe::egui::{self, RichText};
@@ -169,11 +169,20 @@ impl App {
         group(ui, "Verbinding", |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(34.0);
-                match &self.status.connected {
-                    Some(c) => {
-                        theme::dot_label(ui, theme::GOOD, format!("{} verbonden", c.model.name()));
+                let st = self.status.state;
+                match (&self.status.device, st) {
+                    (Some(c), LinkState::Ready) => {
+                        theme::dot_label(ui, theme::GOOD, format!("{} klaar: lampjes en knoppen werken", c.model.name()));
                     }
-                    None => {
+                    (Some(_), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => {
+                        theme::dot_label(ui, theme::ACCENT(), st.label());
+                        theme::info(ui, &self.status.message);
+                    }
+                    (Some(_), LinkState::LightsOnly | LinkState::InUse | LinkState::Interrupted) => {
+                        theme::dot_label(ui, theme::WARN, st.label());
+                        theme::info(ui, &self.status.message);
+                    }
+                    _ => {
                         theme::dot_label(ui, theme::WARN, "Geen Launchpad gevonden");
                         theme::info(ui, "Sluit hem aan via USB; hij wordt vanzelf herkend. Reageert hij niet? Sluit Ableton en andere muziekprogramma's: Windows laat maar één programma tegelijk een MIDI-poort gebruiken.");
                     }
@@ -216,8 +225,8 @@ impl App {
             switch(ui, "MIDI-poorten zelf kiezen", "Alleen nodig als automatisch niet werkt", &mut manual);
             if manual != self.cfg.manual_ports.is_some() {
                 if manual {
-                    let out = self.status.connected.as_ref().map(|c| c.out_name.clone()).or_else(|| self.status.outputs.first().cloned()).unwrap_or_default();
-                    let ins = self.status.connected.as_ref().map(|c| c.in_names.clone()).unwrap_or_default();
+                    let out = self.status.device.as_ref().map(|c| c.out_name.clone()).or_else(|| self.status.outputs.first().cloned()).unwrap_or_default();
+                    let ins = self.status.device.as_ref().map(|c| c.in_names.clone()).unwrap_or_default();
                     self.cfg.manual_ports = Some(ManualPorts { out_name: out, in_names: ins, model: self.cfg.preferred_model });
                 } else {
                     self.cfg.manual_ports = None;

@@ -228,6 +228,87 @@ impl SongMap {
         self.slices.iter().position(|s| t >= s.start && t < s.end)
     }
 
+    /// Maak een (geïmporteerde of beschadigde) indeling veilig om te spelen: ongeldige verwijzingen
+    /// eruit, onmogelijke waarden begrensd. Geeft terug wat er gerepareerd is (leeg = alles in orde).
+    /// Ontbrekende eigen geluiden worden gemeld maar blijven staan (het bestand kan terugkomen).
+    pub fn sanitize(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let groups = self.groups.len();
+        let before = self.slices.len();
+        self.slices.retain(|s| s.group < groups && s.start.is_finite() && s.end.is_finite() && s.end > s.start && s.start >= 0.0);
+        let dropped = before - self.slices.len();
+        if dropped > 0 {
+            notes.push(format!("{dropped} stukje(s) met een ongeldige groep of tijd verwijderd"));
+        }
+        self.slices.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for s in &mut self.slices {
+            s.strength = if s.strength.is_finite() { s.strength.clamp(0.0, 1.0) } else { 0.5 };
+        }
+        let mut moved = 0;
+        for g in &mut self.groups {
+            if g.page != UNPLACED && (g.page >= MAX_PAGES || !g.pad.is_grid()) {
+                g.page = UNPLACED;
+                g.pad = Pad::grid(0, 0);
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            notes.push(format!("{moved} pad(s) op een ongeldige plek staan nu nog niet geplaatst"));
+        }
+        let max_label = self.groups.iter().map(|g| g.label).max().unwrap_or(0);
+        if self.label_colors.len() <= max_label {
+            self.label_colors.resize(max_label + 1, PLAIN);
+        }
+        let used_pages = self.groups.iter().filter(|g| g.placed()).map(|g| g.page + 1).max().unwrap_or(1);
+        self.pages = self.pages.clamp(1, MAX_PAGES).max(used_pages);
+        if let Some(kit) = &mut self.kit {
+            let n = kit.pads.len();
+            let before = kit.hits.len();
+            kit.hits.retain(|h| h.pad < n && h.time.is_finite() && h.time >= 0.0);
+            if kit.hits.len() != before {
+                notes.push(format!("{} drumslag(en) naar een niet-bestaande kitpad verwijderd", before - kit.hits.len()));
+            }
+            let before = kit.pads.len();
+            if before > 0 {
+                // Kitpads buiten het speelveld kunnen niet gespeeld worden; verwijzingen schuiven mee.
+                let keep: Vec<bool> = kit.pads.iter().map(|p| p.pad.is_grid()).collect();
+                let mut remap = vec![usize::MAX; before];
+                let mut k = 0;
+                for (i, ok) in keep.iter().enumerate() {
+                    if *ok {
+                        remap[i] = k;
+                        k += 1;
+                    }
+                }
+                if k != before {
+                    let mut i = 0;
+                    kit.pads.retain(|_| {
+                        i += 1;
+                        keep[i - 1]
+                    });
+                    kit.hits.retain_mut(|h| {
+                        h.pad = remap[h.pad];
+                        h.pad != usize::MAX
+                    });
+                    notes.push(format!("{} kitpad(s) buiten het speelveld verwijderd", before - k));
+                }
+            }
+            for p in &kit.pads {
+                if let super::kit::KitSource::File { path } = &p.source
+                    && !path.is_file()
+                {
+                    notes.push(format!("Geluid voor kitpad '{}' ontbreekt: {}", p.name, path.display()));
+                }
+                if let super::kit::KitSource::Stem { start, end } = &p.source
+                    && !(start.is_finite() && end.is_finite() && end > start)
+                {
+                    notes.push(format!("Kitpad '{}' verwijst naar een ongeldig stuk van het liedje", p.name));
+                }
+            }
+        }
+        notes
+    }
+
     /// Eerste stukje van deel `section` (om vanaf daar te oefenen).
     pub fn first_slice_of_section(&self, section: usize) -> Option<usize> {
         self.slices.iter().position(|s| s.section == section)
@@ -1090,11 +1171,14 @@ pub fn map_path(key: &str, difficulty: Difficulty) -> std::path::PathBuf {
 
 /// Laad een eerder aangepaste indeling, of maak een nieuwe in de gekozen stijl.
 pub fn load_or_generate(key: &str, a: &Analysis, difficulty: Difficulty, style: LayoutStyle) -> SongMap {
-    if let Some(m) = util::load_json::<SongMap>(&map_path(key, difficulty))
+    if let Some(mut m) = util::load_json::<SongMap>(&map_path(key, difficulty))
         && m.version == MAP_VERSION
         && !m.slices.is_empty()
     {
-        return m;
+        let _ = m.sanitize();
+        if !m.slices.is_empty() {
+            return m;
+        }
     }
     generate_with(a, difficulty, style, None)
 }
@@ -1142,6 +1226,40 @@ mod tests {
         }
         assert!(m.slices.iter().all(|s| s.group < m.groups.len()));
         assert!(m.pages >= 1 && m.pages <= MAX_PAGES);
+    }
+
+    #[test]
+    fn damaged_cover_is_repaired_not_crashing() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let n = m.groups.len();
+        m.slices[0].group = n + 5; // ongeldige groep
+        m.slices[1].end = f64::NAN; // onmogelijke tijd
+        m.groups[0].page = 200; // pagina die niet bestaat
+        m.groups[1].pad = Pad::top(0); // geen speelpad
+        m.groups[2].label = 99; // label zonder kleur
+        m.pages = 0;
+        m.kit = Some(Kit {
+            zone: Zone::default(),
+            melody_only: false,
+            pads: Vec::new(),
+            hits: vec![crate::song::kit::KitHit { time: 1.0, pad: 999, strength: 1.0 }],
+            guide_hits: false,
+            auto_drums: false,
+        });
+        let notes = m.sanitize();
+        assert!(notes.len() >= 3, "{notes:?}");
+        assert!(m.slices.iter().all(|s| s.group < m.groups.len() && s.end > s.start));
+        assert!(m.groups.iter().all(|g| !g.placed() || (g.page < MAX_PAGES && g.pad.is_grid())));
+        assert!(m.label_colors.len() > 99);
+        assert!(m.pages >= 1 && m.pages <= MAX_PAGES);
+        let k = m.kit.as_ref().unwrap();
+        assert!(k.hits.iter().all(|h| h.pad < k.pads.len()));
+        // Een gezonde indeling blijft ongemoeid.
+        let mut ok = generate(&a, Difficulty::Normal);
+        let copy = ok.clone();
+        assert!(ok.sanitize().is_empty());
+        assert_eq!(ok, copy);
     }
 
     #[test]

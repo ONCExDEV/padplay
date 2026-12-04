@@ -10,5 +10,5 @@ pub mod protocol;
 
 pub use color::Rgb;
 pub use grid::{Frame, Pad, PadEvent, PadKind};
-pub use manager::{DeviceManager, DeviceStatus, ManualPorts};
+pub use manager::{DeviceManager, DeviceStatus, LinkState, ManualPorts};
 pub use model::Model;
