@@ -21,6 +21,8 @@ pub enum Kind {
     Depths,
     /// Gegenereerde rimpel-/golfeffecten; niet nagebootst.
     Resonator,
+    /// Iris: gegenereerde kleureffecten uit kleurtabellen; niet nagebootst.
+    Iris,
     /// Kiest welke pads naar de Resonator gaan; hoort daarbij.
     GridFilter,
     /// Zet toonhoogte/aanslag van tutorialnoten (de gidskleur).
@@ -56,10 +58,16 @@ pub fn identify(patch: &str) -> Adapter {
         (Kind::AutoPage, Support::Native, "na een druk naar een vaste pagina (zelfde instellingen als Auto-Page)")
     } else if has("midi launcher") {
         (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
+    } else if has("midiext") {
+        // Zelfde rol als MIDI Launcher: per pad een .mid-lichtbestand (MxDFullFileDrop) in hetzelfde
+        // formaat (96 ticks per tel, aanslag = paletkleur); gezien in Senorita (Robbie Mendez Remix).
+        (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
     } else if has("depths") {
         (Kind::Depths, Support::Approximated, "lichtlagen: PadPlay toont de laatst gezette kleur")
     } else if has("resonator") {
         (Kind::Resonator, Support::Unsupported, "gegenereerde rimpeleffecten worden niet nagebootst")
+    } else if p.trim() == "iris" || p.starts_with("iris ") || p.starts_with("iris-") {
+        (Kind::Iris, Support::Unsupported, "gegenereerde kleureffecten (kleurtabellen) worden niet nagebootst")
     } else if has("grid filter") {
         (Kind::GridFilter, Support::Unsupported, "hoort bij de Resonator")
     } else if has("set notes") {
@@ -148,6 +156,24 @@ pub fn auto_page(device: Node<'_>) -> Option<(usize, Delay)> {
     Some((page as usize - 1, delay))
 }
 
+/// Lichtbestandspeler: stilte aan het begin overslaan?
+/// MIDI Launcher heeft er een parameter voor (standaard aan); MIDIext niet, dus speelt die het bestand zoals het is.
+pub fn skips_silence(device: Node<'_>, patch: &str) -> bool {
+    match param(device, "Skip Silence") {
+        Some(v) => v >= 0.5,
+        None => !patch.to_ascii_lowercase().contains("midiext"),
+    }
+}
+
+/// MIDIext: de opgeslagen instellingen die PadPlay (nog) niet kan duiden.
+/// Geeft (verschuiving "Shift" in noten, afwijkende afspeelkeuze) terug.
+pub fn midiext_settings(device: Node<'_>) -> (i32, bool) {
+    let shift = param(device, "live.numbox[2]").unwrap_or(0.0).round() as i32;
+    let b = blob(device);
+    let other = ["live.menu[2]", "live.menu[4]", "live.dial[3]"].iter().any(|k| blob_num(&b, k).is_some_and(|v| v != 0.0)) || blob_num(&b, "live.dial").is_some_and(|v| v != 100.0);
+    (shift, other)
+}
+
 /// Set Notes: vaste aanslag (= gidskleur) als die aan staat.
 pub fn set_notes_velocity(device: Node<'_>) -> Option<u8> {
     let b = blob(device);
@@ -192,6 +218,18 @@ mod tests {
     }
 
     #[test]
+    fn midiext_settings_and_silence() {
+        // Senorita: Shift 0, standaardinstellingen; 6 van de 55 hebben live.menu[4] = 1.
+        let shift = r#"<MxDIntParameter><Name Value="live.numbox[2]"/><Timeable><Manual Value="0"/></Timeable></MxDIntParameter>"#;
+        let d = device(r#"{"live.dial[3]":[0],"live.menu[2]":[0],"live.menu[4]":[0],"live.dial":[100]}"#, shift);
+        assert_eq!(midiext_settings(d.root()), (0, false));
+        assert!(!skips_silence(d.root(), "MIDIext3.0-1"));
+        assert!(skips_silence(d.root(), "MIDI Launcher"));
+        let d = device(r#"{"live.dial[3]":[0],"live.menu[2]":[0],"live.menu[4]":[1],"live.dial":[100]}"#, shift);
+        assert_eq!(midiext_settings(d.root()), (0, true));
+    }
+
+    #[test]
     fn practice_mode_off_is_not_needed() {
         let d = device(r#"{"Practice":[0]}"#, "");
         assert_eq!(adapter(d.root(), "Practice Mode").support, Support::NotNeeded);
@@ -213,6 +251,9 @@ mod tests {
         assert_eq!(identify("Page Switcher").kind, Kind::PageSwitcher);
         assert_eq!(identify("MIDI Launcher-1").kind, Kind::MidiLauncher);
         assert_eq!(identify("Wormhole Lite").kind, Kind::AutoPage);
+        assert_eq!(identify("MIDIext3.0-1").kind, Kind::MidiLauncher);
+        assert_eq!(identify("Iris").kind, Kind::Iris);
+        assert_eq!(identify("Irish Lights").kind, Kind::Unknown);
         assert_eq!(identify("Input Manager v8.2").kind, Kind::Routing);
         assert_eq!(identify("Resonator v3.0.1").support, Support::Unsupported);
         assert_eq!(identify("Iets Anders").support, Support::Unknown);

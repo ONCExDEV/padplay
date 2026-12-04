@@ -196,6 +196,9 @@ struct Builder<'r> {
     missing: Vec<String>,
     lights_unplaced_notes: usize,
     lights_other_channels: usize,
+    /// MIDIext-lichten met een "Shift" ≠ 0 of andere afwijkende instellingen (niet toegepast).
+    midiext_shifted: usize,
+    midiext_other: usize,
     flags: Flags,
 }
 
@@ -203,6 +206,7 @@ struct Builder<'r> {
 struct Flags {
     page_switcher_pages: Option<usize>,
     resonator: bool,
+    iris: bool,
     depths: bool,
     eq: bool,
     utility: bool,
@@ -318,6 +322,57 @@ impl Builder<'_> {
         Some(self.add_sample(s))
     }
 
+    /// De keten van één pad: Simplers, Auto-Page en geneste Instrument Racks (lagen).
+    /// Een geneste keten klinkt mee als de noot en volle aanslag in haar zone vallen en de
+    /// ketenkiezer van dat rack in haar bereik staat (zoals Ableton dat doet).
+    fn pad_chain(&mut self, devs: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
+        if depth > 8 {
+            return;
+        }
+        // Utility in de keten: volume (benaderd: lineaire versterking).
+        let mut util = 1.0f32;
+        for d in devs.children().filter(|d| d.tag() == "StereoGain" && is_on(*d)) {
+            self.flags.utility = true;
+            util *= d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32;
+            if d.val_bool("Mute/Manual") == Some(true) {
+                util = 0.0;
+            }
+        }
+        for d in devs.children().filter(|d| is_on(*d)) {
+            match d.tag() {
+                "OriginalSimpler" => {
+                    if let Some(i) = self.simpler(d, gain * util) {
+                        press.push(Action::PlaySample { sample: i });
+                    }
+                }
+                "InstrumentGroupDevice" => {
+                    let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
+                    for b in branches(d) {
+                        let (lo, hi) = key_range(b);
+                        let vel_hi = b.val_i64("ZoneSettings/VelocityRange/Max").unwrap_or(127);
+                        let in_selector = selector(b).is_none_or(|(s0, s1)| (s0..=s1).contains(&chooser));
+                        if !branch_audible(b) || !(lo..=hi).contains(&note) || vel_hi < 127 || !in_selector {
+                            continue;
+                        }
+                        if let Some(inner) = branch_devices(b) {
+                            self.pad_chain(inner, gain * util * branch_volume(b), note, depth + 1, press);
+                        }
+                    }
+                }
+                "Eq8" => self.flags.eq = true,
+                t if t.starts_with("MxDevice") => {
+                    let name = device_name(d);
+                    if kaskobi::identify(&name).kind == Kind::AutoPage
+                        && let Some((to, delay)) = kaskobi::auto_page(d)
+                    {
+                        press.push(Action::SetPage { page: to, delay });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Eén Drum Rack (één pagina): elke keten = één noot.
     fn drum_rack(&mut self, page: usize, drum: Node<'_>, outer_gain: f32) {
         for db in branches(drum) {
@@ -333,36 +388,10 @@ impl Builder<'_> {
             let note = note as u8;
             let choke = db.val_i64("BranchInfo/ChokeGroup").unwrap_or(0).clamp(0, 16) as u8;
             let Some(devs) = branch_devices(db) else { continue };
-            let gain = outer_gain * branch_volume(db);
-            // Utility in de keten: volume (benaderd: lineaire versterking).
-            let mut util = 1.0f32;
-            for d in devs.children().filter(|d| d.tag() == "StereoGain" && is_on(*d)) {
-                self.flags.utility = true;
-                util *= d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32;
-                if d.val_bool("Mute/Manual") == Some(true) {
-                    util = 0.0;
-                }
-            }
+            // De noot die de pad doorgeeft aan zijn keten (standaard C3 = 60).
+            let sending = db.val_i64("BranchInfo/SendingNote").unwrap_or(60).clamp(0, 127) as u8;
             let mut press = Vec::new();
-            for d in devs.children().filter(|d| is_on(*d)) {
-                match d.tag() {
-                    "OriginalSimpler" => {
-                        if let Some(i) = self.simpler(d, gain * util) {
-                            press.push(Action::PlaySample { sample: i });
-                        }
-                    }
-                    "Eq8" => self.flags.eq = true,
-                    t if t.starts_with("MxDevice") => {
-                        let name = device_name(d);
-                        if kaskobi::identify(&name).kind == Kind::AutoPage
-                            && let Some((to, delay)) = kaskobi::auto_page(d)
-                        {
-                            press.push(Action::SetPage { page: to, delay });
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            self.pad_chain(devs, outer_gain * branch_volume(db), sending, 0, &mut press);
             if press.is_empty() {
                 continue;
             }
@@ -386,7 +415,17 @@ impl Builder<'_> {
             self.missing(&shown);
             return None;
         };
-        let skip_silence = kaskobi::param(d, "Skip Silence").unwrap_or(1.0) >= 0.5;
+        let name = device_name(d);
+        let skip_silence = kaskobi::skips_silence(d, &name);
+        if name.to_ascii_lowercase().contains("midiext") {
+            let (shift, other) = kaskobi::midiext_settings(d);
+            if shift != 0 {
+                self.midiext_shifted += 1;
+            }
+            if other {
+                self.midiext_other += 1;
+            }
+        }
         if let Some(&known) = self.light_files.get(&src) {
             // Zelfde bestand: hergebruiken (met dezelfde "stilte overslaan").
             if let Some(i) = known
@@ -466,6 +505,7 @@ impl Builder<'_> {
                             }
                         }
                         Kind::Resonator | Kind::GridFilter => self.flags.resonator = true,
+                        Kind::Iris => self.flags.iris = true,
                         Kind::Depths => self.flags.depths = true,
                         _ => {}
                     }
@@ -485,9 +525,18 @@ struct ChainAutomation {
 
 /// Automatisering van de ketenkiezer van `rack` op `track`.
 fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> {
-    let id = rack.path("ChainSelector/AutomationTarget")?.attr("Id")?.to_string();
+    let direct = rack.path("ChainSelector/AutomationTarget")?.attr("Id")?.to_string();
+    // Aan een macro gekoppelde ketenkiezer: Ableton bewaart dat als KeyMidi op kanaal 16 met het
+    // macronummer; dan staat de automatisering op die macro (Senorita: macro "Page", waarden = pagina).
+    let macro_id = (rack.val_i64("ChainSelector/KeyMidi/Channel") == Some(16))
+        .then(|| rack.val_i64("ChainSelector/KeyMidi/NoteOrController"))
+        .flatten()
+        .filter(|m| (0..16).contains(m))
+        .and_then(|m| rack.path(&format!("MacroControls.{m}/AutomationTarget")))
+        .and_then(|n| n.attr("Id"))
+        .map(str::to_string);
     let envs = track.path("AutomationEnvelopes/Envelopes")?;
-    let env = envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str()))?;
+    let (id, env) = [Some(direct), macro_id].into_iter().flatten().find_map(|id| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str())).map(|e| (id, e)))?;
     let mut initial = None;
     let mut points = Vec::new();
     for e in env.path("Automation/Events")?.children() {
@@ -600,6 +649,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         missing: Vec::new(),
         lights_unplaced_notes: 0,
         lights_other_channels: 0,
+        midiext_shifted: 0,
+        midiext_other: 0,
         flags: Flags::default(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
@@ -851,6 +902,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         if b.flags.resonator {
             notes.push("Resonator-rimpeleffecten worden niet nagebootst");
         }
+        if b.flags.iris {
+            notes.push("Iris-kleureffecten worden niet nagebootst");
+        }
         if b.flags.depths {
             notes.push("lichtlagen benaderd (laatste kleur wint)");
         }
@@ -860,6 +914,12 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         let lit = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::StartLight { .. }))).count();
         let detail = format!("{} originele lichtbestanden op {lit} pads{}{}", p.lights.len(), if notes.is_empty() { "" } else { "; " }, notes.join("; "));
         r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
+    }
+    if b.midiext_shifted > 0 {
+        r.issue(Severity::Warning, format!("{} MIDIext-lichten hebben een verschuiving (Shift); PadPlay speelt ze onverschoven", b.midiext_shifted));
+    }
+    if b.midiext_other > 0 {
+        r.issue(Severity::Info, format!("{} MIDIext-lichten gebruiken een afspeelinstelling die PadPlay niet kent; ze spelen met de standaardinstelling", b.midiext_other));
     }
     if b.lights_unplaced_notes > 0 {
         r.issue(Severity::Info, format!("{} lichtgebeurtenissen gebruiken knoppen die op deze Launchpad-indeling geen bekende plek hebben en worden niet getoond", b.lights_unplaced_notes));
