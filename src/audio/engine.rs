@@ -40,6 +40,11 @@ pub const GROUP_KEYS: u8 = 128;
 /// Van wie geplande stemmen zijn (zodat de piano de beat niet stopt en andersom).
 pub const OWNER_BEAT: u8 = 0;
 pub const OWNER_PIANO: u8 = 1;
+pub const OWNER_PROJECT: u8 = 2;
+/// Groepen 70..=127 zijn voor geïmporteerde projecten (choke per pagina, opnieuw starten per pad);
+/// 128 en hoger zijn van de toetsen (128 + noot).
+pub const GROUP_PROJECT_FIRST: u8 = 70;
+pub const GROUP_PROJECT_LAST: u8 = 127;
 
 /// Een SoundFont-synthesizer die live meespeelt (piano, MIDI-keyboard).
 pub type LiveSynth = Box<rustysynth::Synthesizer>;
@@ -762,6 +767,36 @@ impl AudioEngine {
     #[allow(dead_code)]
     pub fn is_playing(&self) -> bool {
         self.info.active.load(Ordering::Relaxed)
+    }
+
+    /// Een handle voor een andere thread (de projectspeler), zonder de engine zelf te delen.
+    pub fn remote(&self) -> EngineRemote {
+        EngineRemote { cmd: self.cmd.clone(), info: self.info.clone(), started: self.started, sample_rate: self.sample_rate }
+    }
+}
+
+/// Kloonbare bediening van de audio-engine vanaf een andere thread.
+#[derive(Clone)]
+pub struct EngineRemote {
+    cmd: Sender<Cmd>,
+    info: Arc<EngineInfo>,
+    started: Instant,
+    pub sample_rate: u32,
+}
+
+impl EngineRemote {
+    /// Op een vast moment (sample-precies); momenten in het verleden gebeuren meteen.
+    pub fn at(&self, when: Instant, owner: u8, what: Due) {
+        let at = when.saturating_duration_since(self.started).as_nanos() as u64;
+        let _ = self.cmd.send(Cmd::At(at, owner, what));
+    }
+
+    pub fn cancel_owner(&self, owner: u8) {
+        let _ = self.cmd.send(Cmd::CancelScheduled(owner));
+    }
+
+    pub fn output_latency(&self) -> f64 {
+        self.info.latency_nanos.load(Ordering::Relaxed) as f64 / 1e9
     }
 }
 

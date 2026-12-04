@@ -5,10 +5,11 @@ pub mod grid;
 pub mod keys;
 pub mod manager;
 pub mod model;
+pub mod palette;
 pub mod ports;
 pub mod protocol;
 
 pub use color::Rgb;
-pub use grid::{Frame, Pad, PadEvent, PadKind};
-pub use manager::{DeviceManager, DeviceStatus, LinkState, ManualPorts};
+pub use grid::{Frame, Pad, PadEvent, PadKind, PaletteLayer};
+pub use manager::{DeviceLink, DeviceManager, DeviceStatus, LinkState, ManualPorts, TimedPadEvent};
 pub use model::Model;

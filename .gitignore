@@ -1,1 +1,8 @@
 /target
+
+# Testprojecten van anderen (samples, Live Sets) horen niet in de repository.
+/test-projects/
+*.als
+*.amxd
+*.approj
+*.zip

@@ -10,6 +10,7 @@ mod device;
 mod game;
 mod lights;
 mod piano;
+mod project;
 mod smf;
 mod song;
 mod ui;

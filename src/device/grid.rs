@@ -132,6 +132,34 @@ impl Frame {
     }
 }
 
+/// Wat één lampje toont: een eigen RGB-kleur of een kleur uit het palet van het apparaat
+/// (originele lichtbestanden gebruiken het palet; zo zijn de kleuren op de Launchpad exact).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Led {
+    Rgb(Rgb),
+    Palette(u8),
+}
+
+impl Default for Led {
+    fn default() -> Self {
+        Led::Rgb(Rgb::BLACK)
+    }
+}
+
+impl Led {
+    /// Kleur voor het scherm (palet benaderd).
+    pub fn rgb(self) -> Rgb {
+        match self {
+            Led::Rgb(c) => c,
+            Led::Palette(i) => super::palette::palette_rgb(i),
+        }
+    }
+}
+
+/// Paletkleuren bovenop een `Frame`: `NO_PALETTE` = gebruik de RGB-kleur van het frame.
+pub type PaletteLayer = [u8; 100];
+pub const NO_PALETTE: u8 = 0xFF;
+
 /// Een knop-gebeurtenis, ongeacht welk model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadEvent {

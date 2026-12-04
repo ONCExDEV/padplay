@@ -1,0 +1,1079 @@
+//! Een Ableton Live Set (`.als`) omzetten naar het eigen projectmodel.
+//!
+//! Herkent de opbouw die Launchpad-projecten gebruiken (zoals Kaskobi's MIDI Manager-sjabloon):
+//! - een audiospoor met een Instrument Rack waarvan elke keten één pagina is (keuze via de
+//!   ketenkiezer), met per pagina een Drum Rack: één pad = één noot = één Simpler;
+//! - een lichtspoor met een MIDI Effect Rack met dezelfde pagina-indeling, waarin
+//!   MIDI Launchers per noot een lichtbestand (.mid) afspelen;
+//! - een tutorialspoor en het audiospoor met een arrangement-clip (wat er gedrukt wordt).
+//!
+//! Een project met één Drum Rack zonder pagina's werkt ook (één pagina).
+//! Wat niet herkend of niet nagebootst wordt, komt in het compatibiliteitsrapport.
+
+use super::archive::{rel_path, resolve_inside};
+use super::kaskobi::{self, Kind};
+use super::layout::note_to_pad;
+use super::limits::Limits;
+use super::midifile::{self, MidiFile};
+use super::model::*;
+use super::xml::{Doc, Node};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Een bestand dat het project nodig heeft (wordt naar de projectmap gekopieerd).
+#[derive(Clone, Debug)]
+pub struct Asset {
+    pub source: PathBuf,
+    /// Pad binnen de projectmap (`assets/…`).
+    pub dest: String,
+}
+
+pub struct Converted {
+    pub project: Project,
+    pub assets: Vec<Asset>,
+}
+
+/// Zoekt bestanden waarnaar het project verwijst, alleen binnen de projectmap.
+pub struct Resolver {
+    base: PathBuf,
+    by_name: HashMap<String, Vec<PathBuf>>,
+}
+
+impl Resolver {
+    pub fn new(base: &Path) -> Self {
+        let mut by_name: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for e in walkdir::WalkDir::new(base).max_depth(10).follow_links(false).into_iter().filter_map(|e| e.ok()).take(100_000) {
+            if !e.file_type().is_file() {
+                continue;
+            }
+            let p = e.path();
+            if p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("__MACOSX")) {
+                continue;
+            }
+            if let Some(n) = p.file_name() {
+                by_name.entry(n.to_string_lossy().to_lowercase()).or_default().push(p.to_path_buf());
+            }
+        }
+        Self { base: base.to_path_buf(), by_name }
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    /// Eerst het relatieve pad uit het project; anders op bestandsnaam (projecten die van een
+    /// andere computer komen hebben absolute paden die hier niet bestaan).
+    pub fn resolve(&self, rel: Option<&str>, abs: Option<&str>) -> Option<PathBuf> {
+        if let Some(r) = rel.filter(|r| !r.is_empty())
+            && let Some(p) = resolve_inside(&self.base, r)
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        let want = rel.filter(|r| !r.is_empty()).or(abs)?;
+        let name = want.rsplit(['/', '\\']).next()?.to_lowercase();
+        let found = self.by_name.get(&name)?;
+        if found.len() == 1 {
+            return Some(found[0].clone());
+        }
+        // Meerdere met dezelfde naam: die waarvan de map het best overeenkomt.
+        let parts: Vec<String> = want.split(['/', '\\']).map(|s| s.to_lowercase()).collect();
+        found
+            .iter()
+            .max_by_key(|p| {
+                let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+                comps.iter().rev().zip(parts.iter().rev()).take_while(|(a, b)| a == b).count()
+            })
+            .cloned()
+    }
+}
+
+/// Nette naam van een device (Max-devices: naam van de patch).
+pub fn device_name(d: Node<'_>) -> String {
+    if d.tag().starts_with("MxDevice") {
+        let slot = d.child("PatchSlot");
+        let path = slot.and_then(|s| s.find("RelativePath")).and_then(|n| n.value()).filter(|s| !s.is_empty()).or_else(|| slot.and_then(|s| s.find("Path")).and_then(|n| n.value()));
+        let name = path.and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("Max-device");
+        return name.trim_end_matches(".amxd").to_string();
+    }
+    match d.tag() {
+        "OriginalSimpler" => "Simpler",
+        "MultiSampler" => "Sampler",
+        "DrumGroupDevice" => "Drum Rack",
+        "InstrumentGroupDevice" => "Instrument Rack",
+        "MidiEffectGroupDevice" => "MIDI Effect Rack",
+        "AudioEffectGroupDevice" => "Audio Effect Rack",
+        "StereoGain" => "Utility",
+        "Eq8" => "EQ Eight",
+        t => t,
+    }
+    .to_string()
+}
+
+fn is_on(d: Node<'_>) -> bool {
+    d.val_bool("On/Manual").unwrap_or(true)
+}
+
+/// De devices van een rack-keten.
+fn branch_devices<'a>(branch: Node<'a>) -> Option<Node<'a>> {
+    branch.child("DeviceChain")?.children().find_map(|c| c.child("Devices"))
+}
+
+fn track_devices<'a>(track: Node<'a>) -> Option<Node<'a>> {
+    track.path("DeviceChain/DeviceChain/Devices")
+}
+
+fn branches<'a>(rack: Node<'a>) -> impl Iterator<Item = Node<'a>> {
+    rack.child("Branches").into_iter().flat_map(|b| b.children())
+}
+
+/// Ketenkiezer-bereik van een keten (pagina-index als Min == Max).
+fn selector(branch: Node<'_>) -> Option<(i64, i64)> {
+    Some((branch.val_i64("BranchSelectorRange/Min")?, branch.val_i64("BranchSelectorRange/Max")?))
+}
+
+fn key_range(branch: Node<'_>) -> (u8, u8) {
+    let lo = branch.val_i64("ZoneSettings/KeyRange/Min").unwrap_or(0).clamp(0, 127) as u8;
+    let hi = branch.val_i64("ZoneSettings/KeyRange/Max").unwrap_or(127).clamp(0, 127) as u8;
+    (lo, hi.max(lo))
+}
+
+fn branch_volume(branch: Node<'_>) -> f32 {
+    branch.val_f64("MixerDevice/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32
+}
+
+fn branch_audible(branch: Node<'_>) -> bool {
+    branch.val_bool("MixerDevice/Speaker/Manual").unwrap_or(true)
+}
+
+fn name_of(n: Node<'_>) -> String {
+    n.val("Name/EffectiveName").or_else(|| n.val("Name/UserName")).or_else(|| n.val("Name")).unwrap_or("").to_string()
+}
+
+/// Alle devices in een keten, ook binnen racks (voor het rapport).
+fn walk(devices: Node<'_>, f: &mut dyn FnMut(Node<'_>)) {
+    for d in devices.children() {
+        f(d);
+        for b in branches(d) {
+            if let Some(inner) = branch_devices(b) {
+                walk(inner, f);
+            }
+        }
+    }
+}
+
+/// Pagina-rack: ketens met een vaste kiezerwaarde 0..max. Geeft (pagina, keten).
+fn page_branches<'a>(rack: Node<'a>, max_pages: usize) -> Vec<(usize, Node<'a>)> {
+    let mut out = Vec::new();
+    for b in branches(rack) {
+        if let Some((lo, hi)) = selector(b)
+            && lo == hi
+            && (0..max_pages as i64).contains(&lo)
+        {
+            out.push((lo as usize, b));
+        }
+    }
+    out
+}
+
+fn contains_tag(devices: Node<'_>, tag: &str) -> bool {
+    devices.children().any(|d| d.tag() == tag)
+}
+
+struct Builder<'r> {
+    limits: &'r Limits,
+    resolver: &'r Resolver,
+    project: Project,
+    assets: HashMap<PathBuf, String>,
+    sample_keys: HashMap<String, usize>,
+    light_files: HashMap<PathBuf, Option<usize>>,
+    bindings: HashMap<(usize, u8), Binding>,
+    missing: Vec<String>,
+    lights_unplaced_notes: usize,
+    lights_other_channels: usize,
+    flags: Flags,
+}
+
+#[derive(Default)]
+struct Flags {
+    page_switcher_pages: Option<usize>,
+    resonator: bool,
+    depths: bool,
+    eq: bool,
+    utility: bool,
+    limiter: bool,
+    warped: bool,
+    transposed: bool,
+    sliced: bool,
+    multisample: bool,
+    guide_velocity: Option<u8>,
+}
+
+impl Builder<'_> {
+    fn binding(&mut self, page: usize, note: u8) -> &mut Binding {
+        self.bindings.entry((page, note)).or_insert_with(|| Binding { page, note, choke: 0, press: Vec::new(), release: Vec::new() })
+    }
+
+    fn asset(&mut self, src: &Path) -> String {
+        if let Some(d) = self.assets.get(src) {
+            return d.clone();
+        }
+        let rel = rel_path(self.resolver.base(), src).unwrap_or_else(|| src.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "bestand".into()));
+        let clean: Vec<String> = rel.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").map(crate::ui::safe_file_name).collect();
+        let mut dest = format!("assets/{}", clean.join("/"));
+        // Twee bronnen die op dezelfde naam uitkomen: nummeren.
+        let mut k = 1;
+        while self.assets.values().any(|v| v.eq_ignore_ascii_case(&dest)) {
+            k += 1;
+            dest = format!("assets/{k}/{}", clean.join("/"));
+        }
+        self.assets.insert(src.to_path_buf(), dest.clone());
+        dest
+    }
+
+    fn add_sample(&mut self, s: Sample) -> usize {
+        let key = format!("{s:?}");
+        if let Some(&i) = self.sample_keys.get(&key) {
+            return i;
+        }
+        self.project.samples.push(s);
+        let i = self.project.samples.len() - 1;
+        self.sample_keys.insert(key, i);
+        i
+    }
+
+    fn missing(&mut self, what: &str) {
+        if !self.missing.iter().any(|m| m == what) {
+            self.missing.push(what.to_string());
+        }
+    }
+
+    /// Een Simpler omzetten naar een klank.
+    fn simpler(&mut self, d: Node<'_>, extra_gain: f32) -> Option<usize> {
+        let parts = d.path("Player/MultiSampleMap/SampleParts")?;
+        let mut it = parts.children().filter(|c| c.tag() == "MultiSamplePart");
+        let part = it.next()?;
+        if it.next().is_some() {
+            self.flags.multisample = true;
+        }
+        let fref = part.path("SampleRef/FileRef")?;
+        let rel = fref.val("RelativePath");
+        let abs = fref.val("Path");
+        let Some(src) = self.resolver.resolve(rel, abs) else {
+            let shown = rel.filter(|r| !r.is_empty()).or(abs).unwrap_or("?");
+            self.missing(shown);
+            return None;
+        };
+        let rate = part.val_i64("SampleRef/DefaultSampleRate").unwrap_or(44_100).clamp(4_000, 768_000) as u32;
+        let duration = part.val_i64("SampleRef/DefaultDuration").filter(|&d| d > 0);
+        let start = part.val_i64("SampleStart").unwrap_or(0).max(0) as u64;
+        let mut end = part.val_i64("SampleEnd").map(|e| e.max(0) as u64 + 1).or(duration.map(|d| d as u64)).unwrap_or(u64::MAX);
+        if let Some(d) = duration {
+            end = end.min(d as u64);
+        }
+        if end <= start {
+            return None;
+        }
+        let vol_db = d.val_f64("VolumeAndPan/Volume/Manual").unwrap_or(0.0).clamp(-70.0, 24.0);
+        let part_vol = part.val_f64("Volume").unwrap_or(1.0).clamp(0.0, 4.0);
+        let gain = (10f64.powf(vol_db / 20.0) * part_vol) as f32 * extra_gain;
+        let pan = (d.val_f64("VolumeAndPan/Panorama/Manual").unwrap_or(0.0) + part.val_f64("Panorama").unwrap_or(0.0)).clamp(-1.0, 1.0) as f32;
+        let transpose = (d.val_f64("Pitch/TransposeKey/Manual").unwrap_or(0.0) + d.val_f64("Pitch/TransposeFine/Manual").unwrap_or(0.0) / 100.0) as f32;
+        if transpose.abs() > 0.01 {
+            self.flags.transposed = true;
+        }
+        if part.val_bool("SampleWarpProperties/IsWarped") == Some(true) {
+            self.flags.warped = true;
+        }
+        let mode = d.val_i64("Globals/PlaybackMode").unwrap_or(1);
+        if mode == 2 {
+            self.flags.sliced = true;
+        }
+        let (gate, fade_in, fade_out) = if mode == 1 || mode == 2 {
+            let sustain = d.val_i64("VolumeAndPan/OneShotEnvelope/SustainMode/Manual").unwrap_or(0);
+            (
+                sustain == 1,
+                d.val_f64("VolumeAndPan/OneShotEnvelope/FadeInTime/Manual").unwrap_or(0.1),
+                d.val_f64("VolumeAndPan/OneShotEnvelope/FadeOutTime/Manual").unwrap_or(0.1),
+            )
+        } else {
+            // Klassiek: speelt zolang de toets ingedrukt is, daarna de release van de envelop.
+            (true, d.val_f64("VolumeAndPan/Envelope/AttackTime/Manual").unwrap_or(0.1), d.val_f64("VolumeAndPan/Envelope/ReleaseTime/Manual").unwrap_or(50.0))
+        };
+        let file = self.asset(&src);
+        let s = Sample {
+            file,
+            start,
+            end,
+            source_rate: rate,
+            gain,
+            pan,
+            transpose,
+            vel_to_vol: d.val_f64("VolumeAndPan/VolumeVelScale/Manual").unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+            fade_in_ms: fade_in.clamp(0.0, 10_000.0) as f32,
+            fade_out_ms: fade_out.clamp(0.0, 60_000.0) as f32,
+            gate,
+        };
+        Some(self.add_sample(s))
+    }
+
+    /// Eén Drum Rack (één pagina): elke keten = één noot.
+    fn drum_rack(&mut self, page: usize, drum: Node<'_>, outer_gain: f32) {
+        for db in branches(drum) {
+            if !branch_audible(db) {
+                continue;
+            }
+            let Some(rn) = db.val_i64("BranchInfo/ReceivingNote") else { continue };
+            // Ableton bewaart 128 − noot.
+            let note = 128 - rn;
+            if !(0..=127).contains(&note) {
+                continue;
+            }
+            let note = note as u8;
+            let choke = db.val_i64("BranchInfo/ChokeGroup").unwrap_or(0).clamp(0, 16) as u8;
+            let Some(devs) = branch_devices(db) else { continue };
+            let gain = outer_gain * branch_volume(db);
+            // Utility in de keten: volume (benaderd: lineaire versterking).
+            let mut util = 1.0f32;
+            for d in devs.children().filter(|d| d.tag() == "StereoGain" && is_on(*d)) {
+                self.flags.utility = true;
+                util *= d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32;
+                if d.val_bool("Mute/Manual") == Some(true) {
+                    util = 0.0;
+                }
+            }
+            let mut press = Vec::new();
+            for d in devs.children().filter(|d| is_on(*d)) {
+                match d.tag() {
+                    "OriginalSimpler" => {
+                        if let Some(i) = self.simpler(d, gain * util) {
+                            press.push(Action::PlaySample { sample: i });
+                        }
+                    }
+                    "Eq8" => self.flags.eq = true,
+                    t if t.starts_with("MxDevice") => {
+                        let name = device_name(d);
+                        if kaskobi::identify(&name).kind == Kind::AutoPage
+                            && let Some((to, delay)) = kaskobi::auto_page(d)
+                        {
+                            press.push(Action::SetPage { page: to, delay });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if press.is_empty() {
+                continue;
+            }
+            let b = self.binding(page, note);
+            b.choke = choke;
+            // Geluid eerst, pagina daarna (zoals de keten in Ableton).
+            press.sort_by_key(|a| matches!(a, Action::SetPage { .. }));
+            b.press.extend(press);
+        }
+    }
+
+    fn light_clip(&mut self, d: Node<'_>) -> Option<usize> {
+        let drop = d.find("MxDFullFileDrop")?;
+        let rel = drop.find("RelativePath").and_then(|n| n.value());
+        let abs = drop.find("Path").and_then(|n| n.value());
+        if rel.is_none_or(|r| r.is_empty()) && abs.is_none_or(|a| a.is_empty()) {
+            return None;
+        }
+        let Some(src) = self.resolver.resolve(rel, abs) else {
+            let shown = rel.filter(|r| !r.is_empty()).or(abs).unwrap_or("?").to_string();
+            self.missing(&shown);
+            return None;
+        };
+        let skip_silence = kaskobi::param(d, "Skip Silence").unwrap_or(1.0) >= 0.5;
+        if let Some(&known) = self.light_files.get(&src) {
+            // Zelfde bestand: hergebruiken (met dezelfde "stilte overslaan").
+            if let Some(i) = known
+                && self.project.lights[i].skip_silence == skip_silence
+            {
+                return Some(i);
+            }
+        }
+        let bytes = match std::fs::metadata(&src) {
+            Ok(m) if m.len() <= self.limits.max_midi_bytes => std::fs::read(&src).ok()?,
+            _ => {
+                self.project.report.issue(Severity::Warning, format!("Lichtbestand {} is te groot en overgeslagen", src.display()));
+                return None;
+            }
+        };
+        let midi = match MidiFile::parse(&bytes, self.limits.max_midi_events) {
+            Ok(m) => m,
+            Err(e) => {
+                let name = src.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                self.project.report.issue(Severity::Warning, format!("Lichtbestand {name} is beschadigd: {e}"));
+                self.light_files.insert(src, None);
+                return None;
+            }
+        };
+        let mut events = Vec::with_capacity(midi.events.len());
+        for e in &midi.events {
+            let color = match e.kind {
+                midifile::Kind::NoteOn => e.b,
+                midifile::Kind::NoteOff => 0,
+                _ => continue,
+            };
+            if note_to_pad(e.a).is_none() {
+                self.lights_unplaced_notes += 1;
+                continue;
+            }
+            if e.channel != 0 && color != 0 {
+                self.lights_other_channels += 1;
+            }
+            events.push(LightEvent { tick: e.tick.min(u32::MAX as u64) as u32, note: e.a, color });
+        }
+        if self.project.lights.len() >= self.limits.max_light_clips {
+            return None;
+        }
+        let name = src.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        self.project.lights.push(LightClip { name, ticks_per_beat: midi.ticks_per_beat.max(1), events, skip_silence });
+        let i = self.project.lights.len() - 1;
+        self.light_files.insert(src, Some(i));
+        Some(i)
+    }
+
+    /// Lichteffecten in een keten: MIDI Launchers voor de noten in `keys`.
+    fn lights(&mut self, page: usize, devices: Node<'_>, keys: (u8, u8)) {
+        for d in devices.children().filter(|d| is_on(*d)) {
+            match d.tag() {
+                "MidiEffectGroupDevice" => {
+                    for b in branches(d) {
+                        let (lo, hi) = key_range(b);
+                        let k = (lo.max(keys.0), hi.min(keys.1));
+                        if k.0 > k.1 {
+                            continue;
+                        }
+                        if let Some(inner) = branch_devices(b) {
+                            self.lights(page, inner, k);
+                        }
+                    }
+                }
+                t if t.starts_with("MxDevice") => {
+                    let name = device_name(d);
+                    match kaskobi::identify(&name).kind {
+                        Kind::MidiLauncher => {
+                            if let Some(clip) = self.light_clip(d) {
+                                for note in keys.0..=keys.1 {
+                                    if note_to_pad(note).is_some() && !(100..=107).contains(&note) {
+                                        self.binding(page, note).press.push(Action::StartLight { clip });
+                                    }
+                                }
+                            }
+                        }
+                        Kind::Resonator | Kind::GridFilter => self.flags.resonator = true,
+                        Kind::Depths => self.flags.depths = true,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Automatisering van de ketenkiezer: doel-id, beginwaarde en de punten (tel, waarde).
+struct ChainAutomation {
+    id: String,
+    initial: Option<f64>,
+    points: Vec<(f64, f64)>,
+}
+
+/// Automatisering van de ketenkiezer van `rack` op `track`.
+fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> {
+    let id = rack.path("ChainSelector/AutomationTarget")?.attr("Id")?.to_string();
+    let envs = track.path("AutomationEnvelopes/Envelopes")?;
+    let env = envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str()))?;
+    let mut initial = None;
+    let mut points = Vec::new();
+    for e in env.path("Automation/Events")?.children() {
+        let (Some(t), Some(v)) = (e.attr("Time").and_then(|x| x.parse::<f64>().ok()), e.attr("Value").and_then(|x| x.parse::<f64>().ok())) else { continue };
+        if !t.is_finite() || !v.is_finite() {
+            continue;
+        }
+        if t < 0.0 {
+            initial = Some(v);
+        } else {
+            points.push((t, v));
+        }
+    }
+    Some(ChainAutomation { id, initial, points })
+}
+
+/// Paginawissels uit ketenkiezer-automatisering (alleen echte wissels, in tijdsvolgorde).
+fn page_changes(initial: Option<f64>, points: &[(f64, f64)], pages: usize) -> (usize, Vec<PageChange>) {
+    let to_page = |v: f64| (v.round().max(0.0) as usize).min(pages.saturating_sub(1));
+    let start = initial.map(to_page).unwrap_or(0);
+    let mut cur = start;
+    let mut out = Vec::new();
+    for &(t, v) in points {
+        let p = to_page(v);
+        if p != cur {
+            out.push(PageChange { beat: t, page: p });
+            cur = p;
+        }
+    }
+    (start, out)
+}
+
+/// Noten uit de arrangement-clips van een spoor (in tellen, absoluut in het arrangement).
+fn arrangement_notes(track: Node<'_>) -> (Vec<TimelineNote>, Option<f64>) {
+    let mut out = Vec::new();
+    let mut first: Option<f64> = None;
+    let Some(events) = track.path("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events") else { return (out, None) };
+    for clip in events.children().filter(|c| c.tag() == "MidiClip") {
+        if clip.val_bool("Disabled") == Some(true) {
+            continue;
+        }
+        let Some(time) = clip.attr("Time").and_then(|t| t.parse::<f64>().ok()).filter(|t| t.is_finite()) else { continue };
+        let length = (clip.val_f64("CurrentEnd").unwrap_or(time) - clip.val_f64("CurrentStart").unwrap_or(time)).max(0.0);
+        let loop_start = clip.val_f64("Loop/LoopStart").unwrap_or(0.0);
+        let loop_end = clip.val_f64("Loop/LoopEnd").unwrap_or(loop_start + length);
+        let start_rel = clip.val_f64("Loop/StartRelative").unwrap_or(0.0);
+        let looping = clip.val_bool("Loop/LoopOn").unwrap_or(false);
+        first = Some(first.map_or(time, |f: f64| f.min(time)));
+        let mut notes: Vec<(f64, f64, u8, u8)> = Vec::new();
+        if let Some(kts) = clip.path("Notes/KeyTracks") {
+            for kt in kts.children() {
+                let Some(key) = kt.val_i64("MidiKey").filter(|k| (0..=127).contains(k)) else { continue };
+                let Some(ns) = kt.child("Notes") else { continue };
+                for n in ns.children().filter(|n| n.tag() == "MidiNoteEvent") {
+                    if n.attr("IsEnabled") == Some("false") {
+                        continue;
+                    }
+                    let t = n.attr("Time").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+                    let dur = n.attr("Duration").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0);
+                    let vel = n.attr("Velocity").and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0).round().clamp(1.0, 127.0) as u8;
+                    if let (Some(t), Some(dur)) = (t, dur) {
+                        notes.push((t, dur, key as u8, vel));
+                    }
+                }
+            }
+        }
+        // Afspelen vanaf LoopStart + StartRelative; met loop herhalen tot het einde van de clip.
+        let mut pos = loop_start + start_rel;
+        let mut cursor = time;
+        let end = time + length;
+        let mut guard = 0;
+        while cursor < end && guard < 10_000 {
+            guard += 1;
+            let seg_end = if looping { loop_end } else { pos + (end - cursor) };
+            for &(t, dur, key, vel) in &notes {
+                if t >= pos && t < seg_end {
+                    let beat = cursor + (t - pos);
+                    if beat < end {
+                        out.push(TimelineNote { beat, len: dur.min(end - beat), note: key, velocity: vel });
+                    }
+                }
+            }
+            if !looping || loop_end - loop_start <= 1e-6 {
+                break;
+            }
+            cursor += seg_end - pos;
+            pos = loop_start;
+        }
+    }
+    out.sort_by(|a, b| a.beat.total_cmp(&b.beat).then(a.note.cmp(&b.note)));
+    (out, first)
+}
+
+/// Zet een geparste Live Set om. `als_name` wordt de titel.
+pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) -> anyhow::Result<Converted> {
+    let root = doc.root();
+    if root.tag() != "Ableton" {
+        anyhow::bail!("dit is geen Ableton Live Set");
+    }
+    let creator = root.attr("Creator").unwrap_or("Ableton Live").to_string();
+    let Some(live) = root.child("LiveSet") else { anyhow::bail!("de Live Set is leeg") };
+    let mut b = Builder {
+        limits,
+        resolver,
+        project: Project { format_version: FORMAT_VERSION, ..Default::default() },
+        assets: HashMap::new(),
+        sample_keys: HashMap::new(),
+        light_files: HashMap::new(),
+        bindings: HashMap::new(),
+        missing: Vec::new(),
+        lights_unplaced_notes: 0,
+        lights_other_channels: 0,
+        flags: Flags::default(),
+    };
+    let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
+    let tempo = master.and_then(|m| m.find("Tempo"));
+    b.project.bpm = tempo.and_then(|t| t.val_f64("Manual")).filter(|t| (20.0..=999.0).contains(t)).unwrap_or(120.0).clamp(20.0, 400.0);
+    if let Some(ev) = tempo.and_then(|t| t.path("ArrangerAutomation/Events"))
+        && ev.children().count() > 1
+    {
+        b.project.report.issue(Severity::Info, "Het project heeft tempowijzigingen; PadPlay speelt op een vast tempo");
+    }
+    let tracks: Vec<Node<'_>> = live.child("Tracks").map(|t| t.children().collect()).unwrap_or_default();
+
+    // ---- Devices in het hele project (rapport) ----
+    let mut manager: Option<String> = None;
+    for t in &tracks {
+        let Some(devs) = track_devices(*t) else { continue };
+        walk(devs, &mut |d| {
+            let name = device_name(d);
+            if d.tag().starts_with("MxDevice") {
+                let a = kaskobi::identify(&name);
+                if name.to_ascii_lowercase().contains("midi manager") {
+                    manager = Some(name.clone());
+                }
+                if a.kind == Kind::PageSwitcher {
+                    let pages = kaskobi::blob_num(&kaskobi::blob(d), "Pages").map(|p| p.clamp(1.0, 8.0) as usize).unwrap_or(8);
+                    b.flags.page_switcher_pages = Some(b.flags.page_switcher_pages.unwrap_or(0).max(pages));
+                }
+                if a.kind == Kind::SetNotes
+                    && let Some(v) = kaskobi::set_notes_velocity(d)
+                {
+                    b.flags.guide_velocity = Some(v);
+                }
+                b.project.report.device(&name, a.support, a.note);
+            } else {
+                let (support, note) = match d.tag() {
+                    "OriginalSimpler" => (Support::Native, "klank per pad"),
+                    "DrumGroupDevice" | "InstrumentGroupDevice" | "MidiEffectGroupDevice" | "AudioEffectGroupDevice" => (Support::Native, "pagina's en pads"),
+                    "StereoGain" => (Support::Approximated, "alleen het volume"),
+                    "Limiter" => (Support::Approximated, "versterking toegepast; begrenzing door PadPlay"),
+                    "Eq8" => (Support::Unsupported, "EQ wordt niet toegepast"),
+                    _ => (Support::Unsupported, "Ableton-effect wordt niet nagebootst"),
+                };
+                if d.tag() == "Limiter" {
+                    b.flags.limiter = true;
+                }
+                b.project.report.device(&name, support, note);
+            }
+        });
+    }
+
+    // ---- Audio: pagina-rack of één Drum Rack ----
+    let named = |want: &str| tracks.iter().copied().find(|t| name_of(*t).eq_ignore_ascii_case(want));
+    let has_drums = |t: Node<'_>| track_devices(t).is_some_and(|d| d.descendants("DrumGroupDevice").next().is_some());
+    let audio_track = named("Audio Channel").filter(|t| has_drums(*t)).or_else(|| tracks.iter().copied().find(|t| has_drums(*t)));
+    let mut page_names: Vec<(usize, String)> = Vec::new();
+    // Ketenkiezers die PadPlay zelf volgt (hun automatisering = paginawissels).
+    let mut page_racks: Vec<(Node<'_>, Node<'_>)> = Vec::new();
+    if let Some(t) = audio_track {
+        let devs = track_devices(t).expect("gecontroleerd");
+        let track_gain = t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32;
+        // Limiter op het spoor: alleen de versterking (dB).
+        let lim_gain: f32 = devs
+            .children()
+            .filter(|d| d.tag() == "Limiter" && is_on(*d))
+            .map(|d| 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0))
+            .product();
+        let gain = track_gain * lim_gain;
+        let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
+        if let Some(rack) = paged {
+            page_racks.push((t, rack));
+            for (page, br) in page_branches(rack, limits.max_pages) {
+                if !branch_audible(br) {
+                    continue;
+                }
+                page_names.push((page, name_of(br)));
+                let Some(inner) = branch_devices(br) else { continue };
+                let g = gain * branch_volume(br);
+                for drum in inner.children().filter(|d| d.tag() == "DrumGroupDevice" && is_on(*d)) {
+                    b.drum_rack(page, drum, g);
+                }
+            }
+        } else if let Some(drum) = devs.descendants("DrumGroupDevice").next() {
+            page_names.push((0, name_of(t)));
+            b.drum_rack(0, drum, gain);
+        }
+    }
+    let n_pages = page_names.iter().map(|p| p.0 + 1).max().unwrap_or(1).max(1);
+    b.project.pages = (0..n_pages)
+        .map(|i| {
+            let name = page_names.iter().find(|p| p.0 == i).map(|p| p.1.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Pagina {}", i + 1));
+            Page { name }
+        })
+        .collect();
+
+    // ---- Lichten ----
+    let has_launchers = |t: Node<'_>| track_devices(t).is_some_and(|d| d.descendants("MxDFullFileDrop").next().is_some());
+    let light_track = named("Lights Channel").or_else(|| tracks.iter().copied().find(|t| Some(*t) != audio_track && has_launchers(*t)));
+    if let Some(t) = light_track
+        && let Some(devs) = track_devices(t)
+    {
+        let paged = devs.children().find(|d| d.tag() == "MidiEffectGroupDevice" && page_branches(*d, limits.max_pages).len() > 1);
+        if let Some(rack) = paged {
+            page_racks.push((t, rack));
+            for (page, br) in page_branches(rack, limits.max_pages) {
+                if page < n_pages
+                    && let Some(inner) = branch_devices(br)
+                {
+                    b.lights(page, inner, (0, 127));
+                }
+            }
+        } else {
+            b.lights(0, devs, (0, 127));
+        }
+    }
+
+    // ---- Paginaknoppen ----
+    if let Some(pages) = b.flags.page_switcher_pages {
+        for i in 0..pages.min(n_pages).min(8) {
+            b.project.page_buttons.push(PageButton { note: 100 + i as u8, page: i });
+        }
+    }
+
+    // ---- Tijdlijnen ----
+    let tutorial_track = tracks.iter().copied().find(|t| name_of(*t).to_ascii_lowercase().contains("tutorial") && Some(*t) != audio_track);
+    let (perf, perf_first) = audio_track.map(arrangement_notes).unwrap_or_default();
+    let (tut, tut_first) = tutorial_track.map(arrangement_notes).unwrap_or_default();
+    let origin = [perf_first, tut_first].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let origin = if origin.is_finite() { origin } else { 0.0 };
+    let shift = |v: Vec<TimelineNote>| -> Vec<TimelineNote> {
+        v.into_iter()
+            .map(|mut n| {
+                n.beat = (n.beat - origin).max(0.0);
+                n
+            })
+            .collect()
+    };
+    // Paginawissels in het arrangement (automatisering van de ketenkiezer van het audiorack).
+    let mut handled: Vec<String> = Vec::new();
+    let mut auto_pages: Option<(usize, Vec<PageChange>)> = None;
+    for (i, (t, rack)) in page_racks.iter().enumerate() {
+        if let Some(ca) = chain_automation(*t, *rack) {
+            handled.push(ca.id);
+            if i == 0 {
+                let (start, mut changes) = page_changes(ca.initial, &ca.points, n_pages);
+                for c in &mut changes {
+                    c.beat = (c.beat - origin).max(0.0);
+                }
+                auto_pages = Some((start, changes));
+            }
+        }
+    }
+    if !perf.is_empty() {
+        let (start_page, page_changes) = auto_pages.clone().unwrap_or((0, Vec::new()));
+        b.project.timelines.push(Timeline {
+            name: "Uitvoering (arrangement)".into(),
+            kind: TimelineKind::Performance,
+            origin: Origin::Original,
+            start_page,
+            notes: shift(perf),
+            guide_color: None,
+            page_changes,
+        });
+    }
+    if !tut.is_empty() {
+        b.project.timelines.push(Timeline {
+            name: "Tutorial".into(),
+            kind: TimelineKind::Tutorial,
+            origin: Origin::Original,
+            start_page: 0,
+            notes: shift(tut),
+            guide_color: b.flags.guide_velocity,
+            page_changes: Vec::new(),
+        });
+    }
+    // Overige automatisering (niet constant) wordt niet afgespeeld.
+    let mut automation = 0usize;
+    for t in &tracks {
+        let Some(envs) = t.path("AutomationEnvelopes/Envelopes") else { continue };
+        for e in envs.children() {
+            if e.val("EnvelopeTarget/PointeeId").is_some_and(|id| handled.iter().any(|h| h == id)) {
+                continue;
+            }
+            let values: Vec<&str> = e.path("Automation/Events").map(|ev| ev.children().filter_map(|x| x.attr("Value")).collect()).unwrap_or_default();
+            if values.windows(2).any(|w| w[0] != w[1]) {
+                automation += 1;
+            }
+        }
+    }
+    let followed = auto_pages.as_ref().map(|a| a.1.len()).unwrap_or(0);
+
+    // ---- Afronden ----
+    let mut bindings: Vec<Binding> = b.bindings.drain().map(|(_, v)| v).filter(|v| v.page < n_pages).collect();
+    bindings.sort_by_key(|x| (x.page, x.note));
+    if bindings.len() > limits.max_bindings {
+        anyhow::bail!("het project heeft meer dan {} pads met acties", limits.max_bindings);
+    }
+    b.project.bindings = bindings;
+    let mut assets: Vec<Asset> = b.assets.iter().map(|(s, d)| Asset { source: s.clone(), dest: d.clone() }).collect();
+    assets.sort_by(|a, c| a.dest.cmp(&c.dest));
+    let title = als_name.trim_end_matches(".als").trim().to_string();
+    let source = match &manager {
+        Some(m) => format!("{creator} · {m}"),
+        None => creator.clone(),
+    };
+    b.project.meta = Meta { title, source, source_format: SourceFormat::AbletonLive, ..Default::default() };
+    b.project.report.missing_files = b.missing.clone();
+    report(&mut b, audio_track.is_some(), automation, followed);
+    Ok(Converted { project: b.project, assets })
+}
+
+fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followed_pages: usize) {
+    let mut report = std::mem::take(&mut b.project.report);
+    let p = &b.project;
+    let sound_pads = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::PlaySample { .. }))).count();
+    let missing = report.missing_files.len();
+    let r = &mut report;
+    // Audio
+    if !has_audio_track || (p.samples.is_empty() && missing == 0) {
+        r.area(AREA_AUDIO, Level::Absent, "Geen Drum Rack met samples gevonden");
+    } else if p.samples.is_empty() {
+        r.area(AREA_AUDIO, Level::None, format!("Alle {missing} samples ontbreken"));
+    } else if missing > 0 {
+        r.area(AREA_AUDIO, Level::Partial, format!("{} klanken, {missing} bestanden ontbreken", p.samples.len()));
+    } else {
+        r.area(AREA_AUDIO, Level::Full, format!("{} klanken", p.samples.len()));
+    }
+    // Pads
+    if sound_pads == 0 {
+        r.area(AREA_PADS, if has_audio_track { Level::None } else { Level::Absent }, "Geen pads met geluid");
+    } else {
+        r.area(AREA_PADS, Level::Full, format!("{sound_pads} pads met geluid over {} pagina's", p.pages.len()));
+    }
+    // Pagina's
+    let auto = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::SetPage { .. }))).count();
+    if p.pages.len() <= 1 {
+        r.area(AREA_PAGES, Level::Full, "Eén pagina");
+    } else if p.page_buttons.is_empty() {
+        r.area(AREA_PAGES, Level::Partial, format!("{} pagina's, maar geen paginawisselaar gevonden{}", p.pages.len(), if auto > 0 { "; alleen automatisch wisselen" } else { "" }));
+    } else {
+        r.area(AREA_PAGES, Level::Full, format!("{} pagina's via de rechterkolom{}", p.pages.len(), if auto > 0 { format!(", {auto} pads wisselen automatisch") } else { String::new() }));
+    }
+    // Lichten
+    if p.lights.is_empty() {
+        r.area(AREA_LIGHTS, Level::Absent, "Geen originele lichtbestanden");
+    } else {
+        let mut notes = Vec::new();
+        if b.flags.resonator {
+            notes.push("Resonator-rimpeleffecten worden niet nagebootst");
+        }
+        if b.flags.depths {
+            notes.push("lichtlagen benaderd (laatste kleur wint)");
+        }
+        if b.lights_other_channels > 0 {
+            notes.push("knipperen/pulseren getoond als vaste kleur");
+        }
+        let lit = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::StartLight { .. }))).count();
+        let detail = format!("{} originele lichtbestanden op {lit} pads{}{}", p.lights.len(), if notes.is_empty() { "" } else { "; " }, notes.join("; "));
+        r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
+    }
+    if b.lights_unplaced_notes > 0 {
+        r.issue(Severity::Info, format!("{} lichtgebeurtenissen gebruiken knoppen die op deze Launchpad-indeling geen bekende plek hebben en worden niet getoond", b.lights_unplaced_notes));
+    }
+    // Tutorial / automatisch spelen
+    match p.timeline(TimelineKind::Tutorial) {
+        Some(t) => {
+            let guide = t.guide_color.map(|c| format!(", gidskleur {c} uit het project")).unwrap_or_default();
+            r.area(AREA_TUTORIAL, Level::Full, format!("Originele tutorial: {} noten{guide}", t.notes.len()));
+        }
+        None => r.area(AREA_TUTORIAL, Level::Absent, "Geen tutorial in het project"),
+    }
+    match p.timeline(TimelineKind::Performance).or(p.timeline(TimelineKind::Tutorial)) {
+        Some(t) => r.area(AREA_AUTOPLAY, Level::Full, format!("Originele arrangement-clip: {} drukken", t.notes.len())),
+        None => r.area(AREA_AUTOPLAY, Level::Absent, "Geen arrangement-clip om af te spelen"),
+    }
+    // Audio-effecten
+    let mut fx = Vec::new();
+    if b.flags.eq {
+        fx.push("EQ Eight niet toegepast");
+    }
+    if b.flags.utility {
+        fx.push("Utility: alleen volume");
+    }
+    if b.flags.limiter {
+        fx.push("Limiter: alleen versterking");
+    }
+    if fx.is_empty() {
+        r.area(AREA_AUDIO_FX, Level::Absent, "Geen audio-effecten");
+    } else {
+        r.area(AREA_AUDIO_FX, Level::Partial, fx.join("; "));
+    }
+    let followed = if followed_pages > 0 { format!("{followed_pages} paginawissels uit het arrangement worden gevolgd") } else { String::new() };
+    match (automation, followed_pages) {
+        (0, 0) => r.area(AREA_AUTOMATION, Level::Absent, "Geen automatisering"),
+        (0, _) => r.area(AREA_AUTOMATION, Level::Full, followed),
+        (n, 0) => r.area(AREA_AUTOMATION, Level::None, format!("{n} automatiseringslijnen worden niet afgespeeld")),
+        (n, _) => r.area(AREA_AUTOMATION, Level::Partial, format!("{followed}; {n} andere automatiseringslijnen niet")),
+    }
+    if b.flags.transposed {
+        r.issue(Severity::Warning, "Sommige samples zijn getransponeerd; PadPlay speelt ze op de oorspronkelijke toonhoogte");
+    }
+    if b.flags.warped {
+        r.issue(Severity::Info, "Sommige samples gebruiken warping; PadPlay speelt ze zonder warping");
+    }
+    if b.flags.sliced {
+        r.issue(Severity::Warning, "Simpler in Slicing-modus wordt als één klank gespeeld");
+    }
+    if b.flags.multisample {
+        r.issue(Severity::Warning, "Simpler met meerdere samples: alleen de eerste wordt gebruikt");
+    }
+    for m in r.missing_files.clone() {
+        r.issue(Severity::Warning, format!("Ontbreekt: {m}"));
+    }
+    r.finish();
+    b.project.report = report;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, rel: &str, bytes: &[u8]) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn hex(s: &str) -> String {
+        s.bytes().map(|b| format!("{b:02X}")).collect::<String>() + "00"
+    }
+
+    fn mx(patch: &str, extra: &str, blob: &str) -> String {
+        format!(
+            r#"<MxDeviceMidiEffect><On><Manual Value="true"/></On><PatchSlot><Value><MxDPatchRef><FileRef><RelativePath Value="Presets/{patch}.amxd"/></FileRef></MxDPatchRef></Value></PatchSlot><ParameterList>{extra}</ParameterList><BlobSlot><Value><MxDBlob><Blob>{}</Blob></MxDBlob></Value></BlobSlot></MxDeviceMidiEffect>"#,
+            hex(blob)
+        )
+    }
+
+    fn simpler(file: &str, end: u32) -> String {
+        format!(
+            r#"<OriginalSimpler><Player><MultiSampleMap><SampleParts><MultiSamplePart><SampleStart Value="0"/><SampleEnd Value="{end}"/><Volume Value="1"/><SampleRef><FileRef><RelativePath Value="{file}"/><Path Value="/Users/x/{file}"/></FileRef><DefaultDuration Value="{}"/><DefaultSampleRate Value="44100"/></SampleRef></MultiSamplePart></SampleParts></MultiSampleMap></Player><VolumeAndPan><Volume><Manual Value="-12"/></Volume><VolumeVelScale><Manual Value="0.35"/></VolumeVelScale><OneShotEnvelope><SustainMode><Manual Value="0"/></SustainMode></OneShotEnvelope></VolumeAndPan><Globals><PlaybackMode Value="1"/></Globals></OriginalSimpler>"#,
+            end + 1
+        )
+    }
+
+    fn drum_branch(note: u8, choke: u8, devices: &str) -> String {
+        format!(
+            r#"<DrumBranch><DeviceChain><MidiToAudioDeviceChain><Devices>{devices}</Devices></MidiToAudioDeviceChain></DeviceChain><MixerDevice><Volume><Manual Value="1"/></Volume></MixerDevice><BranchInfo><ReceivingNote Value="{}"/><ChokeGroup Value="{choke}"/></BranchInfo></DrumBranch>"#,
+            128 - note as i32
+        )
+    }
+
+    /// Een klein project in Kaskobi-stijl: 2 pagina's, lichten, tutorial.
+    fn sample_set() -> String {
+        let p1 = format!(
+            "{}{}",
+            drum_branch(36, 1, &simpler("Samples/a.wav", 99)),
+            drum_branch(37, 0, &format!("{}{}", mx("Auto-Page", "", r#"{"live.numbox":[2],"live.numbox[43]":[7],"live.text[39]":[1]}"#), simpler("Samples/b.wav", 49)))
+        );
+        let p2 = drum_branch(36, 1, &simpler("Samples/missing.wav", 10));
+        let page = |i: u8, name: &str, drums: &str| {
+            format!(
+                r#"<InstrumentBranch><Name><EffectiveName Value="{name}"/></Name><BranchSelectorRange><Min Value="{i}"/><Max Value="{i}"/></BranchSelectorRange><DeviceChain><MidiToAudioDeviceChain><Devices><DrumGroupDevice><Branches>{drums}</Branches></DrumGroupDevice></Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch>"#
+            )
+        };
+        let launcher = |lo: u8, hi: u8, file: &str| {
+            format!(
+                r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{lo}"/><Max Value="{hi}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                mx("MIDI Launcher", r#"<MxDIntParameter><Name Value="Skip Silence"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>"#, r#"{"Load MIDI":[0]}"#)
+                    .replace("<ParameterList>", &format!(r#"<MxDFullFileDrop><FileRef><RelativePath Value="{file}"/></FileRef></MxDFullFileDrop><ParameterList>"#))
+            )
+        };
+        let light_page = |i: u8, inner: &str| {
+            format!(
+                r#"<MidiEffectBranch><BranchSelectorRange><Min Value="{i}"/><Max Value="{i}"/></BranchSelectorRange><DeviceChain><MidiToMidiDeviceChain><Devices><MidiEffectGroupDevice><Branches>{inner}</Branches></MidiEffectGroupDevice></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let clip = r#"<MidiClip Time="4"><CurrentStart Value="4"/><CurrentEnd Value="20"/><Loop><LoopStart Value="0"/><LoopEnd Value="16"/><StartRelative Value="0"/><LoopOn Value="false"/></Loop><Notes><KeyTracks>
+            <KeyTrack><MidiKey Value="36"/><Notes><MidiNoteEvent Time="0" Duration="0.25" Velocity="127" IsEnabled="true"/><MidiNoteEvent Time="2" Duration="0.25" Velocity="127" IsEnabled="false"/></Notes></KeyTrack>
+            <KeyTrack><MidiKey Value="101"/><Notes><MidiNoteEvent Time="4" Duration="4" Velocity="127" IsEnabled="true"/></Notes></KeyTrack>
+            </KeyTracks></Notes></MidiClip>"#;
+        let seq = format!(r#"<MainSequencer><ClipTimeable><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></ClipTimeable></MainSequencer>"#);
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Ableton MajorVersion="5" Creator="Ableton Live 11.3.43"><LiveSet><Tracks>
+<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain>{seq}<Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>{}<InstrumentGroupDevice><Branches>{}{}</Branches></InstrumentGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack>
+<MidiTrack><Name><EffectiveName Value="Lights Channel"/></Name><DeviceChain><DeviceChain><Devices><MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack>
+<MidiTrack><Name><EffectiveName Value="Tutorial Channel"/></Name><DeviceChain>{seq}<DeviceChain><Devices>{}</Devices></DeviceChain></DeviceChain></MidiTrack>
+<MidiTrack><Name><EffectiveName Value="Setup"/></Name><DeviceChain><DeviceChain><Devices>{}{}</Devices></DeviceChain></DeviceChain></MidiTrack>
+</Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="174"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#,
+            mx("Page Switcher", "", r#"{"Pages":[8],"Release Trigger":[1]}"#),
+            page(0, "Page 1", &p1),
+            page(1, "Page 2", &p2),
+            light_page(0, &format!("{}{}", launcher(36, 36, "Lights/a1.mid"), launcher(0, 127, "Lights/all.mid"))),
+            light_page(1, &launcher(36, 36, "Lights/b1.mid")),
+            mx("Set Notes", r#"<MxDIntParameter><Name Value="Velocity"/><Timeable><Manual Value="86"/></Timeable></MxDIntParameter>"#, r#"{"Set Velocity":[1]}"#),
+            mx("MIDI Manager v7.0", "", "{}"),
+            mx("Mystery Device", "", "{}"),
+        )
+    }
+
+    #[test]
+    fn converts_a_kaskobi_style_set() {
+        let dir = std::env::temp_dir().join(format!("padplay-als-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Samples/Elders/b.wav", b"RIFF");
+        write(&dir, "Lights/a1.mid", &midifile::tests::build(&[(0, 0x90, 36, 5), (96, 0x80, 36, 0), (100, 0x90, 12, 3)]));
+        write(&dir, "Lights/all.mid", &midifile::tests::build(&[(10, 0x90, 99, 45)]));
+        // b1.mid ontbreekt bewust.
+        let doc = Doc::parse(sample_set().as_bytes(), &Limits::default()).unwrap();
+        let resolver = Resolver::new(&dir);
+        let c = convert(&doc, &resolver, &Limits::default(), "Song.als").unwrap();
+        let p = &c.project;
+        assert_eq!(p.meta.title, "Song");
+        assert!(p.meta.source.contains("MIDI Manager v7.0"));
+        assert_eq!(p.bpm, 174.0);
+        assert_eq!(p.pages.len(), 2);
+        assert_eq!(p.pages[1].name, "Page 2");
+        assert_eq!(p.page_buttons.len(), 2);
+        assert_eq!(p.page_buttons[1], PageButton { note: 101, page: 1 });
+        // a.wav: -12 dB, eind inclusief.
+        let b36 = p.binding(0, 36).unwrap();
+        assert_eq!(b36.choke, 1);
+        let Action::PlaySample { sample } = b36.press[0] else { panic!("eerst geluid") };
+        let s = &p.samples[sample];
+        assert_eq!((s.start, s.end), (0, 100));
+        assert!((s.gain - 0.251).abs() < 0.01);
+        assert!(!s.gate);
+        assert_eq!(s.file, "assets/Samples/a.wav");
+        // b.wav werd op naam gevonden (andere map dan opgegeven).
+        let b37 = p.binding(0, 37).unwrap();
+        assert!(matches!(b37.press[0], Action::PlaySample { .. }));
+        assert!(b37.press.iter().any(|a| matches!(a, Action::SetPage { page: 1, delay: Delay::Beats(d) } if (*d - 0.25).abs() < 1e-9)));
+        // Lichten: pad 36 krijgt zijn eigen effect én het "alle noten"-effect; paginaknoppen niet.
+        let lights36: Vec<usize> = b36.press.iter().filter_map(|a| if let Action::StartLight { clip } = a { Some(*clip) } else { None }).collect();
+        assert_eq!(lights36.len(), 2);
+        assert!(p.binding(0, 100).is_none());
+        assert_eq!(p.lights.iter().find(|l| l.name == "a1").unwrap().events.len(), 2, "noot 12 heeft geen plek");
+        // Ontbrekende bestanden staan in het rapport.
+        assert!(p.report.missing_files.iter().any(|m| m.contains("missing.wav")));
+        assert!(p.report.missing_files.iter().any(|m| m.contains("b1.mid")));
+        assert_eq!(p.report.status, Compat::MissingAssets);
+        assert!(p.report.devices.iter().any(|d| d.name == "Mystery Device" && d.support == Support::Unknown));
+        // Tijdlijnen: uitgeschakelde noot weg, begin op tel 0, gidskleur uit Set Notes.
+        let tut = p.timeline(TimelineKind::Tutorial).unwrap();
+        assert_eq!(tut.notes.len(), 2);
+        assert_eq!(tut.notes[0].beat, 0.0);
+        assert_eq!(tut.notes[1].note, 101);
+        assert_eq!(tut.guide_color, Some(86));
+        assert!(p.timeline(TimelineKind::Performance).is_some());
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        assert_eq!(c.assets.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chain_selector_automation_becomes_page_changes() {
+        // Zoals in Bilewater: stapjes op dezelfde tijd, dubbele waarden, beginwaarde vóór tel 0.
+        let pts = [(0.0, 0.0), (182.0, 0.0), (182.0, 1.0), (255.5, 1.0), (255.5, 2.0), (472.0, 2.0), (472.0, 2.0), (500.0, 9.0)];
+        let (start, ch) = page_changes(Some(0.0), &pts, 7);
+        assert_eq!(start, 0);
+        assert_eq!(ch, vec![PageChange { beat: 182.0, page: 1 }, PageChange { beat: 255.5, page: 2 }, PageChange { beat: 500.0, page: 6 }]);
+    }
+
+    #[test]
+    fn looping_clips_repeat() {
+        let xml = r#"<T><DeviceChain><MainSequencer><ClipTimeable><ArrangerAutomation><Events>
+            <MidiClip Time="8"><CurrentStart Value="8"/><CurrentEnd Value="16"/><Loop><LoopStart Value="0"/><LoopEnd Value="2"/><StartRelative Value="1"/><LoopOn Value="true"/></Loop>
+            <Notes><KeyTracks><KeyTrack><MidiKey Value="40"/><Notes><MidiNoteEvent Time="0" Duration="0.5" Velocity="100" IsEnabled="true"/><MidiNoteEvent Time="1.5" Duration="0.5" Velocity="100" IsEnabled="true"/></Notes></KeyTrack></KeyTracks></Notes></MidiClip>
+            </Events></ArrangerAutomation></ClipTimeable></MainSequencer></DeviceChain></T>"#;
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let (notes, first) = arrangement_notes(doc.root());
+        assert_eq!(first, Some(8.0));
+        let beats: Vec<f64> = notes.iter().map(|n| n.beat).collect();
+        // Begint op 1 (StartRelative): 1.5 → tel 8.5; daarna elke 2 tellen 0 en 1.5.
+        assert_eq!(beats, vec![8.5, 9.0, 10.5, 11.0, 12.5, 13.0, 14.5, 15.0]);
+    }
+}

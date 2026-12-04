@@ -10,6 +10,7 @@ mod pad_view;
 mod piano;
 mod play;
 mod profiles;
+mod projects;
 mod settings;
 mod studio;
 mod theme;
@@ -38,13 +39,14 @@ pub enum Tab {
     Profiles,
     Play,
     Studio,
+    Projects,
     Beat,
     Piano,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Beat, Tab::Piano, Tab::Settings];
+    const ALL: [Tab; 8] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Projects, Tab::Beat, Tab::Piano, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
@@ -52,6 +54,7 @@ impl Tab {
             Tab::Profiles => "Profielen",
             Tab::Play => "Spelen",
             Tab::Studio => "Studio",
+            Tab::Projects => "Projecten",
             Tab::Beat => "Beat maken",
             Tab::Piano => "Piano",
             Tab::Settings => "Instellingen",
@@ -64,6 +67,7 @@ impl Tab {
             Tab::Profiles => icon::GRID,
             Tab::Play => icon::GAME,
             Tab::Studio => icon::STUDIO,
+            Tab::Projects => icon::FOLDER,
             Tab::Beat => icon::DRUM,
             Tab::Piano => icon::KEYBOARD,
             Tab::Settings => icon::SETTINGS,
@@ -175,6 +179,8 @@ pub struct App {
     /// MIDI-keyboards via USB, en hun namen (af en toe opgehaald).
     midi_keys: MidiKeys,
     midi_names: Vec<String>,
+    /// Geïmporteerde Launchpad-projecten: bibliotheek, import, speler.
+    projects: projects::ProjectsState,
 }
 
 impl App {
@@ -258,6 +264,7 @@ impl App {
             profiles: None,
             profile_pick: None,
             pending_profile: None,
+            projects: projects::ProjectsState::default(),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
         app.beat_init();
@@ -683,7 +690,11 @@ impl App {
                 self.piano_midi(m, now);
             }
         }
+        self.projects_tick();
         for ev in self.device.poll_events() {
+            if self.project_hw_event(ev) {
+                continue;
+            }
             if beat && (ev.pad.is_grid() || ev.pad.right_index().is_some() || ev.pad.top_index().is_some()) {
                 self.beat_event(ev, now);
             } else if piano && (ev.pad.is_grid() || ev.pad.top_index().is_some()) {
@@ -723,7 +734,10 @@ impl App {
         if now < self.test_lights_until {
             test_pattern(&mut dev, now);
         }
-        self.device.set_frame(&dev);
+        // Een geopend project (of de hardwaretest) stuurt de lampjes zelf, met paletkleuren.
+        if !self.project_owns_device() {
+            self.device.set_frame(&dev);
+        }
         self.device_frame = dev;
         self.screen_frame = scr;
         // Status van de Launchpad af en toe ophalen.
@@ -830,6 +844,11 @@ impl App {
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if dropped.is_empty() {
+            return;
+        }
+        // Launchpad-projecten (ZIP, .als, projectmap) gaan naar Projecten, niet naar de muziek.
+        if let Some(p) = dropped.iter().find(|p| crate::project::importer::is_project_drop(p)) {
+            self.import_project(p.clone());
             return;
         }
         let mut first: Option<usize> = None;
@@ -1299,7 +1318,7 @@ impl App {
         painter.text(
             inner.center() + Vec2::new(0.0, 40.0),
             egui::Align2::CENTER_CENTER,
-            "Liedje · map · .padplay-cover",
+            "Liedje · map · .padplay-cover · Launchpad-project (ZIP of .als)",
             egui::FontId::proportional(13.0),
             theme::MUTED(),
         );
@@ -1380,6 +1399,7 @@ impl eframe::App for App {
                     Tab::Profiles => self.profiles_view(ui),
                     Tab::Play => self.play_view(ui),
                     Tab::Studio => self.editor_view(ui),
+                    Tab::Projects => self.projects_view(ui),
                     Tab::Beat => self.beat_view(ui),
                     Tab::Piano => self.piano_view(ui),
                     Tab::Settings => self.settings_view(ui),

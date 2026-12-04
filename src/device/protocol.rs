@@ -3,7 +3,7 @@
 //! (zie docs/research/launchpad-protocollen.md).
 
 use super::color::Rgb;
-use super::grid::{Pad, PadEvent, PadKind};
+use super::grid::{Led, Pad, PadEvent, PadKind};
 use super::model::{Family, Model};
 
 const NOVATION: [u8; 3] = [0x00, 0x20, 0x29];
@@ -90,34 +90,60 @@ impl Protocol {
 
     /// Zet een lijst gewijzigde lampjes om in MIDI-berichten.
     pub fn encode_leds(&self, changes: &[(Pad, Rgb)]) -> Vec<Vec<u8>> {
-        let changes: Vec<(Pad, Rgb)> = changes.iter().copied().filter(|(p, _)| self.has_led(*p)).collect();
+        let leds: Vec<(Pad, Led)> = changes.iter().map(|(p, c)| (*p, Led::Rgb(*c))).collect();
+        self.encode(&leds)
+    }
+
+    /// Zet gewijzigde lampjes (RGB of paletkleur) om in MIDI-berichten.
+    pub fn encode(&self, changes: &[(Pad, Led)]) -> Vec<Vec<u8>> {
+        let changes: Vec<(Pad, Led)> = changes.iter().copied().filter(|(p, _)| self.has_led(*p)).collect();
         if changes.is_empty() {
             return Vec::new();
         }
         match self.model.family() {
+            // Eén SysEx met per lampje het type: 0 = paletkleur, 3 = RGB.
             Family::Mk3 => changes
                 .chunks(self.max_per_message())
                 .map(|chunk| {
                     let mut body = vec![0x03];
-                    for (pad, c) in chunk {
-                        let [r, g, b] = c.quantize(127);
-                        body.extend_from_slice(&[0x03, pad.index() as u8, r, g, b]);
+                    for (pad, led) in chunk {
+                        match led {
+                            Led::Palette(i) => body.extend_from_slice(&[0x00, pad.index() as u8, i & 0x7F]),
+                            Led::Rgb(c) => {
+                                let [r, g, b] = c.quantize(127);
+                                body.extend_from_slice(&[0x03, pad.index() as u8, r, g, b]);
+                            }
+                        }
                     }
                     self.sysex(&body)
                 })
                 .collect(),
-            Family::Mk2 | Family::Pro => changes
-                .chunks(self.max_per_message())
-                .map(|chunk| {
-                    let mut body = vec![0x0B];
-                    for (pad, c) in chunk {
-                        let [r, g, b] = c.quantize(63);
-                        body.extend_from_slice(&[self.rgb1_index(*pad), r, g, b]);
+            // RGB via 0x0B, paletkleuren via 0x0A (beide max. 80 lampjes per bericht).
+            Family::Mk2 | Family::Pro => {
+                let rgb: Vec<(Pad, Rgb)> = changes.iter().filter_map(|(p, l)| if let Led::Rgb(c) = l { Some((*p, *c)) } else { None }).collect();
+                let pal: Vec<(Pad, u8)> = changes.iter().filter_map(|(p, l)| if let Led::Palette(i) = l { Some((*p, *i)) } else { None }).collect();
+                let mut out: Vec<Vec<u8>> = rgb
+                    .chunks(self.max_per_message())
+                    .map(|chunk| {
+                        let mut body = vec![0x0B];
+                        for (pad, c) in chunk {
+                            let [r, g, b] = c.quantize(63);
+                            body.extend_from_slice(&[self.rgb1_index(*pad), r, g, b]);
+                        }
+                        self.sysex(&body)
+                    })
+                    .collect();
+                out.extend(pal.chunks(self.max_per_message()).map(|chunk| {
+                    let mut body = vec![0x0A];
+                    for (pad, i) in chunk {
+                        body.extend_from_slice(&[self.rgb1_index(*pad), i & 0x7F]);
                     }
                     self.sysex(&body)
-                })
-                .collect(),
-            Family::Legacy => changes.iter().map(|(pad, c)| self.legacy_message(*pad, *c)).collect(),
+                }));
+                out
+            }
+            // Geen palet: de benaderde kleur zo goed mogelijk.
+            Family::Legacy => changes.iter().map(|(pad, led)| self.legacy_message(*pad, led.rgb())).collect(),
         }
     }
 
@@ -301,6 +327,21 @@ mod tests {
         let p = Protocol::new(Model::MiniMk3);
         let msgs = p.encode_leds(&[(Pad::new(1, 1), Rgb::RED)]);
         assert_eq!(msgs, vec![vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x0D, 0x03, 0x03, 0x0B, 0x7F, 0x00, 0x00, 0xF7]]);
+    }
+
+    #[test]
+    fn palette_leds_are_exact() {
+        // Mini MK3: lichttype 0 = paletkleur (Programmer's Reference, LED lighting SysEx).
+        let p = Protocol::new(Model::MiniMk3);
+        let m = p.encode(&[(Pad::new(1, 1), Led::Palette(5)), (Pad::new(2, 1), Led::Rgb(Rgb::RED))]);
+        assert_eq!(m, vec![vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x0D, 0x03, 0x00, 11, 5, 0x03, 12, 0x7F, 0x00, 0x00, 0xF7]]);
+        // MK2: paletkleur via 0x0A.
+        let p = Protocol::new(Model::Mk2);
+        let m = p.encode(&[(Pad::new(1, 1), Led::Palette(21))]);
+        assert_eq!(m, vec![vec![0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0A, 11, 21, 0xF7]]);
+        // Rood/groen-model: benaderde kleur.
+        let p = Protocol::new(Model::S);
+        assert_eq!(p.encode(&[(Pad::grid(0, 0), Led::Palette(5))]), p.encode_leds(&[(Pad::grid(0, 0), Rgb::RED)]));
     }
 
     #[test]

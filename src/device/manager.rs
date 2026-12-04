@@ -2,11 +2,11 @@
 //! Plug and play: insteken is genoeg, uittrekken en terugsteken ook.
 
 use super::color::Rgb;
-use super::grid::{Frame, Pad, PadEvent};
+use super::grid::{Frame, Led, NO_PALETTE, Pad, PadEvent, PaletteLayer};
 use super::model::Model;
 use super::ports::{self, PortChoice};
 use super::protocol::Protocol;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,35 +91,89 @@ enum Cmd {
 
 struct Shared {
     frame: Frame,
+    palette: PaletteLayer,
     status: DeviceStatus,
 }
+
+/// Een knopdruk met het moment waarop hij binnenkwam (in de MIDI-callback).
+#[derive(Clone, Copy, Debug)]
+pub struct TimedPadEvent {
+    pub event: PadEvent,
+    pub at: Instant,
+}
+
+/// Een knopdruk gaat naar de app (UI) of, als er een "tap" is, rechtstreeks naar een speler-thread.
+type Tap = Arc<Mutex<Option<Sender<TimedPadEvent>>>>;
 
 pub struct DeviceManager {
     shared: Arc<Mutex<Shared>>,
     cmd: Sender<Cmd>,
     events: Receiver<PadEvent>,
+    tap: Tap,
+    wake: Sender<()>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Directe lijn naar de Launchpad voor een speler die niet op de UI wacht:
+/// beelden zetten (met paletkleuren) zonder vertraging.
+#[derive(Clone)]
+pub struct DeviceLink {
+    shared: Arc<Mutex<Shared>>,
+    wake: Sender<()>,
+}
+
+impl DeviceLink {
+    pub fn set(&self, frame: &Frame, palette: &PaletteLayer) {
+        set_shared(&self.shared, &self.wake, frame, palette);
+    }
+}
+
+fn set_shared(shared: &Mutex<Shared>, wake: &Sender<()>, frame: &Frame, palette: &PaletteLayer) {
+    let changed = match shared.lock() {
+        Ok(mut s) if s.frame != *frame || s.palette != *palette => {
+            s.frame = frame.clone();
+            s.palette = *palette;
+            true
+        }
+        _ => false,
+    };
+    if changed {
+        // De device-thread meteen wakker maken in plaats van tot de volgende tik te wachten.
+        let _ = wake.try_send(());
+    }
 }
 
 impl DeviceManager {
     pub fn start(waker: Waker, manual: Option<ManualPorts>, prefer: Option<Model>) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { frame: Frame::default(), status: DeviceStatus::default() }));
+        let shared = Arc::new(Mutex::new(Shared { frame: Frame::default(), palette: [NO_PALETTE; 100], status: DeviceStatus::default() }));
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded();
+        let (wake_tx, wake_rx) = bounded(1);
+        let tap: Tap = Arc::new(Mutex::new(None));
         let s = shared.clone();
+        let t = tap.clone();
         let thread = std::thread::Builder::new()
             .name("launchpad".into())
-            .spawn(move || Worker::new(s, cmd_rx, ev_tx, waker, manual, prefer).run())
+            .spawn(move || Worker::new(s, cmd_rx, ev_tx, waker, manual, prefer, t, wake_rx).run())
             .expect("kan device-thread niet starten");
-        Self { shared, cmd: cmd_tx, events: ev_rx, thread: Some(thread) }
+        Self { shared, cmd: cmd_tx, events: ev_rx, tap, wake: wake_tx, thread: Some(thread) }
     }
 
     /// Het gewenste beeld; de thread stuurt alleen wat veranderd is.
     pub fn set_frame(&self, frame: &Frame) {
-        if let Ok(mut s) = self.shared.lock()
-            && s.frame != *frame {
-                s.frame = frame.clone();
-            }
+        set_shared(&self.shared, &self.wake, frame, &[NO_PALETTE; 100]);
+    }
+
+    /// Lijn voor een speler-thread (zie `DeviceLink`).
+    pub fn link(&self) -> DeviceLink {
+        DeviceLink { shared: self.shared.clone(), wake: self.wake.clone() }
+    }
+
+    /// Knoppen rechtstreeks naar `tx` sturen (met tijdstempel) in plaats van naar de UI; `None` = terug naar de UI.
+    pub fn set_tap(&self, tx: Option<Sender<TimedPadEvent>>) {
+        if let Ok(mut t) = self.tap.lock() {
+            *t = tx;
+        }
     }
 
     pub fn status(&self) -> DeviceStatus {
@@ -179,7 +233,7 @@ struct Connection {
     /// Er kwam iets binnen op een invoerpoort (antwoord op de inquiry of een knop).
     alive: Arc<AtomicBool>,
     opened_at: Instant,
-    sent: Frame,
+    sent: [Led; 100],
     force_full: bool,
 }
 
@@ -213,11 +267,14 @@ struct Worker {
     /// Er is een knop ingedrukt (onderbreekt lopende tekst).
     input_seen: Arc<AtomicBool>,
     last_state_check: Instant,
+    tap: Tap,
+    wake: Receiver<()>,
 }
 
 const TICK: Duration = Duration::from_millis(8);
 
 impl Worker {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         shared: Arc<Mutex<Shared>>,
         cmd: Receiver<Cmd>,
@@ -225,8 +282,25 @@ impl Worker {
         waker: Waker,
         manual: Option<ManualPorts>,
         prefer: Option<Model>,
+        tap: Tap,
+        wake: Receiver<()>,
     ) -> Self {
-        Self { shared, cmd, events, waker, manual, prefer, conn: None, last_scan: None, budget: 0.0, text_until: None, input_seen: Arc::new(AtomicBool::new(false)), last_state_check: Instant::now() }
+        Self {
+            shared,
+            cmd,
+            events,
+            waker,
+            manual,
+            prefer,
+            conn: None,
+            last_scan: None,
+            budget: 0.0,
+            text_until: None,
+            input_seen: Arc::new(AtomicBool::new(false)),
+            last_state_check: Instant::now(),
+            tap,
+            wake,
+        }
     }
 
     fn run(mut self) {
@@ -282,7 +356,8 @@ impl Worker {
             }
 
             self.push_frame();
-            std::thread::sleep(TICK);
+            // Wacht tot de volgende tik, of korter als er een nieuw beeld klaarstaat.
+            let _ = self.wake.recv_timeout(TICK);
         }
     }
 
@@ -385,6 +460,7 @@ impl Worker {
             .find(|p| midi_in.port_name(p).ok().as_deref() == Some(name))
             .ok_or_else(|| "poort niet gevonden".to_string())?;
         let tx = self.events.clone();
+        let tap = self.tap.clone();
         let waker = self.waker.clone();
         let seen = self.input_seen.clone();
         let alive = alive.clone();
@@ -400,8 +476,13 @@ impl Worker {
                         return;
                     }
                     if let Some(ev) = proto.decode(msg) {
+                        let at = Instant::now();
                         seen.store(true, Ordering::Relaxed);
-                        let _ = tx.send(ev);
+                        // Een speler-thread krijgt de knop direct (zonder op het scherm te wachten).
+                        let tapped = tap.lock().ok().and_then(|t| t.as_ref().map(|s| s.send(TimedPadEvent { event: ev, at }).is_ok())).unwrap_or(false);
+                        if !tapped {
+                            let _ = tx.send(ev);
+                        }
                         waker();
                     }
                 },
@@ -436,7 +517,7 @@ impl Worker {
         if choice.model.has_rgb() && !inputs.is_empty() {
             let _ = out.send(&Protocol::device_inquiry());
         }
-        Ok(Connection { choice, proto, out, inputs, input_errors, alive, opened_at: Instant::now(), sent: Frame::default(), force_full: true })
+        Ok(Connection { choice, proto, out, inputs, input_errors, alive, opened_at: Instant::now(), sent: [Led::default(); 100], force_full: true })
     }
 
     /// Invoerpoorten opnieuw proberen terwijl alleen de lampjes werken.
@@ -555,15 +636,19 @@ impl Worker {
             }
         }
         let Some(c) = &mut self.conn else { return };
-        let desired = match self.shared.lock() {
-            Ok(s) => s.frame.clone(),
+        let (frame, palette) = match self.shared.lock() {
+            Ok(s) => (s.frame.clone(), s.palette),
             Err(_) => return,
         };
+        let want = |p: Pad| {
+            let i = p.index();
+            if palette[i] != NO_PALETTE { Led::Palette(palette[i] & 0x7F) } else { Led::Rgb(frame.0[i]) }
+        };
         let leds = c.proto.leds();
-        let mut changes: Vec<(Pad, Rgb)> = leds
+        let mut changes: Vec<(Pad, Led)> = leds
             .iter()
-            .filter(|p| c.force_full || c.sent.get(**p) != desired.get(**p))
-            .map(|p| (*p, desired.get(*p)))
+            .filter(|p| c.force_full || c.sent[p.index()] != want(**p))
+            .map(|p| (*p, want(*p)))
             .collect();
         if changes.is_empty() {
             return;
@@ -577,7 +662,7 @@ impl Worker {
             self.budget -= n as f32;
         }
         let mut failed = false;
-        for m in c.proto.encode_leds(&changes) {
+        for m in c.proto.encode(&changes) {
             if c.out.send(&m).is_err() {
                 failed = true;
                 break;
@@ -592,8 +677,8 @@ impl Worker {
             (self.waker)();
             return;
         }
-        for (p, col) in changes {
-            c.sent.set(p, col);
+        for (p, led) in changes {
+            c.sent[p.index()] = led;
         }
         c.force_full = false;
     }

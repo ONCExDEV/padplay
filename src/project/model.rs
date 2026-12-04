@@ -1,0 +1,508 @@
+//! Het eigen, bronformaat-onafhankelijke projectmodel.
+//!
+//! Een importer (Ableton/Kaskobi, later Apollo of losse MIDI) zet een bronproject om naar dit
+//! model; de speler kent alleen dit model. Alles is serialiseerbaar, zodat een geïmporteerd
+//! project zonder het origineel opnieuw geopend kan worden.
+
+use serde::{Deserialize, Serialize};
+
+/// Versie van het opgeslagen formaat (`project.json`).
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    pub id: String,
+    pub meta: Meta,
+    /// Tempo van het project (BPM); lichten en vertragingen in tellen volgen dit tempo.
+    pub bpm: f64,
+    pub pages: Vec<Page>,
+    /// Pagina waarmee het project start.
+    pub start_page: usize,
+    /// Knoppen die van pagina wisselen (interne noot → pagina).
+    pub page_buttons: Vec<PageButton>,
+    pub samples: Vec<Sample>,
+    pub lights: Vec<LightClip>,
+    pub bindings: Vec<Binding>,
+    pub timelines: Vec<Timeline>,
+    pub report: Report,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Meta {
+    pub title: String,
+    pub author: String,
+    /// Waar het project vandaan komt ("Ableton Live 11.3.43 · Kaskobi MIDI Manager v7.0").
+    pub source: String,
+    pub source_format: SourceFormat,
+    /// Bestandsnaam van wat er geïmporteerd werd (zip/als/mid).
+    pub source_file: String,
+    /// Unix-tijd (seconden) van de import.
+    pub imported_at: u64,
+    /// Totale grootte van de gekopieerde bestanden (bytes).
+    pub asset_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceFormat {
+    #[default]
+    AbletonLive,
+    MidiFile,
+}
+
+impl SourceFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            SourceFormat::AbletonLive => "Ableton Live Set",
+            SourceFormat::MidiFile => "MIDI-bestand",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Page {
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PageButton {
+    pub note: u8,
+    pub page: usize,
+}
+
+/// Eén klank: een stuk uit een audiobestand met de instellingen van de sampler.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Sample {
+    /// Pad binnen de projectmap (`assets/…`).
+    pub file: String,
+    /// Begin en eind in frames van het bronbestand (op `source_rate`).
+    pub start: u64,
+    pub end: u64,
+    pub source_rate: u32,
+    /// Lineaire versterking (1.0 = 0 dB).
+    pub gain: f32,
+    /// -1 (links) .. 1 (rechts).
+    pub pan: f32,
+    /// Halve tonen omhoog/omlaag (wordt nu gemeld, niet toegepast als het niet 0 is).
+    pub transpose: f32,
+    /// Hoeveel de aanslagsterkte het volume bepaalt (0 = niet, 1 = volledig).
+    pub vel_to_vol: f32,
+    pub fade_in_ms: f32,
+    pub fade_out_ms: f32,
+    /// Stopt bij loslaten ("gate") in plaats van uit te spelen ("trigger").
+    pub gate: bool,
+}
+
+/// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LightClip {
+    pub name: String,
+    pub ticks_per_beat: u16,
+    pub events: Vec<LightEvent>,
+    /// Stilte aan het begin overslaan (eerste gebeurtenis meteen).
+    pub skip_silence: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LightEvent {
+    pub tick: u32,
+    pub note: u8,
+    /// 0 = uit; anders het paletnummer.
+    pub color: u8,
+}
+
+impl LightClip {
+    /// Tik van de eerste gebeurtenis (voor "stilte overslaan").
+    pub fn first_tick(&self) -> u32 {
+        self.events.first().map(|e| e.tick).unwrap_or(0)
+    }
+}
+
+/// Wat er gebeurt als een knop op een pagina ingedrukt of losgelaten wordt.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Binding {
+    pub page: usize,
+    /// Interne noot (zie `layout`).
+    pub note: u8,
+    /// Choke-groep binnen de pagina (0 = geen).
+    pub choke: u8,
+    pub press: Vec<Action>,
+    pub release: Vec<Action>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Action {
+    PlaySample { sample: usize },
+    StartLight { clip: usize },
+    SetPage { page: usize, delay: Delay },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Delay {
+    None,
+    Beats(f64),
+    Ms(f64),
+}
+
+impl Delay {
+    pub fn seconds(self, bpm: f64) -> f64 {
+        match self {
+            Delay::None => 0.0,
+            Delay::Beats(b) => b * 60.0 / bpm.max(1.0),
+            Delay::Ms(ms) => ms / 1000.0,
+        }
+    }
+}
+
+/// Een reeks knopdrukken in de tijd (voor Leren en Automatisch spelen).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Timeline {
+    pub name: String,
+    pub kind: TimelineKind,
+    pub origin: Origin,
+    /// Pagina aan het begin (als de tijdlijn zelf niet met een paginaknop begint).
+    pub start_page: usize,
+    pub notes: Vec<TimelineNote>,
+    /// Paletkleur van de aanwijzingen zoals het project die instelt (bijv. Kaskobi "Set Notes").
+    #[serde(default)]
+    pub guide_color: Option<u8>,
+    /// Paginawissels uit de arrangement-automatisering (de ketenkiezer), in tellen.
+    #[serde(default)]
+    pub page_changes: Vec<PageChange>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PageChange {
+    pub beat: f64,
+    pub page: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TimelineKind {
+    /// Wat de speler moet drukken, inclusief paginaknoppen.
+    Tutorial,
+    /// Wat het project zelf afspeelt.
+    Performance,
+}
+
+/// Waar een tijdlijn of lichtshow vandaan komt; altijd zichtbaar in de app.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Origin {
+    /// Precies zoals de maker het in het project zette.
+    Original,
+    /// Door PadPlay gemaakt.
+    Generated,
+}
+
+impl Origin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Origin::Original => "Origineel",
+            Origin::Generated => "Gegenereerd door PadPlay",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TimelineNote {
+    /// In tellen vanaf het begin.
+    pub beat: f64,
+    pub len: f64,
+    pub note: u8,
+    pub velocity: u8,
+}
+
+impl Timeline {
+    pub fn length_beats(&self) -> f64 {
+        self.notes.iter().map(|n| n.beat + n.len).fold(0.0, f64::max)
+    }
+}
+
+// ---------------- compatibiliteit ----------------
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Compat {
+    #[default]
+    FullySupported,
+    Playable,
+    PartiallySupported,
+    MissingAssets,
+    UnsupportedDevices,
+    UnsupportedProject,
+    InvalidProject,
+}
+
+impl Compat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Compat::FullySupported => "Volledig ondersteund",
+            Compat::Playable => "Speelbaar",
+            Compat::PartiallySupported => "Gedeeltelijk ondersteund",
+            Compat::MissingAssets => "Bestanden ontbreken",
+            Compat::UnsupportedDevices => "Niet-ondersteunde devices",
+            Compat::UnsupportedProject => "Niet-ondersteund project",
+            Compat::InvalidProject => "Ongeldig project",
+        }
+    }
+
+    /// Kan de speler het project starten?
+    pub fn can_play(self) -> bool {
+        matches!(self, Compat::FullySupported | Compat::Playable | Compat::PartiallySupported | Compat::MissingAssets)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// Werkt zoals in het origineel.
+    #[default]
+    Full,
+    /// Werkt, met een benadering of zonder een onderdeel.
+    Partial,
+    /// Werkt niet.
+    None,
+    /// Zit niet in dit project.
+    Absent,
+}
+
+impl Level {
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Full => "Werkt",
+            Level::Partial => "Deels",
+            Level::None => "Werkt niet",
+            Level::Absent => "Niet aanwezig",
+        }
+    }
+}
+
+/// Eén onderdeel van het project (audio, pagina's, lichten …) en hoe goed het werkt.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Area {
+    pub name: String,
+    pub level: Level,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Issue {
+    pub severity: Severity,
+    pub text: String,
+}
+
+/// Hoe een device uit het bronproject behandeld wordt.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Support {
+    /// Eigen implementatie van het gedrag.
+    Native,
+    /// Benaderd; het resultaat kan afwijken.
+    Approximated,
+    /// Niet nodig om het project te spelen (routing, weergave, instellingen).
+    NotNeeded,
+    /// Herkend maar niet nagebootst.
+    Unsupported,
+    /// Onbekend device.
+    Unknown,
+}
+
+impl Support {
+    pub fn label(self) -> &'static str {
+        match self {
+            Support::Native => "Nagebootst",
+            Support::Approximated => "Benaderd",
+            Support::NotNeeded => "Niet nodig",
+            Support::Unsupported => "Niet ondersteund",
+            Support::Unknown => "Onbekend",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeviceUse {
+    pub name: String,
+    pub support: Support,
+    pub count: usize,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Report {
+    pub status: Compat,
+    pub areas: Vec<Area>,
+    pub issues: Vec<Issue>,
+    pub devices: Vec<DeviceUse>,
+    /// Bestanden waarnaar het project verwijst maar die niet gevonden werden.
+    pub missing_files: Vec<String>,
+}
+
+impl Report {
+    pub fn issue(&mut self, severity: Severity, text: impl Into<String>) {
+        let text = text.into();
+        if !self.issues.iter().any(|i| i.text == text) {
+            self.issues.push(Issue { severity, text });
+        }
+    }
+
+    pub fn area(&mut self, name: &str, level: Level, detail: impl Into<String>) {
+        self.areas.push(Area { name: name.into(), level, detail: detail.into() });
+    }
+
+    pub fn device(&mut self, name: &str, support: Support, note: &str) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.name == name) {
+            d.count += 1;
+        } else {
+            self.devices.push(DeviceUse { name: name.into(), support, count: 1, note: note.into() });
+        }
+    }
+
+    pub fn area_level(&self, name: &str) -> Level {
+        self.areas.iter().find(|a| a.name == name).map(|a| a.level).unwrap_or(Level::Absent)
+    }
+
+    /// De totaalstatus afleiden uit de onderdelen.
+    pub fn finish(&mut self) {
+        self.devices.sort_by(|a, b| a.support.cmp(&b.support).then(a.name.cmp(&b.name)));
+        let audio = self.area_level(AREA_AUDIO);
+        let pads = self.area_level(AREA_PADS);
+        self.status = if self.issues.iter().any(|i| i.severity == Severity::Error) && (audio != Level::Full && audio != Level::Partial) {
+            Compat::InvalidProject
+        } else if matches!(audio, Level::None | Level::Absent) || matches!(pads, Level::None | Level::Absent) {
+            Compat::UnsupportedProject
+        } else if !self.missing_files.is_empty() {
+            Compat::MissingAssets
+        } else if self.devices.iter().any(|d| d.support == Support::Unknown) {
+            Compat::UnsupportedDevices
+        } else if self.areas.iter().any(|a| a.level == Level::None) {
+            Compat::PartiallySupported
+        } else if self.areas.iter().any(|a| a.level == Level::Partial) || self.devices.iter().any(|d| matches!(d.support, Support::Unsupported | Support::Approximated)) {
+            Compat::Playable
+        } else {
+            Compat::FullySupported
+        };
+    }
+}
+
+pub const AREA_AUDIO: &str = "Audio";
+pub const AREA_PADS: &str = "Padtoewijzing";
+pub const AREA_PAGES: &str = "Pagina's";
+pub const AREA_LIGHTS: &str = "RGB-lichteffecten";
+pub const AREA_TUTORIAL: &str = "Tutorial";
+pub const AREA_AUTOPLAY: &str = "Automatisch spelen";
+pub const AREA_AUDIO_FX: &str = "Audio-effecten";
+pub const AREA_AUTOMATION: &str = "Automatisering";
+
+impl Project {
+    /// Basiscontroles na het laden of importeren: verwijzingen moeten kloppen.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.pages.is_empty() {
+            return Err("project zonder pagina's".into());
+        }
+        if self.start_page >= self.pages.len() {
+            return Err("startpagina bestaat niet".into());
+        }
+        if !(20.0..=400.0).contains(&self.bpm) {
+            return Err(format!("ongeldig tempo {}", self.bpm));
+        }
+        for b in &self.bindings {
+            if b.page >= self.pages.len() {
+                return Err(format!("knop op pagina {} die niet bestaat", b.page + 1));
+            }
+            for a in b.press.iter().chain(&b.release) {
+                match *a {
+                    Action::PlaySample { sample } if sample >= self.samples.len() => return Err("verwijzing naar een klank die niet bestaat".into()),
+                    Action::StartLight { clip } if clip >= self.lights.len() => return Err("verwijzing naar een lichteffect dat niet bestaat".into()),
+                    Action::SetPage { page, .. } if page >= self.pages.len() => return Err("verwijzing naar een pagina die niet bestaat".into()),
+                    _ => {}
+                }
+            }
+        }
+        for s in &self.samples {
+            if s.file.contains("..") || s.file.contains(':') || s.file.starts_with('/') || s.file.starts_with('\\') {
+                return Err("ongeldig bestandspad in project".into());
+            }
+            if s.end <= s.start || s.source_rate == 0 {
+                return Err("klank met ongeldige lengte".into());
+            }
+        }
+        for p in &self.page_buttons {
+            if p.page >= self.pages.len() {
+                return Err("paginaknop naar een pagina die niet bestaat".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// De knop voor (pagina, noot), als die er is.
+    pub fn binding(&self, page: usize, note: u8) -> Option<&Binding> {
+        self.bindings.iter().find(|b| b.page == page && b.note == note)
+    }
+
+    pub fn timeline(&self, kind: TimelineKind) -> Option<&Timeline> {
+        self.timelines.iter().find(|t| t.kind == kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny() -> Project {
+        Project {
+            format_version: FORMAT_VERSION,
+            id: "t".into(),
+            bpm: 120.0,
+            pages: vec![Page { name: "Page 1".into() }],
+            samples: vec![Sample { file: "assets/a.wav".into(), start: 0, end: 10, source_rate: 44100, gain: 1.0, pan: 0.0, transpose: 0.0, vel_to_vol: 0.0, fade_in_ms: 0.0, fade_out_ms: 0.0, gate: false }],
+            bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn validation_catches_bad_references() {
+        let mut p = tiny();
+        assert!(p.validate().is_ok());
+        p.bindings[0].press.push(Action::StartLight { clip: 3 });
+        assert!(p.validate().is_err());
+        let mut p = tiny();
+        p.samples[0].file = "../../windows/x.wav".into();
+        assert!(p.validate().is_err());
+        let mut p = tiny();
+        p.start_page = 4;
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn delays_follow_tempo() {
+        assert!((Delay::Beats(1.0).seconds(120.0) - 0.5).abs() < 1e-9);
+        assert!((Delay::Ms(250.0).seconds(90.0) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn status_reflects_areas() {
+        let mut r = Report::default();
+        r.area(AREA_AUDIO, Level::Full, "");
+        r.area(AREA_PADS, Level::Full, "");
+        r.finish();
+        assert_eq!(r.status, Compat::FullySupported);
+        r.area(AREA_LIGHTS, Level::Partial, "");
+        r.finish();
+        assert_eq!(r.status, Compat::Playable);
+        r.device("Raar device", Support::Unknown, "");
+        r.finish();
+        assert_eq!(r.status, Compat::UnsupportedDevices);
+        r.missing_files.push("x.wav".into());
+        r.finish();
+        assert_eq!(r.status, Compat::MissingAssets);
+        let mut r = Report::default();
+        r.area(AREA_AUDIO, Level::Absent, "");
+        r.finish();
+        assert_eq!(r.status, Compat::UnsupportedProject);
+    }
+}

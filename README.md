@@ -383,6 +383,33 @@ A virtual piano you play with the computer keyboard, the mouse, a USB MIDI keybo
   - the grid is a keyboard in fourths, like the Launchpad's own note mode;
   - the top row has octave down, octave up, sustain, record and play.
 
+## Projecten (*Launchpad projects*)
+
+Play existing Launchpad projects without Ableton or Max for Live: **download, import, connect, play.**
+
+- **Import**: drag a project ZIP or a `.als` Live Set into the window, or use **Project importeren** (*Import project*).
+  - PadPlay unpacks it safely and converts it to its own format.
+  - The samples are copied into its own library (`%APPDATA%\PadPlay\projects`).
+  - After that, the original download is no longer needed.
+- **What gets converted**:
+  - pages and page buttons;
+  - every pad's sample (start/end, volume, pan, fades, choke groups);
+  - the **original light files** in the project's own palette;
+  - automatic page switches (Auto-Page);
+  - the tutorial;
+  - the arrangement, for autoplay.
+- **Modes** (all three use the same engine):
+  - **Spelen** (*Play*): play the project yourself.
+  - **Leren** (*Learn*): the pads you should press light up, following the tutorial.
+  - **Automatisch** (*Autoplay*): PadPlay plays the project for you, page changes included.
+- **Compatibility**: every project gets an honest status, from *Volledig ondersteund* (*fully supported*) and *Speelbaar* (*playable*) to *Ongeldig project* (*invalid project*).
+  - **Diagnose** shows the report: which devices are reproduced, approximated or not supported, and which files are missing.
+  - Lights are never silently replaced by generated ones.
+- **Hardwaretest** (*Hardware test*): press every button once and check the palette on the device itself.
+- Max for Live devices are **never executed**; PadPlay only reads their saved settings.
+
+Details, test results and what is not (yet) supported: [docs/projecten-speler.md](docs/projecten-speler.md).
+
 ## Settings
 
 One category at a time, short rows with a switch or a choice; hover a label for its explanation.
@@ -416,7 +443,8 @@ cargo test
 ```
 
 The tests cover the light effects and presets, the protocols of all generations, port detection, tempo/beat/section detection,
-the pad layouts, drum separation and the kit, the looper, recording, the button map and all play modes.
+the pad layouts, drum separation and the kit, the looper, recording, the button map and all play modes,
+and the project importer (safe unpacking and XML, conversion, Max for Live adapters) and project player.
 
 ```powershell
 .\target\release\padplay.exe --analyze "song.mp3"
