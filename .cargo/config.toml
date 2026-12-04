@@ -1,0 +1,4 @@
+# De C-runtime in padplay.exe meelinken, zodat de .exe ook werkt op een pc
+# zonder Visual C++ Redistributable (alleen de .exe kopiëren is genoeg).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
