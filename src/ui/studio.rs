@@ -12,6 +12,9 @@ use crate::song::map::{self, RecColor, RecordStyle};
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
+/// Bovenste knop (0..8) die tijdens het opnemen de vorige druk weghaalt: de pijl naar links.
+const REC_BACK_BUTTON: u8 = 2;
+
 /// Kleur voor een pad die tijdens het opnemen nieuw is (zoals hij straks ook wordt).
 fn rec_color(style: RecordStyle, label_color: Option<Rgb>) -> Rgb {
     match style.color {
@@ -140,7 +143,38 @@ impl App {
         }
     }
 
+    /// Verkeerde pad gedrukt: de laatste druk weghalen en het liedje een paar tellen terugzetten,
+    /// tot vlak vóór die druk, zodat je hem meteen opnieuw kunt doen.
+    pub(super) fn rec_back(&mut self, now: f64) {
+        let Some(s) = &self.game.song else { return };
+        let dur = s.analysis.duration;
+        let lead = (s.analysis.beat_period() * 2.0).max(0.8);
+        let Some(rec) = &mut self.editor.rec else { return };
+        if !rec.started {
+            return;
+        }
+        let Some((target, (_, page, pad))) = rec.undo_last(lead) else {
+            self.toast_info("Nog geen druk om weg te halen");
+            return;
+        };
+        // De opnameklok en het geluid samen terugzetten.
+        rec.play_at = now - (target - rec.from);
+        if let Some(a) = &self.game.audio {
+            a.play_seconds(target, dur, true);
+        }
+        if page == self.editor.rec_page {
+            let fx = crate::lights::LightFx::new(crate::lights::Shape::Glow, Rgb::new(255, 40, 70));
+            self.editor.fx_engine.trigger(&fx, pad, now, 1.0);
+        }
+        self.toast_info(format!("Druk op {} weggehaald · verder vanaf {}", pad_view::pad_name(pad), fmt_time(target)));
+    }
+
     fn rec_press(&mut self, pad: Pad, now: f64) {
+        // Bovenrij ← (derde knop): vorige druk weg.
+        if pad.top_index() == Some(REC_BACK_BUTTON) {
+            self.rec_back(now);
+            return;
+        }
         if let Some(i) = pad.right_index() {
             self.editor.rec_page = i.min(map::MAX_PAGES - 1);
             return;
@@ -188,6 +222,7 @@ impl App {
         let grid = (avail.y - 150.0).min(avail.x * 0.5).clamp(240.0, 560.0);
         // ---- Kop: instellingen en knop ----
         let mut toggle = false;
+        let mut back = false;
         let mut cancel_blank = false;
         let blank = self.editor.rec_blank;
         theme::card(ui, |ui| {
@@ -196,6 +231,17 @@ impl App {
                 let rec = self.editor.rec.is_some();
                 if theme::record_button(ui, if rec { "Stop" } else { "Opnemen" }, rec, now).clicked() {
                     toggle = true;
+                }
+                let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
+                if rec {
+                    ui.add_enabled_ui(can_back, |ui| {
+                        if theme::button(ui, icon::UNDO, "Vorige druk weg")
+                            .on_hover_text("Verkeerde pad gedrukt? Haalt de laatste druk weg en spoelt een paar tellen terug,\nzodat je hem meteen opnieuw doet.\nOok met Backspace, Ctrl+Z of ← op de Launchpad.")
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                    });
                 }
                 ui.add_space(12.0);
                 if blank {
@@ -257,7 +303,7 @@ impl App {
                     if theme::pill(ui, "Lichteffecten", st.lights).on_hover_text("Elke nieuwe pad meteen een lichteffect geven (anders kies je ze zelf)").clicked() {
                         st.lights = !st.lights;
                     }
-                    theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen · Ctrl+Z = ongedaan");
+                    theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen\nVerkeerde pad? Backspace, Ctrl+Z of ← op de Launchpad = vorige druk weg en even terugspoelen");
                 });
                 if blank && !rec {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,6 +316,9 @@ impl App {
         });
         if cancel_blank {
             self.editor.rec_blank = false;
+        }
+        if back {
+            self.rec_back(now);
         }
         if toggle {
             if self.editor.rec.is_some() {
@@ -309,7 +358,13 @@ impl App {
         // Tijdens het aftellen knippert de logo-rij niet; tel zichtbaar op het scherm.
         let labels: [String; 8] = std::array::from_fn(|i| format!("{}", i + 1));
         let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
-        let opts = PadOptions { right_labels: Some(label_refs), ..Default::default() };
+        // Tijdens het opnemen: de ←-knop haalt de vorige druk weg (oranje als er iets weg kan).
+        let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
+        let top_icons: [&str; 8] = std::array::from_fn(|i| if i == REC_BACK_BUTTON as usize && self.editor.rec.is_some() { icon::UNDO } else { "" });
+        if self.editor.rec.is_some() {
+            frame.set(Pad::top(REC_BACK_BUTTON), if can_back { Rgb::new(255, 140, 0).scale(0.8) } else { Rgb::new(40, 40, 48) });
+        }
+        let opts = PadOptions { right_labels: Some(label_refs), top_icons: Some(top_icons), ..Default::default() };
         let t = self.rec_time(now);
         let dur = s.analysis.duration;
         let presses: Vec<f64> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| p.0).collect()).unwrap_or_default();

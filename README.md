@@ -257,6 +257,12 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 Make your own choreography live: the song plays and you press pads on the Launchpad (or with the mouse).
 Every press becomes a cut point on that pad. The right-hand buttons switch pages while recording.
 Count-in, quantise (off / ½ beat / beat), metronome, start from any section, redo, apply as layout — and undo.
+
+**Wrong pad while recording?** Press **Vorige druk weg** (*remove last press*), **Backspace**, **Ctrl+Z** or
+**←** (third button on the top row of the Launchpad). The last press is removed, and the song jumps back to
+about two beats before it, but never before the press you kept before that. You then press the right pad
+straight away and keep recording. Press it again to go back one more press. The ← button glows orange while
+there is something to remove.
 Started from **+ → Leeg inspelen**, the recording starts on an empty Launchpad from the beginning and becomes a new version.
 
 **Nieuwe pads** (*new pads*) decides what newly pressed pads look like:

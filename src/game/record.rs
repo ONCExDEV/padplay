@@ -75,6 +75,15 @@ impl Recording {
         }
         self.presses.push((tq, page, pad));
     }
+
+    /// Verkeerde pad gedrukt: de laatste druk weghalen. Geeft de songtijd terug waar het liedje
+    /// opnieuw moet beginnen: `lead` seconden vóór die druk, maar nooit vóór de druk daarvoor
+    /// (die blijft staan) of vóór het begin van de opname.
+    pub fn undo_last(&mut self, lead: f64) -> Option<(f64, (f64, u8, Pad))> {
+        let last = self.presses.pop()?;
+        let floor = self.presses.last().map(|p| p.0 + 0.05).unwrap_or(self.from).max(self.from);
+        Some(((last.0 - lead).max(floor).min(last.0), last))
+    }
 }
 
 #[cfg(test)]
@@ -94,5 +103,26 @@ mod tests {
         r.press(&a, 1.99, 0, Pad::grid(1, 0), RecQuantize::Beat);
         assert_eq!(r.presses.len(), 1, "zelfde tel: laatste druk wint");
         assert_eq!(r.presses[0].2, Pad::grid(1, 0));
+    }
+
+    #[test]
+    fn undo_last_removes_the_wrong_press_and_rewinds_a_little() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let mut r = Recording::new(1.0, 0.0, 0.0);
+        r.press(&a, 2.0, 0, Pad::grid(0, 0), RecQuantize::Off);
+        r.press(&a, 5.0, 0, Pad::grid(1, 0), RecQuantize::Off);
+        r.press(&a, 5.6, 0, Pad::grid(7, 7), RecQuantize::Off);
+        // De verkeerde (laatste) druk gaat weg; terug tot 1 s ervoor, maar niet vóór de druk op 5,0.
+        let (t, gone) = r.undo_last(1.0).unwrap();
+        assert_eq!(gone.2, Pad::grid(7, 7));
+        assert!((t - 5.05).abs() < 1e-9, "{t}");
+        assert_eq!(r.presses.len(), 2);
+        // Nog een keer: ruim terug, want daarvoor ligt de druk op 2,0 ver weg.
+        let (t, _) = r.undo_last(1.0).unwrap();
+        assert!((t - 4.0).abs() < 1e-9, "{t}");
+        // Eerste druk: nooit vóór het begin van de opname.
+        let (t, _) = r.undo_last(5.0).unwrap();
+        assert!((t - 1.0).abs() < 1e-9, "{t}");
+        assert!(r.undo_last(1.0).is_none());
     }
 }

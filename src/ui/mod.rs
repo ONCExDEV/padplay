@@ -685,7 +685,8 @@ impl App {
                 self.beat_event(ev, now);
             } else if piano && (ev.pad.is_grid() || ev.pad.top_index().is_some()) {
                 self.piano_event(ev, now);
-            } else if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some()) {
+            } else if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some() || (self.editor.rec.is_some() && ev.pad.top_index().is_some())) {
+                // Tijdens het opnemen hoort ook de bovenrij bij de opname (← = vorige druk weg).
                 self.studio_events.push(ev);
             } else {
                 self.game.handle(ev, now);
@@ -957,7 +958,9 @@ impl App {
             let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
             use egui::Key;
             match key {
-                Key::Z if modifiers.command && self.tab == Tab::Studio => {
+                // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
+                Key::Backspace | Key::Z if self.tab == Tab::Studio && self.editor.rec.is_some() && (key == Key::Backspace || (modifiers.command && !modifiers.shift)) => self.rec_back(now),
+                Key::Z if modifiers.command && self.tab == Tab::Studio && self.editor.rec.is_none() => {
                     if modifiers.shift {
                         self.studio_redo();
                     } else {
