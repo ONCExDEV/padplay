@@ -32,14 +32,7 @@ pub enum ButtonAction {
 impl ButtonAction {
     /// Alle acties die je kunt kiezen (voor de instellingen).
     pub fn choices() -> Vec<ButtonAction> {
-        let mut v = vec![
-            ButtonAction::None,
-            ButtonAction::Restart,
-            ButtonAction::PlayPause,
-            ButtonAction::Stop,
-            ButtonAction::PrevSong,
-            ButtonAction::NextSong,
-        ];
+        let mut v = vec![ButtonAction::None, ButtonAction::Restart, ButtonAction::PlayPause, ButtonAction::Stop, ButtonAction::PrevSong, ButtonAction::NextSong];
         v.extend(Mode::ALL.iter().map(|m| ButtonAction::Mode(*m)));
         v.push(ButtonAction::NextMode);
         v.extend((0..8).map(ButtonAction::Page));

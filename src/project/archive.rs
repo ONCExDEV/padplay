@@ -147,13 +147,7 @@ mod tests {
         let z = dir.join("p.zip");
         make_zip(
             &z,
-            &[
-                ("Song Project/Song.als", b"als"),
-                ("Song Project/Lights/a1.mid", b"MThd"),
-                ("__MACOSX/Song Project/._Song.als", b"junk"),
-                ("../evil.txt", b"x"),
-                ("Song Project/.DS_Store", b"x"),
-            ],
+            &[("Song Project/Song.als", b"als"), ("Song Project/Lights/a1.mid", b"MThd"), ("__MACOSX/Song Project/._Song.als", b"junk"), ("../evil.txt", b"x"), ("Song Project/.DS_Store", b"x")],
         );
         let dest = dir.join("out");
         let cancel = AtomicBool::new(false);

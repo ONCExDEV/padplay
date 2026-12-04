@@ -18,16 +18,16 @@ pub mod record;
 pub mod scores;
 
 use crate::analysis::Analysis;
-use crate::audio::engine::{self as eng, GROUP_DRUM, OfflineEvent, PlayOpts, SLOT_DRUMS, SLOT_MELODY, SLOT_SONG, SLOT_USER};
 use crate::audio::AudioEngine;
 #[cfg(test)]
 use crate::audio::SongBuffer;
+use crate::audio::engine::{self as eng, GROUP_DRUM, OfflineEvent, PlayOpts, SLOT_DRUMS, SLOT_MELODY, SLOT_SONG, SLOT_USER};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::lights::{self, LightEngine};
 use crate::lights::{LightFx, Shape};
-use crate::song::kit::{Kit, KitSource};
 #[cfg(test)]
 use crate::song::Track;
+use crate::song::kit::{Kit, KitSource};
 use crate::song::{Difficulty, SongMap};
 use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
@@ -1079,7 +1079,10 @@ impl Game {
         let placed = song.map.groups[slice.group].placed();
         let scale = 1.4 * self.settings.leniency;
         // Beoordeel de timing als er al een ritme loopt (niet voor stukjes die vanzelf spelen).
-        if judge && placed && let Some(exp) = self.expected_time(i) {
+        if judge
+            && placed
+            && let Some(exp) = self.expected_time(i)
+        {
             let diff = now - exp;
             let gap = slice.duration().max(0.4);
             if diff > gap + 0.6 {
@@ -1465,7 +1468,11 @@ impl Game {
                 self.draw_flashes(&mut screen, now);
             }
             Mode::Rhythm => {
-                if self.running && !self.paused && t >= 0.0 && let Some(s) = &self.song {
+                if self.running
+                    && !self.paused
+                    && t >= 0.0
+                    && let Some(s) = &self.song
+                {
                     self.lights.auto_show(&s.analysis, &s.map.label_colors, t, now);
                 }
                 // Lichtshow zachter zodat de doelen opvallen.
@@ -1690,10 +1697,18 @@ impl Game {
                 }
             }
             ButtonAction::PagePrev => {
-                if self.page > 0 { base.scale(0.5) } else { base.scale(0.08) }
+                if self.page > 0 {
+                    base.scale(0.5)
+                } else {
+                    base.scale(0.08)
+                }
             }
             ButtonAction::PageNext => {
-                if self.page + 1 < pages { base.scale(0.5) } else { base.scale(0.08) }
+                if self.page + 1 < pages {
+                    base.scale(0.5)
+                } else {
+                    base.scale(0.08)
+                }
             }
             ButtonAction::Loop(i) => match self.looper.tracks.get(i as usize).map(|t| t.state) {
                 Some(LoopState::Empty) | None => Rgb::new(255, 255, 255).scale(0.08),
@@ -2055,7 +2070,10 @@ mod tests {
         let i = first_pad_change(&g);
         let now = play_to(&mut g, i, 10.0);
         assert_eq!(g.cursor, i + 1);
-        let prev = { let s = g.song.as_ref().unwrap(); s.map.groups[s.map.slices[i].group].pad };
+        let prev = {
+            let s = g.song.as_ref().unwrap();
+            s.map.groups[s.map.slices[i].group].pad
+        };
         for k in 1..=4 {
             press(&mut g, prev, now + 0.05 * k as f64);
         }

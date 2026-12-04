@@ -1,17 +1,17 @@
 //! Tabblad "Beat maken": 8 sporen × 16 stappen, patronen A–H, instrumenten (ingebouwd of uit een
 //! SoundFont), live inspelen en de Launchpad als drumcomputer en toetsenbord.
 
+use super::fxview;
 use super::theme::{self, icon};
 use super::{App, pad_view};
 use crate::audio::drums::DrumSound;
-use super::fxview;
 use crate::audio::engine::{GROUP_BEAT, GROUP_BEAT_HATS, GROUP_CLICK, GROUP_KEYS, PlayOpts, SLOT_CLICK};
 use crate::audio::fx::TrackFx;
-use crate::device::keys::KeyMsg;
 use crate::audio::instruments::{self as inst, NoteCache, SoundBank, Synth};
 use crate::beat::pads::{BeatPads, PadAction, PadLook, PadView};
 use crate::beat::{self, BeatProject, Hit, LOOKAHEAD, PATTERNS, STEPS, Scale, SeqOut, Sequencer, Sound, TRACKS};
 use crate::config::Config;
+use crate::device::keys::KeyMsg;
 use crate::device::{Frame, PadEvent};
 use crossbeam_channel::{Receiver, bounded};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -66,11 +66,7 @@ pub struct BeatState {
 
 impl BeatState {
     pub fn new(cfg: &Config) -> Self {
-        let (proj, id) = cfg
-            .beat_last
-            .as_ref()
-            .and_then(|id| BeatProject::load(id).map(|p| (p, id.clone())))
-            .unwrap_or_else(|| (BeatProject::new("Mijn beat"), BeatProject::new_id()));
+        let (proj, id) = cfg.beat_last.as_ref().and_then(|id| BeatProject::load(id).map(|p| (p, id.clone()))).unwrap_or_else(|| (BeatProject::new("Mijn beat"), BeatProject::new_id()));
         Self {
             proj,
             id,
@@ -772,7 +768,13 @@ impl App {
                 let dot = track_color(&tr).gamma_multiply(if audible { 1.0 } else { 0.3 });
                 p.circle_filled(hr.left_center() + Vec2::new(14.0, 0.0), 5.0 + 2.0 * fl, dot);
                 let name = super::short(&tr.name, 16);
-                p.text(hr.left_center() + Vec2::new(28.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::new(13.0, if selected { theme::semibold() } else { egui::FontFamily::Proportional }), if audible { theme::TEXT() } else { theme::FAINT() });
+                p.text(
+                    hr.left_center() + Vec2::new(28.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    egui::FontId::new(13.0, if selected { theme::semibold() } else { egui::FontFamily::Proportional }),
+                    if audible { theme::TEXT() } else { theme::FAINT() },
+                );
                 if hresp.clicked() {
                     self.beat.pads.track = t;
                 }
@@ -889,7 +891,9 @@ impl App {
         ui.add_space(8.0);
         let cur = PadView::ALL.iter().position(|v| *v == self.beat.pads.view).unwrap_or(0);
         let names: Vec<&str> = PadView::ALL.iter().map(|v| v.name()).collect();
-        if let Some(i) = theme::segmented(ui, &names, cur, &["Elke rij een spoor, elke kolom een stap", "Patronen, dempen en 8 grote pads om live te spelen", "Toetsenbord in de toonladder voor het gekozen spoor"]) {
+        if let Some(i) =
+            theme::segmented(ui, &names, cur, &["Elke rij een spoor, elke kolom een stap", "Patronen, dempen en 8 grote pads om live te spelen", "Toetsenbord in de toonladder voor het gekozen spoor"])
+        {
             self.beat.pads.view = PadView::ALL[i];
         }
         ui.add_space(4.0);
@@ -921,7 +925,9 @@ impl App {
                     Sound::Synth(_) => 1,
                     Sound::Font { .. } => 2,
                 };
-                if let Some(m) = theme::segmented(ui, &["Drum", "Instrument", "SoundFont"], mode, &["Ingebouwde drumklanken", "Ingebouwde synthesizers (geen download)", "Echte instrumenten uit een SoundFont"]) {
+                if let Some(m) =
+                    theme::segmented(ui, &["Drum", "Instrument", "SoundFont"], mode, &["Ingebouwde drumklanken", "Ingebouwde synthesizers (geen download)", "Echte instrumenten uit een SoundFont"])
+                {
                     let new = match m {
                         0 => Sound::drum(DrumSound::Kick),
                         1 => Sound::Synth(Synth::Piano),
@@ -1252,7 +1258,13 @@ impl App {
             let in_scale = self.beat.proj.scale.contains(self.beat.proj.root, note);
             let is_root = (note as i32 - self.beat.proj.root as i32).rem_euclid(12) == 0;
             let lr = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(label_w - 4.0, cell_h - 1.0));
-            painter.text(lr.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, beat::note_name(note), egui::FontId::proportional(10.5), if is_root { theme::TEXT() } else { theme::FAINT() });
+            painter.text(
+                lr.right_center() - Vec2::new(4.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                beat::note_name(note),
+                egui::FontId::proportional(10.5),
+                if is_root { theme::TEXT() } else { theme::FAINT() },
+            );
             for s in 0..STEPS {
                 let r = Rect::from_min_size(Pos2::new(x_of(s) + 1.0, y + 1.0), Vec2::new(cell_w - 2.0, cell_h - 2.0));
                 // De kaart zelf is RAISED: de vakjes moeten daar duidelijk van afwijken.
@@ -1337,7 +1349,10 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.beat.confirm_delete { "Echt verwijderen?" } else { "Beat verwijderen" };
-                    let r = ui.add(egui::Button::new(RichText::new(theme::icon_text(icon::DELETE, label)).color(if self.beat.confirm_delete { theme::BAD } else { theme::MUTED() })).corner_radius(CornerRadius::same(theme::PILL)));
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(theme::icon_text(icon::DELETE, label)).color(if self.beat.confirm_delete { theme::BAD } else { theme::MUTED() }))
+                            .corner_radius(CornerRadius::same(theme::PILL)),
+                    );
                     if r.clicked() {
                         if self.beat.confirm_delete {
                             BeatProject::delete(&self.beat.id);

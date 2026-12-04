@@ -489,18 +489,7 @@ pub struct LightFx {
 
 impl Default for LightFx {
     fn default() -> Self {
-        Self {
-            shape: Shape::Glow,
-            palette: Palette::Solid,
-            color: Rgb::CYAN,
-            color2: Rgb::WHITE,
-            direction: Direction::Auto,
-            speed: 1.0,
-            size: 1.0,
-            brightness: 1.0,
-            length: 0.0,
-            neon: false,
-        }
+        Self { shape: Shape::Glow, palette: Palette::Solid, color: Rgb::CYAN, color2: Rgb::WHITE, direction: Direction::Auto, speed: 1.0, size: 1.0, brightness: 1.0, length: 0.0, neon: false }
     }
 }
 
@@ -684,20 +673,7 @@ impl Instance {
                 prange.1 = prange.1.max(p);
             }
         }
-        Self {
-            fx,
-            origin,
-            dir,
-            mirror,
-            prange,
-            start,
-            duration: fx.duration(),
-            cycle: fx.cycle(),
-            intensity: intensity.clamp(0.0, 1.5),
-            seed,
-            n,
-            random_hue: Rng::new(seed ^ 0xC0FFEE).float(),
-        }
+        Self { fx, origin, dir, mirror, prange, start, duration: fx.duration(), cycle: fx.cycle(), intensity: intensity.clamp(0.0, 1.5), seed, n, random_hue: Rng::new(seed ^ 0xC0FFEE).float() }
     }
 
     pub fn alive(&self, now: f64) -> bool {
@@ -802,9 +778,7 @@ impl Instance {
             let rc = 0.5 + (s - 1.0).max(0.0) * 0.6;
             if d < rc { 1.0 } else { gauss(d - rc, 0.9 * s) * 0.55 }
         };
-        let line = |on: bool, along: f32, reach: f32| -> f32 {
-            if on && along <= reach { fade * (0.35 + 0.65 * (-(reach - along) / 3.0).exp()) } else { 0.0 }
-        };
+        let line = |on: bool, along: f32, reach: f32| -> f32 { if on && along <= reach { fade * (0.35 + 0.65 * (-(reach - along) / 3.0).exp()) } else { 0.0 } };
         use Shape::*;
         match self.fx.shape {
             Glow => (core(d) * fade.powf(1.5), d / 6.0),
@@ -899,12 +873,12 @@ impl Instance {
                 if (lane as f32).abs() > 2.0 * s + 0.5 {
                     return (0.0, 0.0);
                 }
-                let delay = hash(seed,lane, 1) * 0.45;
+                let delay = hash(seed, lane, 1) * 0.45;
                 if a < delay {
                     return (0.0, 0.0);
                 }
                 let k = (a - delay) / (1.0 - delay);
-                let head = pmin - 1.0 + k * (span + 4.0) * (0.85 + 0.3 * hash(seed,lane, 2));
+                let head = pmin - 1.0 + k * (span + 4.0) * (0.85 + 0.3 * hash(seed, lane, 2));
                 let len = 2.5;
                 let v = if p <= head && p >= head - len { 1.0 - (head - p) / len } else { 0.0 };
                 (v, ((p - pmin) / span).clamp(0.0, 1.0))
@@ -912,22 +886,22 @@ impl Instance {
             Sparkle => {
                 let (ci, ri) = (col as i32, row as i32);
                 let near = (-(d * d) / (3.0 * s * s)).exp();
-                let phase = hash(seed,ci, ri);
-                let freq = 3.0 + hash(seed,ci + 17, ri) * 5.0;
+                let phase = hash(seed, ci, ri);
+                let freq = 3.0 + hash(seed, ci + 17, ri) * 5.0;
                 let tw = ((t * freq + phase) * TAU).sin().max(0.0);
-                let on = hash(seed,ci, ri + 31) < 0.55;
-                (if on { tw * near * fade } else { 0.0 }, hash(seed,ci + 5, ri + 7))
+                let on = hash(seed, ci, ri + 31) < 0.55;
+                (if on { tw * near * fade } else { 0.0 }, hash(seed, ci + 5, ri + 7))
             }
             Confetti => {
                 let (ci, ri) = (col as i32, row as i32);
                 let density = 0.35 + 0.15 * s;
-                if hash(seed,ci, ri + 3) > density {
+                if hash(seed, ci, ri + 3) > density {
                     return (0.0, 0.0);
                 }
-                let t0 = hash(seed,ci, ri) * 0.75;
+                let t0 = hash(seed, ci, ri) * 0.75;
                 let local = (a - t0) / 0.25;
                 let v = if (0.0..1.0).contains(&local) { (1.0 - local).powf(1.5) } else { 0.0 };
-                (v, hash(seed,ci + 9, ri + 1))
+                (v, hash(seed, ci + 9, ri + 1))
             }
             Fireworks => {
                 if a < 0.3 {
@@ -938,8 +912,8 @@ impl Instance {
                     let b = (a - 0.3) / 0.7;
                     let r = b * 4.5 * s.clamp(0.7, 2.0);
                     let mut v = gauss(d - r, 0.7) * (1.0 - b);
-                    if d < r && hash(seed,col as i32, row as i32) < 0.35 {
-                        let tw = ((b * 9.0 + hash(seed,row as i32, col as i32)) * TAU).sin().max(0.0);
+                    if d < r && hash(seed, col as i32, row as i32) < 0.35 {
+                        let tw = ((b * 9.0 + hash(seed, row as i32, col as i32)) * TAU).sin().max(0.0);
                         v = v.max(0.6 * tw * (1.0 - b));
                     }
                     if b < 0.12 && d < 1.0 {
@@ -951,7 +925,7 @@ impl Instance {
             Meteors => {
                 let mut best = (0.0f32, 0.0f32);
                 for k in 0..3 {
-                    let off = (hash(seed,k, 11) - 0.5) * 8.0;
+                    let off = (hash(seed, k, 11) - 0.5) * 8.0;
                     let delay = k as f32 * 0.18;
                     if a < delay {
                         continue;
@@ -1083,10 +1057,7 @@ impl Instance {
             Plasma => {
                 let t = base_t;
                 let (cx, cy) = (col - 3.5, row - 3.5);
-                let vv = (col * 0.7 + t * 2.1).sin()
-                    + (row * 0.6 - t * 1.7).sin()
-                    + ((col + row) * 0.45 + t * 1.3).sin()
-                    + ((cx * cx + cy * cy).sqrt() * 0.9 / s - t * 2.0).sin();
+                let vv = (col * 0.7 + t * 2.1).sin() + (row * 0.6 - t * 1.7).sin() + ((col + row) * 0.45 + t * 1.3).sin() + ((cx * cx + cy * cy).sqrt() * 0.9 / s - t * 2.0).sin();
                 let env = envelope(fa, 0.15, 0.3);
                 (env * (0.55 + 0.45 * vv / 4.0), vv / 8.0 + 0.5)
             }
@@ -1105,7 +1076,7 @@ impl Instance {
                 let mut x = ox.round();
                 let target_row = row.round() as i32;
                 for r in 0..target_row.max(0) {
-                    let step = (hash(seed,r, 77) * 3.0).floor() - 1.0;
+                    let step = (hash(seed, r, 77) * 3.0).floor() - 1.0;
                     x = (x + step).clamp(0.0, 7.0);
                 }
                 let reach = (a / 0.22).min(1.0) * 8.0;
@@ -1113,8 +1084,20 @@ impl Instance {
                     return (0.0, 0.0);
                 }
                 let off = (col - x).abs();
-                let flicker = if a < 0.22 { 1.0 } else if ((a * 14.0) as i32) % 3 == 0 { 0.25 } else { 1.0 };
-                let v = if off < 0.5 { 1.0 } else if off < 1.5 { 0.22 * s.min(2.0) } else { 0.0 };
+                let flicker = if a < 0.22 {
+                    1.0
+                } else if ((a * 14.0) as i32) % 3 == 0 {
+                    0.25
+                } else {
+                    1.0
+                };
+                let v = if off < 0.5 {
+                    1.0
+                } else if off < 1.5 {
+                    0.22 * s.min(2.0)
+                } else {
+                    0.0
+                };
                 (v * flicker * fade.powf(0.8), row / 7.0)
             }
             Pinwheel => {
@@ -1138,7 +1121,7 @@ impl Instance {
             }
             Bounce => {
                 // A ball that leaves the pad and bounces off the edges, with a short tail.
-                let side = (hash(seed,3, 9) - 0.5) * 1.2;
+                let side = (hash(seed, 3, 9) - 0.5) * 1.2;
                 let (vx, vy) = (ux - uy * side, uy + ux * side);
                 let speed = 16.0;
                 let mut v = 0.0f32;
@@ -1154,9 +1137,9 @@ impl Instance {
             Glitch => {
                 let k = (t * 14.0) as i32;
                 let (ci, ri) = (col as i32, row as i32);
-                let block = hash(seed,ci / 2 + k * 13, ri + k * 7);
-                let on = block < 0.12 * s.clamp(0.5, 3.0) || hash(seed,ci + k * 3, ri / 2 + k) < 0.06;
-                (if on { fade.powf(0.5) } else { 0.0 }, hash(seed,ci + k, ri))
+                let block = hash(seed, ci / 2 + k * 13, ri + k * 7);
+                let on = block < 0.12 * s.clamp(0.5, 3.0) || hash(seed, ci + k * 3, ri / 2 + k) < 0.06;
+                (if on { fade.powf(0.5) } else { 0.0 }, hash(seed, ci + k, ri))
             }
             Waves => {
                 let reach = t * (pmax + 6.0);
@@ -1186,13 +1169,13 @@ impl Instance {
                 // Druppels die omhoog spuiten en weer naar beneden vallen.
                 let mut best = (0.0f32, 0.0f32);
                 for k in 0..10 {
-                    let t0 = hash(seed,k, 5) * 0.35;
+                    let t0 = hash(seed, k, 5) * 0.35;
                     if a < t0 {
                         continue;
                     }
                     let tt = (a - t0) * 1.6;
-                    let vx = (hash(seed,k, 6) - 0.5) * 5.0 * s.clamp(0.5, 2.0);
-                    let vy = -(8.0 + hash(seed,k, 7) * 5.0);
+                    let vx = (hash(seed, k, 6) - 0.5) * 5.0 * s.clamp(0.5, 2.0);
+                    let vy = -(8.0 + hash(seed, k, 7) * 5.0);
                     let (px, py) = (ox + vx * tt, oy + vy * tt + 7.0 * tt * tt);
                     let dd = ((col - px).powi(2) + (row - py).powi(2)).sqrt();
                     let val = gauss(dd, 0.6) * (1.0 - (a - t0) / (1.0 - t0)).max(0.0).sqrt();
@@ -1219,15 +1202,15 @@ impl Instance {
             Matrix => {
                 // Kolommen met vallende "code": felle kop, vervagende staart.
                 let c = col.round() as i32;
-                if hash(seed,c, 21) > 0.7 * s.clamp(0.5, 1.4) {
+                if hash(seed, c, 21) > 0.7 * s.clamp(0.5, 1.4) {
                     return (0.0, 0.0);
                 }
-                let delay = hash(seed,c, 22) * 0.4;
+                let delay = hash(seed, c, 22) * 0.4;
                 if a < delay {
                     return (0.0, 0.0);
                 }
                 let k = (a - delay) / (1.0 - delay);
-                let head = -1.0 + k * 13.0 * (0.8 + 0.4 * hash(seed,c, 23));
+                let head = -1.0 + k * 13.0 * (0.8 + 0.4 * hash(seed, c, 23));
                 let len = 4.0;
                 let x = head - row;
                 let v = if (0.0..=len).contains(&x) { if x < 0.6 { 1.0 } else { 0.7 * (1.0 - x / len) } } else { 0.0 };
@@ -1254,8 +1237,8 @@ impl Instance {
                 // Vlammen die vanaf de onderkant opflakkeren (kleur 1 = onder, kleur 2 = top).
                 let h = 7.0 - row;
                 let c = col.round() as i32;
-                let flicker = ((base_t * 6.0 + hash(seed,c, 31) * TAU).sin() * 0.5 + 0.5) * 0.6 + 0.4;
-                let jump = hash(seed,c, (base_t * 9.0) as i32 + 40);
+                let flicker = ((base_t * 6.0 + hash(seed, c, 31) * TAU).sin() * 0.5 + 0.5) * 0.6 + 0.4;
+                let jump = hash(seed, c, (base_t * 9.0) as i32 + 40);
                 let flame = 3.2 * s.clamp(0.6, 1.8) * flicker + 1.6 * jump;
                 let v = if h <= flame { 1.0 - 0.65 * h / (flame + 0.01) } else { gauss(h - flame, 0.6) * 0.45 };
                 (v * envelope(fa, 0.12, 0.3), (h / (flame + 0.01)).clamp(0.0, 1.0))
@@ -1263,10 +1246,10 @@ impl Instance {
             Dissolve => {
                 // Pads gaan in willekeurige volgorde aan en daarna weer uit.
                 let (ci, ri) = (col as i32, row as i32);
-                let t_on = hash(seed,ci, ri + 41) * 0.45;
-                let t_off = 0.5 + hash(seed,ci + 13, ri) * 0.45;
+                let t_on = hash(seed, ci, ri + 41) * 0.45;
+                let t_off = 0.5 + hash(seed, ci + 13, ri) * 0.45;
                 let v = smooth((a - t_on) / 0.06).min(smooth((t_off - a) / 0.06));
-                (v, hash(seed,ci + 3, ri + 3))
+                (v, hash(seed, ci + 3, ri + 3))
             }
         }
     }

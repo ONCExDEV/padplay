@@ -148,10 +148,7 @@ fn cli_analyze(files: &[String]) {
                     an.downbeat_phase
                 );
                 for s in &an.sections {
-                    println!(
-                        "    maat {:3}-{:3} ({:6.1}s) label {} {:8} energie {:.2}",
-                        s.start_bar, s.end_bar, an.bars[s.start_bar], s.label, s.name, s.energy
-                    );
+                    println!("    maat {:3}-{:3} ({:6.1}s) label {} {:8} energie {:.2}", s.start_bar, s.end_bar, an.bars[s.start_bar], s.label, s.name, s.energy);
                 }
                 for d in song::Difficulty::ALL {
                     let m = song::map::generate(&an, d);

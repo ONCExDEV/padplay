@@ -150,9 +150,10 @@ impl Protocol {
     /// LED-index voor MK2/Pro (eerste RGB-generatie).
     fn rgb1_index(&self, pad: Pad) -> u8 {
         if self.model == Model::Mk2
-            && let Some(i) = pad.top_index() {
-                return 104 + i;
-            }
+            && let Some(i) = pad.top_index()
+        {
+            return 104 + i;
+        }
         pad.index() as u8
     }
 

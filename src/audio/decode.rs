@@ -12,10 +12,7 @@ use symphonia::core::meta::MetadataOptions;
 pub const AUDIO_EXTENSIONS: [&str; 10] = ["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "mp4", "aiff", "aif"];
 
 pub fn is_audio_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    path.extension().and_then(|e| e.to_str()).map(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
 }
 
 /// Gedecodeerde audio: stereo, interleaved (L R L R …).
@@ -47,18 +44,10 @@ pub fn decode_file(path: &Path) -> Result<AudioData> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| anyhow!("onbekend formaat: {e}"))?;
+    let mut format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| anyhow!("onbekend formaat: {e}"))?;
     let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("geen audiospoor"))?;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or_else(|| anyhow!("geen audio-parameters"))?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| anyhow!("codec niet ondersteund: {e}"))?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("geen audio-parameters"))?;
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| anyhow!("codec niet ondersteund: {e}"))?;
     let track_id = track.id;
 
     let mut out: Vec<f32> = Vec::new();

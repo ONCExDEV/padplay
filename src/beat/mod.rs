@@ -10,8 +10,8 @@ use crate::audio::drums::DrumSound;
 use crate::audio::engine::{GROUP_BEAT, GROUP_BEAT_HATS, MixCore, PlayOpts};
 use crate::audio::fx::{MasterFx, TrackFx};
 use crate::audio::instruments::{NoteCache, SoundBank, Synth};
-use crate::smf;
 use crate::device::Rgb;
+use crate::smf;
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -23,16 +23,8 @@ pub const TRACKS: usize = 8;
 pub const PATTERNS: usize = 8;
 
 /// Kleuren van de sporen (rustig, goed te onderscheiden op de Launchpad).
-pub const TRACK_COLORS: [Rgb; TRACKS] = [
-    Rgb::new(255, 70, 60),
-    Rgb::new(255, 160, 40),
-    Rgb::new(255, 225, 60),
-    Rgb::new(90, 220, 110),
-    Rgb::new(40, 210, 200),
-    Rgb::new(70, 140, 255),
-    Rgb::new(160, 100, 255),
-    Rgb::new(255, 90, 190),
-];
+pub const TRACK_COLORS: [Rgb; TRACKS] =
+    [Rgb::new(255, 70, 60), Rgb::new(255, 160, 40), Rgb::new(255, 225, 60), Rgb::new(90, 220, 110), Rgb::new(40, 210, 200), Rgb::new(70, 140, 255), Rgb::new(160, 100, 255), Rgb::new(255, 90, 190)];
 
 pub fn pattern_name(i: usize) -> String {
     ((b'A' + (i % 26) as u8) as char).to_string()

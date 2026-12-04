@@ -145,10 +145,8 @@ mod tests {
     }
 
     fn device(json: &str, params: &str) -> Doc {
-        let xml = format!(
-            r#"<MxDeviceMidiEffect><ParameterList>{params}</ParameterList><BlobSlot><Value><MxDBlob Id="1"><Blob>{}</Blob></MxDBlob></Value></BlobSlot></MxDeviceMidiEffect>"#,
-            hex(json)
-        );
+        let xml =
+            format!(r#"<MxDeviceMidiEffect><ParameterList>{params}</ParameterList><BlobSlot><Value><MxDBlob Id="1"><Blob>{}</Blob></MxDBlob></Value></BlobSlot></MxDeviceMidiEffect>"#, hex(json));
         Doc::parse(xml.as_bytes(), &Limits::default()).unwrap()
     }
 

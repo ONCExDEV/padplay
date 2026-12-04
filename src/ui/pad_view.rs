@@ -55,10 +55,7 @@ fn cell_rect(origin: Pos2, cell: f32, pad: Pad) -> Rect {
     let col = pad.x as f32 - 1.0;
     let row = 9.0 - pad.y as f32;
     let gap = cell * 0.12;
-    Rect::from_min_size(
-        Pos2::new(origin.x + col * cell + gap / 2.0, origin.y + row * cell + gap / 2.0),
-        Vec2::splat(cell - gap),
-    )
+    Rect::from_min_size(Pos2::new(origin.x + col * cell + gap / 2.0, origin.y + row * cell + gap / 2.0), Vec2::splat(cell - gap))
 }
 
 fn all_pads() -> impl Iterator<Item = Pad> {
@@ -102,7 +99,13 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         let col = theme::led(c);
         let hovered = Some(pad) == out.hovered;
         let off = if kind == PadKind::Grid { theme::DEVICE_PAD } else { theme::DEVICE_SIDE };
-        let fill = if lit { col } else if hovered { off.lerp_to_gamma(Color32::WHITE, 0.08) } else { off };
+        let fill = if lit {
+            col
+        } else if hovered {
+            off.lerp_to_gamma(Color32::WHITE, 0.08)
+        } else {
+            off
+        };
         painter.rect_filled(r, radius, fill);
         if lit && hovered {
             painter.rect_filled(r, radius, Color32::from_white_alpha(30));
@@ -121,9 +124,10 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
             painter.text(r.center(), Align2::CENTER_CENTER, labels[i as usize], FontId::proportional(cell * 0.28), text_col);
         }
         if let Some(f) = opts.pad_text
-            && let Some(t) = f(pad) {
-                painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::monospace(cell * 0.24), text_col);
-            }
+            && let Some(t) = f(pad)
+        {
+            painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::monospace(cell * 0.24), text_col);
+        }
     }
 
     // Volg-stippen met naderende ring.

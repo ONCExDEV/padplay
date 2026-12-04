@@ -23,16 +23,8 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 8] = [
-        SettingsPage::Launchpad,
-        SettingsPage::Buttons,
-        SettingsPage::Play,
-        SettingsPage::Light,
-        SettingsPage::Sound,
-        SettingsPage::Look,
-        SettingsPage::Keys,
-        SettingsPage::Data,
-    ];
+    const ALL: [SettingsPage; 8] =
+        [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Keys, SettingsPage::Data];
 
     fn name(self) -> &'static str {
         match self {
@@ -360,12 +352,7 @@ impl App {
                 });
                 switch(ui, "Pad daarna zwak tonen", "Op het scherm, en op de Launchpad als de indeling daar aan staat", &mut gs.show_next_next);
             });
-            switch(
-                ui,
-                "Indeling op de Launchpad",
-                "Alle pads met een stukje zwak laten branden. Uit = een lege Launchpad: alleen pads met een eigen kleur en je lichteffecten",
-                &mut gs.device_layout,
-            );
+            switch(ui, "Indeling op de Launchpad", "Alle pads met een stukje zwak laten branden. Uit = een lege Launchpad: alleen pads met een eigen kleur en je lichteffecten", &mut gs.device_layout);
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
             switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);
@@ -405,7 +392,13 @@ impl App {
                 let on = self.cfg.layout_style == style;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
                 let p = ui.painter();
-                let fill = if on { theme::PANEL() } else if resp.hovered() { theme::HOVER() } else { egui::Color32::TRANSPARENT };
+                let fill = if on {
+                    theme::PANEL()
+                } else if resp.hovered() {
+                    theme::HOVER()
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
                 p.rect_filled(rect, egui::CornerRadius::same(10), fill);
                 let dot = rect.left_center() + egui::vec2(18.0, 0.0);
                 p.circle_stroke(dot, 7.0, egui::Stroke::new(1.5, if on { theme::ACCENT() } else { theme::FAINT() }));

@@ -186,10 +186,7 @@ impl<'a> Node<'a> {
     pub fn attr(&self, name: &str) -> Option<&'a str> {
         let r = self.raw();
         let doc = self.doc;
-        doc.attrs[r.attr_start as usize..(r.attr_start + r.attr_len) as usize]
-            .iter()
-            .find(|(k, _)| &*doc.names[*k as usize] == name)
-            .map(|(_, v)| &**v)
+        doc.attrs[r.attr_start as usize..(r.attr_start + r.attr_len) as usize].iter().find(|(k, _)| &*doc.names[*k as usize] == name).map(|(_, v)| &**v)
     }
 
     /// Ableton bewaart bijna alles als `<Naam Value="…"/>`.

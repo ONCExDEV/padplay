@@ -30,9 +30,7 @@ enum Pedal {
 }
 
 /// Families van General MIDI (instrumentnummer / 8).
-const FAMILIES: [&str; 16] = [
-    "Piano", "Klokjes", "Orgel", "Gitaar", "Bas", "Strijkers", "Ensemble", "Koper", "Riet", "Fluit", "Synth-lead", "Synth-pad", "Effecten", "Wereld", "Slagwerk", "Geluiden",
-];
+const FAMILIES: [&str; 16] = ["Piano", "Klokjes", "Orgel", "Gitaar", "Bas", "Strijkers", "Ensemble", "Koper", "Riet", "Fluit", "Synth-lead", "Synth-pad", "Effecten", "Wereld", "Slagwerk", "Geluiden"];
 
 pub struct PianoState {
     /// Ingedrukte toetsen: (bron, toets, noot die klinkt).
@@ -384,7 +382,8 @@ impl App {
             self.piano.play_sustained.clear();
             // Alles van de opname stil (niet wat je zelf nog vasthoudt).
             let mine: Vec<u8> = self.piano.held.iter().map(|h| h.2).collect();
-            let mut notes: Vec<u8> = self.piano.take.iter().flat_map(|t| t.events.iter()).filter_map(|e| if let PKind::On(n, _) = e.kind { Some(n) } else { None }).filter(|n| !mine.contains(n)).collect();
+            let mut notes: Vec<u8> =
+                self.piano.take.iter().flat_map(|t| t.events.iter()).filter_map(|e| if let PKind::On(n, _) = e.kind { Some(n) } else { None }).filter(|n| !mine.contains(n)).collect();
             notes.sort_unstable();
             notes.dedup();
             let live = self.piano_live();
@@ -592,7 +591,16 @@ impl App {
         f.set(Pad::top(2), if self.piano_pedal() { Rgb::new(255, 170, 40) } else { Rgb::new(50, 34, 8) });
         let rec_on = self.piano.rec.is_some() && (now * 3.0).fract() < 0.6;
         f.set(Pad::top(3), if rec_on { Rgb::new(255, 30, 60) } else { Rgb::new(60, 6, 12) });
-        f.set(Pad::top(4), if self.piano.play.is_some() { accent } else if self.piano.take.is_some() { Rgb::new(14, 60, 44) } else { Rgb::BLACK });
+        f.set(
+            Pad::top(4),
+            if self.piano.play.is_some() {
+                accent
+            } else if self.piano.take.is_some() {
+                Rgb::new(14, 60, 44)
+            } else {
+                Rgb::BLACK
+            },
+        );
         f
     }
 
@@ -641,7 +649,8 @@ impl App {
             let s = self.cfg.piano.clone();
             ui.label(theme::strong(self.piano_sound().name()).size(15.0));
             ui.add_space(8.0);
-            let r = theme::pill(ui, "Sustain", s.sustain || self.piano.pedal_space || self.piano.pedal_midi).on_hover_text("Noten blijven klinken na loslaten. Vasthouden: spatie of het pedaal van je keyboard.");
+            let r = theme::pill(ui, "Sustain", s.sustain || self.piano.pedal_space || self.piano.pedal_midi)
+                .on_hover_text("Noten blijven klinken na loslaten. Vasthouden: spatie of het pedaal van je keyboard.");
             if r.clicked() {
                 let before = self.piano_pedal();
                 self.cfg.piano.sustain = !self.cfg.piano.sustain;
@@ -655,7 +664,11 @@ impl App {
             }
             ui.label(theme::dim("Transponeren"));
             let mut t = s.transpose as i32;
-            if ui.add(egui::DragValue::new(&mut t).range(-12..=12).speed(0.05).custom_formatter(|v, _| if v == 0.0 { "0".into() } else { format!("{v:+.0}") })).on_hover_text("Alles een paar halve tonen hoger of lager (pijl links/rechts)").changed() {
+            if ui
+                .add(egui::DragValue::new(&mut t).range(-12..=12).speed(0.05).custom_formatter(|v, _| if v == 0.0 { "0".into() } else { format!("{v:+.0}") }))
+                .on_hover_text("Alles een paar halve tonen hoger of lager (pijl links/rechts)")
+                .changed()
+            {
                 self.cfg.piano.transpose = t as i8;
             }
         });
@@ -822,7 +835,12 @@ impl App {
                 ui.label(theme::strong("Instrument").size(15.0));
                 ui.add_space(10.0);
                 let font_mode = matches!(self.cfg.piano.sound, Sound::Font { .. });
-                if let Some(i) = theme::segmented(ui, &["SoundFont", "Ingebouwd"], if font_mode { 0 } else { 1 }, &["Echte instrumenten uit GeneralUser GS (of je eigen .sf2)", "Ingebouwde synthesizers, werken altijd"]) {
+                if let Some(i) = theme::segmented(
+                    ui,
+                    &["SoundFont", "Ingebouwd"],
+                    if font_mode { 0 } else { 1 },
+                    &["Echte instrumenten uit GeneralUser GS (of je eigen .sf2)", "Ingebouwde synthesizers, werken altijd"],
+                ) {
                     self.cfg.piano.sound = if i == 0 { Sound::Font { bank: 0, patch: 0, name: "Grand Piano".into() } } else { Sound::Synth(Synth::Piano) };
                 }
                 if font_mode && let Some(sb) = &self.beat.bank {

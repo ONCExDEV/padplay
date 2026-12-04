@@ -319,18 +319,9 @@ impl App {
                 p.text(egui::pos2(x0, r.center().y + 10.0), Align2::LEFT_CENTER, artist, af, theme::MUTED());
                 let mf = FontId::proportional(13.5);
                 p.text(egui::pos2(r.left() + cols[0] * width, r.center().y), Align2::LEFT_CENTER, t.bpm.map(|b| format!("{b:.0}")).unwrap_or_else(|| "–".into()), mf.clone(), theme::MUTED());
-                p.text(
-                    egui::pos2(r.left() + cols[1] * width, r.center().y),
-                    Align2::LEFT_CENTER,
-                    if t.duration > 0.0 { fmt_time(t.duration) } else { "–".into() },
-                    mf.clone(),
-                    theme::MUTED(),
-                );
+                p.text(egui::pos2(r.left() + cols[1] * width, r.center().y), Align2::LEFT_CENTER, if t.duration > 0.0 { fmt_time(t.duration) } else { "–".into() }, mf.clone(), theme::MUTED());
                 let key = t.key();
-                let best = crate::game::Mode::ALL
-                    .iter()
-                    .filter_map(|m| self.scores.get(&key, *m, self.cfg.difficulty).map(|b| (b.score, b.grade.clone())))
-                    .max_by_key(|b| b.0);
+                let best = crate::game::Mode::ALL.iter().filter_map(|m| self.scores.get(&key, *m, self.cfg.difficulty).map(|b| (b.score, b.grade.clone()))).max_by_key(|b| b.0);
                 if let Some((score, grade)) = best {
                     p.text(egui::pos2(r.left() + cols[2] * width, r.center().y), Align2::LEFT_CENTER, format!("{grade} · {score}"), mf, theme::MUTED());
                 }
@@ -338,7 +329,13 @@ impl App {
                 let heart = egui::Rect::from_center_size(egui::pos2(r.right() - 28.0, r.center().y), Vec2::splat(28.0));
                 let over_heart = resp.hover_pos().is_some_and(|pp| heart.contains(pp));
                 if fav || resp.hovered() {
-                    let col = if fav { theme::ACCENT() } else if over_heart { theme::TEXT() } else { theme::MUTED() };
+                    let col = if fav {
+                        theme::ACCENT()
+                    } else if over_heart {
+                        theme::TEXT()
+                    } else {
+                        theme::MUTED()
+                    };
                     p.text(heart.center(), Align2::CENTER_CENTER, if fav { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(15.0), col);
                 }
                 if resp.clicked() && over_heart {

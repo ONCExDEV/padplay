@@ -180,12 +180,7 @@ pub fn regularize(beat_times: &[f64], duration: f64) -> (Vec<f64>, f64) {
     let period = if sxx > 0.0 { sxy / sxx } else { median };
     let offset = my - period * mx;
     // Hoe goed past het raster? Bij een vast tempo blijven de afwijkingen klein.
-    let residual: f64 = idx
-        .iter()
-        .zip(beat_times)
-        .map(|(i, t)| (t - (offset + period * *i as f64)).abs())
-        .sum::<f64>()
-        / n;
+    let residual: f64 = idx.iter().zip(beat_times).map(|(i, t)| (t - (offset + period * *i as f64)).abs()).sum::<f64>() / n;
     let steady = residual < period * 0.08;
     let mut out = Vec::new();
     if steady {

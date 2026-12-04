@@ -372,9 +372,8 @@ fn build() -> Vec<Preset> {
         ("Regenboogstroom", RainbowFlow, Rgb::RED, w),
     ];
     let theme_shapes = [
-        Glow, Pulse, Ripple, Rings, Burst, Implode, Diamond, Plus, XCross, Star, Laser, Comet, Lightning, Sweep, Split, Wipe, Zigzag, Waves, Rain, Sparkle,
-        Confetti, Fireworks, Meteors, Radar, Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer, Orbit,
-        Fountain, Helix, Echo, Shutter, Fire, Dissolve,
+        Glow, Pulse, Ripple, Rings, Burst, Implode, Diamond, Plus, XCross, Star, Laser, Comet, Lightning, Sweep, Split, Wipe, Zigzag, Waves, Rain, Sparkle, Confetti, Fireworks, Meteors, Radar,
+        Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer, Orbit, Fountain, Helix, Echo, Shutter, Fire, Dissolve,
     ];
     for (theme, pal, a, b) in themes {
         for s in theme_shapes {

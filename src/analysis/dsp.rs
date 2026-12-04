@@ -49,8 +49,7 @@ pub fn downsample(mono: &[f32], rate: u32) -> (Vec<f32>, f32) {
 
 pub fn compute(mono: &[f32], rate: f32) -> Features {
     let n_frames = if mono.len() > N_FFT { (mono.len() - N_FFT) / HOP + 1 } else { 1 };
-    let window: Vec<f32> =
-        (0..N_FFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
+    let window: Vec<f32> = (0..N_FFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(N_FFT);
     let n_bins = N_FFT / 2 + 1;
@@ -62,11 +61,7 @@ pub fn compute(mono: &[f32], rate: f32) -> Features {
     let band_of_bin: Vec<Option<usize>> = (0..n_bins)
         .map(|b| {
             let f = b as f32 * bin_hz;
-            if f < 40.0 || f > hi.exp() {
-                None
-            } else {
-                Some((((f.ln() - lo) / (hi - lo)) * N_BANDS as f32).min(N_BANDS as f32 - 1.0) as usize)
-            }
+            if f < 40.0 || f > hi.exp() { None } else { Some((((f.ln() - lo) / (hi - lo)) * N_BANDS as f32).min(N_BANDS as f32 - 1.0) as usize) }
         })
         .collect();
     let chroma_of_bin: Vec<Option<usize>> = (0..n_bins)

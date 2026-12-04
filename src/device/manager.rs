@@ -152,10 +152,8 @@ impl DeviceManager {
         let tap: Tap = Arc::new(Mutex::new(None));
         let s = shared.clone();
         let t = tap.clone();
-        let thread = std::thread::Builder::new()
-            .name("launchpad".into())
-            .spawn(move || Worker::new(s, cmd_rx, ev_tx, waker, manual, prefer, t, wake_rx).run())
-            .expect("kan device-thread niet starten");
+        let thread =
+            std::thread::Builder::new().name("launchpad".into()).spawn(move || Worker::new(s, cmd_rx, ev_tx, waker, manual, prefer, t, wake_rx).run()).expect("kan device-thread niet starten");
         Self { shared, cmd: cmd_tx, events: ev_rx, tap, wake: wake_tx, thread: Some(thread) }
     }
 
@@ -275,16 +273,7 @@ const TICK: Duration = Duration::from_millis(8);
 
 impl Worker {
     #[allow(clippy::too_many_arguments)]
-    fn new(
-        shared: Arc<Mutex<Shared>>,
-        cmd: Receiver<Cmd>,
-        events: Sender<PadEvent>,
-        waker: Waker,
-        manual: Option<ManualPorts>,
-        prefer: Option<Model>,
-        tap: Tap,
-        wake: Receiver<()>,
-    ) -> Self {
+    fn new(shared: Arc<Mutex<Shared>>, cmd: Receiver<Cmd>, events: Sender<PadEvent>, waker: Waker, manual: Option<ManualPorts>, prefer: Option<Model>, tap: Tap, wake: Receiver<()>) -> Self {
         Self {
             shared,
             cmd,
@@ -313,20 +302,22 @@ impl Worker {
                     }
                     Cmd::Text { text, color, looping, speed } => {
                         if let Some(c) = &mut self.conn
-                            && let Some(m) = c.proto.text_scroll(&text, color, looping, speed) {
-                                let _ = c.out.send(&m);
-                                // Ruwe schatting van hoe lang de tekst erover doet.
-                                let secs = 1.5 + text.chars().count() as f32 * 0.55 * 4.0 / speed.clamp(1, 7) as f32;
-                                self.text_until = if looping { None } else { Some(Instant::now() + Duration::from_secs_f32(secs)) };
-                                self.input_seen.store(false, Ordering::Relaxed);
-                            }
+                            && let Some(m) = c.proto.text_scroll(&text, color, looping, speed)
+                        {
+                            let _ = c.out.send(&m);
+                            // Ruwe schatting van hoe lang de tekst erover doet.
+                            let secs = 1.5 + text.chars().count() as f32 * 0.55 * 4.0 / speed.clamp(1, 7) as f32;
+                            self.text_until = if looping { None } else { Some(Instant::now() + Duration::from_secs_f32(secs)) };
+                            self.input_seen.store(false, Ordering::Relaxed);
+                        }
                     }
                     Cmd::StopText => self.stop_text(),
                     Cmd::Brightness(l) => {
                         if let Some(c) = &mut self.conn
-                            && let Some(m) = c.proto.brightness(l) {
-                                let _ = c.out.send(&m);
-                            }
+                            && let Some(m) = c.proto.brightness(l)
+                        {
+                            let _ = c.out.send(&m);
+                        }
                     }
                     Cmd::Manual(m) => {
                         self.manual = m;
@@ -368,12 +359,8 @@ impl Worker {
     }
 
     fn list_ports() -> (Vec<String>, Vec<String>) {
-        let ins = MidiInput::new("PadPlay scan")
-            .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
-            .unwrap_or_default();
-        let outs = MidiOutput::new("PadPlay scan")
-            .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
-            .unwrap_or_default();
+        let ins = MidiInput::new("PadPlay scan").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default();
+        let outs = MidiOutput::new("PadPlay scan").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default();
         (ins, outs)
     }
 
@@ -454,11 +441,7 @@ impl Worker {
     fn open_input(&self, name: &str, proto: Protocol, alive: &Arc<AtomicBool>) -> Result<MidiInputConnection<()>, String> {
         let mut midi_in = MidiInput::new("PadPlay").map_err(|e| e.to_string())?;
         midi_in.ignore(Ignore::None);
-        let port = midi_in
-            .ports()
-            .into_iter()
-            .find(|p| midi_in.port_name(p).ok().as_deref() == Some(name))
-            .ok_or_else(|| "poort niet gevonden".to_string())?;
+        let port = midi_in.ports().into_iter().find(|p| midi_in.port_name(p).ok().as_deref() == Some(name)).ok_or_else(|| "poort niet gevonden".to_string())?;
         let tx = self.events.clone();
         let tap = self.tap.clone();
         let waker = self.waker.clone();
@@ -494,11 +477,7 @@ impl Worker {
     fn connect(&self, choice: PortChoice) -> anyhow::Result<Connection> {
         let proto = Protocol::new(choice.model);
         let midi_out = MidiOutput::new("PadPlay")?;
-        let port = midi_out
-            .ports()
-            .into_iter()
-            .find(|p| midi_out.port_name(p).ok().as_deref() == Some(choice.out_name.as_str()))
-            .ok_or_else(|| anyhow::anyhow!("poort verdwenen"))?;
+        let port = midi_out.ports().into_iter().find(|p| midi_out.port_name(p).ok().as_deref() == Some(choice.out_name.as_str())).ok_or_else(|| anyhow::anyhow!("poort verdwenen"))?;
         let mut out = midi_out.connect(&port, "PadPlay licht").map_err(|e| anyhow::anyhow!("{e}"))?;
 
         // Eerst de invoer openen, zodat het antwoord op de inquiry niet gemist wordt.
@@ -645,11 +624,7 @@ impl Worker {
             if palette[i] != NO_PALETTE { Led::Palette(palette[i] & 0x7F) } else { Led::Rgb(frame.0[i]) }
         };
         let leds = c.proto.leds();
-        let mut changes: Vec<(Pad, Led)> = leds
-            .iter()
-            .filter(|p| c.force_full || c.sent[p.index()] != want(**p))
-            .map(|p| (*p, want(*p)))
-            .collect();
+        let mut changes: Vec<(Pad, Led)> = leds.iter().filter(|p| c.force_full || c.sent[p.index()] != want(**p)).map(|p| (*p, want(*p))).collect();
         if changes.is_empty() {
             return;
         }

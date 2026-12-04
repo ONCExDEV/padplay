@@ -828,7 +828,11 @@ mod tests {
                 kind: TimelineKind::Performance,
                 origin: Origin::Original,
                 start_page: 0,
-                notes: vec![TimelineNote { beat: 0.0, len: 0.5, note: 36, velocity: 127 }, TimelineNote { beat: 1.0, len: 0.5, note: 37, velocity: 127 }, TimelineNote { beat: 4.0, len: 0.5, note: 36, velocity: 127 }],
+                notes: vec![
+                    TimelineNote { beat: 0.0, len: 0.5, note: 36, velocity: 127 },
+                    TimelineNote { beat: 1.0, len: 0.5, note: 37, velocity: 127 },
+                    TimelineNote { beat: 4.0, len: 0.5, note: 36, velocity: 127 },
+                ],
                 guide_color: None,
                 page_changes: vec![],
             }],

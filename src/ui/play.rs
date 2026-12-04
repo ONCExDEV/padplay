@@ -262,8 +262,7 @@ impl App {
             });
             if self.game.mode != Mode::Free {
                 opt_row(ui, "Hulp op de Launchpad", |ui| {
-                    theme::toggle(ui, &mut self.cfg.game.pad_hints)
-                        .on_hover_text("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.");
+                    theme::toggle(ui, &mut self.cfg.game.pad_hints).on_hover_text("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.");
                 });
                 opt_row(ui, "Demo", |ui| {
                     let mut demo = self.game.autoplay;
@@ -276,13 +275,8 @@ impl App {
                 });
                 // Begin bij een deel (oefenen).
                 if let Some(s) = &self.game.song {
-                    let secs: Vec<(usize, String)> = s
-                        .analysis
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0)))))
-                        .collect();
+                    let secs: Vec<(usize, String)> =
+                        s.analysis.sections.iter().enumerate().map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0))))).collect();
                     let mut pick: Option<Option<usize>> = None;
                     let cur = self.game.section;
                     let cur_name = cur.and_then(|c| secs.iter().find(|(i, _)| *i == c)).map(|(_, n)| n.clone()).unwrap_or_else(|| "Hele liedje".into());
@@ -411,11 +405,7 @@ impl App {
                     for k in (0..4).rev() {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         let on = phase.is_some_and(|(_, b)| b == k);
-                        let col = if on {
-                            if k == 0 { theme::ACCENT() } else { theme::TEXT() }
-                        } else {
-                            theme::HOVER()
-                        };
+                        let col = if on { if k == 0 { theme::ACCENT() } else { theme::TEXT() } } else { theme::HOVER() };
                         ui.painter().circle_filled(r.center(), 4.5, col);
                     }
                     ui.label(theme::small_label(format!("{:.0} BPM", self.game.looper.bpm)));

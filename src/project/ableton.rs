@@ -291,11 +291,7 @@ impl Builder<'_> {
         }
         let (gate, fade_in, fade_out) = if mode == 1 || mode == 2 {
             let sustain = d.val_i64("VolumeAndPan/OneShotEnvelope/SustainMode/Manual").unwrap_or(0);
-            (
-                sustain == 1,
-                d.val_f64("VolumeAndPan/OneShotEnvelope/FadeInTime/Manual").unwrap_or(0.1),
-                d.val_f64("VolumeAndPan/OneShotEnvelope/FadeOutTime/Manual").unwrap_or(0.1),
-            )
+            (sustain == 1, d.val_f64("VolumeAndPan/OneShotEnvelope/FadeInTime/Manual").unwrap_or(0.1), d.val_f64("VolumeAndPan/OneShotEnvelope/FadeOutTime/Manual").unwrap_or(0.1))
         } else {
             // Klassiek: speelt zolang de toets ingedrukt is, daarna de release van de envelop.
             (true, d.val_f64("VolumeAndPan/Envelope/AttackTime/Manual").unwrap_or(0.1), d.val_f64("VolumeAndPan/Envelope/ReleaseTime/Manual").unwrap_or(50.0))
@@ -660,11 +656,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         let devs = track_devices(t).expect("gecontroleerd");
         let track_gain = t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32;
         // Limiter op het spoor: alleen de versterking (dB).
-        let lim_gain: f32 = devs
-            .children()
-            .filter(|d| d.tag() == "Limiter" && is_on(*d))
-            .map(|d| 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0))
-            .product();
+        let lim_gain: f32 = devs.children().filter(|d| d.tag() == "Limiter" && is_on(*d)).map(|d| 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0)).product();
         let gain = track_gain * lim_gain;
         let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
         if let Some(rack) = paged {

@@ -282,10 +282,7 @@ impl Reverb {
         let scale = rate as f32 / 44100.0;
         let size = |n: usize| ((n as f32 * scale) as usize).max(2);
         let mk = |extra: usize| -> (Vec<Comb>, Vec<Allpass>) {
-            (
-                COMBS.iter().map(|&n| Comb { buf: vec![0.0; size(n + extra)], pos: 0, store: 0.0 }).collect(),
-                ALLPASSES.iter().map(|&n| Allpass { buf: vec![0.0; size(n + extra)], pos: 0 }).collect(),
-            )
+            (COMBS.iter().map(|&n| Comb { buf: vec![0.0; size(n + extra)], pos: 0, store: 0.0 }).collect(), ALLPASSES.iter().map(|&n| Allpass { buf: vec![0.0; size(n + extra)], pos: 0 }).collect())
         };
         let (cl, al) = mk(0);
         let (cr, ar) = mk(SPREAD);

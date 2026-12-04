@@ -134,19 +134,7 @@ pub fn analyze(audio: &AudioData) -> Analysis {
     let onsets = pick_onsets(&f);
     let waveform = overview(&mono, audio.sample_rate);
 
-    Analysis {
-        version: ANALYSIS_VERSION,
-        duration,
-        bpm,
-        beats,
-        downbeat_phase: phase,
-        bars,
-        sections,
-        beat_strength,
-        energy,
-        onsets,
-        waveform,
-    }
+    Analysis { version: ANALYSIS_VERSION, duration, bpm, beats, downbeat_phase: phase, bars, sections, beat_strength, energy, onsets, waveform }
 }
 
 /// Maten: elke 4 tellen vanaf de eerste maatstreep; maat 0 begint op 0 s.
@@ -229,10 +217,11 @@ impl Analysis {
                 let mut nb: Vec<f64> = self.beats.iter().map(|b| b + dt).filter(|b| *b >= 0.0 && *b < self.duration).collect();
                 // Vooraan een tel bijmaken als er ruimte ontstaat.
                 if let Some(&first) = nb.first()
-                    && first - period >= 0.0 {
-                        nb.insert(0, first - period);
-                        self.downbeat_phase = (self.downbeat_phase + 1) % 4;
-                    }
+                    && first - period >= 0.0
+                {
+                    nb.insert(0, first - period);
+                    self.downbeat_phase = (self.downbeat_phase + 1) % 4;
+                }
                 if old_b.first().is_some_and(|f| f + dt < 0.0) {
                     self.downbeat_phase = (self.downbeat_phase + 3) % 4;
                 }

@@ -1160,8 +1160,7 @@ impl App {
                 }
                 (Some(c), LinkState::LightsOnly | LinkState::InUse | LinkState::Interrupted) => {
                     theme::dot_label(ui, theme::WARN, st.label());
-                    ui.label(RichText::new(c.model.name()).size(12.0).color(theme::MUTED()))
-                        .on_hover_text(&self.status.message);
+                    ui.label(RichText::new(c.model.name()).size(12.0).color(theme::MUTED())).on_hover_text(&self.status.message);
                 }
                 _ => {
                     theme::dot_label(ui, theme::FAINT(), "Geen Launchpad");
@@ -1372,19 +1371,12 @@ impl eframe::App for App {
         self.handle_dropped_files(&ctx);
         self.keyboard(&ctx);
         const GAP: i8 = 8;
-        egui::Panel::bottom("now_playing")
-            .resizable(false)
-            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: GAP, top: 0, bottom: GAP }))
-            .show(ui, |ui| {
-                theme::panel(ui, Margin::symmetric(14, 8), |ui| self.now_playing_bar(ui));
-            });
-        egui::Panel::left("nav")
-            .resizable(false)
-            .exact_size(256.0)
-            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP }))
-            .show(ui, |ui| {
-                theme::panel(ui, Margin { left: 10, right: 10, top: 16, bottom: 10 }, |ui| self.sidebar(ui));
-            });
+        egui::Panel::bottom("now_playing").resizable(false).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: GAP, top: 0, bottom: GAP })).show(ui, |ui| {
+            theme::panel(ui, Margin::symmetric(14, 8), |ui| self.now_playing_bar(ui));
+        });
+        egui::Panel::left("nav").resizable(false).exact_size(256.0).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP })).show(ui, |ui| {
+            theme::panel(ui, Margin { left: 10, right: 10, top: 16, bottom: 10 }, |ui| self.sidebar(ui));
+        });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin::same(GAP))).show(ui, |ui| {
             theme::panel(ui, Margin { left: 28, right: 28, top: 22, bottom: 16 }, |ui| {
                 if self.tab != Tab::Studio {

@@ -44,10 +44,7 @@ impl Scores {
         let k = id(key, mode, d);
         let better = self.best.get(&k).is_none_or(|b| stats.score > b.score);
         if better {
-            self.best.insert(
-                k,
-                Best { score: stats.score, accuracy: stats.accuracy(), max_combo: stats.max_combo, grade: stats.grade().to_string() },
-            );
+            self.best.insert(k, Best { score: stats.score, accuracy: stats.accuracy(), max_combo: stats.max_combo, grade: stats.grade().to_string() });
         }
         better
     }

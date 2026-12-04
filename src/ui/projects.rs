@@ -421,7 +421,8 @@ impl App {
         let mut pad_events: Vec<PadEvent> = Vec::new();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                let labels: [String; 8] = std::array::from_fn(|i| if i < project.pages.len().min(8) && project.page_buttons.iter().any(|b| b.page == i) { format!("{}", i + 1) } else { String::new() });
+                let labels: [String; 8] =
+                    std::array::from_fn(|i| if i < project.pages.len().min(8) && project.page_buttons.iter().any(|b| b.page == i) { format!("{}", i + 1) } else { String::new() });
                 let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
                 let opts = PadOptions { right_labels: Some(label_refs), ..Default::default() };
                 let r = pad_view::launchpad(ui, &view.frame, pad_size, &mut self.projects.pad_state, &opts);
@@ -519,7 +520,11 @@ impl App {
             }
             ui.add_space(6.0);
             ui.label(theme::overline("Lichten"));
-            let lights = if project.lights.is_empty() { "Geen originele lichteffecten in dit project".to_string() } else { format!("{} · {} originele lichtbestanden (paletkleuren)", Origin::Original.label(), project.lights.len()) };
+            let lights = if project.lights.is_empty() {
+                "Geen originele lichteffecten in dit project".to_string()
+            } else {
+                format!("{} · {} originele lichtbestanden (paletkleuren)", Origin::Original.label(), project.lights.len())
+            };
             ui.label(theme::small_label(lights));
         });
     }
@@ -541,7 +546,9 @@ impl App {
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if let Some(i) = theme::segmented(ui, &["Knoppen", "Kleuren 0–63", "Kleuren 64–127"], palette_page as usize, &["", "Paletnummers 0–63 op het speelveld", "Paletnummers 64–127 op het speelveld"]) {
+            if let Some(i) =
+                theme::segmented(ui, &["Knoppen", "Kleuren 0–63", "Kleuren 64–127"], palette_page as usize, &["", "Paletnummers 0–63 op het speelveld", "Paletnummers 64–127 op het speelveld"])
+            {
                 palette_page = i as u8;
             }
             if theme::button(ui, icon::RESTART, "Opnieuw").clicked() {
@@ -587,9 +594,7 @@ impl App {
                     }
                     if palette_page > 0 {
                         ui.add_space(8.0);
-                        ui.label(theme::small_label(
-                            "Op de Launchpad staan de echte paletkleuren; op het scherm een benadering. Vergelijk ze om te zien of het palet klopt.",
-                        ));
+                        ui.label(theme::small_label("Op de Launchpad staan de echte paletkleuren; op het scherm een benadering. Vergelijk ze om te zien of het palet klopt."));
                     }
                 });
             });
@@ -677,6 +682,8 @@ fn diagnostics(ui: &mut egui::Ui, project: &Project, view: &View) {
         row(ui, "Laadtijd", format!("{:.0} ms", view.load_ms));
         row(ui, "Bron", format!("{} · {}", project.meta.source_format.name(), project.meta.source_file));
         ui.add_space(4.0);
-        ui.label(theme::small_label("Gemeten in PadPlay: van het binnenkomen van de knop tot de verwerking, en de buffer van de geluidskaart. Een fysieke meting (knop tot hoorbaar geluid) is niet gedaan."));
+        ui.label(theme::small_label(
+            "Gemeten in PadPlay: van het binnenkomen van de knop tot de verwerking, en de buffer van de geluidskaart. Een fysieke meting (knop tot hoorbaar geluid) is niet gedaan.",
+        ));
     });
 }

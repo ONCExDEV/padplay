@@ -360,7 +360,16 @@ impl App {
         self.editor.fx_engine.render(&mut frame, now, None);
         let used_pages = if blank { rec_pads.iter().map(|p| p.0 + 1).max().unwrap_or(1) } else { s.map.pages };
         for p in 0..8u8 {
-            frame.set(Pad::right(p), if p == page { Rgb::new(255, 40, 70).scale(0.8) } else if p < used_pages { Rgb::new(40, 40, 48) } else { Rgb::new(14, 14, 18) });
+            frame.set(
+                Pad::right(p),
+                if p == page {
+                    Rgb::new(255, 40, 70).scale(0.8)
+                } else if p < used_pages {
+                    Rgb::new(40, 40, 48)
+                } else {
+                    Rgb::new(14, 14, 18)
+                },
+            );
         }
         // Tijdens het aftellen knippert de logo-rij niet; tel zichtbaar op het scherm.
         let labels: [String; 8] = std::array::from_fn(|i| format!("{}", i + 1));

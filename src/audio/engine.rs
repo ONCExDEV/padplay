@@ -6,9 +6,9 @@
 //! terwijl drums er gewoon doorheen blijven klinken.
 
 use super::fx::{BUS_PIANO, BUSES, Bus, Delay, MasterParams, Reverb, TrackFx};
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -373,7 +373,6 @@ impl MixCore {
         });
     }
 
-
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn stop_group(&mut self, group: u8) {
         self.fade(|v| v.group == group);
@@ -575,69 +574,57 @@ fn soft_clip(x: f32) -> f32 {
 /// Namen van alle geluidsuitgangen.
 pub fn output_device_names() -> Vec<String> {
     let host = cpal::default_host();
-    host.output_devices()
-        .map(|it| it.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect())
-        .unwrap_or_default()
+    host.output_devices().map(|it| it.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect()).unwrap_or_default()
 }
 
 impl AudioEngine {
     /// Start het geluid op het gekozen apparaat (of het standaardapparaat).
     pub fn start(device_name: Option<&str>) -> anyhow::Result<Self> {
         let (cmd_tx, cmd_rx) = unbounded();
-        let info = Arc::new(EngineInfo {
-            playhead: AtomicU64::new(0),
-            stamp_nanos: AtomicU64::new(0),
-            latency_nanos: AtomicU64::new(0),
-            level: AtomicU32::new(0),
-            active: AtomicBool::new(false),
-        });
+        let info = Arc::new(EngineInfo { playhead: AtomicU64::new(0), stamp_nanos: AtomicU64::new(0), latency_nanos: AtomicU64::new(0), level: AtomicU32::new(0), active: AtomicBool::new(false) });
         let started = Instant::now();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<(u32, String)>>();
         let (stop_tx, stop_rx) = unbounded::<()>();
         let wanted = device_name.map(|s| s.to_string());
         let info2 = info.clone();
-        std::thread::Builder::new()
-            .name("audio".into())
-            .spawn(move || {
-                let result = (|| -> anyhow::Result<(cpal::Stream, u32, String)> {
-                    let host = cpal::default_host();
-                    let device = wanted
-                        .as_ref()
-                        .and_then(|w| {
-                            host.output_devices().ok()?.find(|d| d.description().map(|x| x.name() == w).unwrap_or(false))
-                        })
-                        .or_else(|| host.default_output_device())
-                        .ok_or_else(|| anyhow::anyhow!("geen geluidsuitgang gevonden"))?;
-                    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Standaard".into());
-                    let supported = device.default_output_config()?;
-                    let format = supported.sample_format();
-                    let config: cpal::StreamConfig = supported.into();
-                    let rate = config.sample_rate;
-                    let mut core = MixCore::new(rate);
-                    core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
-                    let mixer = Mixer { rx: cmd_rx, info: info2, started, core, level: 0.0 };
-                    let stream = match format {
-                        cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer)?,
-                        cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer)?,
-                        cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer)?,
-                        cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer)?,
-                        cpal::SampleFormat::F64 => build::<f64>(&device, config, mixer)?,
-                        other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
-                    };
-                    stream.play()?;
-                    Ok((stream, rate, name))
-                })();
-                match result {
-                    Ok((stream, rate, name)) => {
-                        let _ = ready_tx.send(Ok((rate, name)));
-                        let _ = stop_rx.recv();
-                        drop(stream);
-                    }
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
-                    }
+        std::thread::Builder::new().name("audio".into()).spawn(move || {
+            let result = (|| -> anyhow::Result<(cpal::Stream, u32, String)> {
+                let host = cpal::default_host();
+                let device = wanted
+                    .as_ref()
+                    .and_then(|w| host.output_devices().ok()?.find(|d| d.description().map(|x| x.name() == w).unwrap_or(false)))
+                    .or_else(|| host.default_output_device())
+                    .ok_or_else(|| anyhow::anyhow!("geen geluidsuitgang gevonden"))?;
+                let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Standaard".into());
+                let supported = device.default_output_config()?;
+                let format = supported.sample_format();
+                let config: cpal::StreamConfig = supported.into();
+                let rate = config.sample_rate;
+                let mut core = MixCore::new(rate);
+                core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
+                let mixer = Mixer { rx: cmd_rx, info: info2, started, core, level: 0.0 };
+                let stream = match format {
+                    cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer)?,
+                    cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer)?,
+                    cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer)?,
+                    cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer)?,
+                    cpal::SampleFormat::F64 => build::<f64>(&device, config, mixer)?,
+                    other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
+                };
+                stream.play()?;
+                Ok((stream, rate, name))
+            })();
+            match result {
+                Ok((stream, rate, name)) => {
+                    let _ = ready_tx.send(Ok((rate, name)));
+                    let _ = stop_rx.recv();
+                    drop(stream);
                 }
-            })?;
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+        })?;
         let (sample_rate, device_name) = ready_rx.recv()??;
         Ok(Self { cmd: cmd_tx, info, started, sample_rate, device_name, stop: Some(stop_tx) })
     }
@@ -731,7 +718,6 @@ impl AudioEngine {
         let (start, end) = if accent { (0, len) } else { (len, 2 * len) };
         self.play_opts(PlayOpts { gain: 0.55, ..PlayOpts::one_shot(SLOT_CLICK, start, end, GROUP_CLICK) });
     }
-
 
     pub fn stop_all(&self) {
         let _ = self.cmd.send(Cmd::StopAll);

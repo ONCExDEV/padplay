@@ -33,19 +33,7 @@ pub enum Synth {
 }
 
 impl Synth {
-    pub const ALL: [Synth; 11] = [
-        Synth::Piano,
-        Synth::EPiano,
-        Synth::Organ,
-        Synth::Bell,
-        Synth::Pluck,
-        Synth::Bass,
-        Synth::Bass808,
-        Synth::Lead,
-        Synth::Pad,
-        Synth::Strings,
-        Synth::Brass,
-    ];
+    pub const ALL: [Synth; 11] = [Synth::Piano, Synth::EPiano, Synth::Organ, Synth::Bell, Synth::Pluck, Synth::Bass, Synth::Bass808, Synth::Lead, Synth::Pad, Synth::Strings, Synth::Brass];
 
     pub fn name(self) -> &'static str {
         match self {

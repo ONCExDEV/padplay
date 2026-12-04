@@ -68,11 +68,7 @@ impl Rgb {
 
     /// Optellen met verzadiging (lichtmenging).
     pub fn add(self, other: Rgb) -> Self {
-        Self::new(
-            self.r.saturating_add(other.r),
-            self.g.saturating_add(other.g),
-            self.b.saturating_add(other.b),
-        )
+        Self::new(self.r.saturating_add(other.r), self.g.saturating_add(other.g), self.b.saturating_add(other.b))
     }
 
     pub fn max_channel(self) -> u8 {

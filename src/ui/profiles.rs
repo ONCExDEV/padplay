@@ -38,8 +38,7 @@ impl App {
     fn build_profiles(&self) -> Vec<ProfileCard> {
         let dir = crate::util::sub_dir("versions");
         let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
-        let keys: std::collections::HashMap<String, usize> =
-            self.library.tracks.iter().enumerate().map(|(i, t)| (crate::util::key_from(&t.path, t.size, t.mtime), i)).collect();
+        let keys: std::collections::HashMap<String, usize> = self.library.tracks.iter().enumerate().map(|(i, t)| (crate::util::key_from(&t.path, t.size, t.mtime), i)).collect();
         let mut out = Vec::new();
         for e in rd.flatten() {
             let p = e.path();
@@ -261,10 +260,7 @@ impl App {
 }
 
 fn card(m: &SongMap, path: PathBuf, key: String, version: usize, name: String, song: String, created: u64) -> ProfileCard {
-    let preview = m
-        .groups_on_page(0)
-        .filter_map(|(_, g)| g.pad.grid_pos().map(|(c, r)| (c, r, g.color)))
-        .collect();
+    let preview = m.groups_on_page(0).filter_map(|(_, g)| g.pad.grid_pos().map(|(c, r)| (c, r, g.color))).collect();
     let placed = m.groups.iter().filter(|g| g.placed()).count();
     ProfileCard { path, key, version, name, song, created, preview, placed, total: m.groups.len() }
 }

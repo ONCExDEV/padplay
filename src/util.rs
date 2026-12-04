@@ -9,9 +9,7 @@ pub fn data_dir() -> PathBuf {
         let _ = std::fs::create_dir_all(&p);
         return p;
     }
-    let p = directories::ProjectDirs::from("", "", "PadPlay")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| std::env::temp_dir().join("PadPlay"));
+    let p = directories::ProjectDirs::from("", "", "PadPlay").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("PadPlay"));
     let _ = std::fs::create_dir_all(&p);
     p
 }
@@ -36,11 +34,7 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 pub fn file_key(path: &Path) -> String {
     let meta = std::fs::metadata(path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     key_from(path, size, mtime)
 }
 

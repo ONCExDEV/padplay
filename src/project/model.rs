@@ -458,7 +458,19 @@ mod tests {
             id: "t".into(),
             bpm: 120.0,
             pages: vec![Page { name: "Page 1".into() }],
-            samples: vec![Sample { file: "assets/a.wav".into(), start: 0, end: 10, source_rate: 44100, gain: 1.0, pan: 0.0, transpose: 0.0, vel_to_vol: 0.0, fade_in_ms: 0.0, fade_out_ms: 0.0, gate: false }],
+            samples: vec![Sample {
+                file: "assets/a.wav".into(),
+                start: 0,
+                end: 10,
+                source_rate: 44100,
+                gain: 1.0,
+                pan: 0.0,
+                transpose: 0.0,
+                vel_to_vol: 0.0,
+                fade_in_ms: 0.0,
+                fade_out_ms: 0.0,
+                gate: false,
+            }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()
         }

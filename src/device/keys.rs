@@ -15,8 +15,13 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 /// Wat een keyboard kan sturen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyMsg {
-    NoteOn { note: u8, vel: u8 },
-    NoteOff { note: u8 },
+    NoteOn {
+        note: u8,
+        vel: u8,
+    },
+    NoteOff {
+        note: u8,
+    },
     /// Sustainpedaal (CC 64).
     Sustain(bool),
     /// Overige regelaars en pitch bend, ongewijzigd doorgeven (status zonder kanaal, data1, data2).
@@ -106,9 +111,7 @@ fn run(tx: Sender<KeyMsg>, shared: Arc<Mutex<Shared>>, enabled: Arc<AtomicBool>,
     let mut failed: Vec<(String, Instant)> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         let on = enabled.load(Ordering::Relaxed);
-        let names: Vec<String> = MidiInput::new("PadPlay keys")
-            .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
-            .unwrap_or_default();
+        let names: Vec<String> = MidiInput::new("PadPlay keys").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default();
         let exclude = shared.lock().map(|s| s.exclude.clone()).unwrap_or_default();
         let before = conns.len();
         // Weg, uitgezet of inmiddels de Launchpad: loslaten.

@@ -359,11 +359,7 @@ impl SongMap {
         let color = self.groups[s.group].color;
         let lights = self.groups[s.group].lights.clone();
         // Een stukje dat nog nergens staat, blijft na het knippen ook nergens staan.
-        let (page, pad) = if self.groups[s.group].placed() {
-            self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0)))
-        } else {
-            (UNPLACED, Pad::grid(0, 0))
-        };
+        let (page, pad) = if self.groups[s.group].placed() { self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0))) } else { (UNPLACED, Pad::grid(0, 0)) };
         self.groups.push(Group { page, pad, color, lights, label });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);

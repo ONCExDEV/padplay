@@ -25,12 +25,7 @@ fn is_db(p: &Path) -> bool {
 }
 
 fn mtime(p: &Path) -> u64 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Mappen waarin naar een database gezocht wordt: de map zelf en twee erboven.
@@ -82,8 +77,7 @@ fn open(p: &Path) -> Option<Connection> {
 }
 
 fn has_name_tables(c: &Connection) -> bool {
-    c.query_row("select count(*) from sqlite_master where type='table' and name in ('assets','tracks')", [], |r| r.get::<_, i64>(0))
-        .is_ok_and(|n| n == 2)
+    c.query_row("select count(*) from sqlite_master where type='table' and name in ('assets','tracks')", [], |r| r.get::<_, i64>(0)).is_ok_and(|n| n == 2)
 }
 
 /// De nieuwste geschikte database, zo dicht mogelijk bij de map.
@@ -144,9 +138,7 @@ pub fn load(db: &Path) -> Names {
     let Ok(mut st) = c.prepare("select a.path, t.title, t.artist, t.artwork from assets a join tracks t on t.id = a.track_id") else {
         return out;
     };
-    let rows = st.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
-    });
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)));
     let Ok(rows) = rows else { return out };
     for (path, title, artist, artwork) in rows.flatten() {
         let file = last_segment(&path).to_lowercase();

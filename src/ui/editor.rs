@@ -3,9 +3,9 @@
 //!   met meer dan honderd presets, lagen en een live voorbeeld op scherm én Launchpad.
 //! - Indeling: knippunten, welk stukje op welke pad, kleuren per deel en tempo.
 
+use super::App;
 use super::pad_view::{self, PadOptions, PadState};
 use super::theme::{self, icon};
-use super::App;
 use crate::analysis::{self, TempoEdit};
 use crate::device::{Frame, Pad, Rgb};
 use crate::lights::fx::{Direction, Instance, LightFx, Palette, Shape, ShapeGroup};
@@ -257,16 +257,8 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
 }
 
 /// Felle neonkleuren voor het snelmenu.
-const NEON_COLORS: [Rgb; 8] = [
-    Rgb::new(255, 20, 147),
-    Rgb::new(255, 0, 60),
-    Rgb::new(255, 95, 0),
-    Rgb::new(255, 240, 0),
-    Rgb::new(57, 255, 20),
-    Rgb::new(0, 255, 255),
-    Rgb::new(0, 140, 255),
-    Rgb::new(170, 0, 255),
-];
+const NEON_COLORS: [Rgb; 8] =
+    [Rgb::new(255, 20, 147), Rgb::new(255, 0, 60), Rgb::new(255, 95, 0), Rgb::new(255, 240, 0), Rgb::new(57, 255, 20), Rgb::new(0, 255, 255), Rgb::new(0, 140, 255), Rgb::new(170, 0, 255)];
 
 /// Vormen die je in het snelmenu met één klik kiest.
 const QUICK_SHAPES: [Shape; 10] = [Shape::Glow, Shape::Ripple, Shape::Burst, Shape::Sweep, Shape::Equalizer, Shape::Plasma, Shape::Fire, Shape::Sparkle, Shape::Rain, Shape::Tunnel];
@@ -433,7 +425,8 @@ fn length_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
         }
     });
     let mut len = if fx.is_long() { fx.length } else { 0.0 };
-    let slider = egui::Slider::new(&mut len, 0.0..=lights::fx::MAX_LENGTH).step_by(0.5).custom_formatter(move |v, _| if (v as f32) <= cycle { format!("normaal ({cycle:.1} s)") } else { format!("{v:.1} s") });
+    let slider =
+        egui::Slider::new(&mut len, 0.0..=lights::fx::MAX_LENGTH).step_by(0.5).custom_formatter(move |v, _| if (v as f32) <= cycle { format!("normaal ({cycle:.1} s)") } else { format!("{v:.1} s") });
     if ui.add(slider).on_hover_text("Hoe lang het licht doorgaat. Equalizer, plasma en vuur blijven bewegen; een rimpeling of sweep herhaalt zich.").changed() {
         fx.length = len;
         changed = true;
@@ -547,11 +540,7 @@ impl App {
             let s = self.game.song.as_ref().unwrap();
             let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
             let open = s.map.unplaced_count();
-            let pads = if open == 0 {
-                format!("{} pads", s.map.groups.len())
-            } else {
-                format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len())
-            };
+            let pads = if open == 0 { format!("{} pads", s.map.groups.len()) } else { format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len()) };
             (s.track.title.clone(), format!("{artist}{:.0} BPM · {pads}", s.analysis.bpm))
         };
         let mut sub_tab = self.editor.sub;
@@ -790,7 +779,8 @@ impl App {
         if let Some((from, to)) = r.dragged {
             self.drop_style_on_pad(from, to, now);
         }
-        if preset_drag && ui.input(|i| i.pointer.any_released())
+        if preset_drag
+            && ui.input(|i| i.pointer.any_released())
             && let Some(pad) = r.hovered
             && let Some(d) = egui::DragAndDrop::take_payload::<PresetDrag>(&ctx)
         {
@@ -1287,7 +1277,13 @@ impl App {
                 let name = presets::matching(fx).map(|p| p.name.to_string()).unwrap_or_else(|| fx.summary());
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                 let p = ui.painter();
-                let fill = if sel { theme::PRESSED() } else if resp.hovered() { theme::HOVER() } else { Color32::TRANSPARENT };
+                let fill = if sel {
+                    theme::PRESSED()
+                } else if resp.hovered() {
+                    theme::HOVER()
+                } else {
+                    Color32::TRANSPARENT
+                };
                 p.rect_filled(rect, CornerRadius::same(8), fill);
                 let sw = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(12.0));
                 p.rect_filled(sw, CornerRadius::same(3), theme::led(fx.color));
@@ -1870,10 +1866,7 @@ impl App {
                     hover_cut = Some(i);
                 }
                 let active = near || self.editor.drag_cut == Some(i);
-                p.line_segment(
-                    [Pos2::new(x0, wave.top()), Pos2::new(x0, slice_band.bottom())],
-                    Stroke::new(if active { 2.0 } else { 1.0 }, if active { theme::ACCENT() } else { theme::line(0.25) }),
-                );
+                p.line_segment([Pos2::new(x0, wave.top()), Pos2::new(x0, slice_band.bottom())], Stroke::new(if active { 2.0 } else { 1.0 }, if active { theme::ACCENT() } else { theme::line(0.25) }));
             }
         }
         // Afspeelpositie van het voorbeeld.

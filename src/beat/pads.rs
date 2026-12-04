@@ -281,11 +281,7 @@ impl BeatPads {
         f.set(Pad::top(0), if look.playing { Rgb::GREEN } else { Rgb::GREEN.scale(0.15 + 0.2 * pulse) });
         f.set(Pad::top(1), if look.recording { Rgb::RED.scale(0.5 + 0.5 * pulse) } else { Rgb::RED.scale(0.12) });
         for h in 0..2 {
-            let c = if self.half == h {
-                if self.follow && look.playing { Rgb::WHITE.scale(0.45 + 0.4 * pulse) } else { Rgb::WHITE.scale(0.85) }
-            } else {
-                Rgb::WHITE.scale(0.08)
-            };
+            let c = if self.half == h { if self.follow && look.playing { Rgb::WHITE.scale(0.45 + 0.4 * pulse) } else { Rgb::WHITE.scale(0.85) } } else { Rgb::WHITE.scale(0.08) };
             f.set(Pad::top(2 + h as u8), c);
         }
         for (i, v) in PadView::ALL.iter().enumerate() {

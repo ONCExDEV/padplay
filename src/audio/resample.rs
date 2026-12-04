@@ -56,11 +56,7 @@ fn build_table(cutoff: f32) -> Vec<f32> {
     (0..n)
         .map(|i| {
             let x = i as f32 / TABLE_RES as f32;
-            let sinc = if x == 0.0 {
-                cutoff
-            } else {
-                (std::f32::consts::PI * cutoff * x).sin() / (std::f32::consts::PI * x)
-            };
+            let sinc = if x == 0.0 { cutoff } else { (std::f32::consts::PI * cutoff * x).sin() / (std::f32::consts::PI * x) };
             let t = x / HALF_TAPS as f32; // 0..1
             let window = 0.42 + 0.5 * (std::f32::consts::PI * t).cos() + 0.08 * (2.0 * std::f32::consts::PI * t).cos();
             sinc * window

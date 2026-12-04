@@ -211,10 +211,7 @@ pub fn segment(ssm: &[Vec<f32>], bar_energy: &[f32]) -> Vec<RawSection> {
     while reps.len() > 8 {
         let counts: Vec<usize> = (0..reps.len()).map(|l| labels.iter().filter(|x| **x == l).count()).collect();
         let victim = (0..reps.len()).min_by_key(|l| counts[*l]).unwrap();
-        let target = (0..reps.len())
-            .filter(|l| *l != victim)
-            .max_by(|a, b| seq_sim(segs[reps[victim]], segs[reps[*a]]).total_cmp(&seq_sim(segs[reps[victim]], segs[reps[*b]])))
-            .unwrap();
+        let target = (0..reps.len()).filter(|l| *l != victim).max_by(|a, b| seq_sim(segs[reps[victim]], segs[reps[*a]]).total_cmp(&seq_sim(segs[reps[victim]], segs[reps[*b]]))).unwrap();
         for l in labels.iter_mut() {
             if *l == victim {
                 *l = target;

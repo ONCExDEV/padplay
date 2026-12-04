@@ -36,16 +36,7 @@ pub enum Family {
 }
 
 impl Model {
-    pub const ALL: [Model; 8] = [
-        Model::MiniMk3,
-        Model::X,
-        Model::ProMk3,
-        Model::Mk2,
-        Model::Pro,
-        Model::Mini,
-        Model::S,
-        Model::Mk1,
-    ];
+    pub const ALL: [Model; 8] = [Model::MiniMk3, Model::X, Model::ProMk3, Model::Mk2, Model::Pro, Model::Mini, Model::S, Model::Mk1];
 
     pub fn name(self) -> &'static str {
         match self {

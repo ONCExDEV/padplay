@@ -414,7 +414,11 @@ pub fn record_button(ui: &mut egui::Ui, text: &str, recording: bool, t: f64) -> 
     let a = if recording { 0.65 + 0.35 * ((t * 4.0).sin() as f32).abs() } else { 1.0 };
     let fill = if recording { REC.gamma_multiply(a) } else { HOVER() };
     let col = if recording { Color32::WHITE } else { REC };
-    let b = egui::Button::new(RichText::new(icon_text(icon::RECORD, text)).color(col).family(semibold())).fill(fill).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 32.0));
+    let b = egui::Button::new(RichText::new(icon_text(icon::RECORD, text)).color(col).family(semibold()))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(PILL))
+        .min_size(Vec2::new(0.0, 32.0));
     ui.add(b)
 }
 

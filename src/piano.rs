@@ -142,11 +142,13 @@ pub fn key_label(note: u8, base: u8) -> Option<String> {
     if !is_black(note) {
         return Some(c.to_string());
     }
-    Some(match c.to_digit(10) {
-        Some(d) => SHIFTED_DIGITS.as_bytes()[d as usize] as char,
-        None => c.to_ascii_uppercase(),
-    }
-    .to_string())
+    Some(
+        match c.to_digit(10) {
+            Some(d) => SHIFTED_DIGITS.as_bytes()[d as usize] as char,
+            None => c.to_ascii_uppercase(),
+        }
+        .to_string(),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -467,11 +469,7 @@ mod tests {
 
     #[test]
     fn playback_plans_ahead_in_order() {
-        let take = Take {
-            events: vec![PEvent { t: 0.0, kind: PKind::On(60, 100) }, PEvent { t: 0.5, kind: PKind::Off(60) }, PEvent { t: 1.0, kind: PKind::On(62, 100) }],
-            length: 1.5,
-            sound: None,
-        };
+        let take = Take { events: vec![PEvent { t: 0.0, kind: PKind::On(60, 100) }, PEvent { t: 0.5, kind: PKind::Off(60) }, PEvent { t: 1.0, kind: PKind::On(62, 100) }], length: 1.5, sound: None };
         let mut p = Player::new(100.0);
         assert_eq!(p.tick(&take, 100.0, 0.1).len(), 1);
         assert_eq!(p.tick(&take, 100.45, 0.1), vec![(100.5, PKind::Off(60))]);
@@ -482,11 +480,7 @@ mod tests {
 
     #[test]
     fn take_exports_to_midi_and_renders_with_builtin_piano() {
-        let take = Take {
-            events: vec![PEvent { t: 0.0, kind: PKind::On(60, 100) }, PEvent { t: 0.5, kind: PKind::Off(60) }],
-            length: 0.5,
-            sound: Some(Sound::Synth(Synth::Piano)),
-        };
+        let take = Take { events: vec![PEvent { t: 0.0, kind: PKind::On(60, 100) }, PEvent { t: 0.5, kind: PKind::Off(60) }], length: 0.5, sound: Some(Sound::Synth(Synth::Piano)) };
         let bytes = take.to_midi("Opname", 120.0);
         assert!(bytes.windows(3).any(|w| w == [0x90, 60, 100]));
         assert!(bytes.windows(2).any(|w| w == [0xC0, 0]));

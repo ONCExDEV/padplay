@@ -41,8 +41,7 @@ impl Track {
     }
 
     fn search_text(&self) -> String {
-        format!("{} {} {}", self.title, self.artist, self.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default())
-            .to_lowercase()
+        format!("{} {} {}", self.title, self.artist, self.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default()).to_lowercase()
     }
 }
 
@@ -66,11 +65,7 @@ pub struct ScanProgress {
 fn file_stamp(path: &Path) -> (u64, u64) {
     let meta = std::fs::metadata(path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     (size, mtime)
 }
 
@@ -232,10 +227,8 @@ fn fingerprint(folders: &[PathBuf]) -> u64 {
         let mut n = 0usize;
         for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
             if entry.file_type().is_file() && is_audio_file(entry.path()) {
-                let (size, mtime) = entry
-                    .metadata()
-                    .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
-                    .unwrap_or((0, 0));
+                let (size, mtime) =
+                    entry.metadata().map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))).unwrap_or((0, 0));
                 entry.path().hash(&mut h);
                 size.hash(&mut h);
                 mtime.hash(&mut h);
@@ -343,9 +336,7 @@ impl Library {
             own.apply(t);
             tidy_name(t);
         }
-        out.sort_by(|a, b| {
-            a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
+        out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.to_lowercase().cmp(&b.title.to_lowercase())));
         out.dedup_by(|a, b| a.path == b.path);
         out
     }

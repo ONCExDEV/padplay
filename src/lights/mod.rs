@@ -103,13 +103,7 @@ impl LightEngine {
         }
         if self.effects.len() >= MAX_EFFECTS {
             // Vol: het effect dat het eerst klaar is, maakt plaats (lange effecten blijven staan).
-            let soonest = self
-                .effects
-                .iter()
-                .enumerate()
-                .min_by(|a, b| (a.1.start + a.1.duration).total_cmp(&(b.1.start + b.1.duration)))
-                .map(|(i, _)| i)
-                .unwrap_or(0);
+            let soonest = self.effects.iter().enumerate().min_by(|a, b| (a.1.start + a.1.duration).total_cmp(&(b.1.start + b.1.duration))).map(|(i, _)| i).unwrap_or(0);
             self.effects.remove(soonest);
         }
         let seed = self.rng.next_u64();

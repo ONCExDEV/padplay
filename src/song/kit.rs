@@ -126,15 +126,7 @@ pub struct KitPad {
 
 impl Default for KitPad {
     fn default() -> Self {
-        Self {
-            pad: Pad::grid(0, 7),
-            name: String::new(),
-            kind: DrumKind::Perc,
-            source: KitSource::Stem { start: 0.0, end: 0.1 },
-            color: Rgb::WHITE,
-            lights: Vec::new(),
-            gain: 1.0,
-        }
+        Self { pad: Pad::grid(0, 7), name: String::new(), kind: DrumKind::Perc, source: KitSource::Stem { start: 0.0, end: 0.1 }, color: Rgb::WHITE, lights: Vec::new(), gain: 1.0 }
     }
 }
 
@@ -176,7 +168,6 @@ impl Kit {
     pub fn needs_stems(&self) -> bool {
         self.melody_only || self.pads.iter().any(|p| !p.source.own_buffer())
     }
-
 }
 
 impl KitPad {
@@ -238,15 +229,10 @@ pub fn build_kit(hits: &[DrumHit], zone: Zone) -> Kit {
 /// herkenning is vaak ruis (stemmen, gitaar) en wijzen we niet aan.
 pub fn guide_hits(hits: &[DrumHit], pads: &[KitPad]) -> Vec<KitHit> {
     let pad_for = |kind: DrumKind| -> Option<usize> {
-        pads.iter()
-            .position(|p| matches!(p.source, KitSource::Synth { sound, tune, .. } if sound == main_sound(kind) && tune.abs() < 0.05))
-            .or_else(|| pads.iter().position(|p| p.kind == kind))
+        pads.iter().position(|p| matches!(p.source, KitSource::Synth { sound, tune, .. } if sound == main_sound(kind) && tune.abs() < 0.05)).or_else(|| pads.iter().position(|p| p.kind == kind))
     };
     let lookup: Vec<Option<usize>> = DrumKind::ALL.iter().map(|&k| pad_for(k)).collect();
-    hits.iter()
-        .filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc)
-        .filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength }))
-        .collect()
+    hits.iter().filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc).filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength })).collect()
 }
 
 /// Het schoonste voorbeeld van een soort klap in het (gescheiden) drumdeel: hard, en met zoveel

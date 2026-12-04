@@ -35,9 +35,10 @@ fn interface_number(name: &str) -> u32 {
         if let Some(rest) = lower.strip_prefix(prefix) {
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = digits.parse::<u32>()
-                && rest[digits.len()..].trim_start().starts_with('(') {
-                    return n;
-                }
+                && rest[digits.len()..].trim_start().starts_with('(')
+            {
+                return n;
+            }
         }
     }
     1
@@ -136,16 +137,11 @@ fn pick_inputs(model: Model, names: &[&String]) -> Vec<String> {
     let names = primary_units(names);
     let roles: Vec<Role> = names.iter().map(|n| role(n)).collect();
     let has_named_roles = roles.iter().any(|r| matches!(r, Role::Daw | Role::Din | Role::Live | Role::Standalone));
-    if has_named_roles
-        && let Some(p) = pick(model, &names) {
-            return vec![p.clone()];
-        }
+    if has_named_roles && let Some(p) = pick(model, &names) {
+        return vec![p.clone()];
+    }
     // Onduidelijk welke het is: luister naar alle interfaces behalve de DIN-poort van de Pro.
-    names
-        .iter()
-        .filter(|n| !(model == Model::Pro && interface_number(n) == 3))
-        .map(|s| (*s).clone())
-        .collect()
+    names.iter().filter(|n| !(model == Model::Pro && interface_number(n) == 3)).map(|s| (*s).clone()).collect()
 }
 
 #[cfg(test)]
