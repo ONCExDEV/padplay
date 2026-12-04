@@ -88,17 +88,46 @@ fn has_name_tables(c: &Connection) -> bool {
 
 /// De nieuwste geschikte database, zo dicht mogelijk bij de map.
 pub fn find_db(folder: &Path) -> Option<PathBuf> {
+    find_dbs(folder).into_iter().next()
+}
+
+/// Alle geschikte databases in de dichtstbijzijnde map die er een heeft, nieuwste eerst
+/// (bijvoorbeeld de database van de muziekserver én een verse kopie van de server).
+pub fn find_dbs(folder: &Path) -> Vec<PathBuf> {
     for d in search_dirs(folder) {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         let mut cands: Vec<(u64, PathBuf)> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_db(p)).map(|p| (mtime(&p), p)).collect();
         cands.sort_by_key(|c| std::cmp::Reverse(c.0));
-        for (_, p) in cands {
-            if open(&p).is_some_and(|c| has_name_tables(&c)) {
-                return Some(p);
+        let found: Vec<PathBuf> = cands.into_iter().map(|c| c.1).filter(|p| open(p).is_some_and(|c| has_name_tables(&c))).collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+/// Namen uit meerdere databases samenvoegen: de eerste (nieuwste) wint, de rest vult aan
+/// (ook een hoesje dat alleen een oudere database kent).
+pub fn merge(sets: impl IntoIterator<Item = Names>) -> Names {
+    let mut out = Names::new();
+    for set in sets {
+        for (file, info) in set {
+            match out.get_mut(&file) {
+                Some(have) => {
+                    if have.art.is_none() {
+                        have.art = info.art;
+                    }
+                    if have.artist.is_empty() {
+                        have.artist = info.artist;
+                    }
+                }
+                None => {
+                    out.insert(file, info);
+                }
             }
         }
     }
-    None
+    out
 }
 
 /// Laatste deel van een pad of url, zonder `?…`.
@@ -134,18 +163,15 @@ pub fn load(db: &Path) -> Names {
     out
 }
 
-/// Namen voor alle mappen (één keer per database).
+/// Namen voor alle mappen (alle databases bij een map samengevoegd, nieuwste eerst).
 pub fn for_folders(folders: &[PathBuf]) -> Vec<(PathBuf, Names)> {
-    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
-    let mut loaded: Vec<Names> = Vec::new();
     let mut out = Vec::new();
     for f in folders {
-        let Some(db) = find_db(f) else { continue };
-        let i = *seen.entry(db.clone()).or_insert_with(|| {
-            loaded.push(load(&db));
-            loaded.len() - 1
-        });
-        out.push((f.clone(), loaded[i].clone()));
+        let dbs = find_dbs(f);
+        if dbs.is_empty() {
+            continue;
+        }
+        out.push((f.clone(), merge(dbs.iter().map(|db| load(db)))));
     }
     out
 }
@@ -185,5 +211,17 @@ mod tests {
         assert_ne!(stamp(&audio), 0);
         assert!(file_uri(Path::new(r"C:\a b\c#.db")).starts_with("file:///C:/a%20b/c%23.db"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newest_database_wins_and_older_ones_fill_gaps() {
+        let info = |t: &str, a: &str, art: Option<&str>| NameInfo { title: t.into(), artist: a.into(), art: art.map(PathBuf::from) };
+        let newest: Names = [("a.mp3".to_string(), info("Nieuw", "X", None)), ("b.mp3".to_string(), info("Alleen nieuw", "Y", None))].into();
+        let older: Names = [("a.mp3".to_string(), info("Oud", "Z", Some("a.jpg"))), ("c.mp3".to_string(), info("Alleen oud", "W", None))].into();
+        let m = merge([newest, older]);
+        assert_eq!(m.len(), 3);
+        assert_eq!(m["a.mp3"].title, "Nieuw");
+        assert_eq!(m["a.mp3"].art, Some(PathBuf::from("a.jpg")), "hoesje uit de oudere database");
+        assert_eq!(m["c.mp3"].title, "Alleen oud");
     }
 }

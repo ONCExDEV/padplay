@@ -36,7 +36,12 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 - **Names from a database**: files with a meaningless name (like `085a20…de2c.mp3`) get their real title and artist
   from a SQLite database in the folder or up to two folders above it, with the tables `assets(path, track_id)` and
   `tracks(id, title, artist, artwork)` (like the music server of muziekserver). The database is only read, never changed.
-  Covers that are already stored next to it in an `art` folder are used too.
+  Covers that are already stored next to it in an `art` folder are used too. When there are several such databases
+  in that folder, they are combined: the newest wins and older ones fill in what it lacks (like a cover).
+  The file names are SHA-256 fingerprints of the file contents, so only the music server's own database knows which
+  song they are. `tools\namen-van-server.ps1` fetches the names from the server (read-only over `ssh dev`, only the
+  tables `tracks` and `assets`, no accounts) and stores them as `padplay-namen.db` next to the local database;
+  run it again after new downloads.
 - **Songs without a name**: a song with no tags and no database entry is shown as *Naamloos liedje · 0024ab*
   (the start of its file name). The **Zonder naam** (*Without name*) filter lists them. Right-click → **Naam aanpassen**
   (*Rename*) to type a title and artist yourself; **Luisteren** (*Listen*) plays 40 seconds from the middle so you know
