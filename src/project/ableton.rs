@@ -34,9 +34,19 @@ pub struct Converted {
 }
 
 /// Zoekt bestanden waarnaar het project verwijst, alleen binnen de projectmap.
+/// Onthoudt elke opzoeking met haar uitkomst, voor de vingerafdruk van de importcache.
 pub struct Resolver {
     base: PathBuf,
     by_name: HashMap<String, Vec<PathBuf>>,
+    lookups: std::cell::RefCell<std::collections::BTreeMap<String, Lookup>>,
+}
+
+/// Uitkomst van één opzoeking: het gekozen bestand en, bij een keuze op bestandsnaam tussen
+/// meerdere bestanden, alle kandidaten (dubbelzinnig).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lookup {
+    pub found: Option<PathBuf>,
+    pub candidates: Vec<PathBuf>,
 }
 
 impl Resolver {
@@ -54,37 +64,51 @@ impl Resolver {
                 by_name.entry(n.to_string_lossy().to_lowercase()).or_default().push(p.to_path_buf());
             }
         }
-        Self { base: base.to_path_buf(), by_name }
+        Self { base: base.to_path_buf(), by_name, lookups: Default::default() }
     }
 
     pub fn base(&self) -> &Path {
         &self.base
     }
 
+    /// Alle opzoekingen tot nu toe, gesorteerd op verwijzing (`relatief|absoluut`).
+    pub fn lookups(&self) -> Vec<(String, Lookup)> {
+        self.lookups.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     /// Eerst het relatieve pad uit het project; anders op bestandsnaam (projecten die van een
     /// andere computer komen hebben absolute paden die hier niet bestaan).
     pub fn resolve(&self, rel: Option<&str>, abs: Option<&str>) -> Option<PathBuf> {
+        let lookup = self.find(rel, abs);
+        let found = lookup.found.clone();
+        self.lookups.borrow_mut().insert(format!("{}|{}", rel.unwrap_or(""), abs.unwrap_or("")), lookup);
+        found
+    }
+
+    fn find(&self, rel: Option<&str>, abs: Option<&str>) -> Lookup {
+        let none = Lookup { found: None, candidates: Vec::new() };
         if let Some(r) = rel.filter(|r| !r.is_empty())
             && let Some(p) = resolve_inside(&self.base, r)
             && p.is_file()
         {
-            return Some(p);
+            return Lookup { found: Some(p), candidates: Vec::new() };
         }
-        let want = rel.filter(|r| !r.is_empty()).or(abs)?;
-        let name = want.rsplit(['/', '\\']).next()?.to_lowercase();
-        let found = self.by_name.get(&name)?;
+        let Some(want) = rel.filter(|r| !r.is_empty()).or(abs) else { return none };
+        let Some(name) = want.rsplit(['/', '\\']).next().map(str::to_lowercase) else { return none };
+        let Some(found) = self.by_name.get(&name) else { return none };
         if found.len() == 1 {
-            return Some(found[0].clone());
+            return Lookup { found: Some(found[0].clone()), candidates: Vec::new() };
         }
         // Meerdere met dezelfde naam: die waarvan de map het best overeenkomt.
         let parts: Vec<String> = want.split(['/', '\\']).map(|s| s.to_lowercase()).collect();
-        found
+        let best = found
             .iter()
             .max_by_key(|p| {
                 let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
                 comps.iter().rev().zip(parts.iter().rev()).take_while(|(a, b)| a == b).count()
             })
-            .cloned()
+            .cloned();
+        Lookup { found: best, candidates: found.clone() }
     }
 }
 

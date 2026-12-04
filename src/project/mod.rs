@@ -10,6 +10,7 @@
 
 pub mod ableton;
 pub mod archive;
+pub mod cache;
 pub mod importer;
 pub mod kaskobi;
 pub mod layout;
