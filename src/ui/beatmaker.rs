@@ -4,7 +4,10 @@
 use super::theme::{self, icon};
 use super::{App, pad_view};
 use crate::audio::drums::DrumSound;
+use super::fxview;
 use crate::audio::engine::{GROUP_BEAT, GROUP_BEAT_HATS, GROUP_CLICK, GROUP_KEYS, PlayOpts, SLOT_CLICK};
+use crate::audio::fx::TrackFx;
+use crate::device::keys::KeyMsg;
 use crate::audio::instruments::{self as inst, NoteCache, SoundBank, Synth};
 use crate::beat::pads::{BeatPads, PadAction, PadLook, PadView};
 use crate::beat::{self, BeatProject, Hit, LOOKAHEAD, PATTERNS, STEPS, Scale, SeqOut, Sequencer, Sound, TRACKS};
@@ -55,6 +58,10 @@ pub struct BeatState {
     /// Computertoetsen die als pianotoets ingedrukt zijn.
     keys_down: Vec<(egui::Key, u8)>,
     taps: Vec<f64>,
+    /// Effecten die de mixer al heeft (per spoor).
+    fx_sent: [Option<TrackFx>; TRACKS],
+    /// Effecten-kaart open.
+    show_fx: bool,
 }
 
 impl BeatState {
@@ -93,6 +100,8 @@ impl BeatState {
             prewarm_due: true,
             keys_down: Vec::new(),
             taps: Vec::new(),
+            fx_sent: [None; TRACKS],
+            show_fx: false,
         }
     }
 
@@ -207,6 +216,15 @@ impl App {
         let rate = self.game.audio_rate();
         if std::mem::take(&mut self.beat.prewarm_due) {
             self.beat.cache.prewarm(self.beat.proj.render_jobs(), self.beat.bank.clone(), rate);
+        }
+        // Effecten per spoor naar de mixer (alleen wat veranderd is).
+        if let Some(a) = &self.game.audio {
+            for (t, tr) in self.beat.proj.tracks.iter().enumerate().take(TRACKS) {
+                if self.beat.fx_sent[t] != Some(tr.fx) {
+                    a.set_fx(beat::bus(t), tr.fx);
+                    self.beat.fx_sent[t] = Some(tr.fx);
+                }
+            }
         }
         let look = self.beat.look(now);
         self.beat.pads.follow_playhead(look.pos);
@@ -452,6 +470,36 @@ impl App {
         }
     }
 
+    /// Een MIDI-keyboard speelt het gekozen spoor (en neemt op als opnemen aan staat).
+    pub(super) fn beat_midi(&mut self, m: KeyMsg, now: f64) {
+        let t = self.beat.pads.track;
+        let Some(tr) = self.beat.proj.tracks.get(t) else { return };
+        // Drumspoor: elke toets speelt de drum van dat spoor.
+        let (drum, pad) = (tr.sound.is_drum(), tr.pad_note(self.beat.proj.root));
+        let map = |note: u8| if drum { pad } else { note };
+        match m {
+            KeyMsg::NoteOn { note, vel } => {
+                let n = map(note);
+                self.beat_note_on(t, n, vel as f32 / 127.0, now);
+            }
+            KeyMsg::NoteOff { note } => {
+                let n = map(note);
+                self.beat_note_off(t, n, now);
+            }
+            KeyMsg::Sustain(_) | KeyMsg::Raw(_) => {}
+        }
+    }
+
+    fn beat_export_midi(&mut self) {
+        let name = format!("{}.mid", super::safe_file_name(&self.beat.proj.name));
+        let Some(path) = rfd::FileDialog::new().set_title("Beat bewaren als MIDI").set_file_name(name).add_filter("MIDI", &["mid"]).save_file() else { return };
+        let loops = if self.beat.proj.chain_on && !self.beat.proj.chain.is_empty() { 1 } else { 4 };
+        match std::fs::write(&path, beat::to_midi(&self.beat.proj, loops)) {
+            Ok(()) => self.toast_good("MIDI-bestand bewaard"),
+            Err(e) => self.toast_bad(format!("Bewaren mislukt: {e}")),
+        }
+    }
+
     fn beat_shift_octave(&mut self, by: i8) {
         let t = self.beat.pads.track;
         if let Some(tr) = self.beat.proj.tracks.get_mut(t) {
@@ -516,6 +564,9 @@ impl App {
         theme::page_header(ui, "Beat maken", "Drums en instrumenten in 16 stappen · speel mee op de Launchpad", |ui| {
             if theme::button(ui, icon::EXPORT, "WAV").on_hover_text("Bewaar de beat als WAV (4 keer, of de hele rij)").clicked() {
                 self.beat_export_wav();
+            }
+            if theme::button(ui, icon::EXPORT, "MIDI").on_hover_text("Bewaar de beat als MIDI-bestand voor FL Studio, Ableton, GarageBand… (4 keer, of de hele rij)").clicked() {
+                self.beat_export_midi();
             }
             if theme::button(ui, icon::ADD, "Nieuw").clicked() {
                 self.beat_new(now);
@@ -958,12 +1009,61 @@ impl App {
                     self.beat_font_picker(ui, t, bank, patch, now);
                 }
             }
+            ui.add_space(10.0);
+            self.beat_fx(ui, t);
             let tr = self.beat.proj.tracks[t].clone();
             if tr.sound.pitched() && !tr.sound.is_drum() {
                 ui.add_space(10.0);
                 self.beat_piano_roll(ui, t, now);
             }
         });
+    }
+
+    /// Effecten van het gekozen spoor, plus de gedeelde echo en galm.
+    fn beat_fx(&mut self, ui: &mut egui::Ui, t: usize) {
+        let fx = self.beat.proj.tracks[t].fx;
+        ui.horizontal(|ui| {
+            if theme::pill(ui, &theme::icon_text(icon::SLIDERS, "Effecten"), self.beat.show_fx).on_hover_text("Galm, echo, filter, vervorming en links/rechts voor dit spoor").clicked() {
+                self.beat.show_fx = !self.beat.show_fx;
+            }
+            if !self.beat.show_fx {
+                let mut parts = Vec::new();
+                if fx.reverb > 0.0 {
+                    parts.push(format!("galm {:.0}%", fx.reverb * 100.0));
+                }
+                if fx.delay > 0.0 {
+                    parts.push(format!("echo {:.0}%", fx.delay * 100.0));
+                }
+                if fx.tone < 0.99 {
+                    parts.push("filter".to_string());
+                }
+                if fx.lowcut > 0.01 {
+                    parts.push("lage tonen weg".to_string());
+                }
+                if fx.drive > 0.01 {
+                    parts.push("vervorming".to_string());
+                }
+                if fx.pan.abs() > 0.02 {
+                    parts.push(if fx.pan < 0.0 { "links".to_string() } else { "rechts".to_string() });
+                }
+                ui.label(theme::small_label(if parts.is_empty() { "geen".to_string() } else { parts.join(" · ") }));
+            }
+        });
+        if self.beat.show_fx {
+            ui.add_space(6.0);
+            let mut f = fx;
+            if fxview::track_fx(ui, &mut f) {
+                self.beat.proj.tracks[t].fx = f;
+                self.beat.dirty = true;
+            }
+            ui.add_space(4.0);
+            ui.label(theme::overline("Gedeeld door alle sporen"));
+            let mut m = self.beat.proj.fx;
+            if fxview::master_fx(ui, &mut m) {
+                self.beat.proj.fx = m;
+                self.beat.dirty = true;
+            }
+        }
     }
 
     fn beat_octave_row(&mut self, ui: &mut egui::Ui, t: usize) {
@@ -1070,7 +1170,7 @@ impl App {
     }
 
     /// Nog geen SoundFont: uitleg + downloaden of zelf kiezen.
-    fn beat_font_missing(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn beat_font_missing(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::strong("Echte instrumenten met GeneralUser GS"));
         ui.label(theme::dim("128 instrumenten (piano, strijkers, trompet, gitaar, orgel, synths…) en drumstellen. Gratis, eenmalig ± 32 MB."));
         ui.add_space(6.0);

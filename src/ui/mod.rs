@@ -4,8 +4,10 @@
 mod beatmaker;
 mod covers;
 mod editor;
+mod fxview;
 mod library;
 mod pad_view;
+mod piano;
 mod play;
 mod profiles;
 mod settings;
@@ -15,6 +17,7 @@ mod versions;
 
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::config::Config;
+use crate::device::keys::MidiKeys;
 use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
@@ -36,11 +39,12 @@ pub enum Tab {
     Play,
     Studio,
     Beat,
+    Piano,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Beat, Tab::Settings];
+    const ALL: [Tab; 7] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Beat, Tab::Piano, Tab::Settings];
 
     fn name(self) -> &'static str {
         match self {
@@ -49,6 +53,7 @@ impl Tab {
             Tab::Play => "Spelen",
             Tab::Studio => "Studio",
             Tab::Beat => "Beat maken",
+            Tab::Piano => "Piano",
             Tab::Settings => "Instellingen",
         }
     }
@@ -60,6 +65,7 @@ impl Tab {
             Tab::Play => icon::GAME,
             Tab::Studio => icon::STUDIO,
             Tab::Beat => icon::DRUM,
+            Tab::Piano => icon::KEYBOARD,
             Tab::Settings => icon::SETTINGS,
         }
     }
@@ -161,6 +167,12 @@ pub struct App {
     beat: beatmaker::BeatState,
     /// Was "Beat maken" het vorige beeldje open (om toetsen los te laten bij wisselen).
     beat_tab_was: bool,
+    /// De piano: ingedrukte toetsen, opname, synthesizer.
+    piano: piano::PianoState,
+    piano_tab_was: bool,
+    /// MIDI-keyboards via USB, en hun namen (af en toe opgehaald).
+    midi_keys: MidiKeys,
+    midi_names: Vec<String>,
 }
 
 impl App {
@@ -188,9 +200,15 @@ impl App {
         let wake = ctx.clone();
         let watcher = Watcher::start(library.folders.clone(), move || wake.request_repaint());
         let beat = beatmaker::BeatState::new(&cfg);
+        let keys_ctx = ctx.clone();
+        let midi_keys = MidiKeys::start(Arc::new(move || keys_ctx.request_repaint()), cfg.midi_keys);
         let mut app = Self {
             beat,
             beat_tab_was: false,
+            piano: piano::PianoState::default(),
+            piano_tab_was: false,
+            midi_keys,
+            midi_names: Vec::new(),
             covers: covers::Covers::new(ctx.clone()),
             ctx,
             saved_cfg: cfg.clone(),
@@ -649,9 +667,24 @@ impl App {
             self.beat_release_all(now);
         }
         self.beat_tab_was = beat;
+        let piano = self.tab == Tab::Piano;
+        if self.piano_tab_was && !piano {
+            self.piano_release_all(now);
+        }
+        self.piano_tab_was = piano;
+        // MIDI-keyboard: in "Beat maken" op het gekozen spoor, anders de piano.
+        for m in self.midi_keys.poll() {
+            if beat {
+                self.beat_midi(m, now);
+            } else {
+                self.piano_midi(m, now);
+            }
+        }
         for ev in self.device.poll_events() {
             if beat && (ev.pad.is_grid() || ev.pad.right_index().is_some() || ev.pad.top_index().is_some()) {
                 self.beat_event(ev, now);
+            } else if piano && (ev.pad.is_grid() || ev.pad.top_index().is_some()) {
+                self.piano_event(ev, now);
             } else if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some()) {
                 self.studio_events.push(ev);
             } else {
@@ -661,11 +694,14 @@ impl App {
         self.handle_actions();
         self.game.update(now);
         self.beat_tick(now);
+        self.piano_tick(now);
         let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
         let (mut dev, scr) = self.game.render(now, (level * 1.6).min(1.0));
         if beat {
             // Beat maken neemt de hele Launchpad over.
             dev = self.beat_frame(now);
+        } else if piano {
+            dev = self.piano_frame(now);
         }
         if studio && let Some(f) = &self.studio_frame {
             // Bovenrij en logo van het spel houden, het speelveld uit de Studio.
@@ -686,6 +722,10 @@ impl App {
         if now - self.status_time > 0.5 {
             self.status = self.device.status();
             self.status_time = now;
+            // De Launchpad zelf niet als keyboard openen.
+            let lp: Vec<String> = self.status.connected.as_ref().map(|c| c.in_names.clone()).unwrap_or_default();
+            self.midi_keys.set_exclude(&lp);
+            self.midi_names = self.midi_keys.connected();
         }
         // Liedje klaar: score opslaan.
         if self.game.finished && !self.result_handled {
@@ -868,6 +908,14 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        // Op de piano en in "Beat maken" is het toetsenbord een instrument: een aangeklikte knop
+        // mag de toetsen niet houden (spatie zou die knop anders nog eens indrukken).
+        if matches!(self.tab, Tab::Beat | Tab::Piano)
+            && !ctx.text_edit_focused()
+            && let Some(id) = ctx.memory(|m| m.focused())
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -887,6 +935,10 @@ impl App {
                 }
             }
             self.beat_keyboard(&events, now);
+            return;
+        }
+        if self.tab == Tab::Piano {
+            self.piano_keyboard(&events, now);
             return;
         }
         for e in events {
@@ -1300,6 +1352,7 @@ impl eframe::App for App {
                     Tab::Play => self.play_view(ui),
                     Tab::Studio => self.editor_view(ui),
                     Tab::Beat => self.beat_view(ui),
+                    Tab::Piano => self.piano_view(ui),
                     Tab::Settings => self.settings_view(ui),
                 }
             });

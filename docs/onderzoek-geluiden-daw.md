@@ -9,7 +9,15 @@ Stand: 3 december 2026.
 - De stappen-sequencer (tab *Beat maken*) met patronen, rij, pianorol, opnemen, swing,
   WAV-export en de Launchpad-weergaven Stappen, Drumpads en Toetsen.
 
-Nog open zijn de instrumentenwinkel (stap 2), HT-Demucs en MIDI-export.
+**Update 4 december 2026 (later die dag):** ook deze punten zijn gebouwd:
+
+- **MIDI-export** van beats en van piano-opnames.
+- **Effecten per spoor** zonder extra crate: galm, echo, helderheid, lage tonen weg, vervorming en
+  links/rechts. Galm en echo zijn een gedeelde eenheid voor alle sporen.
+- Een **virtuele piano** (tab *Piano*), te bespelen met het pc-toetsenbord, de muis, de Launchpad of
+  een USB-MIDI-keyboard (plug and play).
+
+Nog open zijn de instrumentenwinkel (stap 2), HT-Demucs en sidechain voor de kick.
 
 Het oorspronkelijke onderzoek staat hieronder.
 Licenties en groottes komen uit de bronnen onderaan. Controleer de licentie in het bestand zelf

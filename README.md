@@ -264,7 +264,20 @@ A small step sequencer in the style of FL Studio, playable on the Launchpad.
 - **Recording:** press record and play. Your notes land in the pattern, rounded to the
   nearest step.
 - **Tempo, swing and metronome.** *Tik* (*tap tempo*) sets the BPM from your taps.
+- **Effecten** (*effects*) per track: open the *Effecten* button in the track editor.
+  - Presets: Droog (*dry*), Ruimte (*room*), Grote zaal (*big hall*), Echo, Lo-fi and Vervormd (*distorted*).
+  - Sliders: Galm (*reverb*), Echo, Helderheid (*brightness*, a low-pass filter), Lage tonen weg (*low cut*),
+    Vervorming (*drive*) and Links/rechts (*pan*).
+  - Shared by all tracks: Echotijd (*echo time*, 1/16 to dotted 1/4, in time with the BPM), Herhalingen
+    (*repeats*) and Ruimte (*room size*). The echo is stereo ping-pong.
+  - Effects are heard live and are included in the WAV export, with an extra tail so the echo and reverb fade out.
 - **WAV:** exports the beat as an audio file.
+- **MIDI:** exports the beat as a `.mid` file (type 1, one MIDI track per sequencer track) for FL Studio,
+  Ableton, MuseScore and others. Drums go on channel 10 with General MIDI drum notes; instruments get their
+  program, volume, pan and reverb send. Without a chain the pattern repeats 4 times; with a chain the chain
+  plays once.
+- **MIDI keyboard:** a connected keyboard plays the selected track and records into the pattern. On a drum
+  track every key plays that track's drum.
 - **Computer keyboard:**
   - Space plays and stops.
   - A W S E D F T G Y H U J K O L P play notes as piano keys.
@@ -285,6 +298,34 @@ On the Launchpad:
 
 GeneralUser GS is by S. Christian Collins and can be used freely in music
 ([license](https://github.com/mrbumpy409/GeneralUser-GS)).
+
+## Piano
+
+A virtual piano you play with the computer keyboard, the mouse, a USB MIDI keyboard or the Launchpad.
+
+- **Computer keyboard**, with the same layout as online virtual pianos:
+  - The white keys are `1 2 3 4 5 6 7 8 9 0 q w e r t y u i o p a s d f g h j k l z x c v b n m`,
+    from low to high (starting at C2).
+  - **Shift** plus a key plays the black key just to the right of it, so `!` (Shift+1) is C#.
+  - Keys go by their place on the keyboard, not by the letter your layout prints, so the layout works on
+    AZERTY and QWERTZ keyboards too.
+  - **Space** is the sustain pedal (hold it down).
+  - **↑ / ↓** change the octave and **← / →** transpose by a semitone.
+- **Mouse:** click a key, or drag over the keys for a glissando. A click lower on a key plays louder.
+- **MIDI keyboard (plug and play):** plug it in by USB and it works within a second or two. Unplugging and
+  plugging back in works too. All channels count. The sustain pedal, pitch bend and the modulation wheel work.
+  The Launchpad itself is skipped. A dot shows which keyboard is connected, and a switch turns MIDI input off.
+- **Sounds:**
+  - every SoundFont instrument, ordered in 16 families (pianos, organs, guitars, strings, brass…) plus drum
+    kits, with a search box;
+  - or the built-in synths, which need no download.
+- **Options:** key labels (letters, note names or none), 61 or 88 keys, velocity, volume, and the effects from
+  *Beat maken* (reverb, echo, tone and so on).
+- **Opnemen / afspelen** (*record / play back*): recording starts at your first note and keeps the pedal too.
+  While it plays back, the keys light up in blue. Export the take as **MIDI** or as **WAV**.
+- **On the Launchpad:**
+  - the grid is a keyboard in fourths, like the Launchpad's own note mode;
+  - the top row has octave down, octave up, sustain, record and play.
 
 ## Settings
 

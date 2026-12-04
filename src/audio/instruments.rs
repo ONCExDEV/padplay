@@ -63,6 +63,22 @@ impl Synth {
         }
     }
 
+    /// Het dichtstbijzijnde General-MIDI-instrument (voor MIDI-export).
+    pub fn gm_program(self) -> u8 {
+        match self {
+            Synth::Piano => 0,
+            Synth::EPiano => 4,
+            Synth::Organ => 16,
+            Synth::Bell => 8,
+            Synth::Pluck => 25,
+            Synth::Bass | Synth::Bass808 => 38,
+            Synth::Lead => 81,
+            Synth::Pad => 89,
+            Synth::Strings => 48,
+            Synth::Brass => 56,
+        }
+    }
+
     /// Laagste C van het toetsenbord voor dit instrument.
     pub fn base_note(self) -> u8 {
         match self {
@@ -491,6 +507,11 @@ impl SoundBank {
             .collect();
         presets.sort_by_key(|p| (p.bank, p.patch));
         presets.dedup_by_key(|p| (p.bank, p.patch));
+        // Sommige SoundFonts (zoals GeneralUser GS) hebben de drumstellen ook als bank 120 (XG);
+        // die zijn dubbel en zouden tussen de gewone instrumenten verschijnen.
+        if presets.iter().any(|p| p.is_kit()) {
+            presets.retain(|p| p.bank != 120);
+        }
         if presets.is_empty() {
             anyhow::bail!("deze SoundFont bevat geen instrumenten");
         }
@@ -500,6 +521,14 @@ impl SoundBank {
 
     pub fn preset(&self, bank: u16, patch: u8) -> Option<&FontPreset> {
         self.presets.iter().find(|p| p.bank == bank && p.patch == patch)
+    }
+
+    /// Een synthesizer om live mee te spelen (galm doet de mixer).
+    pub fn live_synth(&self, rate: u32) -> Option<Synthesizer> {
+        let mut settings = SynthesizerSettings::new(rate.clamp(16000, 192000) as i32);
+        settings.enable_reverb_and_chorus = false;
+        settings.maximum_polyphony = 128;
+        Synthesizer::new(&self.font, &settings).ok()
     }
 
     /// Eén noot als stereobuffer (met galm), `gate` = hoe lang de toets ingedrukt is.
@@ -852,5 +881,7 @@ mod tests {
         assert!(trumpet.iter().any(|v| v.abs() > 0.05));
         let kick = bank.render(44100, 128, 0, 36, 0.1);
         assert!(kick.iter().any(|v| v.abs() > 0.05));
+        // Drumstellen staan maar één keer in de lijst (bank 128), niet nog eens als bank 120.
+        assert!(!bank.presets.iter().any(|p| p.bank == 120));
     }
 }

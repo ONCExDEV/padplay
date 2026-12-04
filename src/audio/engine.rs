@@ -5,6 +5,7 @@
 //! groep eerst laten stoppen ("choke"), zodat melodie-stukjes netjes op elkaar aansluiten
 //! terwijl drums er gewoon doorheen blijven klinken.
 
+use super::fx::{BUS_PIANO, BUSES, Bus, Delay, MasterParams, Reverb, TrackFx};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -36,6 +37,29 @@ pub const GROUP_BEAT_HATS: u8 = 60;
 /// Live gespeelde noten (toetsenbord op het raster): 128 + toets.
 pub const GROUP_KEYS: u8 = 128;
 
+/// Van wie geplande stemmen zijn (zodat de piano de beat niet stopt en andersom).
+pub const OWNER_BEAT: u8 = 0;
+pub const OWNER_PIANO: u8 = 1;
+
+/// Een SoundFont-synthesizer die live meespeelt (piano, MIDI-keyboard).
+pub type LiveSynth = Box<rustysynth::Synthesizer>;
+
+/// Iets dat op een vast frame moet gebeuren.
+#[derive(Clone)]
+pub enum Due {
+    Play(PlayOpts, Option<SongBuffer>),
+    Release(u8, f32),
+    /// Een MIDI-bericht voor de live synthesizer.
+    Midi([u8; 3]),
+}
+
+#[derive(Clone)]
+struct Pending {
+    at: u64,
+    owner: u8,
+    what: Due,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayOpts {
     pub slot: u8,
@@ -51,17 +75,19 @@ pub struct PlayOpts {
     pub looped: bool,
     /// Telt mee voor de afspeelpositie van het liedje.
     pub main: bool,
+    /// Mixerkanaal (effecten); 0 = zonder effecten.
+    pub bus: u8,
 }
 
 impl PlayOpts {
     /// Een stukje van het liedje (melodie-groep, stopt het vorige stukje).
     pub fn song(start: usize, end: usize, choke: bool) -> Self {
-        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true }
+        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0 }
     }
 
     /// Een losse klank (drum, sample) die niets anders stopt.
     pub fn one_shot(slot: u8, start: usize, end: usize, group: u8) -> Self {
-        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false }
+        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0 }
     }
 }
 
@@ -70,14 +96,20 @@ enum Cmd {
     Play(PlayOpts),
     /// Een eigen buffer spelen (noot, drumklank) zonder slot.
     PlayBuf(SongBuffer, PlayOpts),
-    /// Op een vast moment (nanoseconden sinds de start van de engine) beginnen.
-    PlayAt(u64, PlayOpts, Option<SongBuffer>),
+    /// Op een vast moment (nanoseconden sinds de start van de engine) iets doen.
+    At(u64, u8, Due),
     /// Een groep zacht laten uitklinken (seconden).
     Release(u8, f32),
-    /// Alles wat nog gepland staat vergeten.
-    CancelScheduled,
+    /// Alles wat nog gepland staat van deze eigenaar vergeten.
+    CancelScheduled(u8),
     StopAll,
     SetVolume(f32),
+    SetFx(u8, TrackFx),
+    SetMaster(MasterParams),
+    LiveSynth(Option<LiveSynth>),
+    Midi([u8; 3]),
+    /// Alle noten van de live synthesizer los (en het pedaal omhoog).
+    LiveOff,
 }
 
 /// Gedeelde toestand die de audio-thread bijwerkt (zonder locks).
@@ -110,9 +142,24 @@ struct Voice {
     group: u8,
     looped: bool,
     main: bool,
+    bus: u8,
     fade_in: u32,
     fade_out: Option<(u32, u32)>,
 }
+
+/// De live synthesizer met een klein buffertje (hij rekent in blokjes van 64 frames).
+struct Live {
+    synth: LiveSynth,
+    l: [f32; LIVE_BLOCK],
+    r: [f32; LIVE_BLOCK],
+    pos: usize,
+    /// Aantal stille blokjes op rij; na een tijdje stil wordt er niet meer gerekend.
+    quiet: u32,
+}
+
+const LIVE_BLOCK: usize = 64;
+/// Versterking van de live synthesizer (zelfde niveau als de vooraf berekende noten).
+const LIVE_GAIN: f32 = 1.6;
 
 /// Het eigenlijke mengen, los van de geluidskaart (ook gebruikt voor WAV-export).
 pub struct MixCore {
@@ -124,33 +171,104 @@ pub struct MixCore {
     rate: u32,
     /// Aantal frames dat al gemengd is (klok voor geplande stemmen).
     frame: u64,
-    /// Geplande stemmen: (frame, opties, eigen buffer).
-    pending: Vec<(u64, PlayOpts, Option<SongBuffer>)>,
+    /// Wat er nog gepland staat.
+    pending: Vec<Pending>,
+    due: Vec<Pending>,
+    buses: [Bus; BUSES],
+    delay: Delay,
+    reverb: Reverb,
+    delay_on: bool,
+    reverb_on: bool,
+    live: Option<Live>,
 }
 
 const MAX_VOICES: usize = 96;
 
 impl MixCore {
     pub fn new(rate: u32) -> Self {
+        let rate = rate.max(1);
         Self {
             buffers: vec![None; MAX_SLOTS],
             voices: Vec::with_capacity(MAX_VOICES),
             volume: 0.9,
             fade_in_len: (rate / 1000).max(1) * 2,
             fade_out_len: (rate / 1000).max(1) * 6,
-            rate: rate.max(1),
+            rate,
             frame: 0,
             pending: Vec::new(),
+            due: Vec::new(),
+            buses: [Bus::default(); BUSES],
+            delay: Delay::new(rate),
+            reverb: Reverb::new(rate),
+            delay_on: false,
+            reverb_on: false,
+            live: None,
         }
     }
 
     /// Plan een stem over `delay` frames.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn schedule(&mut self, delay: u64, o: PlayOpts, own: Option<SongBuffer>) {
-        self.pending.push((self.frame + delay, o, own));
+        self.schedule_due(delay, OWNER_BEAT, Due::Play(o, own));
     }
 
+    /// Plan iets over `delay` frames.
+    pub fn schedule_due(&mut self, delay: u64, owner: u8, what: Due) {
+        self.pending.push(Pending { at: self.frame + delay, owner, what });
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cancel_scheduled(&mut self) {
-        self.pending.clear();
+        self.cancel_owner(OWNER_BEAT);
+    }
+
+    pub fn cancel_owner(&mut self, owner: u8) {
+        self.pending.retain(|p| p.owner != owner);
+    }
+
+    /// Effecten van één mixerkanaal.
+    pub fn set_fx(&mut self, bus: u8, fx: TrackFx) {
+        if let Some(b) = self.buses.get_mut(bus as usize) {
+            b.set(fx, self.rate);
+        }
+        let delay_on = self.buses.iter().any(|b| b.fx.delay > 0.0);
+        let reverb_on = self.buses.iter().any(|b| b.fx.reverb > 0.0);
+        if delay_on && !self.delay_on {
+            self.delay.clear();
+        }
+        if reverb_on && !self.reverb_on {
+            self.reverb.clear();
+        }
+        self.delay_on = delay_on;
+        self.reverb_on = reverb_on;
+    }
+
+    pub fn set_master(&mut self, m: MasterParams) {
+        self.delay.set(m.delay_secs, m.feedback);
+        self.reverb.set_room(m.room);
+    }
+
+    /// De live synthesizer zetten (of weghalen).
+    pub fn set_live(&mut self, synth: Option<LiveSynth>) {
+        self.live = synth.map(|synth| Live { synth, l: [0.0; LIVE_BLOCK], r: [0.0; LIVE_BLOCK], pos: LIVE_BLOCK, quiet: 0 });
+    }
+
+    /// Een MIDI-bericht (noot aan/uit, pedaal, pitch bend…) voor de live synthesizer.
+    pub fn midi(&mut self, msg: [u8; 3]) {
+        if let Some(lv) = &mut self.live {
+            let (cmd, ch) = ((msg[0] & 0xF0) as i32, (msg[0] & 0x0F) as i32);
+            lv.synth.process_midi_message(ch, cmd, msg[1] as i32, msg[2] as i32);
+            lv.quiet = 0;
+        }
+    }
+
+    pub fn live_off(&mut self) {
+        if let Some(lv) = &mut self.live {
+            for ch in 0..16 {
+                lv.synth.process_midi_message(ch, 0xB0, 64, 0);
+            }
+            lv.synth.note_off_all(false);
+        }
     }
 
     /// Een groep zacht laten uitklinken in `secs` seconden.
@@ -165,18 +283,29 @@ impl MixCore {
 
     fn fire_pending(&mut self) {
         let now = self.frame;
+        if !self.pending.iter().any(|p| p.at <= now) {
+            return;
+        }
+        // In volgorde afhandelen (noot uit vóór noot aan op hetzelfde frame).
+        let mut due = std::mem::take(&mut self.due);
+        due.clear();
         let mut i = 0;
         while i < self.pending.len() {
-            if self.pending[i].0 <= now {
-                let (_, o, own) = self.pending.swap_remove(i);
-                match own {
-                    Some(b) => self.play_buffer(b, o),
-                    None => self.play(o),
-                }
+            if self.pending[i].at <= now {
+                due.push(self.pending.remove(i));
             } else {
                 i += 1;
             }
         }
+        for p in due.drain(..) {
+            match p.what {
+                Due::Play(o, Some(b)) => self.play_buffer(b, o),
+                Due::Play(o, None) => self.play(o),
+                Due::Release(g, secs) => self.release(g, secs),
+                Due::Midi(m) => self.midi(m),
+            }
+        }
+        self.due = due;
     }
 
     pub fn set_buffer(&mut self, slot: u8, buf: Option<SongBuffer>) {
@@ -233,6 +362,7 @@ impl MixCore {
             group: o.group,
             looped: o.looped,
             main: o.main,
+            bus: o.bus,
             fade_in: self.fade_in_len,
             fade_out: None,
         });
@@ -247,6 +377,7 @@ impl MixCore {
     pub fn stop_all(&mut self) {
         self.pending.clear();
         self.fade(|_| true);
+        self.live_off();
     }
 
     /// Positie (frame) van de nieuwste hoofdstem die nog niet uitfadet.
@@ -260,7 +391,7 @@ impl MixCore {
             self.fire_pending();
         }
         self.frame += 1;
-        let (mut l, mut r) = (0.0f32, 0.0f32);
+        let mut acc = [(0.0f32, 0.0f32); BUSES];
         let (fi, fo) = (self.fade_in_len, self.fade_out_len);
         for v in &mut self.voices {
             if v.pos >= v.end {
@@ -296,14 +427,59 @@ impl MixCore {
             }
             let i = v.pos * 2;
             if i + 1 < buf.len() {
-                l += buf[i] * g;
-                r += buf[i + 1] * g;
+                let a = &mut acc[v.bus as usize % BUSES];
+                a.0 += buf[i] * g;
+                a.1 += buf[i + 1] * g;
             }
             v.pos += 1;
             if v.looped && v.pos >= v.end && v.fade_out.is_none() {
                 v.pos = v.start;
                 v.fade_in = fi;
             }
+        }
+        if let Some(lv) = &mut self.live {
+            // Na ±3 s stilte niet meer rekenen (tot de volgende noot).
+            let limit = (self.rate as usize * 3 / LIVE_BLOCK) as u32;
+            if lv.quiet < limit {
+                if lv.pos >= LIVE_BLOCK {
+                    lv.synth.render(&mut lv.l, &mut lv.r);
+                    lv.pos = 0;
+                    let loud = lv.l.iter().chain(lv.r.iter()).any(|x| x.abs() > 1e-5);
+                    lv.quiet = if loud { 0 } else { lv.quiet + 1 };
+                }
+                let a = &mut acc[BUS_PIANO as usize];
+                a.0 += lv.l[lv.pos] * LIVE_GAIN;
+                a.1 += lv.r[lv.pos] * LIVE_GAIN;
+                lv.pos += 1;
+            }
+        }
+        let (mut l, mut r) = acc[0];
+        let (mut dl, mut dr, mut rl, mut rr) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for (b, (x, y)) in self.buses.iter_mut().zip(acc).skip(1) {
+            let (x, y) = if b.active() { b.process(x, y) } else { (x, y) };
+            l += x;
+            r += y;
+            if b.fx.delay > 0.0 {
+                dl += x * b.fx.delay;
+                dr += y * b.fx.delay;
+            }
+            if b.fx.reverb > 0.0 {
+                rl += x * b.fx.reverb;
+                rr += y * b.fx.reverb;
+            }
+        }
+        if self.delay_on {
+            let (a, b) = self.delay.process(dl, dr);
+            l += a;
+            r += b;
+            // De echo krijgt ook wat galm, dan klinkt hij minder kaal.
+            rl += a * 0.3;
+            rr += b * 0.3;
+        }
+        if self.reverb_on {
+            let (a, b) = self.reverb.process(rl, rr);
+            l += a;
+            r += b;
         }
         (soft_clip(l * self.volume), soft_clip(r * self.volume))
     }
@@ -333,14 +509,19 @@ impl Mixer {
                 Cmd::SetBuffer(slot, b) => self.core.set_buffer(slot, b),
                 Cmd::Play(o) => self.core.play(o),
                 Cmd::PlayBuf(b, o) => self.core.play_buffer(b, o),
-                Cmd::PlayAt(at, o, own) => {
+                Cmd::At(at, owner, what) => {
                     let delay = at.saturating_sub(now) as u128 * self.core.rate as u128 / 1_000_000_000;
-                    self.core.schedule(delay as u64, o, own);
+                    self.core.schedule_due(delay as u64, owner, what);
                 }
                 Cmd::Release(g, secs) => self.core.release(g, secs),
-                Cmd::CancelScheduled => self.core.cancel_scheduled(),
+                Cmd::CancelScheduled(owner) => self.core.cancel_owner(owner),
                 Cmd::StopAll => self.core.stop_all(),
                 Cmd::SetVolume(v) => self.core.volume = v.clamp(0.0, 1.5),
+                Cmd::SetFx(bus, fx) => self.core.set_fx(bus, fx),
+                Cmd::SetMaster(m) => self.core.set_master(m),
+                Cmd::LiveSynth(s) => self.core.set_live(s),
+                Cmd::Midi(m) => self.core.midi(m),
+                Cmd::LiveOff => self.core.live_off(),
             }
         }
     }
@@ -481,8 +662,13 @@ impl AudioEngine {
     /// Een stem op een vast moment laten beginnen (sample-precies, voor de sequencer).
     /// Momenten in het verleden beginnen meteen.
     pub fn play_at(&self, when: Instant, o: PlayOpts, buf: Option<SongBuffer>) {
+        self.at(when, OWNER_BEAT, Due::Play(o, buf));
+    }
+
+    /// Iets op een vast moment laten gebeuren (sample-precies).
+    pub fn at(&self, when: Instant, owner: u8, what: Due) {
         let at = when.saturating_duration_since(self.started).as_nanos() as u64;
-        let _ = self.cmd.send(Cmd::PlayAt(at, o, buf));
+        let _ = self.cmd.send(Cmd::At(at, owner, what));
     }
 
     /// Een groep zacht laten uitklinken (losgelaten toets).
@@ -492,7 +678,35 @@ impl AudioEngine {
 
     /// Geplande stemmen vergeten (sequencer gestopt).
     pub fn cancel_scheduled(&self) {
-        let _ = self.cmd.send(Cmd::CancelScheduled);
+        let _ = self.cmd.send(Cmd::CancelScheduled(OWNER_BEAT));
+    }
+
+    pub fn cancel_owner(&self, owner: u8) {
+        let _ = self.cmd.send(Cmd::CancelScheduled(owner));
+    }
+
+    /// Effecten van een mixerkanaal.
+    pub fn set_fx(&self, bus: u8, fx: TrackFx) {
+        let _ = self.cmd.send(Cmd::SetFx(bus, fx));
+    }
+
+    /// Echo en galm (gedeeld door alle kanalen).
+    pub fn set_master_fx(&self, m: MasterParams) {
+        let _ = self.cmd.send(Cmd::SetMaster(m));
+    }
+
+    /// De live synthesizer zetten (gemaakt op `sample_rate`).
+    pub fn set_live_synth(&self, synth: Option<LiveSynth>) {
+        let _ = self.cmd.send(Cmd::LiveSynth(synth));
+    }
+
+    /// Een MIDI-bericht meteen naar de live synthesizer.
+    pub fn midi(&self, msg: [u8; 3]) {
+        let _ = self.cmd.send(Cmd::Midi(msg));
+    }
+
+    pub fn live_off(&self) {
+        let _ = self.cmd.send(Cmd::LiveOff);
     }
 
     pub fn play_seconds(&self, start: f64, end: f64, choke: bool) {
@@ -737,6 +951,50 @@ mod tests {
         c.schedule(5, o, Some(tone(100, 0.5)));
         c.stop_all();
         assert!(c.is_silent());
+    }
+
+    #[test]
+    fn scheduled_events_keep_their_order_and_owners() {
+        let mut c = MixCore::new(1000);
+        c.volume = 1.0;
+        let o = PlayOpts { slot: 255, ..PlayOpts::one_shot(255, 0, usize::MAX, GROUP_KEYS) };
+        // Zelfde frame: eerst los, dan opnieuw aan → de noot klinkt.
+        c.schedule_due(5, OWNER_PIANO, Due::Release(GROUP_KEYS, 0.002));
+        c.schedule_due(5, OWNER_PIANO, Due::Play(o, Some(tone(500, 0.5))));
+        // De beat stoppen laat de piano met rust.
+        c.schedule(8, o, Some(tone(500, 0.5)));
+        c.cancel_scheduled();
+        for _ in 0..30 {
+            c.next_frame();
+        }
+        c.cleanup();
+        assert_eq!(c.voices.len(), 1);
+        c.schedule_due(3, OWNER_PIANO, Due::Midi([0x90, 60, 100]));
+        c.cancel_owner(OWNER_PIANO);
+        assert!(c.pending.is_empty());
+    }
+
+    #[test]
+    fn effects_bus_changes_only_its_own_voices() {
+        let mut c = MixCore::new(1000);
+        c.volume = 1.0;
+        c.set_fx(3, TrackFx { pan: 1.0, ..TrackFx::default() });
+        let o = PlayOpts { slot: 255, bus: 3, ..PlayOpts::one_shot(255, 0, usize::MAX, 9) };
+        c.play_buffer(tone(100, 0.4), o);
+        for _ in 0..10 {
+            c.next_frame();
+        }
+        let (l, r) = c.next_frame();
+        assert!(l.abs() < 1e-6 && r > 0.3, "{l} {r}");
+        let mut d = MixCore::new(1000);
+        d.volume = 1.0;
+        d.set_fx(3, TrackFx { pan: 1.0, ..TrackFx::default() });
+        d.play_buffer(tone(100, 0.4), PlayOpts { bus: 0, ..o });
+        for _ in 0..10 {
+            d.next_frame();
+        }
+        let (l, r) = d.next_frame();
+        assert!(l > 0.3 && r > 0.3);
     }
 
     #[test]

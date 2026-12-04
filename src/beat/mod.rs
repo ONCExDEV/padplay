@@ -8,7 +8,9 @@ pub mod pads;
 use crate::audio::SongBuffer;
 use crate::audio::drums::DrumSound;
 use crate::audio::engine::{GROUP_BEAT, GROUP_BEAT_HATS, MixCore, PlayOpts};
+use crate::audio::fx::{MasterFx, TrackFx};
 use crate::audio::instruments::{NoteCache, SoundBank, Synth};
+use crate::smf;
 use crate::device::Rgb;
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -78,11 +80,13 @@ pub struct Track {
     pub octave: i8,
     /// Drumstel uit een SoundFont: welke drum (General-MIDI-noot).
     pub drum_note: u8,
+    /// Effecten van dit spoor (filter, drive, links/rechts, echo, galm).
+    pub fx: TrackFx,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Self { name: "Kick".into(), sound: Sound::drum(DrumSound::Kick), color: TRACK_COLORS[0], volume: 0.8, mute: false, solo: false, octave: 0, drum_note: 36 }
+        Self { name: "Kick".into(), sound: Sound::drum(DrumSound::Kick), color: TRACK_COLORS[0], volume: 0.8, mute: false, solo: false, octave: 0, drum_note: 36, fx: TrackFx::default() }
     }
 }
 
@@ -221,6 +225,8 @@ pub struct BeatProject {
     /// Grondtoon 0..11 (0 = C).
     pub root: u8,
     pub metronome: bool,
+    /// Gedeelde echo en galm.
+    pub fx: MasterFx,
 }
 
 impl Default for BeatProject {
@@ -253,6 +259,7 @@ impl BeatProject {
             scale: Scale::Minor,
             root: 0,
             metronome: false,
+            fx: MasterFx::default(),
         }
     }
 
@@ -487,11 +494,16 @@ pub fn gate(h: &Hit, step_len: f32) -> f32 {
     (h.len.max(1) as f32 * step_len * 0.92).max(0.03)
 }
 
+/// Mixerkanaal van spoor `t` (kanaal 0 is zonder effecten).
+pub fn bus(t: usize) -> u8 {
+    t as u8 + 1
+}
+
 /// Afspeelopties voor een noot van spoor `t`.
 pub fn play_opts(proj: &BeatProject, t: usize, accent: bool) -> PlayOpts {
     let tr = &proj.tracks[t];
     let gain = tr.volume * if accent { 1.0 } else { 0.78 };
-    let mut o = PlayOpts { gain, ..PlayOpts::one_shot(255, 0, usize::MAX, GROUP_BEAT + t as u8) };
+    let mut o = PlayOpts { gain, bus: bus(t), ..PlayOpts::one_shot(255, 0, usize::MAX, GROUP_BEAT + t as u8) };
     if tr.sound.chokes_hats() {
         o.choke = Some(GROUP_BEAT_HATS);
         o.group = GROUP_BEAT_HATS;
@@ -629,6 +641,91 @@ impl Sequencer {
     }
 }
 
+/// Effecten van alle sporen naar de mixer (dempen telt niet: dat doet de sequencer).
+pub fn apply_fx(proj: &BeatProject, mut set: impl FnMut(u8, TrackFx)) {
+    for (t, tr) in proj.tracks.iter().enumerate() {
+        set(bus(t), tr.fx);
+    }
+}
+
+/// General-MIDI-drum voor een ingebouwde drumklank.
+fn gm_drum(s: DrumSound) -> u8 {
+    match s {
+        DrumSound::Kick | DrumSound::KickHard => 36,
+        DrumSound::Kick808 => 35,
+        DrumSound::Snare => 38,
+        DrumSound::SnareTight => 40,
+        DrumSound::Clap | DrumSound::Snap => 39,
+        DrumSound::Rim => 37,
+        DrumSound::HatClosed => 42,
+        DrumSound::HatPedal => 44,
+        DrumSound::HatOpen => 46,
+        DrumSound::Shaker => 70,
+        DrumSound::Tambourine => 54,
+        DrumSound::TomLow => 41,
+        DrumSound::TomMid => 45,
+        DrumSound::TomHigh => 48,
+        DrumSound::Conga => 63,
+        DrumSound::Clave => 75,
+        DrumSound::Cowbell => 56,
+        DrumSound::Crash => 49,
+        DrumSound::Ride => 51,
+        DrumSound::Zap => 81,
+    }
+}
+
+/// De beat als MIDI-bestand: één spoor per instrument, drums op kanaal 10.
+/// `loops` keer het patroon (of de hele rij patronen), zoals bij WAV.
+pub fn to_midi(proj: &BeatProject, loops: usize) -> Vec<u8> {
+    let bars = if proj.chain_on && !proj.chain.is_empty() { proj.chain.len() } else { 1 } * loops.max(1);
+    let step = smf::PPQ as u32 / 4;
+    let swing = (proj.swing.clamp(0.0, 0.5) * step as f32) as u32;
+    let mut tracks = Vec::new();
+    for (t, tr) in proj.tracks.iter().enumerate() {
+        if !proj.audible(t) {
+            continue;
+        }
+        let drum = tr.sound.is_drum();
+        let ch: u8 = if drum { 9 } else { t as u8 };
+        let mut st = smf::SmfTrack::new(&tr.name);
+        if !drum {
+            let (bank, program) = match &tr.sound {
+                Sound::Font { bank, patch, .. } => (*bank as u8, *patch),
+                Sound::Synth(s) => (0, s.gm_program()),
+                Sound::Drum { .. } => (0, 0),
+            };
+            st.push(0, vec![0xB0 | ch, 0, bank.min(127)]);
+            st.push(0, vec![0xC0 | ch, program & 0x7F]);
+        }
+        st.push(0, vec![0xB0 | ch, 7, (tr.volume.clamp(0.0, 1.0) * 127.0) as u8]);
+        st.push(0, vec![0xB0 | ch, 10, ((tr.fx.pan.clamp(-1.0, 1.0) + 1.0) * 63.5).min(127.0) as u8]);
+        if tr.fx.reverb > 0.0 {
+            st.push(0, vec![0xB0 | ch, 91, (tr.fx.reverb.clamp(0.0, 1.0) * 127.0) as u8]);
+        }
+        let mut any = false;
+        for bar in 0..bars {
+            let p = if proj.chain_on && !proj.chain.is_empty() { proj.chain[bar % proj.chain.len()] } else { proj.current };
+            for h in proj.lane(p, t) {
+                let abs = (bar * STEPS + h.step as usize) as u32;
+                let tick = abs * step + if h.step % 2 == 1 { swing } else { 0 };
+                let note = match &tr.sound {
+                    Sound::Drum { sound, .. } => gm_drum(*sound),
+                    _ => h.note,
+                };
+                let len = if drum { step / 2 } else { (h.len.max(1) as u32 * step).saturating_sub(step / 8).max(1) };
+                let vel = if h.accent { 118 } else { 92 };
+                st.push(tick, vec![0x90 | ch, note & 0x7F, vel]);
+                st.push(tick + len, vec![0x80 | ch, note & 0x7F, 0]);
+                any = true;
+            }
+        }
+        if any {
+            tracks.push(st);
+        }
+    }
+    smf::write(&tracks, proj.bpm, &proj.name)
+}
+
 /// De beat offline mengen (WAV): `loops` keer het patroon (of de hele rij patronen).
 pub fn render_mix(proj: &BeatProject, cache: &NoteCache, bank: Option<&SoundBank>, rate: u32, loops: usize) -> Vec<f32> {
     let bars = if proj.chain_on && !proj.chain.is_empty() { proj.chain.len() } else { 1 } * loops.max(1);
@@ -651,7 +748,10 @@ pub fn render_mix(proj: &BeatProject, cache: &NoteCache, bank: Option<&SoundBank
     events.sort_by_key(|e| e.0);
     let mut core = MixCore::new(rate);
     core.volume = 1.0;
-    let frames = (end * rate as f64) as usize + rate as usize * 2;
+    apply_fx(&p, |bus, fx| core.set_fx(bus, fx));
+    core.set_master(p.fx.params(p.bpm));
+    let tail = if p.tracks.iter().any(|t| t.fx.delay > 0.0 || t.fx.reverb > 0.0) { 4 } else { 2 };
+    let frames = (end * rate as f64) as usize + rate as usize * tail;
     let mut out = Vec::with_capacity(frames * 2);
     let mut k = 0;
     for f in 0..frames {
@@ -851,5 +951,35 @@ mod tests {
         assert!(loud(0.0, 0.1) > 0.1);
         assert!(loud(1.0, 1.2) > 0.05);
         assert!(loud(2.0, 2.1) > 0.1);
+    }
+
+    #[test]
+    fn reverb_on_a_track_makes_a_tail() {
+        let mut p = BeatProject::new("t");
+        p.bpm = 120.0;
+        p.toggle_step(0, 0, 0);
+        let rate = 8000;
+        let dry = render_mix(&p, &NoteCache::default(), None, rate, 1);
+        p.tracks[0].fx.reverb = 0.9;
+        let wet = render_mix(&p, &NoteCache::default(), None, rate, 1);
+        let tail = |m: &[f32]| m[(1.5 * rate as f64) as usize * 2..(1.95 * rate as f64) as usize * 2].iter().map(|x| x * x).sum::<f32>();
+        assert!(tail(&wet) > tail(&dry) * 2.0 + 1e-6, "{} vs {}", tail(&wet), tail(&dry));
+    }
+
+    #[test]
+    fn midi_export_has_drums_on_channel_10_and_instruments_with_programs() {
+        let mut p = BeatProject::new("Mijn beat");
+        p.bpm = 100.0;
+        p.toggle_step(0, 0, 0); // kick
+        p.toggle_step(0, 0, 4);
+        p.toggle_note(0, 6, 8, 64, 4); // e-piano
+        let bytes = to_midi(&p, 2);
+        assert_eq!(&bytes[0..4], b"MThd");
+        // Tempospoor + kick + e-piano.
+        assert_eq!(u16::from_be_bytes([bytes[10], bytes[11]]), 3);
+        let count = |pat: &[u8]| bytes.windows(pat.len()).filter(|w| *w == pat).count();
+        assert_eq!(count(&[0x99, 36, 92]) + count(&[0x99, 36, 118]), 4, "2 kicks × 2 keer");
+        assert_eq!(count(&[0xC6, 4]), 1, "e-piano = GM 5");
+        assert_eq!(count(&[0x96, 64, 92]), 2);
     }
 }

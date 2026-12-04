@@ -136,6 +136,10 @@ pub struct Config {
     pub beat_last: Option<String>,
     /// Gekozen SoundFont (.sf2) voor instrumenten.
     pub soundfont: Option<PathBuf>,
+    /// De piano: instrument, labels, sustain, effecten…
+    pub piano: crate::piano::PianoSettings,
+    /// MIDI-keyboards via USB vanzelf verbinden.
+    pub midi_keys: bool,
 }
 
 impl Default for Config {
@@ -172,6 +176,8 @@ impl Default for Config {
             kit_zone: Zone::default(),
             beat_last: None,
             soundfont: None,
+            piano: crate::piano::PianoSettings::default(),
+            midi_keys: true,
         }
     }
 }

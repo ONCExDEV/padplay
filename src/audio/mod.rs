@@ -3,6 +3,7 @@
 pub mod decode;
 pub mod drums;
 pub mod engine;
+pub mod fx;
 pub mod instruments;
 pub mod resample;
 

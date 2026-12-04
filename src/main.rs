@@ -9,6 +9,8 @@ mod config;
 mod device;
 mod game;
 mod lights;
+mod piano;
+mod smf;
 mod song;
 mod ui;
 mod util;
