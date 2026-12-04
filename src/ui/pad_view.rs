@@ -37,6 +37,10 @@ pub struct PadResponse {
     /// Slepen van pad naar pad (editor), bij loslaten.
     pub dragged: Option<(Pad, Pad)>,
     pub clicked: Option<Pad>,
+    /// Pad waarop met rechts geklikt is (voor een menu).
+    pub secondary: Option<Pad>,
+    /// Het hele apparaat, om er een rechtsklikmenu aan te hangen.
+    pub response: Option<egui::Response>,
 }
 
 /// Toestand die tussen frames bewaard moet blijven (welke pad de muis vasthoudt).
@@ -147,7 +151,10 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
             .collect();
         (ev, i.pointer.primary_down(), i.pointer.latest_pos())
     });
-    let _ = response;
+    if response.secondary_clicked() {
+        out.secondary = response.interact_pointer_pos().and_then(pad_at);
+    }
+    out.response = Some(response);
     let mut pressed_now = false;
     let mut released = false;
     let mut release_pos = latest;

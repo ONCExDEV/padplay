@@ -60,7 +60,7 @@ impl Default for LightEngine {
     }
 }
 
-pub const MAX_EFFECTS: usize = 48;
+pub const MAX_EFFECTS: usize = 96;
 
 impl LightEngine {
     pub fn new() -> Self {
@@ -92,8 +92,25 @@ impl LightEngine {
     }
 
     fn trigger_at(&mut self, fx: &LightFx, origin: (f32, f32), now: f64, intensity: f32) {
+        // Een lang effect dat op deze pad al loopt: verlengen in plaats van stapelen,
+        // zodat het rustig doorgaat als je de pad nog eens indrukt.
+        if fx.is_long()
+            && let Some(e) = self.effects.iter_mut().find(|e| e.fx == *fx && e.origin == origin && e.alive(now))
+        {
+            e.extend(now);
+            e.intensity = e.intensity.max(intensity.clamp(0.0, 1.5));
+            return;
+        }
         if self.effects.len() >= MAX_EFFECTS {
-            self.effects.remove(0);
+            // Vol: het effect dat het eerst klaar is, maakt plaats (lange effecten blijven staan).
+            let soonest = self
+                .effects
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1.start + a.1.duration).total_cmp(&(b.1.start + b.1.duration)))
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.effects.remove(soonest);
         }
         let seed = self.rng.next_u64();
         self.effects.push(Instance::new(*fx, origin, now, intensity, seed, self.presses));
@@ -285,6 +302,23 @@ mod tests {
         }
         // 8 seconds at 120 BPM = 16 beats; most beats give an effect.
         assert!((8..=17).contains(&triggered), "{triggered} effecten");
+    }
+
+    #[test]
+    fn long_effects_are_extended_and_survive_many_presses() {
+        let mut le = LightEngine::new();
+        let eq = LightFx { length: 10.0, ..LightFx::new(Shape::Equalizer, Rgb::GREEN) };
+        le.trigger(&eq, Pad::grid(0, 0), 0.0, 1.0);
+        le.trigger(&eq, Pad::grid(0, 0), 4.0, 1.0);
+        assert_eq!(le.active_count(), 1, "zelfde pad = verlengen, niet stapelen");
+        // Heel veel korte effecten op andere pads mogen het lange effect niet wegduwen.
+        for i in 0..300 {
+            le.trigger(&LightFx::new(Shape::Glow, Rgb::RED), Pad::grid((i % 8) as u8, 3), 5.0 + i as f64 * 0.01, 1.0);
+        }
+        let mut f = Frame::default();
+        le.render(&mut f, 13.0, None);
+        assert!((0..8).all(|c| !f.get(Pad::grid(c, 7)).is_off()), "de equalizer loopt nog op 13 s");
+        assert!(le.effects.iter().any(|e| e.fx.shape == Shape::Equalizer));
     }
 
     #[test]

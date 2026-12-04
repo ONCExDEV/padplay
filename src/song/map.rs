@@ -168,6 +168,22 @@ impl Group {
     }
 }
 
+/// Knipmomenten op de tellen tussen `start` en `end`, met `per_beat` tikken per tel.
+pub fn beat_cuts(a: &Analysis, start: f64, end: f64, per_beat: usize) -> Vec<f64> {
+    let per_beat = per_beat.max(1);
+    let period = a.beat_period();
+    let mut out = Vec::new();
+    let mut t = a.beats.iter().copied().rfind(|&b| b <= start).unwrap_or(start);
+    while t < end {
+        let next = a.beats.iter().copied().find(|&b| b > t + 1e-6).unwrap_or(t + period);
+        for k in 0..per_beat {
+            out.push(t + (next - t) * k as f64 / per_beat as f64);
+        }
+        t = next;
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SongMap {
     pub version: u32,
@@ -299,6 +315,66 @@ impl SongMap {
         self.slices.splice(i..=i, pieces);
         self.edited = true;
         extra
+    }
+
+    /// Alle stukjes van groep `g` in tikken op dezelfde pad hakken, `per_beat` tikken per tel.
+    /// Geeft het aantal extra stukjes terug.
+    pub fn chop_group(&mut self, g: usize, a: &Analysis, per_beat: usize) -> usize {
+        let mut extra = 0;
+        let mut i = 0;
+        while i < self.slices.len() {
+            if self.slices[i].group == g {
+                let (s, e) = (self.slices[i].start, self.slices[i].end);
+                let n = self.chop_slice(i, &beat_cuts(a, s, e, per_beat));
+                extra += n;
+                i += n + 1;
+            } else {
+                i += 1;
+            }
+        }
+        extra
+    }
+
+    /// "Doorgaan op deze pad": na elk stukje van groep `g` komen de volgende `n` stukjes
+    /// (None = tot het eind van dat deel van het liedje) ook op deze pad. Dan druk je een paar
+    /// keer op dezelfde pad en gaat het liedje gewoon verder, zonder hetzelfde stukje te herhalen.
+    /// Geeft (aantal verplaatste stukjes, nieuwe index van de groep) terug.
+    pub fn continue_on_pad(&mut self, g: usize, n: Option<usize>) -> (usize, usize) {
+        let mut moved = 0;
+        let mut i = 0;
+        while i < self.slices.len() {
+            let run_end = self.slices[i].group == g && self.slices.get(i + 1).is_some_and(|s| s.group != g);
+            if !run_end {
+                i += 1;
+                continue;
+            }
+            let section = self.slices[i].section;
+            let mut k = i + 1;
+            while k < self.slices.len() {
+                let s = &mut self.slices[k];
+                let more = match n {
+                    Some(n) => k - i <= n,
+                    None => s.section == section,
+                };
+                if !more {
+                    break;
+                }
+                if s.group != g {
+                    s.group = g;
+                    moved += 1;
+                }
+                k += 1;
+            }
+            i = k;
+        }
+        if moved == 0 {
+            return (0, g);
+        }
+        // Groepen die niets meer hebben verdwijnen; zoek onze groep terug via een stukje.
+        let anchor = self.slices.iter().position(|s| s.group == g);
+        self.remove_unused_groups();
+        self.edited = true;
+        (moved, anchor.map(|i| self.slices[i].group).unwrap_or(g))
     }
 
     /// Voeg stukje `i` samen met het volgende.
@@ -1241,6 +1317,39 @@ mod tests {
         assert!((m.slices[3].end - s0.end).abs() < 1e-9);
         // Te dicht bij de rand of bij elkaar: niets doen.
         assert_eq!(m.chop_slice(0, &[m.slices[0].start + 0.01]), 0);
+    }
+
+    #[test]
+    fn continue_on_pad_moves_the_next_pieces_onto_it() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let g = m.slices[0].group;
+        let pad = m.groups[g].pad;
+        let next: Vec<f64> = m.slices[1..3].iter().map(|s| s.start).collect();
+        let (moved, g2) = m.continue_on_pad(g, Some(2));
+        assert!(moved >= 2, "{moved}");
+        assert_eq!(m.groups[g2].pad, pad, "dezelfde pad");
+        for t in next {
+            let i = m.slice_at_time(t + 0.01).unwrap();
+            assert_eq!(m.slices[i].group, g2, "stukje op {t:.2} staat nu ook op deze pad");
+        }
+        // Elk stukje houdt zijn eigen stuk muziek: geen herhaling van hetzelfde stukje.
+        assert!(m.slices.windows(2).all(|w| (w[0].end - w[1].start).abs() < 1e-9));
+        // Tot het eind van het deel.
+        let sec = m.slices[0].section;
+        let (_, g3) = m.continue_on_pad(g2, None);
+        assert!(m.slices.iter().take_while(|s| s.section == sec).all(|s| s.group == g3));
+    }
+
+    #[test]
+    fn chop_group_makes_taps_per_beat_on_every_repeat() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Easy);
+        let g = m.slices[0].group;
+        let before = m.slices.iter().filter(|s| s.group == g).count();
+        let extra = m.chop_group(g, &a, 1);
+        assert!(extra >= before, "elk stukje van een maat wordt minstens 2 tikken: {extra}");
+        assert_eq!(m.slices.iter().filter(|s| s.group == g).count(), before + extra);
     }
 
     #[test]

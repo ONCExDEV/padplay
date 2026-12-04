@@ -107,6 +107,8 @@ pub struct EditorState {
     clip: Option<(Rgb, Vec<LightFx>)>,
     /// Pad onder de muis (vorig beeldje), voor het markeren bij slepen.
     grid_hover: Option<Pad>,
+    /// Pad waarop het laatst met rechts geklikt is (snelmenu).
+    menu_pad: Option<Pad>,
     // ---- Drums ----
     pub kit_sel: Option<usize>,
     pub drum_pad_state: PadState,
@@ -147,6 +149,7 @@ impl Default for EditorState {
             rec_blank: false,
             clip: None,
             grid_hover: None,
+            menu_pad: None,
             kit_sel: None,
             drum_pad_state: PadState::default(),
             rec_pad_state: PadState::default(),
@@ -245,6 +248,197 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
     if before.brightness != after.brightness {
         target.brightness = after.brightness;
     }
+    if before.length != after.length {
+        target.length = after.length;
+    }
+    if before.neon != after.neon {
+        target.neon = after.neon;
+    }
+}
+
+/// Felle neonkleuren voor het snelmenu.
+const NEON_COLORS: [Rgb; 8] = [
+    Rgb::new(255, 20, 147),
+    Rgb::new(255, 0, 60),
+    Rgb::new(255, 95, 0),
+    Rgb::new(255, 240, 0),
+    Rgb::new(57, 255, 20),
+    Rgb::new(0, 255, 255),
+    Rgb::new(0, 140, 255),
+    Rgb::new(170, 0, 255),
+];
+
+/// Vormen die je in het snelmenu met één klik kiest.
+const QUICK_SHAPES: [Shape; 10] = [Shape::Glow, Shape::Ripple, Shape::Burst, Shape::Sweep, Shape::Equalizer, Shape::Plasma, Shape::Fire, Shape::Sparkle, Shape::Rain, Shape::Tunnel];
+
+/// Wat er in het rechtsklikmenu van een pad gekozen is.
+#[derive(Clone, Copy, Debug)]
+enum PadAction {
+    /// Pad en lichteffect deze kleur.
+    Color(Rgb),
+    /// Kleur plus neon aan.
+    NeonColor(Rgb),
+    /// Elke pad een andere kleur (regenboog).
+    Spread,
+    /// Elke pad een willekeurige kleur.
+    Shuffle,
+    Neon(bool),
+    Length(f32),
+    Shape(Shape),
+    Preview,
+    Copy,
+    Paste,
+    ClearFx,
+    /// De volgende stukjes ook op deze pad (None = tot het eind van het deel).
+    Continue(Option<usize>),
+    /// Elk stukje van deze pad in tikken per tel hakken.
+    Chop(usize),
+}
+
+/// Wat het menu moet weten over de pad(s) waarop rechts geklikt is.
+struct PadMenuInfo {
+    title: String,
+    sub: String,
+    multi: bool,
+    neon: bool,
+    length: f32,
+    shape: Option<Shape>,
+    can_paste: bool,
+}
+
+fn pad_menu(ui: &mut egui::Ui, info: &PadMenuInfo, act: &mut Option<PadAction>) {
+    ui.set_width(318.0);
+    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+    let mut pick = |a: PadAction, ui: &mut egui::Ui, close: bool| {
+        *act = Some(a);
+        if close {
+            ui.close();
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(theme::strong(&info.title));
+        ui.label(theme::small_label(&info.sub));
+    });
+    ui.add_space(2.0);
+    // ---- Kleur ----
+    ui.label(theme::overline("Kleur"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        for c in QUICK_COLORS {
+            if theme::swatch(ui, theme::led(c), false, 16.0).on_hover_text(c.to_hex()).clicked() {
+                pick(PadAction::Color(c), ui, false);
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        ui.label(theme::small_label("Neon"));
+        for c in NEON_COLORS {
+            if theme::swatch(ui, theme::led(c), false, 16.0).on_hover_text("Neonkleur: zet ook neon aan").clicked() {
+                pick(PadAction::NeonColor(c), ui, false);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let tip = if info.multi { "De gekozen pads krijgen elk een andere kleur" } else { "Alle pads op deze pagina krijgen elk een andere kleur" };
+        if theme::pill(ui, "Elke pad een andere kleur", false).on_hover_text(tip).clicked() {
+            pick(PadAction::Spread, ui, false);
+        }
+        if theme::pill(ui, "Verrassing", false).on_hover_text("Willekeurige kleuren").clicked() {
+            pick(PadAction::Shuffle, ui, false);
+        }
+    });
+    ui.separator();
+    // ---- Licht ----
+    ui.horizontal(|ui| {
+        ui.label(theme::overline("Lichteffect"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut neon = info.neon;
+            if theme::toggle(ui, &mut neon).on_hover_text("Felle kleur, witte kern, bredere gloed").changed() {
+                pick(PadAction::Neon(neon), ui, false);
+            }
+            ui.label(theme::small_label("Neon"));
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        for s in QUICK_SHAPES {
+            if theme::pill(ui, s.name(), info.shape == Some(s)).clicked() {
+                pick(PadAction::Shape(s), ui, false);
+            }
+        }
+    });
+    ui.label(theme::small_label("Hoe lang het licht doorgaat"));
+    ui.horizontal_wrapped(|ui| {
+        for (len, label) in LENGTHS {
+            let on = if len == 0.0 { info.length == 0.0 } else { (info.length - len).abs() < 0.01 };
+            if theme::pill(ui, label, on).clicked() {
+                pick(PadAction::Length(len), ui, false);
+            }
+        }
+    });
+    ui.separator();
+    // ---- Meerdere keren tikken ----
+    ui.horizontal(|ui| {
+        ui.label(theme::overline("Vaker op deze pad drukken"));
+        theme::info(ui, "Doorgaan: de volgende stukjes van het liedje komen ook op deze pad.\nDruk er een paar keer op en het liedje gaat gewoon verder.\n\nTikken: elk stukje van deze pad wordt in tellen gehakt.");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(theme::small_label("Doorgaan"));
+        for (n, label) in [(Some(1), "+1"), (Some(2), "+2"), (Some(4), "+4"), (None, "tot eind van het deel")] {
+            if theme::pill(ui, label, false).on_hover_text("Volgende stukjes ook op deze pad").clicked() {
+                pick(PadAction::Continue(n), ui, true);
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(theme::small_label("Tikken"));
+        for (n, label) in [(1usize, "per tel"), (2, "per ½ tel")] {
+            if theme::pill(ui, label, false).clicked() {
+                pick(PadAction::Chop(n), ui, true);
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::new(theme::icon_text(icon::PLAY, "Voorbeeld")).frame(false)).clicked() {
+            pick(PadAction::Preview, ui, false);
+        }
+        if ui.add(egui::Button::new(theme::icon_text(icon::COPY, "Kopiëren")).frame(false)).clicked() {
+            pick(PadAction::Copy, ui, true);
+        }
+        if ui.add_enabled(info.can_paste, egui::Button::new(theme::icon_text(icon::PASTE, "Plakken")).frame(false)).clicked() {
+            pick(PadAction::Paste, ui, true);
+        }
+        if ui.add(egui::Button::new(theme::icon_text(icon::DELETE, "Effect weg")).frame(false)).clicked() {
+            pick(PadAction::ClearFx, ui, true);
+        }
+    });
+}
+
+/// Snelle keuzes voor de duur van het licht (0 = automatisch).
+const LENGTHS: [(f32, &str); 6] = [(0.0, "Normaal"), (2.0, "2 s"), (4.0, "4 s"), (8.0, "8 s"), (10.0, "10 s"), (16.0, "16 s")];
+
+/// Duur van een lichteffect kiezen: snelle knoppen plus een schuifje. Geeft true bij een wijziging.
+fn length_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
+    let mut changed = false;
+    let cycle = fx.cycle() as f32;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+        for (len, label) in LENGTHS {
+            let on = if len == 0.0 { !fx.is_long() } else { fx.is_long() && (fx.length - len).abs() < 0.01 };
+            if theme::pill(ui, label, on).clicked() {
+                fx.length = len;
+                changed = true;
+            }
+        }
+    });
+    let mut len = if fx.is_long() { fx.length } else { 0.0 };
+    let slider = egui::Slider::new(&mut len, 0.0..=lights::fx::MAX_LENGTH).step_by(0.5).custom_formatter(move |v, _| if (v as f32) <= cycle { format!("normaal ({cycle:.1} s)") } else { format!("{v:.1} s") });
+    if ui.add(slider).on_hover_text("Hoe lang het licht doorgaat. Equalizer, plasma en vuur blijven bewegen; een rimpeling of sweep herhaalt zich.").changed() {
+        fx.length = len;
+        changed = true;
+    }
+    changed
 }
 
 /// Klein 8×8-voorbeeld van een effect dat steeds opnieuw afspeelt.
@@ -576,6 +770,24 @@ impl App {
         {
             self.drop_preset_on_pad(*d, pad, now);
         }
+        // Rechtsklik: snelmenu voor de pad (of de hele selectie als die pad erbij hoort).
+        if let Some(p) = r.secondary {
+            self.editor.menu_pad = Some(p);
+            if p.is_grid() && !self.editor.sel_pads.contains(&p) {
+                self.editor.sel_pads = vec![p];
+            }
+        }
+        if let Some(resp) = &r.response {
+            let info = if self.editor.menu_pad.is_some_and(|p| p.is_grid()) { self.pad_menu_info() } else { None };
+            let mut act: Option<PadAction> = None;
+            if let Some(info) = info {
+                // Open laten bij klikken in het menu: zo kies je kleur, neon en duur na elkaar.
+                egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| pad_menu(ui, &info, &mut act));
+            }
+            if let Some(a) = act {
+                self.apply_pad_action(a, now);
+            }
+        }
         ui.add_space(8.0);
         // Pagina's en selectie.
         let pages = self.game.song.as_ref().map(|s| s.map.pages).unwrap_or(1);
@@ -711,6 +923,170 @@ impl App {
         self.toast_info(format!("Stijl van {} naar {}", pad_view::pad_name(from), pad_view::pad_name(to)));
     }
 
+    /// Wat het rechtsklikmenu over de gekozen pads moet weten (None = geen pad met een stukje).
+    fn pad_menu_info(&self) -> Option<PadMenuInfo> {
+        let groups = self.selected_groups();
+        let s = self.game.song.as_ref()?;
+        let &first = groups.first()?;
+        let g = &s.map.groups[first];
+        let fx = g.lights.get(self.editor.layer.min(g.lights.len().saturating_sub(1)));
+        let (title, sub) = if groups.len() == 1 {
+            let n = s.map.slices.iter().filter(|sl| sl.group == first).count();
+            (format!("Pad {}", pad_view::pad_name(g.pad)), format!("{n} stukje{}", if n == 1 { "" } else { "s" }))
+        } else {
+            (format!("{} pads", groups.len()), "samen".to_string())
+        };
+        Some(PadMenuInfo {
+            title,
+            sub,
+            multi: groups.len() > 1,
+            neon: fx.is_some_and(|f| f.neon),
+            length: fx.filter(|f| f.is_long()).map(|f| f.length).unwrap_or(0.0),
+            shape: fx.map(|f| f.shape),
+            can_paste: self.editor.clip.is_some(),
+        })
+    }
+
+    /// Een keuze uit het rechtsklikmenu uitvoeren op de gekozen pads.
+    fn apply_pad_action(&mut self, act: PadAction, now: f64) {
+        let groups = self.selected_groups();
+        if groups.is_empty() {
+            return;
+        }
+        let page = self.editor.page;
+        let layer = self.editor.layer;
+        match act {
+            PadAction::Preview => {
+                self.preview_selection(now);
+                return;
+            }
+            PadAction::Copy => {
+                self.studio_copy_style();
+                return;
+            }
+            PadAction::Paste => {
+                self.studio_paste_style(None);
+                return;
+            }
+            PadAction::ClearFx => {
+                self.studio_clear_fx();
+                return;
+            }
+            _ => {}
+        }
+        let Some(song) = self.game.song.as_mut() else { return };
+        let m = &mut song.map;
+        // Lagen van een pad; zonder effect komt er een gloed bij, zodat de keuze iets doet.
+        fn ensure_layer(m: &mut SongMap, g: usize) {
+            if m.groups[g].lights.is_empty() {
+                let c = m.groups[g].color;
+                m.groups[g].lights.push(LightFx::new(Shape::Glow, c));
+            }
+        }
+        let mut structure = false;
+        match act {
+            PadAction::Color(c) | PadAction::NeonColor(c) => {
+                for &g in &groups {
+                    m.set_group_color(g, c);
+                    for fx in m.groups[g].lights.iter_mut() {
+                        fx.color = c;
+                    }
+                    if matches!(act, PadAction::NeonColor(_)) {
+                        ensure_layer(m, g);
+                        for fx in m.groups[g].lights.iter_mut() {
+                            fx.neon = true;
+                        }
+                    }
+                }
+                self.cfg.recent_colors.retain(|x| *x != c);
+                self.cfg.recent_colors.insert(0, c);
+                self.cfg.recent_colors.truncate(12);
+            }
+            PadAction::Spread | PadAction::Shuffle => {
+                // Eén pad gekozen: de hele pagina. Op volgorde van de grid (rij na rij).
+                let mut targets: Vec<usize> = if groups.len() > 1 { groups.clone() } else { m.groups_on_page(page).map(|(g, _)| g).collect() };
+                targets.sort_by_key(|&g| m.groups[g].pad.grid_pos().map(|(c, r)| (r, c)).unwrap_or((9, 9)));
+                let n = targets.len().max(1);
+                let mut last: Option<usize> = None;
+                for (k, &g) in targets.iter().enumerate() {
+                    let c = if matches!(act, PadAction::Spread) {
+                        Rgb::hsv(k as f32 / n as f32 * 0.9, 1.0, 1.0)
+                    } else {
+                        // Willekeurig uit de snelle kleuren (zonder wit), nooit twee keer dezelfde na elkaar.
+                        let mut i = self.editor.rng.below(QUICK_COLORS.len() - 1);
+                        if Some(i) == last {
+                            i = (i + 1) % (QUICK_COLORS.len() - 1);
+                        }
+                        last = Some(i);
+                        QUICK_COLORS[i]
+                    };
+                    m.set_group_color(g, c);
+                    for fx in m.groups[g].lights.iter_mut() {
+                        fx.color = c;
+                    }
+                }
+            }
+            PadAction::Neon(on) => {
+                for &g in &groups {
+                    if on {
+                        ensure_layer(m, g);
+                    }
+                    for fx in m.groups[g].lights.iter_mut() {
+                        fx.neon = on;
+                    }
+                }
+            }
+            PadAction::Length(len) => {
+                for &g in &groups {
+                    if len > 0.0 {
+                        ensure_layer(m, g);
+                    }
+                    for fx in m.groups[g].lights.iter_mut() {
+                        fx.length = len;
+                    }
+                }
+            }
+            PadAction::Shape(shape) => {
+                for &g in &groups {
+                    ensure_layer(m, g);
+                    let lights = &mut m.groups[g].lights;
+                    let l = layer.min(lights.len() - 1);
+                    lights[l].shape = shape;
+                }
+            }
+            PadAction::Continue(n) => {
+                let Some(&g) = groups.first() else { return };
+                let (moved, _) = m.continue_on_pad(g, n);
+                if moved == 0 {
+                    self.toast_info("Daarna komt er niets meer om op deze pad te zetten");
+                    return;
+                }
+                structure = true;
+                self.toast_good(format!("{moved} {} nu ook op deze pad: druk er een paar keer op en het liedje gaat verder", if moved == 1 { "stukje staat" } else { "stukjes staan" }));
+            }
+            PadAction::Chop(per_beat) => {
+                let mut extra = 0;
+                // Hakken maakt geen nieuwe groepen, dus de nummers blijven kloppen.
+                for &g in &groups {
+                    extra += m.chop_group(g, &song.analysis, per_beat);
+                }
+                if extra == 0 {
+                    self.toast_info("Deze stukjes zijn al zo kort als een tel");
+                    return;
+                }
+                structure = true;
+                self.toast_good(format!("{extra} extra tikken op dezelfde pad"));
+            }
+            PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx => {}
+        }
+        self.save_map();
+        if structure {
+            self.game.reset();
+        } else {
+            self.preview_selection(now);
+        }
+    }
+
     /// Een wijziging van buiten de Studio-weergave (sneltoets) als één stap ongedaan te maken.
     pub(super) fn studio_undoable(&mut self, f: impl FnOnce(&mut Self)) {
         let before = self.game.song.as_ref().map(|s| s.map.clone());
@@ -797,7 +1173,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(if self.editor.sel_pads.is_empty() { "Kies een pad" } else { "Lege pad" }));
-                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren");
+                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren");
                 });
             });
             return;
@@ -990,6 +1366,19 @@ impl App {
                     ui.add(egui::Slider::new(&mut fx.size, 0.5..=4.0).custom_formatter(|v, _| format!("{v:.1}")));
                     ui.label(theme::overline("Helderheid"));
                     ui.add(egui::Slider::new(&mut fx.brightness, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    ui.label(theme::overline("Duur"));
+                    if length_picker(ui, &mut fx) {
+                        preview = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(theme::overline("Neon"));
+                        theme::info(ui, "Felle, verzadigde kleur met een witte kern en een bredere gloed");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::toggle(ui, &mut fx.neon).changed() {
+                                preview = true;
+                            }
+                        });
+                    });
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if theme::button(ui, icon::PLAY, "Voorbeeld").clicked() {
@@ -1765,6 +2154,22 @@ impl App {
                     }
                 }
             });
+            // Volgende stukjes op dezelfde pad: vaker drukken en het liedje gaat verder.
+            if m.groups[sl.group].placed() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::overline("Doorgaan op deze pad"));
+                    theme::info(ui, "De volgende stukjes van het liedje komen ook op deze pad.\nDruk er een paar keer op en het liedje gaat gewoon verder,\nzonder hetzelfde stukje te herhalen.");
+                    for (n, label) in [(Some(1), "+1"), (Some(2), "+2"), (Some(4), "+4"), (None, "Tot eind van het deel")] {
+                        if theme::pill(ui, label, false).clicked() {
+                            let (moved, g) = m.continue_on_pad(sl.group, n);
+                            if moved > 0 {
+                                self.editor.selected_group = Some(g);
+                                *edit = Edit::Structure;
+                            }
+                        }
+                    }
+                });
+            }
         });
         if let Some((a, b)) = play {
             self.preview(a, b);

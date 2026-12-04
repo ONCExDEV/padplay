@@ -135,6 +135,9 @@ left/right half (4×8) — on every page. The melody pieces go on the rest of th
   (a stutter or roll). It does not count as a mistake.
 - Studio → Indeling (*Layout*) → **Tikken op deze pad** (*taps on this pad*): chop a piece into taps that all stay on
   the **same pad**, per beat, ½ beat, ¼ beat or 2×/3×/4×. Fast passages then become quick repeated taps on one pad.
+- **Doorgaan op deze pad** (*continue on this pad*), in Studio → Indeling or by right-clicking a pad in Studio → Licht:
+  the next pieces of the song go on the same pad. Pressing that pad several times plays the song onwards,
+  piece after piece, instead of repeating one piece.
 - Both options can be switched off in Settings → Spelen.
 
 ## Looper (Jam)
@@ -198,11 +201,36 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
       (a rainbow sweep goes left and right at once), a pad on the edge goes to the opposite side, a corner goes diagonally.
     - Fixed directions: up, down, left, right, the 4 diagonals, **both sides horizontal**, **both sides vertical** and **all sides**.
   - **Snelheid** (*speed*), **grootte** (*size*) and **helderheid** (*brightness*).
+  - **Duur** (*duration*): Normaal (one animation) up to 30 seconds. A long effect keeps going cleanly
+    while the song plays.
+    - Equalizer, plasma, fire, radar, waves and the like keep moving.
+    - Ripples, sweeps, rain and the like repeat.
+    - At the end the effect fades out smoothly.
+    - Pressing the same pad again **extends** a running long effect instead of stacking a second one on
+      top, so it stays clean.
+    - When many effects run at once, the one closest to ending makes room first, so long effects are not
+      cut off.
+  - **Neon**: a bright, fully saturated colour with a slightly white core and a wider glow.
 - **Presets**: **more than 700** ready-made effects with a moving preview, in 12 categories
   (basic, rings, lines, sweeps, both sides, rainbow, particles, motion, shapes, full grid, drums, themes).
   Themes put every shape in fire, ice, neon, sunset, ocean, forest, lava, gold, candy, mint, purple, cyber, cherry, white and rainbow colours.
   Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
   **drag it onto any pad**.
+- **Right-click a pad** for a quick menu. If the pad is part of the selection, the menu works on all selected
+  pads.
+  - **Kleur** (*colour*): 16 colours plus 8 neon colours. A neon colour also switches neon on. Pad and light
+    effect take the colour together.
+  - **Elke pad een andere kleur** (*every pad a different colour*): a rainbow across the selection, or across
+    the whole page if you picked one pad. **Verrassing** (*surprise*) gives random colours.
+  - **Lichteffect** (*light effect*): neon on/off, and one click for glow, ripple, explosion, sweep, equalizer,
+    plasma, flames, sparkle, rain or tunnel.
+  - **Hoe lang het licht doorgaat** (*how long the light lasts*): Normaal, 2, 4, 8, 10 or 16 seconds.
+  - **Vaker op deze pad drukken** (*press this pad more often*):
+    - *Doorgaan* (*continue*) +1, +2, +4 or "to the end of the section" puts the next pieces of the song on
+      this pad too. Press it a few times and the song simply continues, without repeating the same piece.
+    - *Tikken* (*taps*) chops every piece of the pad into taps per beat or per half beat.
+  - Preview, copy, paste and remove effect.
+  - Everything can be undone with Ctrl+Z.
 - **Copy a style**: drag one pad onto another to copy its **colour and light effect** together, or use the copy/paste
   buttons (Ctrl+C / Ctrl+V). The style also goes onto the Windows clipboard, so you can paste it into another song.
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).

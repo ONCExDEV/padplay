@@ -230,6 +230,18 @@ impl Shape {
         matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix)
     }
 
+    /// Hoe deze vorm doorgaat in een lang effect.
+    pub fn sustain(self) -> Sustain {
+        use Shape::*;
+        match self {
+            Glow | Pulse | Hold | Sparkle | Spiral | Strobe | Checker | Glitch | Flash | Shutter => Sustain::Hold(0.0),
+            Echo => Sustain::Hold(0.1),
+            Heart => Sustain::Hold(0.4),
+            Radar | Border | Tunnel | Equalizer | Scanner | Plasma | Pinwheel | Waves | Orbit | Fire | Helix | Fill => Sustain::Hold(0.5),
+            _ => Sustain::Repeat,
+        }
+    }
+
     /// Duration in seconds at speed 1.
     pub fn base_duration(self) -> f64 {
         use Shape::*;
@@ -467,6 +479,12 @@ pub struct LightFx {
     pub size: f32,
     /// 0.1..1.
     pub brightness: f32,
+    /// Hoe lang het effect duurt in seconden (0 = automatisch: één keer de animatie).
+    /// Langer = de animatie blijft doorgaan (equalizer, plasma, vuur…) of herhaalt zich
+    /// (rimpeling, sweep…) tot de tijd om is, en dooft dan rustig uit.
+    pub length: f32,
+    /// Neon: felle, verzadigde kleur met een witte kern en een bredere gloed.
+    pub neon: bool,
 }
 
 impl Default for LightFx {
@@ -480,17 +498,42 @@ impl Default for LightFx {
             speed: 1.0,
             size: 1.0,
             brightness: 1.0,
+            length: 0.0,
+            neon: false,
         }
     }
 }
+
+/// Langste instelbare duur (s).
+pub const MAX_LENGTH: f32 = 30.0;
 
 impl LightFx {
     pub fn new(shape: Shape, color: Rgb) -> Self {
         Self { shape, color, ..Default::default() }
     }
 
-    pub fn duration(&self) -> f64 {
+    /// Eén keer de animatie (s).
+    pub fn cycle(&self) -> f64 {
         self.shape.base_duration() / self.speed.clamp(0.2, 5.0) as f64
+    }
+
+    /// Duurt het effect langer dan één keer de animatie?
+    pub fn is_long(&self) -> bool {
+        self.length as f64 > self.cycle() + 1e-3
+    }
+
+    /// Totale duur (s).
+    pub fn duration(&self) -> f64 {
+        let cycle = self.cycle();
+        if !self.is_long() {
+            return cycle;
+        }
+        let len = self.length.min(MAX_LENGTH) as f64;
+        match self.shape.sustain() {
+            // Hele herhalingen, zodat het netjes eindigt.
+            Sustain::Repeat => (len / cycle).round().max(1.0) * cycle,
+            Sustain::Hold(_) => len,
+        }
     }
 
     /// Short description, e.g. "Sweep · Regenboog · ↙".
@@ -500,8 +543,50 @@ impl LightFx {
             s.push_str(" · ");
             s.push_str(self.direction.arrow());
         }
+        if self.is_long() {
+            s.push_str(&format!(" · {:.0} s", self.duration()));
+        }
+        if self.neon {
+            s.push_str(" · neon");
+        }
         s
     }
+}
+
+/// Hoe een vorm doorgaat als het effect langer duurt dan één animatie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sustain {
+    /// De animatie begint telkens opnieuw (een rimpeling, sweep of regenbui na elkaar).
+    Repeat,
+    /// De animatie loopt gewoon door; de helderheid blijft staan op het punt `0..1` van de
+    /// gewone levensduur (bv. 0,5 = midden: de equalizer op volle hoogte) en dooft aan het eind uit.
+    Hold(f32),
+}
+
+/// Waar een effect is: `a` = plek in de huidige animatie (0..1), `t` = doorlopende tijd in
+/// animaties (voor ronddraaien en golven), `fa` = plek in het in- en uitfaden (0..1).
+/// Voor een gewoon (kort) effect zijn ze alle drie gelijk.
+#[derive(Clone, Copy, Debug)]
+struct Phase {
+    a: f32,
+    t: f32,
+    fa: f32,
+    seed: u64,
+    n: u32,
+    /// Extra uitfaden aan het eind (lange effecten die zelf niet uitfaden).
+    tail: f32,
+}
+
+/// Neon-kleur: volle verzadiging, witte kern bij de felste plekken, bredere gloed.
+pub fn neon(c: Rgb, v: f32) -> (Rgb, f32) {
+    let [r, g, b] = c.to_f32();
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let sat = if max > 1e-4 { (max - min) / max } else { 0.0 };
+    let base = if sat < 0.15 { Rgb::new(190, 225, 255) } else { Rgb::hsv(hue_of(c), 1.0, 1.0) };
+    let v = v.clamp(0.0, 1.0).powf(0.55);
+    let core = ((v - 0.82) / 0.18).clamp(0.0, 1.0) * 0.3;
+    (base.lerp(Rgb::WHITE, core), v)
 }
 
 /// Hue (0..1) of a colour; grey counts as red.
@@ -578,6 +663,8 @@ pub struct Instance {
     prange: (f32, f32),
     pub start: f64,
     pub duration: f64,
+    /// Eén keer de animatie (s); kleiner dan `duration` bij een lang effect.
+    pub cycle: f64,
     pub intensity: f32,
     pub seed: u64,
     /// Number of the press (for "next colour per press").
@@ -605,6 +692,7 @@ impl Instance {
             prange,
             start,
             duration: fx.duration(),
+            cycle: fx.cycle(),
             intensity: intensity.clamp(0.0, 1.5),
             seed,
             n,
@@ -616,39 +704,92 @@ impl Instance {
         now - self.start < self.duration
     }
 
+    pub fn is_long(&self) -> bool {
+        self.duration > self.cycle + 1e-3
+    }
+
+    /// Een lang effect opnieuw ingedrukt: niet stapelen of opnieuw beginnen, maar vanaf nu weer
+    /// de hele duur laten doorgaan (zonder hapering).
+    pub fn extend(&mut self, now: f64) {
+        let elapsed = (now - self.start).max(0.0);
+        let len = self.fx.duration();
+        let mut total = elapsed + len;
+        if self.fx.shape.sustain() == Sustain::Repeat {
+            total = (total / self.cycle).ceil() * self.cycle;
+        }
+        self.duration = self.duration.max(total);
+    }
+
+    fn phase(&self, now: f64) -> Option<Phase> {
+        let e = now - self.start;
+        if e < 0.0 || e >= self.duration {
+            return None;
+        }
+        let c = self.cycle.max(1e-3);
+        if !self.is_long() {
+            let a = (e / self.duration) as f32;
+            return Some(Phase { a, t: a, fa: a, seed: self.seed, n: self.n, tail: 1.0 });
+        }
+        Some(match self.fx.shape.sustain() {
+            Sustain::Repeat => {
+                let k = (e / c).floor();
+                let a = ((e - k * c) / c) as f32;
+                let k = k as u64;
+                Phase { a, t: a, fa: a, seed: self.seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15), n: self.n.wrapping_add(k as u32), tail: 1.0 }
+            }
+            Sustain::Hold(h) => {
+                let h = h as f64;
+                let left = self.duration - e;
+                let fa = if e < h * c {
+                    e / c
+                } else if left < (1.0 - h) * c {
+                    1.0 - left / c
+                } else {
+                    h
+                };
+                let tail = smooth((left / 0.3) as f32);
+                Phase { a: (e / c).fract() as f32, t: (e / c) as f32, fa: fa as f32, seed: self.seed, n: self.n, tail }
+            }
+        })
+    }
+
     /// Colour of this effect at grid position (column, row from the top).
     pub fn sample(&self, col: f32, row: f32, now: f64) -> Rgb {
-        let a = ((now - self.start) / self.duration) as f32;
-        if !(0.0..1.0).contains(&a) {
-            return Rgb::BLACK;
-        }
-        let (v, u) = self.shape_value(col, row, a);
-        let v = v * self.intensity * self.fx.brightness.clamp(0.0, 1.0);
+        let Some(ph) = self.phase(now) else { return Rgb::BLACK };
+        let (v, u) = self.shape_value(col, row, &ph);
+        let v = v * ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0);
         if v <= 0.004 {
             return Rgb::BLACK;
         }
-        self.color_at(u, a).scale(v.min(1.0))
+        let c = self.color_at(u, ph.t, ph.n);
+        if self.fx.neon {
+            let (c, v) = neon(c, v.min(1.0));
+            return c.scale(v);
+        }
+        c.scale(v.min(1.0))
     }
 
-    fn color_at(&self, u: f32, a: f32) -> Rgb {
+    fn color_at(&self, u: f32, t: f32, n: u32) -> Rgb {
         let fx = &self.fx;
         match fx.palette {
             Palette::Solid => fx.color,
             Palette::Gradient => fx.color.lerp(fx.color2, u),
             Palette::Rainbow => Rgb::hsv(hue_of(fx.color) + u, 1.0, 1.0),
-            Palette::RainbowFlow => Rgb::hsv(hue_of(fx.color) + u - a * 1.2, 1.0, 1.0),
+            Palette::RainbowFlow => Rgb::hsv(hue_of(fx.color) + u - t * 1.2, 1.0, 1.0),
             Palette::Random => Rgb::hsv(self.random_hue + u * 0.15, 0.95, 1.0),
-            Palette::Cycle => Rgb::hsv(hue_of(fx.color) + self.n as f32 * 0.137, 0.95, 1.0),
+            Palette::Cycle => Rgb::hsv(hue_of(fx.color) + n as f32 * 0.137, 0.95, 1.0),
         }
     }
 
     /// (brightness 0..1, colour position 0..1) for one grid cell.
-    fn shape_value(&self, col: f32, row: f32, a: f32) -> (f32, f32) {
+    fn shape_value(&self, col: f32, row: f32, ph: &Phase) -> (f32, f32) {
+        // a = plek in de animatie, t = doorlopend (draaien, golven), fa = in- en uitfaden.
+        let (a, t, fa, seed) = (ph.a, ph.t, ph.fa, ph.seed);
         let (ox, oy) = self.origin;
         let dx = col - ox;
         let dy = row - oy;
         let d = (dx * dx + dy * dy).sqrt();
-        let fade = 1.0 - a;
+        let fade = 1.0 - fa;
         let s = self.fx.size.clamp(0.3, 4.0);
         let w = 0.5 * s;
         let (ux, uy) = self.dir;
@@ -656,7 +797,7 @@ impl Instance {
         let (p, q) = project(self.origin, self.dir, self.mirror, col, row);
         let (pmin, pmax) = self.prange;
         let span = (pmax - pmin).max(1.0);
-        let base_t = a * self.fx.shape.base_duration() as f32;
+        let base_t = t * self.fx.shape.base_duration() as f32;
         let core = |d: f32| -> f32 {
             let rc = 0.5 + (s - 1.0).max(0.0) * 0.6;
             if d < rc { 1.0 } else { gauss(d - rc, 0.9 * s) * 0.55 }
@@ -668,10 +809,10 @@ impl Instance {
         match self.fx.shape {
             Glow => (core(d) * fade.powf(1.5), d / 6.0),
             Pulse => {
-                let blink = 0.5 + 0.5 * (a * 3.0 * TAU).cos();
-                (core(d) * blink * (1.0 - a * 0.4), d / 6.0)
+                let blink = 0.5 + 0.5 * (t * 3.0 * TAU).cos();
+                (core(d) * blink * (1.0 - fa * 0.4), d / 6.0)
             }
-            Hold => (core(d) * if a < 0.7 { 1.0 } else { (1.0 - a) / 0.3 }, d / 6.0),
+            Hold => (core(d) * if fa < 0.7 { 1.0 } else { (1.0 - fa) / 0.3 }, d / 6.0),
             Ripple => {
                 let r = a * 9.5;
                 let mut v = gauss(d - r, 0.55 * s) * fade;
@@ -758,12 +899,12 @@ impl Instance {
                 if (lane as f32).abs() > 2.0 * s + 0.5 {
                     return (0.0, 0.0);
                 }
-                let delay = hash(self.seed, lane, 1) * 0.45;
+                let delay = hash(seed,lane, 1) * 0.45;
                 if a < delay {
                     return (0.0, 0.0);
                 }
                 let k = (a - delay) / (1.0 - delay);
-                let head = pmin - 1.0 + k * (span + 4.0) * (0.85 + 0.3 * hash(self.seed, lane, 2));
+                let head = pmin - 1.0 + k * (span + 4.0) * (0.85 + 0.3 * hash(seed,lane, 2));
                 let len = 2.5;
                 let v = if p <= head && p >= head - len { 1.0 - (head - p) / len } else { 0.0 };
                 (v, ((p - pmin) / span).clamp(0.0, 1.0))
@@ -771,22 +912,22 @@ impl Instance {
             Sparkle => {
                 let (ci, ri) = (col as i32, row as i32);
                 let near = (-(d * d) / (3.0 * s * s)).exp();
-                let phase = hash(self.seed, ci, ri);
-                let freq = 3.0 + hash(self.seed, ci + 17, ri) * 5.0;
-                let tw = ((a * freq + phase) * TAU).sin().max(0.0);
-                let on = hash(self.seed, ci, ri + 31) < 0.55;
-                (if on { tw * near * fade } else { 0.0 }, hash(self.seed, ci + 5, ri + 7))
+                let phase = hash(seed,ci, ri);
+                let freq = 3.0 + hash(seed,ci + 17, ri) * 5.0;
+                let tw = ((t * freq + phase) * TAU).sin().max(0.0);
+                let on = hash(seed,ci, ri + 31) < 0.55;
+                (if on { tw * near * fade } else { 0.0 }, hash(seed,ci + 5, ri + 7))
             }
             Confetti => {
                 let (ci, ri) = (col as i32, row as i32);
                 let density = 0.35 + 0.15 * s;
-                if hash(self.seed, ci, ri + 3) > density {
+                if hash(seed,ci, ri + 3) > density {
                     return (0.0, 0.0);
                 }
-                let t0 = hash(self.seed, ci, ri) * 0.75;
+                let t0 = hash(seed,ci, ri) * 0.75;
                 let local = (a - t0) / 0.25;
                 let v = if (0.0..1.0).contains(&local) { (1.0 - local).powf(1.5) } else { 0.0 };
-                (v, hash(self.seed, ci + 9, ri + 1))
+                (v, hash(seed,ci + 9, ri + 1))
             }
             Fireworks => {
                 if a < 0.3 {
@@ -797,8 +938,8 @@ impl Instance {
                     let b = (a - 0.3) / 0.7;
                     let r = b * 4.5 * s.clamp(0.7, 2.0);
                     let mut v = gauss(d - r, 0.7) * (1.0 - b);
-                    if d < r && hash(self.seed, col as i32, row as i32) < 0.35 {
-                        let tw = ((b * 9.0 + hash(self.seed, row as i32, col as i32)) * TAU).sin().max(0.0);
+                    if d < r && hash(seed,col as i32, row as i32) < 0.35 {
+                        let tw = ((b * 9.0 + hash(seed,row as i32, col as i32)) * TAU).sin().max(0.0);
                         v = v.max(0.6 * tw * (1.0 - b));
                     }
                     if b < 0.12 && d < 1.0 {
@@ -810,7 +951,7 @@ impl Instance {
             Meteors => {
                 let mut best = (0.0f32, 0.0f32);
                 for k in 0..3 {
-                    let off = (hash(self.seed, k, 11) - 0.5) * 8.0;
+                    let off = (hash(seed,k, 11) - 0.5) * 8.0;
                     let delay = k as f32 * 0.18;
                     if a < delay {
                         continue;
@@ -830,7 +971,7 @@ impl Instance {
             }
             Radar => {
                 let theta = dy.atan2(dx);
-                let beam = a * TAU * 1.25;
+                let beam = t * TAU * 1.25;
                 let diff = (beam - theta).rem_euclid(TAU);
                 let mut v = (-diff * 1.6 / s).exp();
                 if d < 0.5 {
@@ -839,14 +980,14 @@ impl Instance {
                 if d > 9.0 {
                     v = 0.0;
                 }
-                (v * envelope(a, 0.08, 0.25), d / 9.0)
+                (v * envelope(fa, 0.08, 0.25), d / 9.0)
             }
             Spiral => {
                 let theta = dy.atan2(dx);
                 let arms = (1.0 + s).round();
-                let phase = theta * arms + d * 0.9 - a * TAU * 2.0;
+                let phase = theta * arms + d * 0.9 - t * TAU * 2.0;
                 let v = (phase.cos() * 0.5 + 0.5).powf(4.0);
-                let reach = a * 14.0;
+                let reach = t * 14.0;
                 (if d <= reach { v * fade.powf(0.5) } else { 0.0 }, d / 9.0)
             }
             Snake => {
@@ -887,57 +1028,57 @@ impl Instance {
                     _ => per(0, pr),
                 };
                 let di = (per(c, r) - start).rem_euclid(28.0);
-                let head = a * 42.0;
+                let head = t * 42.0;
                 let len = 8.0 * s;
                 let mut v = 0.0f32;
-                for lap in 0..2 {
+                for lap in 0..(head / 28.0) as i32 + 2 {
                     let x = head - (di + lap as f32 * 28.0);
                     if (0.0..=len).contains(&x) {
                         v = v.max(1.0 - x / len);
                     }
                 }
-                (v * envelope(a, 0.0, 0.15), per(c, r) / 28.0)
+                (v * envelope(fa, 0.0, 0.15), per(c, r) / 28.0)
             }
             Flash => {
-                let base = if a < 0.12 { 1.0 } else { (1.0 - (a - 0.12) / 0.88).powi(2) };
+                let base = if fa < 0.12 { 1.0 } else { (1.0 - (fa - 0.12) / 0.88).powi(2) };
                 (base * (0.55 + 0.45 * (-(d * d) / 12.0).exp()), d / 10.0)
             }
             Strobe => {
                 let count = 3.0 + s * 2.0;
-                let on = (a * count).fract() < 0.45;
-                (if on { 1.0 - a * 0.3 } else { 0.0 }, d / 10.0)
+                let on = (t * count).fract() < 0.45;
+                (if on { 1.0 - fa * 0.3 } else { 0.0 }, d / 10.0)
             }
             Checker => {
-                let k = (a * 6.0).floor() as i32;
+                let k = (t * 6.0).floor() as i32;
                 let parity = (col as i32 + row as i32) % 2;
                 (if parity == k % 2 { fade.powf(0.5) } else { 0.0 }, parity as f32 * 0.5)
             }
             Fill => {
                 let x = (p - pmin) / span;
-                ((PI * a).sin().powf(1.5), x)
+                ((PI * fa).sin().powf(1.5), x)
             }
             Tunnel => {
                 let dcc = (col - 3.5).abs().max((row - 3.5).abs());
-                let phase = (dcc * 0.5 / s - a * 3.0).rem_euclid(1.0);
+                let phase = (dcc * 0.5 / s - t * 3.0).rem_euclid(1.0);
                 let v = if phase < 0.4 { 1.0 - phase / 0.4 } else { 0.0 };
-                (v * envelope(a, 0.1, 0.3), dcc / 3.5)
+                (v * envelope(fa, 0.1, 0.3), dcc / 3.5)
             }
             Equalizer => {
                 let c = col as i32;
-                let f = 5.0 + hash(self.seed, c, 3) * 7.0;
-                let ph = hash(self.seed, c, 4) * TAU;
+                let f = 5.0 + hash(seed, c, 3) * 7.0;
+                let ph = hash(seed, c, 4) * TAU;
                 let h = 8.0 * (0.12 + 0.88 * (0.5 + 0.5 * (base_t * f + ph).sin()).powf(1.3));
-                let env = (PI * a).sin().powf(0.5);
+                let env = (PI * fa).sin().powf(0.5);
                 let height = 7.0 - row;
                 (if height < h * env { 1.0 } else { 0.0 }, height / 7.0)
             }
             Scanner => {
                 let horizontal = ux.abs() > uy.abs();
                 let (coord, forward) = if horizontal { (col, ux > 0.0) } else { (row, uy > 0.0) };
-                let ph = (a * 2.0).fract();
+                let ph = (t * 2.0).fract();
                 let tri = 1.0 - ((ph * 2.0) - 1.0).abs();
                 let pos = if forward { tri * 7.0 } else { 7.0 - tri * 7.0 };
-                (gauss(coord - pos, 0.6 * s) * envelope(a, 0.05, 0.15), coord / 7.0)
+                (gauss(coord - pos, 0.6 * s) * envelope(fa, 0.05, 0.15), coord / 7.0)
             }
             Plasma => {
                 let t = base_t;
@@ -946,25 +1087,25 @@ impl Instance {
                     + (row * 0.6 - t * 1.7).sin()
                     + ((col + row) * 0.45 + t * 1.3).sin()
                     + ((cx * cx + cy * cy).sqrt() * 0.9 / s - t * 2.0).sin();
-                let env = envelope(a, 0.15, 0.3);
+                let env = envelope(fa, 0.15, 0.3);
                 (env * (0.55 + 0.45 * vv / 4.0), vv / 8.0 + 0.5)
             }
             Heart => {
                 // A heart in the middle of the grid that pops up and fades away.
-                let pop = 0.75 + 0.35 * smooth(a / 0.25) - 0.1 * smooth((a - 0.25) / 0.3);
+                let pop = 0.75 + 0.35 * smooth(fa / 0.25) - 0.1 * smooth((fa - 0.25) / 0.3);
                 let sc = 3.4 * pop * s.clamp(0.6, 1.4);
                 let x = (col - 3.5) / sc;
                 let y = -(row - 3.6) / sc;
                 let f = (x * x + y * y - 1.0).powi(3) - x * x * y * y * y;
                 let v = if f <= 0.0 { 1.0 } else { (1.0 - f * 6.0).max(0.0) * 0.4 };
-                (v * envelope(a, 0.08, 0.35), ((x * x + y * y).sqrt() * 0.7).min(1.0))
+                (v * envelope(fa, 0.08, 0.35), ((x * x + y * y).sqrt() * 0.7).min(1.0))
             }
             Lightning => {
                 // A jagged bolt from top to bottom through the pad's column, then flickering.
                 let mut x = ox.round();
                 let target_row = row.round() as i32;
                 for r in 0..target_row.max(0) {
-                    let step = (hash(self.seed, r, 77) * 3.0).floor() - 1.0;
+                    let step = (hash(seed,r, 77) * 3.0).floor() - 1.0;
                     x = (x + step).clamp(0.0, 7.0);
                 }
                 let reach = (a / 0.22).min(1.0) * 8.0;
@@ -979,9 +1120,9 @@ impl Instance {
             Pinwheel => {
                 let theta = dy.atan2(dx);
                 let arms = (3.0 + s).round();
-                let v = ((theta * arms - a * TAU * 1.5).cos() * 0.5 + 0.5).powf(5.0);
+                let v = ((theta * arms - t * TAU * 1.5).cos() * 0.5 + 0.5).powf(5.0);
                 let v = if d < 0.6 { 1.0 } else { v * (1.0 - d / 11.0).max(0.0) };
-                (v * envelope(a, 0.1, 0.25), (theta / TAU + 0.5).fract())
+                (v * envelope(fa, 0.1, 0.25), (theta / TAU + 0.5).fract())
             }
             Corners => {
                 let dmin = CORNER_POINTS.iter().map(|c| ((col - c.0).powi(2) + (row - c.1).powi(2)).sqrt()).fold(f32::MAX, f32::min);
@@ -997,7 +1138,7 @@ impl Instance {
             }
             Bounce => {
                 // A ball that leaves the pad and bounces off the edges, with a short tail.
-                let side = (hash(self.seed, 3, 9) - 0.5) * 1.2;
+                let side = (hash(seed,3, 9) - 0.5) * 1.2;
                 let (vx, vy) = (ux - uy * side, uy + ux * side);
                 let speed = 16.0;
                 let mut v = 0.0f32;
@@ -1011,27 +1152,27 @@ impl Instance {
                 (v * envelope(a, 0.0, 0.2), a)
             }
             Glitch => {
-                let k = (a * 14.0) as i32;
+                let k = (t * 14.0) as i32;
                 let (ci, ri) = (col as i32, row as i32);
-                let block = hash(self.seed, ci / 2 + k * 13, ri + k * 7);
-                let on = block < 0.12 * s.clamp(0.5, 3.0) || hash(self.seed, ci + k * 3, ri / 2 + k) < 0.06;
-                (if on { fade.powf(0.5) } else { 0.0 }, hash(self.seed, ci + k, ri))
+                let block = hash(seed,ci / 2 + k * 13, ri + k * 7);
+                let on = block < 0.12 * s.clamp(0.5, 3.0) || hash(seed,ci + k * 3, ri / 2 + k) < 0.06;
+                (if on { fade.powf(0.5) } else { 0.0 }, hash(seed,ci + k, ri))
             }
             Waves => {
-                let reach = a * (pmax + 6.0);
+                let reach = t * (pmax + 6.0);
                 if p > reach {
                     return (0.0, 0.0);
                 }
-                let wave = (0.5 + 0.5 * (p * 1.1 / s - a * TAU * 2.5).sin()).powf(2.5);
-                (wave * envelope(a, 0.05, 0.3), ((p - pmin) / span).clamp(0.0, 1.0))
+                let wave = (0.5 + 0.5 * (p * 1.1 / s - t * TAU * 2.5).sin()).powf(2.5);
+                (wave * envelope(fa, 0.05, 0.3), ((p - pmin) / span).clamp(0.0, 1.0))
             }
             Orbit => {
                 // Een lichtje dat rondjes draait om de pad, met een staartje.
                 let r = 2.4 * s.clamp(0.5, 1.6);
-                let start = hash(self.seed, 1, 2) * TAU;
+                let start = hash(seed, 1, 2) * TAU;
                 let mut v = 0.0f32;
                 for k in 0..5 {
-                    let ang = start + (a - k as f32 * 0.02).max(0.0) * TAU * 1.6;
+                    let ang = start + (t - k as f32 * 0.02).max(0.0) * TAU * 1.6;
                     let (bx, by) = (ox + r * ang.cos(), oy + r * ang.sin());
                     let dd = ((col - bx).powi(2) + (row - by).powi(2)).sqrt();
                     v = v.max(gauss(dd, 0.6) * (1.0 - k as f32 * 0.18));
@@ -1039,19 +1180,19 @@ impl Instance {
                 if d < 0.5 {
                     v = v.max(0.45 * fade);
                 }
-                (v * envelope(a, 0.05, 0.2), a)
+                (v * envelope(fa, 0.05, 0.2), a)
             }
             Fountain => {
                 // Druppels die omhoog spuiten en weer naar beneden vallen.
                 let mut best = (0.0f32, 0.0f32);
                 for k in 0..10 {
-                    let t0 = hash(self.seed, k, 5) * 0.35;
+                    let t0 = hash(seed,k, 5) * 0.35;
                     if a < t0 {
                         continue;
                     }
                     let tt = (a - t0) * 1.6;
-                    let vx = (hash(self.seed, k, 6) - 0.5) * 5.0 * s.clamp(0.5, 2.0);
-                    let vy = -(8.0 + hash(self.seed, k, 7) * 5.0);
+                    let vx = (hash(seed,k, 6) - 0.5) * 5.0 * s.clamp(0.5, 2.0);
+                    let vy = -(8.0 + hash(seed,k, 7) * 5.0);
                     let (px, py) = (ox + vx * tt, oy + vy * tt + 7.0 * tt * tt);
                     let dd = ((col - px).powi(2) + (row - py).powi(2)).sqrt();
                     let val = gauss(dd, 0.6) * (1.0 - (a - t0) / (1.0 - t0)).max(0.0).sqrt();
@@ -1066,27 +1207,27 @@ impl Instance {
             }
             Helix => {
                 // Twee lijnen die om elkaar heen draaien terwijl ze wegschieten.
-                let reach = a * (pmax + 4.0);
+                let reach = t * (pmax + 4.0);
                 if p > reach || p < -0.5 {
                     return (0.0, 0.0);
                 }
                 let amp = 1.6 * s.clamp(0.5, 2.0);
-                let q1 = amp * (p * 0.9 - a * TAU * 2.0).sin();
+                let q1 = amp * (p * 0.9 - t * TAU * 2.0).sin();
                 let v = gauss(q - q1, 0.5).max(gauss(q + q1, 0.5) * 0.75);
-                (v * envelope(a, 0.0, 0.25), ((p - pmin) / span).clamp(0.0, 1.0))
+                (v * envelope(fa, 0.0, 0.25), ((p - pmin) / span).clamp(0.0, 1.0))
             }
             Matrix => {
                 // Kolommen met vallende "code": felle kop, vervagende staart.
                 let c = col.round() as i32;
-                if hash(self.seed, c, 21) > 0.7 * s.clamp(0.5, 1.4) {
+                if hash(seed,c, 21) > 0.7 * s.clamp(0.5, 1.4) {
                     return (0.0, 0.0);
                 }
-                let delay = hash(self.seed, c, 22) * 0.4;
+                let delay = hash(seed,c, 22) * 0.4;
                 if a < delay {
                     return (0.0, 0.0);
                 }
                 let k = (a - delay) / (1.0 - delay);
-                let head = -1.0 + k * 13.0 * (0.8 + 0.4 * hash(self.seed, c, 23));
+                let head = -1.0 + k * 13.0 * (0.8 + 0.4 * hash(seed,c, 23));
                 let len = 4.0;
                 let x = head - row;
                 let v = if (0.0..=len).contains(&x) { if x < 0.6 { 1.0 } else { 0.7 * (1.0 - x / len) } } else { 0.0 };
@@ -1094,16 +1235,16 @@ impl Instance {
             }
             Echo => {
                 // Een ring die uitdijt, terugkomt en nog een keer (zachter) uitdijt.
-                let r = 5.5 * s.clamp(0.6, 1.6) * (PI * a * 2.0).sin().abs();
-                let mut v = gauss(d - r, 0.5 * s.max(0.6)) * (1.0 - a * 0.6);
+                let r = 5.5 * s.clamp(0.6, 1.6) * (PI * t * 2.0).sin().abs();
+                let mut v = gauss(d - r, 0.5 * s.max(0.6)) * (1.0 - fa * 0.6);
                 if d < 0.5 {
-                    v = v.max(0.5 * (1.0 - a));
+                    v = v.max(0.5 * (1.0 - fa));
                 }
-                (v * envelope(a, 0.02, 0.15), d / 8.0)
+                (v * envelope(fa, 0.02, 0.15), d / 8.0)
             }
             Shutter => {
                 // Luiken die van boven en onder dichtgaan naar de rij van de pad, en weer open.
-                let close = (PI * a).sin();
+                let close = (PI * t).sin().abs();
                 let edge = 8.0 * (1.0 - close);
                 let dist = dy.abs();
                 let v = if dist >= edge - 0.5 { 1.0 } else { gauss(dist - edge + 0.5, 0.5) };
@@ -1113,19 +1254,19 @@ impl Instance {
                 // Vlammen die vanaf de onderkant opflakkeren (kleur 1 = onder, kleur 2 = top).
                 let h = 7.0 - row;
                 let c = col.round() as i32;
-                let flicker = ((base_t * 6.0 + hash(self.seed, c, 31) * TAU).sin() * 0.5 + 0.5) * 0.6 + 0.4;
-                let jump = hash(self.seed, c, (base_t * 9.0) as i32 + 40);
+                let flicker = ((base_t * 6.0 + hash(seed,c, 31) * TAU).sin() * 0.5 + 0.5) * 0.6 + 0.4;
+                let jump = hash(seed,c, (base_t * 9.0) as i32 + 40);
                 let flame = 3.2 * s.clamp(0.6, 1.8) * flicker + 1.6 * jump;
                 let v = if h <= flame { 1.0 - 0.65 * h / (flame + 0.01) } else { gauss(h - flame, 0.6) * 0.45 };
-                (v * envelope(a, 0.12, 0.3), (h / (flame + 0.01)).clamp(0.0, 1.0))
+                (v * envelope(fa, 0.12, 0.3), (h / (flame + 0.01)).clamp(0.0, 1.0))
             }
             Dissolve => {
                 // Pads gaan in willekeurige volgorde aan en daarna weer uit.
                 let (ci, ri) = (col as i32, row as i32);
-                let t_on = hash(self.seed, ci, ri + 41) * 0.45;
-                let t_off = 0.5 + hash(self.seed, ci + 13, ri) * 0.45;
+                let t_on = hash(seed,ci, ri + 41) * 0.45;
+                let t_off = 0.5 + hash(seed,ci + 13, ri) * 0.45;
                 let v = smooth((a - t_on) / 0.06).min(smooth((t_off - a) / 0.06));
-                (v, hash(self.seed, ci + 3, ri + 3))
+                (v, hash(seed,ci + 3, ri + 3))
             }
         }
     }
@@ -1250,6 +1391,79 @@ mod tests {
         }
         hues.dedup();
         assert!(hues.len() >= 4, "{hues:?}");
+    }
+
+    fn lit_at(inst: &Instance, t: f64) -> usize {
+        (0..64).filter(|i| !inst.sample((i % 8) as f32, (i / 8) as f32, t).is_off()).count()
+    }
+
+    #[test]
+    fn long_effects_keep_going_and_end_cleanly() {
+        for shape in Shape::ALL {
+            let fx = LightFx { length: 10.0, ..LightFx::new(shape, Rgb::CYAN) };
+            let inst = Instance::new(fx, (3.0, 4.0), 0.0, 1.0, 7, 0);
+            assert!((8.5..=11.5).contains(&inst.duration), "{shape:?}: {}", inst.duration);
+            // Ergens rond de 6 seconden is er nog licht (binnen één animatie).
+            let busy = (0..40).any(|k| lit_at(&inst, 6.0 + inst.cycle * k as f64 / 40.0) > 0);
+            assert!(busy, "{shape:?} is na 6 s al uit");
+            assert!(!inst.alive(inst.duration + 0.01));
+            assert_eq!(lit_at(&inst, inst.duration + 0.01), 0, "{shape:?} blijft branden");
+        }
+    }
+
+    #[test]
+    fn a_long_equalizer_stays_up_without_dropping_out() {
+        let fx = LightFx { length: 10.0, ..LightFx::new(Shape::Equalizer, Rgb::GREEN) };
+        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 3, 0);
+        assert!((inst.duration - 10.0).abs() < 1e-6);
+        let mut t = 1.5;
+        while t < 8.5 {
+            assert!(lit_at(&inst, t) >= 8, "equalizer zakt in op {t:.2} s");
+            t += 0.05;
+        }
+    }
+
+    #[test]
+    fn repeating_shapes_end_on_a_whole_animation() {
+        let fx = LightFx { length: 10.0, ..LightFx::new(Shape::Ripple, Rgb::BLUE) };
+        let reps = fx.duration() / fx.cycle();
+        assert!((reps - reps.round()).abs() < 1e-9 && reps >= 10.0, "{reps}");
+        // Elke herhaling begint opnieuw bij de pad.
+        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 3, 0);
+        assert!(!inst.sample(3.0, 3.0, inst.cycle * 4.02).is_off());
+    }
+
+    #[test]
+    fn pressing_a_long_effect_again_extends_it() {
+        let fx = LightFx { length: 6.0, ..LightFx::new(Shape::Plasma, Rgb::RED) };
+        let mut inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 3, 0);
+        let mid = lit_at(&inst, 5.0);
+        inst.extend(5.0);
+        assert!(inst.alive(10.5));
+        // Geen hapering: op hetzelfde moment ziet het er hetzelfde uit.
+        assert_eq!(lit_at(&inst, 5.0), mid);
+        assert!(lit_at(&inst, 8.0) > 0);
+    }
+
+    #[test]
+    fn short_effects_are_unchanged() {
+        let fx = LightFx::new(Shape::Equalizer, Rgb::GREEN);
+        assert!(!fx.is_long());
+        assert_eq!(fx.duration(), fx.cycle());
+        let fx = LightFx { length: 0.5, ..fx };
+        assert!(!fx.is_long(), "korter dan één animatie = gewoon");
+    }
+
+    #[test]
+    fn neon_is_saturated_with_a_white_core() {
+        let (c, v) = neon(Rgb::new(200, 60, 120), 1.0);
+        assert!(v > 0.99);
+        assert!(c.r > 240 && c.g > 60 && c.b > 120, "witte kern: {c:?}");
+        let (c, v) = neon(Rgb::new(200, 60, 120), 0.3);
+        assert!(v > 0.45, "bredere gloed: {v}");
+        assert!(c.g < 10, "volle verzadiging: {c:?}");
+        let (c, _) = neon(Rgb::new(128, 128, 128), 0.5);
+        assert!(c.b > c.r, "grijs wordt koel neonwit: {c:?}");
     }
 
     #[test]
