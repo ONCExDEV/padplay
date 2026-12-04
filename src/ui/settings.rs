@@ -335,7 +335,12 @@ impl App {
     fn game_settings(&mut self, ui: &mut egui::Ui) {
         group(ui, "Hulp op de Launchpad", |ui| {
             let gs = &mut self.cfg.game;
-            switch(ui, "Aanwijzingen op de Launchpad", "Uit = alleen op het scherm", &mut gs.pad_hints);
+            switch(
+                ui,
+                "Aanwijzingen op de Launchpad",
+                "Alleen de pad die eraan komt licht op, steeds feller: druk als hij het felst is (ook bij Volg de stip en Ritme). Uit = alleen op het scherm",
+                &mut gs.pad_hints,
+            );
             ui.add_enabled_ui(gs.pad_hints, |ui| {
                 row(ui, "Stijl", "Donker → licht: druk als de pad op zijn felst is", |ui| {
                     let names: Vec<&str> = HintStyle::ALL.iter().map(|h| h.name()).collect();
@@ -344,8 +349,14 @@ impl App {
                         gs.hint_style = HintStyle::ALL[i];
                     }
                 });
-                switch(ui, "Pad daarna zwak tonen", "", &mut gs.show_next_next);
+                switch(ui, "Pad daarna zwak tonen", "Op het scherm, en op de Launchpad als de indeling daar aan staat", &mut gs.show_next_next);
             });
+            switch(
+                ui,
+                "Indeling op de Launchpad",
+                "Alle pads met een stukje zwak laten branden. Uit = een lege Launchpad: alleen pads met een eigen kleur en je lichteffecten",
+                &mut gs.device_layout,
+            );
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
             switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);

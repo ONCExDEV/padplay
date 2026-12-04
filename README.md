@@ -19,8 +19,8 @@ The **Launchpad Mini MK3** is the main target. Without a Launchpad you can play 
 1. Start `padplay.exe` (or `cargo run --release`). It opens as a normal window, without a console.
    PadPlay runs once at a time: starting it again brings the open window to the front.
 2. The first time, PadPlay looks in your *Music* folder by itself. You can also:
-   - pick a folder to follow via **Map volgen** (*Follow folder*), or
-   - drag songs, whole folders or `.padplay` covers into the window.
+   - pick your music folder via the folder button at the top of the library (or drag a folder into the window), or
+   - drag `.padplay` covers into the window.
 3. **Double-click** a song. It is analysed (once, usually in under a second) and opens on the **Spelen** (*Play*) tab.
 4. Plug in your Launchpad. It is detected on its own (plug and play). Unplugging and plugging back in works too.
 
@@ -28,13 +28,21 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 
 ## Library
 
-- **Map volgen** (*Follow folder*): PadPlay keeps watching the folder (every few seconds, also on a network drive).
-  Songs that are added to it or removed from it show up or disappear in the library by themselves. Nothing is copied
-  or downloaded. With more than one folder, a folder picker next to the sort order shows one folder at a time.
+- **Your music folder** (the folder button at the top right of the library): the library is exactly that one folder,
+  including its subfolders. What is not in the folder is not in the library. PadPlay keeps watching it (every few
+  seconds, also on a network drive): songs that are added or removed show up or disappear by themselves. Nothing is
+  copied or downloaded. Picking another folder replaces the old one. Without a linked folder you can still add
+  loose songs. Older libraries with several folders keep only the folder that was linked last.
 - **Names from a database**: files with a meaningless name (like `085a20…de2c.mp3`) get their real title and artist
   from a SQLite database in the folder or up to two folders above it, with the tables `assets(path, track_id)` and
   `tracks(id, title, artist, artwork)` (like the music server of muziekserver). The database is only read, never changed.
   Covers that are already stored next to it in an `art` folder are used too.
+- **Songs without a name**: a song with no tags and no database entry is shown as *Naamloos liedje · 0024ab*
+  (the start of its file name). The **Zonder naam** (*Without name*) filter lists them. Right-click → **Naam aanpassen**
+  (*Rename*) to type a title and artist yourself; **Luisteren** (*Listen*) plays 40 seconds from the middle so you know
+  which song it is, and **Opslaan en volgende zonder naam** saves and moves straight on to the next one (which starts
+  playing by itself). These names are kept in PadPlay (`names.json`); the file and the music server are not changed.
+  Names you type win over tags and the database.
 - Album covers (from the file tags, or `cover.jpg` / `folder.jpg` next to the song).
 - **Favourites** (heart), **recently played**, **edited in the Studio**.
 - Sort by title, artist, BPM, length or date added; search across title and artist.
@@ -46,7 +54,7 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
 |---|---|
 | **Speel het liedje** (*Play the song*) | Each press plays the next piece of the song. The Launchpad shows which pad is next: it goes **from dark to bright** and you press when it is at its brightest. If you press nothing, the song stays silent. |
 | **Ritme** (*Rhythm*) | The song keeps playing. The pad of the piece that is sounding lights up and you hit it in time. Scoring is PERFECT / GOED (*good*) / OK / MIS (*miss*), with a combo and a grade (S–D). |
-| **Volg de stip** (*Follow the dot*) | Same order as *Speel het liedje*, but the guidance is only on screen (a dot with a shrinking ring, plus a note lane). The Launchpad itself only shows the light show. |
+| **Volg de stip** (*Follow the dot*) | Same order as *Speel het liedje*, with a dot with a shrinking ring and a note lane on screen. With *Hulp op de Launchpad* on, the Launchpad shows only the next pad getting brighter; with it off, a light show. |
 | **Jam** | Each pad plays its own piece. Drum pads are free to play, and there is a **4-track looper**. |
 
 Difficulty (*Niveau*) is musical:
@@ -59,8 +67,15 @@ Difficulty (*Niveau*) is musical:
 | Expert | a beat plus strong off-beats (never faster than ~0.2 s) |
 
 **Hulp op de Launchpad** (*hints on the Launchpad*), on the Play tab and in Settings → Spelen:
-on = the next pad fades from dark to bright on the Launchpad itself, so you never have to look at the screen;
-off = guidance only on screen. Style: *Donker → licht* (fade) or *Knipperen* (blink).
+on = the Launchpad stays dark and only the pad that is coming up lights up, brighter and brighter; press it when it
+is at its brightest, so you never have to look at the screen. This works in *Speel het liedje*, *Volg de stip* and
+*Ritme* (no light show or VU meter on the Launchpad then). Off = guidance only on screen.
+Style: *Donker → licht* (fade) or *Knipperen* (blink).
+
+**An empty Launchpad** (Settings → Spelen → *Indeling op de Launchpad*, off by default): the screen shows all pads with
+a piece, but the Launchpad itself does not. In the Studio and in Jam only pads you gave **your own colour** light up
+(the neutral grey of a recorded pad stays off), plus drum pads and your light effects. Turn the setting on to see the
+whole layout dimmed on the Launchpad again.
 
 **Pad layout styles** (Settings → Spelen → *Automatische indeling*):
 

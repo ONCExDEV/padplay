@@ -262,7 +262,8 @@ impl App {
             });
             if self.game.mode != Mode::Free {
                 opt_row(ui, "Hulp op de Launchpad", |ui| {
-                    theme::toggle(ui, &mut self.cfg.game.pad_hints).on_hover_text("Pads gaan van donker naar licht: druk als ze het felst zijn");
+                    theme::toggle(ui, &mut self.cfg.game.pad_hints)
+                        .on_hover_text("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.");
                 });
                 opt_row(ui, "Demo", |ui| {
                     let mut demo = self.game.autoplay;

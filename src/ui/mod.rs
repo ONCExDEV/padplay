@@ -151,6 +151,8 @@ pub struct App {
     version_sync_time: f64,
     /// Versie die nu hernoemd wordt: (index, tekst).
     version_rename: Option<(usize, String)>,
+    /// Venster "Naam aanpassen" in de bibliotheek.
+    rename: Option<library::Rename>,
     /// Instellingen: gekozen categorie.
     settings_page: settings::SettingsPage,
     /// Volgt de muziekmappen: nieuwe en verwijderde liedjes verschijnen vanzelf.
@@ -248,6 +250,7 @@ impl App {
             versions_dirty: false,
             version_sync_time: 0.0,
             version_rename: None,
+            rename: None,
             settings_page: settings::SettingsPage::default(),
             watcher,
             rescan_pending: false,
@@ -711,6 +714,10 @@ impl App {
             }
             for i in 0..8 {
                 dev.set(Pad::right(i), f.get(Pad::right(i)));
+                // Knoppen die de Studio zelf gebruikt (zoals ← tijdens het opnemen).
+                if !f.get(Pad::top(i)).is_off() {
+                    dev.set(Pad::top(i), f.get(Pad::top(i)));
+                }
             }
         }
         if now < self.test_lights_until {
@@ -826,24 +833,25 @@ impl App {
             return;
         }
         let mut first: Option<usize> = None;
-        let mut added_folder = false;
+        let mut outside = 0usize;
         for p in dropped {
             if p.is_dir() {
-                if !self.library.folders.contains(&p) {
-                    self.library.folders.push(p);
-                    added_folder = true;
-                }
+                // Een map erin slepen = dat wordt je muziekmap.
+                self.link_folder(p);
+                return;
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("padplay")) {
                 self.import_cover(&p);
             } else if let Some(i) = self.library.add_file(&p) {
                 first.get_or_insert(i);
+            } else if crate::audio::is_audio_file(&p) && !self.library.allows(&p) {
+                outside += 1;
             }
         }
         self.library.save();
         self.filter_dirty = true;
-        if added_folder {
-            self.start_scan();
-            self.toast_info("Map toegevoegd, liedjes worden gezocht…");
+        if outside > 0 {
+            let folder = self.library.folder().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            self.toast_info(format!("Staat niet in je muziekmap ({folder}): zet het liedje in die map, dan verschijnt het vanzelf"));
         }
         if let Some(i) = first {
             // Een los liedje erin slepen: meteen in de Studio openen om het zelf in te richten.

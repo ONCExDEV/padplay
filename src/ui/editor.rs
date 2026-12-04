@@ -689,6 +689,32 @@ impl App {
         });
     }
 
+    /// Wat de echte Launchpad in de Studio toont. Standaard leeg: alleen pads met een eigen kleur
+    /// (`own`), wat de weergave er zelf bij zet (`extra`) en de lichteffecten. De knoppen rechts en
+    /// boven zoals op het scherm. Met "indeling op de Launchpad" gewoon het scherm.
+    pub(super) fn studio_device(&mut self, screen: &Frame, page: u8, own: bool, extra: &[(Pad, Rgb)], now: f64) -> Frame {
+        if self.cfg.game.device_layout {
+            return screen.clone();
+        }
+        let mut f = Frame::default();
+        if own && let Some(s) = &self.game.song {
+            for (_, g) in s.map.groups_on_page(page) {
+                if g.color != map::PLAIN {
+                    f.set(g.pad, g.color.scale(0.3));
+                }
+            }
+        }
+        for (p, c) in extra {
+            f.set(*p, *c);
+        }
+        self.editor.fx_engine.render(&mut f, now, None);
+        for i in 0..8 {
+            f.set(Pad::right(i), screen.get(Pad::right(i)));
+            f.set(Pad::top(i), screen.get(Pad::top(i)));
+        }
+        f
+    }
+
     /// Groepen (pads met een stukje) die nu geselecteerd zijn.
     fn selected_groups(&self) -> Vec<usize> {
         let Some(s) = &self.game.song else { return Vec::new() };
@@ -751,7 +777,7 @@ impl App {
         let drop_target = if preset_drag || pad_drag.is_some() { hover_target } else { None };
         let opts = PadOptions { selected: &sel, right_labels: Some(label_refs), drop_target, ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.pad_state, &opts);
-        self.studio_frame = Some(frame);
+        self.studio_frame = Some(self.studio_device(&frame, page, true, &[], now));
         self.editor.grid_hover = r.hovered;
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         // Alleen de eerste druk telt (over de pads schuiven = slepen, niet kiezen).
@@ -1173,7 +1199,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(if self.editor.sel_pads.is_empty() { "Kies een pad" } else { "Lege pad" }));
-                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren");
+                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
                 });
             });
             return;

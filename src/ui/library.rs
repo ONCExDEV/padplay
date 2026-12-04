@@ -8,6 +8,40 @@ use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Vec2};
 use std::sync::atomic::Ordering;
 
+/// Open venster "Naam aanpassen".
+pub(super) struct Rename {
+    path: std::path::PathBuf,
+    title: String,
+    artist: String,
+    focus: bool,
+    /// Fragment dat ingelezen wordt om te luisteren.
+    loading: Option<crossbeam_channel::Receiver<Option<crate::audio::engine::SongBuffer>>>,
+    playing: bool,
+}
+
+/// Geluidsgroep voor het luisterfragment bij "Naam aanpassen".
+const GROUP_LISTEN: u8 = 90;
+/// Zo lang speelt het fragment (s).
+const LISTEN_SECS: f64 = 40.0;
+
+/// Een fragment uit het midden van een liedje inlezen (op de achtergrond).
+fn load_listen_clip(path: std::path::PathBuf, rate: u32) -> crossbeam_channel::Receiver<Option<crate::audio::engine::SongBuffer>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let clip = crate::audio::decode::decode_file(&path).ok().map(|a| {
+            let frames = a.frames();
+            let len = (LISTEN_SECS * a.sample_rate as f64) as usize;
+            // Vanaf ongeveer een derde: daar zit meestal het herkenbare deel.
+            let start = if frames > len { (frames / 3).min(frames - len) } else { 0 };
+            let end = (start + len).min(frames);
+            let part = &a.samples[start * 2..end * 2];
+            std::sync::Arc::new(crate::audio::resample::resample_stereo(part, a.sample_rate, rate))
+        });
+        let _ = tx.send(clip);
+    });
+    rx
+}
+
 impl App {
     /// Zoekresultaat opnieuw berekenen (zoekterm, filter en sortering).
     pub(super) fn refresh_filter(&mut self) {
@@ -34,6 +68,7 @@ impl App {
                 let key = tracks[i].key();
                 Difficulty::ALL.iter().any(|d| map::map_path(&key, *d).exists())
             }),
+            LibraryFilter::Unnamed => v.retain(|&i| tracks[i].unnamed()),
         }
         let lower = |s: &str| s.to_lowercase();
         match self.cfg.library_sort {
@@ -47,6 +82,7 @@ impl App {
     }
 
     pub(super) fn library_view(&mut self, ui: &mut egui::Ui) {
+        self.rename_window(ui.ctx());
         self.refresh_filter();
         let total = self.library.tracks.len();
         let shown = self.filtered.len();
@@ -86,42 +122,59 @@ impl App {
                     }
                 }
                 ui.checkbox(&mut self.cfg.show_covers, "Hoesjes tonen");
-                if !self.library.folders.is_empty() {
+                if let Some(f) = self.library.folder().map(|f| f.to_path_buf()) {
                     ui.add_space(8.0);
-                    ui.label(theme::overline("Mappen"));
-                    let mut remove = None;
-                    for (i, f) in self.library.folders.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(short_path(&f.to_string_lossy(), 34)).size(12.5).color(theme::MUTED())).on_hover_text(f.to_string_lossy());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if theme::icon_button_sized(ui, icon::CLOSE, "Map uit de bibliotheek halen", 22.0, false).clicked() {
-                                    remove = Some(i);
-                                }
-                            });
+                    ui.label(theme::overline("Muziekmap"));
+                    let mut unlink = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(short_path(&f.to_string_lossy(), 34)).size(12.5).color(theme::MUTED())).on_hover_text(f.to_string_lossy());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::icon_button_sized(ui, icon::CLOSE, "Map ontkoppelen (de bibliotheek wordt leeg)", 22.0, false).clicked() {
+                                unlink = true;
+                            }
                         });
+                    });
+                    if ui.button(theme::icon_text(icon::FOLDER, "Andere map kiezen")).clicked() {
+                        add_folder = true;
+                        ui.close();
                     }
-                    if let Some(i) = remove {
-                        let gone = self.library.folders.remove(i);
-                        if self.folder_filter.as_ref() == Some(&gone) {
-                            self.folder_filter = None;
-                        }
+                    if unlink {
+                        self.library.folders.clear();
+                        self.library.tracks.clear();
                         self.filter_dirty = true;
                         self.library.save();
                         self.start_scan();
+                        ui.close();
                     }
                 }
             });
-            if theme::button(ui, icon::FOLDER, "Map volgen")
-                .on_hover_text("Kies een map: alles wat erin komt of eruit gaat, staat vanzelf in de bibliotheek. Niets wordt gekopieerd.")
-                .clicked()
-            {
-                add_folder = true;
-            }
-            if theme::primary_button(ui, icon::ADD, "Liedjes toevoegen").clicked() {
-                add_files = true;
+            match self.library.folder().map(|f| f.to_path_buf()) {
+                Some(f) => {
+                    let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.to_string_lossy().to_string());
+                    if theme::button(ui, icon::FOLDER, &name)
+                        .on_hover_text(format!(
+                            "Je muziekmap: {}\nAlles wat erin staat, staat in de bibliotheek; wat eruit gaat, verdwijnt vanzelf.\nKlik om een andere map te kiezen.",
+                            f.to_string_lossy()
+                        ))
+                        .clicked()
+                    {
+                        add_folder = true;
+                    }
+                }
+                None => {
+                    if theme::button(ui, icon::ADD, "Liedjes toevoegen").clicked() {
+                        add_files = true;
+                    }
+                    if theme::primary_button(ui, icon::FOLDER, "Muziekmap kiezen")
+                        .on_hover_text("Kies de map met je liedjes: precies wat erin staat, staat in de bibliotheek. Niets wordt gekopieerd.")
+                        .clicked()
+                    {
+                        add_folder = true;
+                    }
+                }
             }
         });
-        if add_folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies een map om te volgen").pick_folder() {
+        if add_folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder() {
             self.link_folder(dir);
         }
         if add_files {
@@ -164,9 +217,13 @@ impl App {
                 });
             });
             ui.add_space(8.0);
+            let unnamed = self.library.tracks.iter().filter(|t| t.unnamed()).count();
             for f in LibraryFilter::ALL {
                 let n = match f {
                     LibraryFilter::Favorites => format!("{} · {}", f.name(), self.cfg.favorites.len()),
+                    // Alleen tonen als er liedjes zonder naam zijn.
+                    LibraryFilter::Unnamed if unnamed == 0 && self.cfg.library_filter != f => continue,
+                    LibraryFilter::Unnamed => format!("{} · {unnamed}", f.name()),
                     _ => f.name().to_string(),
                 };
                 if theme::pill(ui, &n, self.cfg.library_filter == f).clicked() {
@@ -175,26 +232,6 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Per map bekijken (alleen als er meer dan één bron is).
-                if self.library.folders.len() > 1 || (!self.library.folders.is_empty() && !self.library.extra_files.is_empty()) {
-                    let name = |p: &std::path::Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string_lossy().to_string());
-                    let current = self.folder_filter.as_deref().map(name).unwrap_or_else(|| "Alle mappen".into());
-                    let mut pick: Option<Option<std::path::PathBuf>> = None;
-                    egui::ComboBox::from_id_salt("lib_folder").width(150.0).selected_text(theme::icon_text(icon::FOLDER, &current)).show_ui(ui, |ui| {
-                        if ui.selectable_label(self.folder_filter.is_none(), "Alle mappen").clicked() {
-                            pick = Some(None);
-                        }
-                        for f in &self.library.folders {
-                            if ui.selectable_label(self.folder_filter.as_ref() == Some(f), name(f)).on_hover_text(f.to_string_lossy()).clicked() {
-                                pick = Some(Some(f.clone()));
-                            }
-                        }
-                    });
-                    if let Some(p) = pick {
-                        self.folder_filter = p;
-                        self.filter_dirty = true;
-                    }
-                }
                 let mut sort = self.cfg.library_sort;
                 egui::ComboBox::from_id_salt("lib_sort").width(130.0).selected_text(theme::icon_text(icon::SORT, sort.name())).show_ui(ui, |ui| {
                     for s in LibrarySort::ALL {
@@ -235,12 +272,14 @@ impl App {
                     LibraryFilter::Recent => "Nog niets gespeeld.",
                     LibraryFilter::Edited => "Nog geen liedjes zelf ingericht in de Studio.",
                     LibraryFilter::All => "Niets gevonden.",
+                    LibraryFilter::Unnamed => "Alle liedjes hebben een naam.",
                 }))
             });
             return;
         }
         let mut load: Option<(usize, Tab)> = None;
         let mut toggle_fav: Option<std::path::PathBuf> = None;
+        let mut rename: Option<usize> = None;
         let current = self.current_path.clone();
         let ctx = ui.ctx().clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, shown, |ui, range| {
@@ -323,6 +362,10 @@ impl App {
                         toggle_fav = Some(t.path.clone());
                         ui.close();
                     }
+                    if ui.button(theme::icon_text(icon::EDIT, "Naam aanpassen")).clicked() {
+                        rename = Some(idx);
+                        ui.close();
+                    }
                 });
             }
         });
@@ -331,6 +374,9 @@ impl App {
             if self.cfg.library_filter == LibraryFilter::Favorites {
                 self.filter_dirty = true;
             }
+        }
+        if let Some(i) = rename {
+            self.open_rename(i);
         }
         if let Some((idx, tab)) = load {
             self.selected = Some(idx);
@@ -346,21 +392,155 @@ impl App {
         }
     }
 
-    /// Een map gaan volgen: alles wat erin komt of eruit gaat, staat vanzelf in de bibliotheek.
+    /// Je muziekmap koppelen: precies wat erin staat, staat in de bibliotheek. Komt er iets bij of
+    /// gaat er iets uit, dan volgt de bibliotheek vanzelf. Een eerder gekoppelde map vervalt.
     pub(super) fn link_folder(&mut self, dir: std::path::PathBuf) {
-        if !self.library.folders.contains(&dir) {
-            self.library.folders.push(dir.clone());
-            self.library.save();
-        }
+        self.library.set_folder(dir.clone());
+        self.library.save();
+        self.selected = None;
         let named = crate::song::names::find_db(&dir).is_some();
         self.toast_good(if named {
-            "Map gekoppeld · namen komen uit de database ernaast · nieuwe liedjes verschijnen vanzelf"
+            "Muziekmap gekoppeld · namen komen uit de database ernaast · nieuwe liedjes verschijnen vanzelf"
         } else {
-            "Map gekoppeld · nieuwe en verwijderde liedjes verschijnen vanzelf"
+            "Muziekmap gekoppeld · nieuwe en verwijderde liedjes verschijnen vanzelf"
         });
         self.folder_filter = None;
         self.filter_dirty = true;
         self.start_scan();
+    }
+
+    fn open_rename(&mut self, idx: usize) {
+        self.open_rename_with(idx, false);
+    }
+
+    fn open_rename_with(&mut self, idx: usize, listen: bool) {
+        let Some(t) = self.library.tracks.get(idx) else { return };
+        let title = if t.unnamed() && t.title.starts_with("Naamloos liedje") { String::new() } else { t.title.clone() };
+        let path = t.path.clone();
+        let loading = if listen { self.game.audio.as_ref().map(|a| load_listen_clip(path.clone(), a.sample_rate)) } else { None };
+        self.rename = Some(Rename { path, title, artist: t.artist.clone(), focus: true, loading, playing: false });
+    }
+
+    fn stop_listening(&mut self) {
+        if let Some(a) = &self.game.audio {
+            a.release(GROUP_LISTEN, 0.15);
+        }
+    }
+
+    /// Venster: titel en artiest zelf invullen. Bewaard in PadPlay, het bestand blijft onaangeroerd.
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some(r) = &mut self.rename else { return };
+        let (mut save, mut next, mut cancel, mut listen) = (false, false, false, false);
+        // Fragment klaar: meteen spelen.
+        if let Some(rx) = &r.loading
+            && let Ok(clip) = rx.try_recv()
+        {
+            r.loading = None;
+            if let (Some(buf), Some(a)) = (clip, &self.game.audio) {
+                let frames = buf.len() / 2;
+                let mut o = crate::audio::engine::PlayOpts::one_shot(crate::audio::engine::SLOT_USER, 0, frames, GROUP_LISTEN);
+                o.choke = Some(GROUP_LISTEN);
+                a.play_buffer(buf, o);
+                r.playing = true;
+            }
+        }
+        if r.loading.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let unnamed_left = self.library.tracks.iter().filter(|t| t.unnamed() && t.path != r.path).count();
+        let can_listen = self.game.audio.is_some();
+        let resp = egui::Modal::new(egui::Id::unique("padplay_rename")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(theme::strong("Naam aanpassen"));
+                    let file = r.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                    ui.label(theme::small_label(fit(ui, &file, &FontId::proportional(12.5), 240.0))).on_hover_text(r.path.to_string_lossy());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (ic, txt) = if r.loading.is_some() {
+                        (icon::SYNC, "Laden…")
+                    } else if r.playing {
+                        (icon::STOP, "Stop")
+                    } else {
+                        (icon::PLAY, "Luisteren")
+                    };
+                    ui.add_enabled_ui(can_listen && r.loading.is_none(), |ui| {
+                        if theme::button(ui, ic, txt).on_hover_text("40 seconden uit het midden van het liedje").clicked() {
+                            listen = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(10.0);
+            ui.label(theme::overline("Titel"));
+            let t = ui.add(egui::TextEdit::singleline(&mut r.title).hint_text("Titel van het liedje").desired_width(f32::INFINITY));
+            if r.focus {
+                t.request_focus();
+                r.focus = false;
+            }
+            ui.add_space(6.0);
+            ui.label(theme::overline("Artiest"));
+            ui.add(egui::TextEdit::singleline(&mut r.artist).hint_text("Artiest").desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(theme::small_label("Alleen in PadPlay: het bestand en je muziekserver blijven zoals ze zijn."));
+            ui.add_space(12.0);
+            let ok = !r.title.trim().is_empty();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(ok, |ui| {
+                    if theme::primary_button(ui, icon::CHECK, "Opslaan").clicked() {
+                        save = true;
+                    }
+                    if unnamed_left > 0 && theme::button(ui, icon::NEXT, "Opslaan en volgende zonder naam").clicked() {
+                        save = true;
+                        next = true;
+                    }
+                });
+                if theme::button(ui, icon::CLOSE, "Annuleren").clicked() {
+                    cancel = true;
+                }
+            });
+            if ok && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+        });
+        if listen {
+            let playing = self.rename.as_ref().is_some_and(|r| r.playing);
+            if playing {
+                self.stop_listening();
+                if let Some(r) = &mut self.rename {
+                    r.playing = false;
+                }
+            } else if let (Some(r), Some(a)) = (&mut self.rename, &self.game.audio) {
+                r.loading = Some(load_listen_clip(r.path.clone(), a.sample_rate));
+            }
+        }
+        if save || cancel || resp.should_close() {
+            self.stop_listening();
+        }
+        if save && let Some(r) = self.rename.take() {
+            let mut own = crate::song::library::OwnNames::load();
+            own.set(&r.path, &r.title, &r.artist);
+            own.save();
+            if let Some(t) = self.library.tracks.iter_mut().find(|t| t.path == r.path) {
+                own.apply(t);
+            }
+            if let Some(s) = &mut self.game.song
+                && s.track.path == r.path
+            {
+                own.apply(&mut s.track);
+            }
+            self.library.save();
+            self.filter_dirty = true;
+            self.toast_good(format!("Naam bewaard: {}", r.title.trim()));
+            if next && let Some(i) = self.library.tracks.iter().position(|t| t.unnamed() && t.path != r.path) {
+                self.selected = Some(i);
+                // Het volgende liedje meteen laten horen, zodat je weet welk het is.
+                self.open_rename_with(i, true);
+            }
+        } else if cancel || resp.should_close() {
+            self.rename = None;
+        }
     }
 
     fn empty_library(&mut self, ui: &mut egui::Ui) {

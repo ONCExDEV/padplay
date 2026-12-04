@@ -279,6 +279,9 @@ pub struct GameSettings {
     pub hold_to_play: bool,
     /// Nog een keer op de pad van het vorige stukje = dat stukje opnieuw (snel herhalen), geen fout.
     pub retrigger: bool,
+    /// Alle pads met een stukje zwak laten branden op de Launchpad. Uit = een lege Launchpad:
+    /// alleen pads met een eigen kleur, je lichteffecten en de aanwijzing voor de volgende pad.
+    pub device_layout: bool,
 }
 
 impl Default for GameSettings {
@@ -294,6 +297,7 @@ impl Default for GameSettings {
             hint_style: HintStyle::Fade,
             hold_to_play: true,
             retrigger: true,
+            device_layout: false,
         }
     }
 }
@@ -1417,32 +1421,46 @@ impl Game {
         };
         let section_color = section_color(&song.analysis, &song.map, t);
         let beat_phase = beat_phase(&song.analysis, t);
+        let hints = self.settings.pad_hints;
+        // Lege Launchpad: geen zwakke indeling, alleen wat er echt toe doet.
+        let clean = !self.settings.device_layout;
+        // Met aanwijzingen op een lege Launchpad: alleen de volgende pad (geen lichtshow of VU-meter).
+        let guide_only = hints && clean;
         let vu = self.lights.settings.vu_meter && matches!(self.mode, Mode::Rhythm | Mode::Follow);
         match self.mode {
             Mode::Song => {
-                let hints = self.settings.pad_hints;
                 self.lights.settings.background = false;
-                // Scherm: altijd met aanwijzingen. Launchpad: alleen als dat aan staat.
-                self.draw_guidance(&mut screen, now, true);
+                // Scherm: altijd met indeling en aanwijzingen. Launchpad: aanwijzingen als dat aan staat.
+                self.draw_guidance(&mut screen, now, true, true);
                 self.draw_kit(&mut screen, now, 0.16, true);
                 self.lights.render(&mut screen, now, None);
-                self.draw_guidance(&mut device, now, hints);
-                self.draw_kit(&mut device, now, 0.16, hints);
+                self.draw_guidance(&mut device, now, hints, !clean);
+                self.draw_kit(&mut device, now, if clean { 0.0 } else { 0.16 }, hints);
                 self.lights.render(&mut device, now, None);
                 self.draw_flashes(&mut screen, now);
                 self.draw_flashes(&mut device, now);
             }
             Mode::Follow => {
-                // Launchpad: lichtshow. Scherm: aanwijzingen.
-                let playing = self.last_slice.is_some_and(|(_, w)| now - w < 2.0) || self.autoplay && self.running;
-                if playing && let Some(s) = &self.song {
-                    self.lights.auto_show(&s.analysis, &s.map.label_colors, t, now);
+                // Scherm: aanwijzingen. Launchpad: de volgende pad (aanwijzingen aan) of een lichtshow.
+                if guide_only {
+                    self.lights.settings.background = false;
+                    self.draw_guidance(&mut device, now, true, false);
+                    self.draw_kit(&mut device, now, 0.0, true);
+                    self.lights.render(&mut device, now, None);
+                } else {
+                    let playing = self.last_slice.is_some_and(|(_, w)| now - w < 2.0) || self.autoplay && self.running;
+                    if playing && let Some(s) = &self.song {
+                        self.lights.auto_show(&s.analysis, &s.map.label_colors, t, now);
+                    }
+                    self.lights.settings.background = true;
+                    let bg = if playing { Some((section_color, level)) } else { None };
+                    self.lights.render(&mut device, now, bg);
+                    if hints {
+                        self.draw_guidance(&mut device, now, true, false);
+                    }
                 }
-                self.lights.settings.background = true;
-                let bg = if playing { Some((section_color, level)) } else { None };
-                self.lights.render(&mut device, now, bg);
                 self.draw_flashes(&mut device, now);
-                self.draw_guidance(&mut screen, now, true);
+                self.draw_guidance(&mut screen, now, true, true);
                 self.draw_kit(&mut screen, now, 0.16, true);
                 self.draw_flashes(&mut screen, now);
             }
@@ -1455,29 +1473,39 @@ impl Game {
                 self.lights.settings.intensity = k * 0.35;
                 self.lights.settings.background = true;
                 let bg = if self.running { Some((section_color, level)) } else { None };
-                self.lights.render(&mut device, now, bg);
+                let mut show = Frame::default();
+                self.lights.render(&mut show, now, bg);
                 self.lights.settings.intensity = k;
                 // Ritme-modus: geen gedimde achtergrond-effecten bovenop de doelen.
-                let mut dim = Frame::default();
                 for p in Pad::all_grid() {
-                    dim.set(p, device.get(p).scale(0.5));
+                    screen.set(p, show.get(p).scale(0.5));
                 }
-                device = dim;
-                screen = device.clone();
+                // Lege Launchpad met aanwijzingen: alleen de doelen die steeds feller worden.
+                if !guide_only {
+                    device = screen.clone();
+                }
                 self.draw_targets(&mut screen, t);
-                if self.settings.pad_hints {
+                if hints {
                     self.draw_targets(&mut device, t);
                 }
                 self.draw_flashes(&mut screen, now);
                 self.draw_flashes(&mut device, now);
             }
             Mode::Free => {
-                self.draw_layout(&mut device, 0.22);
+                // Scherm: de hele indeling. Launchpad: alleen pads met een eigen kleur (en de drums).
+                self.draw_layout(&mut screen, 0.22);
+                if clean {
+                    self.draw_own_colors(&mut device, 0.22);
+                } else {
+                    self.draw_layout(&mut device, 0.22);
+                }
+                self.draw_kit(&mut screen, now, 0.3, false);
                 self.draw_kit(&mut device, now, 0.3, false);
                 self.lights.settings.background = false;
+                self.lights.render(&mut screen, now, None);
                 self.lights.render(&mut device, now, None);
+                self.draw_flashes(&mut screen, now);
                 self.draw_flashes(&mut device, now);
-                screen = device.clone();
             }
         }
         if self.lights.settings.logo_pulse {
@@ -1487,7 +1515,9 @@ impl Game {
         self.draw_controls(&mut device, now);
         self.draw_controls(&mut screen, now);
         if vu {
-            lights::draw_vu(&mut device, level);
+            if !guide_only {
+                lights::draw_vu(&mut device, level);
+            }
             if self.mode == Mode::Rhythm {
                 lights::draw_vu(&mut screen, level);
             }
@@ -1523,17 +1553,32 @@ impl Game {
         }
     }
 
-    /// Aanwijzingen voor "Speel het liedje" / "Volg de stip". Zonder `hints` alleen de indeling.
-    fn draw_guidance(&self, f: &mut Frame, now: f64, hints: bool) {
+    /// Alleen pads die een eigen kleur hebben gekregen (niet de neutrale standaardkleur).
+    fn draw_own_colors(&self, f: &mut Frame, dim: f32) {
+        let Some(s) = &self.song else { return };
+        for (_, g) in s.map.groups_on_page(self.page) {
+            if g.color != crate::song::map::PLAIN {
+                f.set(g.pad, g.color.scale(dim));
+            }
+        }
+    }
+
+    /// Aanwijzingen voor "Speel het liedje" / "Volg de stip". Met `layout` branden alle pads met
+    /// een stukje zwak; zonder blijft alles donker behalve de pad die eraan komt.
+    fn draw_guidance(&self, f: &mut Frame, now: f64, hints: bool, layout: bool) {
         let Some(s) = &self.song else { return };
         let fade = self.settings.hint_style == HintStyle::Fade;
-        self.draw_layout(f, if fade && hints { 0.08 } else { 0.14 });
+        if layout {
+            self.draw_layout(f, if fade && hints { 0.08 } else { 0.14 });
+        }
         if self.finished || !hints {
             return;
         }
         let Some(next) = s.map.slices.get(self.cursor) else { return };
         let g = &s.map.groups[next.group];
+        // Op een lege Launchpad alleen de pad die eraan komt (niet die daarna).
         if self.settings.show_next_next
+            && layout
             && let Some(nn) = s.map.slices.get(self.cursor + 1)
         {
             let g2 = &s.map.groups[nn.group];
@@ -2297,6 +2342,33 @@ mod tests {
         let (dev, screen) = g.render(exp - 0.05, 0.0);
         assert!(dev.get(next).max_channel() < 80, "Launchpad wijst niets aan");
         assert!(screen.get(next).max_channel() > 200, "scherm wel");
+    }
+
+    #[test]
+    fn empty_launchpad_shows_only_the_coming_pad() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        g.settings.show_next_next = false;
+        let slices = g.song.as_ref().unwrap().map.slices.clone();
+        for sl in slices.iter().take(2) {
+            let pad = next_pad(&g);
+            press(&mut g, pad, 10.0 + sl.start);
+        }
+        let next = next_pad(&g);
+        let exp = g.expected_time(g.cursor).unwrap();
+        let lit = |f: &Frame| Pad::all_grid().filter(|p| *p != next && !f.get(*p).is_off()).count();
+        for mode in [Mode::Song, Mode::Follow] {
+            g.mode = mode;
+            // Ver weg: zwak; vlak ervoor: fel. De rest van de Launchpad blijft leeg.
+            let far = g.render(exp - 1.0, 0.0).0.get(next).max_channel();
+            let (dev, screen) = g.render(exp - 0.03, 0.0);
+            assert!(dev.get(next).max_channel() > 200 && far < 120, "{mode:?}: {far} -> {}", dev.get(next).max_channel());
+            assert!(lit(&screen) > 6, "{mode:?}: het scherm toont de hele indeling");
+            assert!(lit(&dev) * 3 < lit(&screen), "{mode:?}: Launchpad leeg ({} van {})", lit(&dev), lit(&screen));
+            // Met "indeling op de Launchpad" branden de andere pads weer zwak.
+            g.settings.device_layout = true;
+            assert!(lit(&g.render(exp - 0.03, 0.0).0) > lit(&dev));
+            g.settings.device_layout = false;
+        }
     }
 
     #[test]

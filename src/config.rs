@@ -44,10 +44,12 @@ pub enum LibraryFilter {
     Favorites,
     Recent,
     Edited,
+    /// Liedjes zonder artiest (en dus meestal zonder echte naam).
+    Unnamed,
 }
 
 impl LibraryFilter {
-    pub const ALL: [LibraryFilter; 4] = [LibraryFilter::All, LibraryFilter::Favorites, LibraryFilter::Recent, LibraryFilter::Edited];
+    pub const ALL: [LibraryFilter; 5] = [LibraryFilter::All, LibraryFilter::Favorites, LibraryFilter::Recent, LibraryFilter::Edited, LibraryFilter::Unnamed];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -55,6 +57,7 @@ impl LibraryFilter {
             LibraryFilter::Favorites => "Favorieten",
             LibraryFilter::Recent => "Recent",
             LibraryFilter::Edited => "Bewerkt",
+            LibraryFilter::Unnamed => "Zonder naam",
         }
     }
 }

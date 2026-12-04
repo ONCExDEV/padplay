@@ -35,6 +35,11 @@ impl Track {
         if self.artist.is_empty() { self.title.clone() } else { format!("{} – {}", self.artist, self.title) }
     }
 
+    /// Nog geen artiest bekend (geen tags, geen database, niet zelf benoemd).
+    pub fn unnamed(&self) -> bool {
+        self.artist.trim().is_empty()
+    }
+
     fn search_text(&self) -> String {
         format!("{} {} {}", self.title, self.artist, self.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default())
             .to_lowercase()
@@ -110,6 +115,58 @@ fn apply_names(tracks: &mut [Track], folders: &[PathBuf]) {
             t.artist = info.artist.clone();
             t.art = info.art.clone();
         }
+    }
+}
+
+/// Namen die je zelf in PadPlay geeft: bestandsnaam (kleine letters) → (titel, artiest).
+/// Ze winnen van tags en databases en blijven bewaard als de map opnieuw gescand wordt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OwnNames(pub HashMap<String, (String, String)>);
+
+impl OwnNames {
+    fn path() -> PathBuf {
+        util::data_dir().join("names.json")
+    }
+
+    pub fn load() -> Self {
+        util::load_json(&Self::path()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let _ = util::save_json(&Self::path(), self);
+    }
+
+    fn key(p: &Path) -> Option<String> {
+        p.file_name().map(|f| f.to_string_lossy().to_lowercase())
+    }
+
+    pub fn set(&mut self, p: &Path, title: &str, artist: &str) {
+        let Some(k) = Self::key(p) else { return };
+        let (title, artist) = (title.trim(), artist.trim());
+        if title.is_empty() {
+            self.0.remove(&k);
+        } else {
+            self.0.insert(k, (title.to_string(), artist.to_string()));
+        }
+    }
+
+    pub fn apply(&self, t: &mut Track) {
+        if let Some((title, artist)) = Self::key(&t.path).and_then(|k| self.0.get(&k)) {
+            t.title = title.clone();
+            t.artist = artist.clone();
+        }
+    }
+}
+
+/// Bestandsnaam die alleen een code is (zoals `085a20…de2c`), geen echte naam.
+fn is_code_name(s: &str) -> bool {
+    s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Een liedje waarvan alleen een code bekend is, krijgt een leesbare titel met het begin van die code.
+fn tidy_name(t: &mut Track) {
+    if t.unnamed() && is_code_name(t.title.trim()) {
+        t.title = format!("Naamloos liedje · {}", &t.title.trim()[..6]);
     }
 }
 
@@ -209,11 +266,42 @@ impl Library {
     }
 
     pub fn load() -> Self {
-        util::load_json(&Self::path()).unwrap_or_default()
+        let mut lib: Self = util::load_json(&Self::path()).unwrap_or_default();
+        lib.keep_one_folder();
+        lib
     }
 
     pub fn save(&self) {
         let _ = util::save_json(&Self::path(), self);
+    }
+
+    /// De bibliotheek is precies je muziekmap: wat er niet in staat, hoort er niet bij.
+    /// Van vroeger meerdere mappen of losse bestanden: alleen de laatst gekoppelde map blijft.
+    fn keep_one_folder(&mut self) {
+        if self.folders.len() > 1 {
+            self.folders.drain(..self.folders.len() - 1);
+        }
+        if let Some(f) = self.folders.first() {
+            let f = f.clone();
+            self.extra_files.clear();
+            self.tracks.retain(|t| t.path.starts_with(&f));
+        }
+    }
+
+    /// De muziekmap (als er een gekoppeld is).
+    pub fn folder(&self) -> Option<&Path> {
+        self.folders.first().map(PathBuf::as_path)
+    }
+
+    /// Een andere muziekmap koppelen: alleen de liedjes daarin staan nog in de bibliotheek.
+    pub fn set_folder(&mut self, dir: PathBuf) {
+        self.folders = vec![dir];
+        self.keep_one_folder();
+    }
+
+    /// Staat dit bestand in de muziekmap (of is er geen map gekoppeld)?
+    pub fn allows(&self, path: &Path) -> bool {
+        self.folder().is_none_or(|f| path.starts_with(f))
     }
 
     /// Alle audiobestanden in de mappen + losse bestanden, hergebruikt wat al bekend is.
@@ -250,6 +338,11 @@ impl Library {
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
         apply_names(&mut out, folders);
+        let own = OwnNames::load();
+        for t in out.iter_mut() {
+            own.apply(t);
+            tidy_name(t);
+        }
         out.sort_by(|a, b| {
             a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
@@ -264,6 +357,10 @@ impl Library {
         }
         if let Some(i) = self.tracks.iter().position(|t| t.path == path) {
             return Some(i);
+        }
+        // Met een muziekmap komt er niets van buiten die map bij.
+        if !self.allows(path) {
+            return None;
         }
         self.extra_files.push(path.to_path_buf());
         self.tracks.push(read_track(path));
@@ -301,6 +398,50 @@ mod tests {
         assert_eq!(split_name("Rhodes - Prayer in C"), ("Rhodes".into(), "Prayer in C".into()));
         assert_eq!(split_name("Tiffany"), (String::new(), "Tiffany".into()));
         assert_eq!(split_name("A – B"), ("A".into(), "B".into()));
+    }
+
+    fn track(path: &str, title: &str, artist: &str) -> Track {
+        Track { path: PathBuf::from(path), title: title.into(), artist: artist.into(), duration: 0.0, size: 0, mtime: 0, bpm: None, art: None }
+    }
+
+    #[test]
+    fn only_the_music_folder_is_in_the_library() {
+        let mut lib = Library {
+            folders: vec![PathBuf::from(r"C:\Music"), PathBuf::from(r"D:\server\audio")],
+            extra_files: vec![PathBuf::from(r"E:\los.mp3")],
+            tracks: vec![track(r"C:\Music\Phas.mp3", "Phas", ""), track(r"D:\server\audio\abc.mp3", "Lied", "Artiest"), track(r"E:\los.mp3", "Los", "")],
+        };
+        // Van vroeger twee mappen: de laatst gekoppelde blijft, de rest verdwijnt.
+        lib.keep_one_folder();
+        assert_eq!(lib.folder(), Some(Path::new(r"D:\server\audio")));
+        assert!(lib.extra_files.is_empty());
+        assert_eq!(lib.tracks.len(), 1);
+        assert!(lib.allows(Path::new(r"D:\server\audio\sub\x.mp3")));
+        assert!(!lib.allows(Path::new(r"C:\Music\Phas.mp3")));
+        // Een los bestand van buiten de map komt er niet in.
+        assert_eq!(lib.add_file(Path::new(r"C:\Music\Phas.mp3")), None);
+        lib.set_folder(PathBuf::from(r"C:\Music"));
+        assert!(lib.tracks.is_empty() && lib.folders.len() == 1);
+    }
+
+    #[test]
+    fn code_names_get_a_readable_title_and_own_names_win() {
+        let mut t = track(r"D:\a\0024430e16a2a7fa0fdff7a72a0121bb.mp3", "0024430e16a2a7fa0fdff7a72a0121bb", "");
+        tidy_name(&mut t);
+        assert_eq!(t.title, "Naamloos liedje · 002443");
+        assert!(t.unnamed());
+        let mut own = OwnNames::default();
+        own.set(&t.path, " Parano ", "DDB");
+        own.apply(&mut t);
+        assert_eq!((t.title.as_str(), t.artist.as_str()), ("Parano", "DDB"));
+        assert!(!t.unnamed());
+        // Gewone titels blijven zoals ze zijn.
+        let mut n = track(r"D:\a\Tiffany.wav", "Tiffany", "");
+        tidy_name(&mut n);
+        assert_eq!(n.title, "Tiffany");
+        // Lege titel = eigen naam weer weg.
+        own.set(&t.path, "", "");
+        assert!(own.0.is_empty());
     }
 
     #[test]

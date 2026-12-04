@@ -339,15 +339,22 @@ impl App {
                 frame.set(g.pad, g.color.scale(if self.editor.rec.is_some() { 0.08 } else { 0.25 }));
             }
         }
+        // Op de echte Launchpad alleen wat een eigen kleur heeft (zie `studio_device`).
+        let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
         for (pg, pad) in &rec_pads {
             if *pg == page {
                 let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
-                frame.set(*pad, existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, None)).scale(0.45));
+                let c = existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, None));
+                frame.set(*pad, c.scale(0.45));
+                if c != map::PLAIN {
+                    dev_extra.push((*pad, c.scale(0.45)));
+                }
             }
         }
         if !blank && let Some(kit) = &s.map.kit {
             for kp in &kit.pads {
                 frame.set(kp.pad, kp.color.scale(0.3));
+                dev_extra.push((kp.pad, kp.color.scale(0.3)));
             }
         }
         self.editor.fx_engine.render(&mut frame, now, None);
@@ -381,9 +388,9 @@ impl App {
                 (a, b, theme::led(s.map.label_colors.get(sec.label).copied().unwrap_or_default()))
             })
             .collect();
+        self.studio_frame = Some(self.studio_device(&frame, page, !blank, &dev_extra, now));
         ui.horizontal_top(|ui| {
             let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
-            self.studio_frame = Some(frame.clone());
             if self.editor.rec.is_some() {
                 for p in r.pressed {
                     self.rec_press(p, now);
@@ -500,6 +507,7 @@ impl App {
         let grid = (avail.y - 40.0).min(avail.x * 0.45).clamp(240.0, 560.0);
         let mut frame = Frame::default();
         let mut selected: Vec<Pad> = Vec::new();
+        let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
         {
             let s = self.game.song.as_ref().unwrap();
             let kit = s.map.kit.as_ref().unwrap();
@@ -507,13 +515,16 @@ impl App {
                 frame.set(g.pad, g.color.scale(0.1));
             }
             for (k, kp) in kit.pads.iter().enumerate() {
-                frame.set(kp.pad, kp.color.scale(if self.editor.kit_sel == Some(k) { 0.8 } else { 0.4 }));
+                let c = kp.color.scale(if self.editor.kit_sel == Some(k) { 0.8 } else { 0.4 });
+                frame.set(kp.pad, c);
+                dev_extra.push((kp.pad, c));
                 if self.editor.kit_sel == Some(k) {
                     selected.push(kp.pad);
                 }
             }
         }
         self.editor.fx_engine.render(&mut frame, now, None);
+        let device = self.studio_device(&frame, 0, false, &dev_extra, now);
         let names: Vec<(Pad, String)> = {
             let kit = self.game.song.as_ref().unwrap().map.kit.as_ref().unwrap();
             kit.pads.iter().map(|k| (k.pad, k.kind.name().chars().take(2).collect())).collect()
@@ -526,7 +537,7 @@ impl App {
                 let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.drum_pad_state, &opts);
                 pressed = r.pressed;
             });
-            self.studio_frame = Some(frame);
+            self.studio_frame = Some(device);
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
