@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 12;
+pub const CONVERTER_VERSION: u32 = 13;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -39,6 +39,9 @@ pub struct Project {
     /// Limiters, in die volgorde). Leeg = niets (oudere imports: versterking zit in de klanken).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bus: Vec<BusStage>,
+    /// Automatiseringslijnen waar `Action::Select` naar verwijst.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automations: Vec<Automation>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,15 +204,49 @@ pub enum Action {
     Cycle {
         variants: Vec<Vec<Action>>,
     },
+    /// Variant volgens een automatiseringslijn (`Project.automations`): bij een druk telt de
+    /// waarde van die lijn op dat moment van het arrangement (afgerond); `values[i]` hoort bij
+    /// `variants[i]`. Een waarde zonder variant speelt `variants[0]`. Zoals een ketenkiezer van
+    /// een Instrument Rack die in Ableton geautomatiseerd is (Carol of the BASS, pagina 6).
+    /// Varianten bevatten geen `Cycle` of `Select`.
+    Select {
+        automation: usize,
+        values: Vec<i64>,
+        variants: Vec<Vec<Action>>,
+    },
 }
 
 impl Action {
-    /// Deze actie en, bij `Cycle`, alle acties in alle varianten.
+    /// Deze actie en, bij `Cycle` of `Select`, alle acties in alle varianten.
     pub fn flat(&self) -> Vec<&Action> {
         match self {
-            Action::Cycle { variants } => variants.iter().flatten().collect(),
+            Action::Cycle { variants } | Action::Select { variants, .. } => variants.iter().flatten().collect(),
             a => vec![a],
         }
+    }
+}
+
+/// Een automatiseringslijn uit het arrangement, als trappen: `initial` geldt tot het eerste punt,
+/// daarna de waarde van het laatste punt op of vóór dat moment. Tellen zoals in de tijdlijnen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Automation {
+    pub name: String,
+    pub initial: f64,
+    /// (tel, waarde), oplopend in tijd.
+    pub points: Vec<(f64, f64)>,
+}
+
+impl Automation {
+    /// Waarde op tel `beat`. Bij twee punten op dezelfde tel (een sprong) telt de laatste.
+    pub fn value_at(&self, beat: f64) -> f64 {
+        let mut v = self.initial;
+        for &(t, x) in &self.points {
+            if t > beat {
+                break;
+            }
+            v = x;
+        }
+        v
     }
 }
 
@@ -486,7 +523,7 @@ impl Project {
         fn visit(a: &mut Action, f: &mut impl FnMut(&mut usize)) {
             match a {
                 Action::StartLight { clip } | Action::StopLight { clip } => f(clip),
-                Action::Cycle { variants } => variants.iter_mut().flatten().for_each(|a| visit(a, f)),
+                Action::Cycle { variants } | Action::Select { variants, .. } => variants.iter_mut().flatten().for_each(|a| visit(a, f)),
                 _ => {}
             }
         }
@@ -543,12 +580,20 @@ impl Project {
                 return Err(format!("knop op pagina {} die niet bestaat", b.page + 1));
             }
             for a in b.press.iter().chain(&b.release) {
-                if let Action::Cycle { variants } = a {
+                if let Action::Cycle { variants } | Action::Select { variants, .. } = a {
                     if variants.is_empty() || variants.len() > 64 {
                         return Err("ongeldig aantal varianten".into());
                     }
-                    if variants.iter().flatten().any(|v| matches!(v, Action::Cycle { .. })) {
+                    if variants.iter().flatten().any(|v| matches!(v, Action::Cycle { .. } | Action::Select { .. })) {
                         return Err("geneste varianten".into());
+                    }
+                }
+                if let Action::Select { automation, values, variants } = a {
+                    if *automation >= self.automations.len() {
+                        return Err("verwijzing naar een automatiseringslijn die niet bestaat".into());
+                    }
+                    if values.len() != variants.len() {
+                        return Err("varianten en waarden passen niet bij elkaar".into());
                     }
                 }
             }
@@ -559,6 +604,11 @@ impl Project {
                     Action::SetPage { page, .. } if page >= self.pages.len() => return Err("verwijzing naar een pagina die niet bestaat".into()),
                     _ => {}
                 }
+            }
+        }
+        for a in &self.automations {
+            if a.points.len() > 100_000 || !a.initial.is_finite() || a.points.iter().any(|(t, v)| !t.is_finite() || !v.is_finite()) {
+                return Err("ongeldige automatiseringslijn".into());
             }
         }
         for s in &self.samples {

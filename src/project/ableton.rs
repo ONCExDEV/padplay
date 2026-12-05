@@ -395,6 +395,15 @@ struct Builder<'r> {
     flags: Flags,
     /// EQ Eight-devices in de ketens rond de klank die nu gelezen wordt (buiten naar binnen).
     eq_stack: Vec<EqDevice>,
+    /// Automatiseringslijnen van het audiospoor: doel-id → (beginwaarde, punten).
+    envelopes: HashMap<String, Envelope>,
+    /// Doel-id → index in `project.automations` (lijnen die een `Select` volgt).
+    selected_automations: HashMap<String, usize>,
+    /// Pads met een geautomatiseerde ketenkiezer (`Select`), en racks waar dat niet lukte.
+    select_pads: usize,
+    select_failed: usize,
+    /// Automatiseringslijnen op ketenkiezers die een Multi Effect zelf bedient.
+    cycled_automations: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -558,7 +567,13 @@ impl Builder<'_> {
                 }
                 "InstrumentGroupDevice" => {
                     let cycled = std::mem::take(&mut cycle_next_rack) && self.rack_cycle(d, gain, note, depth, press);
-                    if !cycled {
+                    if cycled {
+                        // Multi Effect zet de kiezer zelf na elke druk; een lijn op die kiezer is daar
+                        // een opname van (Carol: elke wissel valt net na een druk) en volgt dus vanzelf.
+                        let ids: Vec<String> = selector_ids(d).into_iter().filter(|id| self.envelopes.contains_key(id)).collect();
+                        self.cycled_automations.extend(ids);
+                    }
+                    if !cycled && !self.rack_select(d, gain, note, depth, press) {
                         let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
                         self.rack_chains(d, gain, note, depth, chooser, press);
                     }
@@ -618,6 +633,57 @@ impl Builder<'_> {
             return false;
         }
         press.push(Action::Cycle { variants });
+        true
+    }
+
+    /// Geautomatiseerde ketenkiezer (direct of via een macro): per waarde die de lijn aanneemt de
+    /// ketens die dan klinken, gekozen bij elke druk (`Action::Select`). `false` als de kiezer niet
+    /// geautomatiseerd is of als dat niet past (dan klinkt het rack zoals opgeslagen).
+    fn rack_select(&mut self, rack: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) -> bool {
+        let Some((id, (initial, points))) = selector_ids(rack).into_iter().find_map(|id| self.envelopes.get(&id).cloned().map(|e| (id, e))) else { return false };
+        let manual = rack.val_f64("ChainSelector/Manual").unwrap_or(0.0);
+        let initial = initial.unwrap_or(manual);
+        let mut values: Vec<i64> = std::iter::once(initial).chain(points.iter().map(|p| p.1)).map(|v| v.round() as i64).collect();
+        // De beginwaarde eerst: die speelt ook bij vrij spelen.
+        let first = values[0];
+        values.sort_unstable();
+        values.dedup();
+        values.retain(|v| *v != first);
+        values.insert(0, first);
+        if values.len() < 2 {
+            return false;
+        }
+        if values.len() > 64 {
+            self.select_failed += 1;
+            return false;
+        }
+        let mut variants = Vec::with_capacity(values.len());
+        for &v in &values {
+            let mut actions = Vec::new();
+            self.rack_chains(rack, gain, note, depth, v, &mut actions);
+            if actions.iter().any(|a| matches!(a, Action::Cycle { .. } | Action::Select { .. })) {
+                self.select_failed += 1;
+                return false;
+            }
+            variants.push(actions);
+        }
+        if variants.iter().all(|v| *v == variants[0]) {
+            press.extend(variants.swap_remove(0));
+            return true;
+        }
+        let automation = match self.selected_automations.get(&id) {
+            Some(&i) => i,
+            None => {
+                let mut points = points;
+                points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                self.project.automations.push(Automation { name: format!("Ketenkiezer {id}"), initial, points });
+                let i = self.project.automations.len() - 1;
+                self.selected_automations.insert(id, i);
+                i
+            }
+        };
+        press.push(Action::Select { automation, values, variants });
+        self.select_pads += 1;
         true
     }
 
@@ -812,7 +878,7 @@ impl Builder<'_> {
     fn layer_action(&mut self, a: &mut Action, depth: Depth) {
         match a {
             Action::StartLight { clip } | Action::StopLight { clip } => *clip = self.layered_clip(*clip, depth),
-            Action::Cycle { variants } => {
+            Action::Cycle { variants } | Action::Select { variants, .. } => {
                 for a in variants.iter_mut().flatten() {
                     self.layer_action(a, depth);
                 }
@@ -957,9 +1023,17 @@ struct ChainAutomation {
 
 /// Automatisering van de ketenkiezer van `rack` op `track`.
 fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> {
-    let direct = rack.path("ChainSelector/AutomationTarget")?.attr("Id")?.to_string();
-    // Aan een macro gekoppelde ketenkiezer: Ableton bewaart dat als KeyMidi op kanaal 16 met het
-    // macronummer; dan staat de automatisering op die macro (Senorita: macro "Page", waarden = pagina).
+    let envs = track.path("AutomationEnvelopes/Envelopes")?;
+    let (id, env) = selector_ids(rack).into_iter().find_map(|id| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str())).map(|e| (id, e)))?;
+    let (initial, points) = envelope_points(env)?;
+    Some(ChainAutomation { id, initial, points })
+}
+
+/// Automatiseringsdoelen die de ketenkiezer van `rack` bepalen: de kiezer zelf en, als hij aan
+/// een macro gekoppeld is, die macro. Ableton bewaart zo'n koppeling als KeyMidi op kanaal 16 met
+/// het macronummer (Senorita: macro "Page", waarden = pagina).
+fn selector_ids(rack: Node<'_>) -> Vec<String> {
+    let direct = rack.path("ChainSelector/AutomationTarget").and_then(|n| n.attr("Id")).map(str::to_string);
     let macro_id = (rack.val_i64("ChainSelector/KeyMidi/Channel") == Some(16))
         .then(|| rack.val_i64("ChainSelector/KeyMidi/NoteOrController"))
         .flatten()
@@ -967,8 +1041,13 @@ fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> 
         .and_then(|m| rack.path(&format!("MacroControls.{m}/AutomationTarget")))
         .and_then(|n| n.attr("Id"))
         .map(str::to_string);
-    let envs = track.path("AutomationEnvelopes/Envelopes")?;
-    let (id, env) = [Some(direct), macro_id].into_iter().flatten().find_map(|id| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str())).map(|e| (id, e)))?;
+    [direct, macro_id].into_iter().flatten().collect()
+}
+
+/// Beginwaarde (punt vóór tel 0) en punten (tel, waarde) van een automatiseringslijn.
+type Envelope = (Option<f64>, Vec<(f64, f64)>);
+
+fn envelope_points(env: Node<'_>) -> Option<Envelope> {
     let mut initial = None;
     let mut points = Vec::new();
     for e in env.path("Automation/Events")?.children() {
@@ -982,7 +1061,7 @@ fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> 
             points.push((t, v));
         }
     }
-    Some(ChainAutomation { id, initial, points })
+    Some((initial, points))
 }
 
 /// Paginawissels uit ketenkiezer-automatisering (alleen echte wissels, in tijdsvolgorde).
@@ -1088,6 +1167,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         layered: HashMap::new(),
         flags: Flags::default(),
         eq_stack: Vec::new(),
+        envelopes: HashMap::new(),
+        selected_automations: HashMap::new(),
+        select_pads: 0,
+        select_failed: 0,
+        cycled_automations: Default::default(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
     let tempo = master.and_then(|m| m.find("Tempo"));
@@ -1182,6 +1266,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut page_racks: Vec<(Node<'_>, Node<'_>)> = Vec::new();
     if let Some(t) = audio_track {
         let devs = track_devices(t).expect("gecontroleerd");
+        // Automatisering van dit spoor, voor geautomatiseerde ketenkiezers in de pads.
+        if let Some(envs) = t.path("AutomationEnvelopes/Envelopes") {
+            for e in envs.children() {
+                if let (Some(id), Some(pts)) = (e.val("EnvelopeTarget/PointeeId"), envelope_points(e)) {
+                    b.envelopes.insert(id.to_string(), pts);
+                }
+            }
+        }
         // Na het optellen: spoor (devices + fader), de groepen eromheen, de master.
         let mut chain = vec![t];
         let mut group = t.val_i64("TrackGroupId").unwrap_or(-1);
@@ -1264,8 +1356,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             })
             .collect()
     };
+    // Geautomatiseerde ketenkiezers in de pads: zelfde tellen als de tijdlijnen.
+    for a in &mut b.project.automations {
+        for p in &mut a.points {
+            p.0 -= origin;
+        }
+    }
     // Paginawissels in het arrangement (automatisering van de ketenkiezer van het audiorack).
-    let mut handled: Vec<String> = Vec::new();
+    let mut handled: Vec<String> = b.selected_automations.keys().chain(&b.cycled_automations).cloned().collect();
     let mut auto_pages: Option<(usize, Vec<PageChange>)> = None;
     for (i, (t, rack)) in page_racks.iter().enumerate() {
         if let Some(ca) = chain_automation(*t, *rack) {
@@ -1452,12 +1550,25 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
     } else {
         r.area(AREA_AUDIO_FX, Level::Partial, fx.join("; "));
     }
-    let followed = if followed_pages > 0 { format!("{followed_pages} paginawissels uit het arrangement worden gevolgd") } else { String::new() };
-    match (automation, followed_pages) {
-        (0, 0) => r.area(AREA_AUTOMATION, Level::Absent, "Geen automatisering"),
-        (0, _) => r.area(AREA_AUTOMATION, Level::Full, followed),
-        (n, 0) => r.area(AREA_AUTOMATION, Level::None, format!("{n} automatiseringslijnen worden niet afgespeeld")),
-        (n, _) => r.area(AREA_AUTOMATION, Level::Partial, format!("{followed}; {n} andere automatiseringslijnen niet")),
+    let mut followed: Vec<String> = Vec::new();
+    if followed_pages > 0 {
+        followed.push(format!("{followed_pages} paginawissels uit het arrangement worden gevolgd"));
+    }
+    if b.select_pads > 0 {
+        followed.push(format!("{} ketenkiezer(s) in {} pads volgen hun automatisering", b.selected_automations.len(), b.select_pads));
+    }
+    if !b.cycled_automations.is_empty() {
+        followed.push(format!("{} lijn(en) op ketenkiezers zijn opnames van Multi Effect en volgen uit het wisselen per druk", b.cycled_automations.len()));
+    }
+    let followed = followed.join("; ");
+    match (automation, followed.is_empty()) {
+        (0, true) => r.area(AREA_AUTOMATION, Level::Absent, "Geen automatisering"),
+        (0, false) => r.area(AREA_AUTOMATION, Level::Full, followed),
+        (n, true) => r.area(AREA_AUTOMATION, Level::None, format!("{n} automatiseringslijnen worden niet afgespeeld")),
+        (n, false) => r.area(AREA_AUTOMATION, Level::Partial, format!("{followed}; {n} andere automatiseringslijnen niet")),
+    }
+    if b.select_failed > 0 {
+        r.issue(Severity::Warning, format!("{} geautomatiseerde ketenkiezer(s) konden niet gevolgd worden; die racks klinken zoals opgeslagen", b.select_failed));
     }
     if b.flags.transposed {
         r.issue(Severity::Warning, "Sommige samples zijn getransponeerd; PadPlay speelt ze op de oorspronkelijke toonhoogte");
@@ -1918,6 +2029,65 @@ pub(crate) mod tests {
         let b = p.binding(0, 36).unwrap();
         let [Action::PlaySample { .. }, Action::Cycle { variants }] = b.press.as_slice() else { panic!("{:?}", b.press) };
         assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regressie (Carol of the BASS, pagina 6): een genest Instrument Rack waarvan de ketenkiezer
+    /// via macro 1 geautomatiseerd is, wordt een `Select` met de lijn in tijdlijntellen.
+    #[test]
+    fn automated_chain_selector_becomes_select() {
+        let dir = std::env::temp_dir().join(format!("padplay-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Samples/b.wav", b"RIFF");
+        let chain = |sel: u8, file: &str| {
+            format!(
+                r#"<InstrumentBranch><BranchSelectorRange><Min Value="{sel}"/><Max Value="{sel}"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="0"/><Max Value="127"/></KeyRange></ZoneSettings><DeviceChain><MidiToAudioDeviceChain><Devices>{}</Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch>"#,
+                simpler(file, 99)
+            )
+        };
+        let rack = format!(
+            r#"<InstrumentGroupDevice><ChainSelector><Manual Value="0"/><AutomationTarget Id="70"/><KeyMidi><Channel Value="16"/><NoteOrController Value="0"/></KeyMidi></ChainSelector><MacroControls.0><Manual Value="0"/><AutomationTarget Id="77"/></MacroControls.0><Branches>{}{}</Branches></InstrumentGroupDevice>"#,
+            chain(0, "Samples/a.wav"),
+            chain(1, "Samples/b.wav")
+        );
+        let env = r#"<AutomationEnvelopes><Envelopes><AutomationEnvelope><EnvelopeTarget><PointeeId Value="77"/></EnvelopeTarget><Automation><Events><FloatEvent Time="-63072000" Value="0"/><FloatEvent Time="10" Value="0"/><FloatEvent Time="10" Value="1"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>"#;
+        // Arrangement begint op tel 4: de lijn schuift mee naar tijdlijntellen.
+        let seq = r#"<MainSequencer><ClipTimeable><ArrangerAutomation><Events><MidiClip Time="4"><CurrentStart Value="4"/><CurrentEnd Value="20"/><Loop><LoopStart Value="0"/><LoopEnd Value="16"/><StartRelative Value="0"/><LoopOn Value="false"/></Loop><Notes><KeyTracks><KeyTrack><MidiKey Value="36"/><Notes><MidiNoteEvent Time="0" Duration="0.25" Velocity="127" IsEnabled="true"/></Notes></KeyTrack></KeyTracks></Notes></MidiClip></Events></ArrangerAutomation></ClipTimeable></MainSequencer>"#;
+        let set = mini_set("Samples/a.wav", "Lights/none.mid").replace(&simpler("Samples/a.wav", 959), &rack).replacen(
+            r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain>"#,
+            &format!(r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name>{env}<DeviceChain>{seq}"#),
+            1,
+        );
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Select.als").unwrap().project;
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let b = p.binding(0, 36).unwrap();
+        let Some(Action::Select { automation, values, variants }) = b.press.iter().find(|a| matches!(a, Action::Select { .. })) else { panic!("{:?}", b.press) };
+        assert_eq!(values, &[0, 1]);
+        let file = |v: &Vec<Action>| match v.as_slice() {
+            [Action::PlaySample { sample }] => p.samples[*sample].file.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(variants.iter().map(file).collect::<Vec<_>>(), ["assets/Samples/a.wav", "assets/Samples/b.wav"]);
+        let a = &p.automations[*automation];
+        assert_eq!((a.initial, a.points.clone()), (0.0, vec![(6.0, 0.0), (6.0, 1.0)]));
+        assert_eq!(a.value_at(5.9), 0.0);
+        assert_eq!(a.value_at(6.0), 1.0);
+        let area = p.report.areas.iter().find(|x| x.name == AREA_AUTOMATION).unwrap();
+        assert_eq!(area.level, Level::Full, "{}", area.detail);
+        assert!(area.detail.contains("1 ketenkiezer(s) in 1 pads"), "{}", area.detail);
+        // Zoals in Carol: een Multi Effect ervoor bedient de kiezer zelf; de lijn is daar een opname
+        // van. Dan blijft het wisselen per druk, en de lijn telt als gevolgd.
+        let me = mx("Multi Effect", "", r#"{"Multi Sample Mode":[1],"Release Trigger":[0]}"#);
+        let doc = Doc::parse(set.replace(&rack, &format!("{me}{rack}")).as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Select.als").unwrap().project;
+        let b = p.binding(0, 36).unwrap();
+        assert!(b.press.iter().any(|a| matches!(a, Action::Cycle { .. })), "{:?}", b.press);
+        assert!(p.automations.is_empty());
+        let area = p.report.areas.iter().find(|x| x.name == AREA_AUTOMATION).unwrap();
+        assert_eq!(area.level, Level::Full, "{}", area.detail);
+        assert!(area.detail.contains("opnames van Multi Effect"), "{}", area.detail);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

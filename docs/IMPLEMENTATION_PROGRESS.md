@@ -38,3 +38,6 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
    Eight nagebootst (`audio/mastering.rs`). Niet tegen Ableton's uitvoer vergeleken.
 10. Depths-lichtlagen (3 projecten): Selector en Mixer geven lichtclips een kanaal en laag; de
     speler toont per noot de bovenste laag die aan staat. Geen regressies in het corpus.
+11. Automatisering (2 projecten): lijnen op ketenkiezers achter een Multi Effect blijken opnames
+    van dat Multi Effect (Carol) en tellen als gevolgd; geautomatiseerde ketenkiezers zonder Multi
+    Effect worden een `Select` die de lijn volgt. Een Max-patch-executor is op verzoek niet gebouwd.

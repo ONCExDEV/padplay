@@ -17,7 +17,10 @@
   een Q anders dan 0,71. Utility: alleen volume. Andere audio-effecten (Auto Filter, compressie,
   galm) worden niet toegepast. Alleen het audiospoor met de pads gaat door deze keten.
 - Tempowijzigingen: PadPlay speelt op een vast tempo.
-- Automatisering: alleen paginawissels van de ketenkiezer worden gevolgd.
+- Automatisering: alleen ketenkiezers worden gevolgd (paginawissels en geneste racks). Een
+  geautomatiseerde kiezer zonder Multi Effect volgt bij vrij spelen de beginwaarde, want dan loopt
+  er geen arrangement. Dat geval komt in de vijf projecten niet voor en is alleen met tests gedekt.
+  Andere lijnen (volume, effectparameters, Project Control) worden niet afgespeeld.
 - Niet nagebootst: Resonator v3.0.1, Iris, Grid Filter, Project Control, Chord, Scale, Pitch met
   transpositie, Velocity behalve een vaste uitkomst op het tutorialspoor.
 - Multi Effect is benaderd.

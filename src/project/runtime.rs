@@ -438,6 +438,8 @@ pub struct Rt {
     held: HashMap<u8, usize>,
     /// Aantal drukken per `Cycle`-actie: (pagina, noot, index in `press`).
     cycles: HashMap<(usize, u8, usize), usize>,
+    /// Gekozen variant per `Select`-actie bij de laatste druk: (pagina, noot, index in `press`).
+    selected: HashMap<(usize, u8, usize), usize>,
     groups: Groups,
     run_start: Option<Instant>,
     run_len: f64,
@@ -476,6 +478,7 @@ impl Rt {
             dirty: true,
             held: HashMap::new(),
             cycles: HashMap::new(),
+            selected: HashMap::new(),
             groups: Groups::new(),
             run_start: None,
             run_len: 0.0,
@@ -591,8 +594,27 @@ impl Rt {
                         self.act(&b, v, note, velocity, at);
                     }
                 }
+                Action::Select { automation, values, variants } if !variants.is_empty() => {
+                    let value = self.automation_value(*automation, at).round() as i64;
+                    let pick = values.iter().position(|v| *v == value).unwrap_or(0).min(variants.len() - 1);
+                    self.selected.insert((page, note, i), pick);
+                    for v in &variants[pick] {
+                        self.act(&b, v, note, velocity, at);
+                    }
+                }
                 a => self.act(&b, a, note, velocity, at),
             }
+        }
+    }
+
+    /// Waarde van een automatiseringslijn op tijdstip `at`: in Automatisch en Leren op de tel van
+    /// de tijdlijn, bij vrij spelen de beginwaarde (er loopt dan geen arrangement).
+    fn automation_value(&self, automation: usize, at: Instant) -> f64 {
+        let Some(a) = self.project.automations.get(automation) else { return 0.0 };
+        match self.run_start {
+            // Een kleine marge: een wissel op precies de tel van de druk telt mee, ook met afronding.
+            Some(start) => a.value_at(at.saturating_duration_since(start).as_secs_f64() / self.spb() + 1e-4),
+            None => a.initial,
         }
     }
 
@@ -606,7 +628,7 @@ impl Rt {
                 let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
                 self.push(when, What::Page(to));
             }
-            Action::Cycle { .. } => {}
+            Action::Cycle { .. } | Action::Select { .. } => {}
         }
     }
 
@@ -618,6 +640,10 @@ impl Rt {
                 Action::Cycle { variants } if !variants.is_empty() => {
                     let n = self.cycles.get(&(b.page, b.note, i)).copied().unwrap_or(1).max(1);
                     out.extend(variants[(n - 1) % variants.len()].iter());
+                }
+                Action::Select { variants, .. } if !variants.is_empty() => {
+                    let pick = self.selected.get(&(b.page, b.note, i)).copied().unwrap_or(0).min(variants.len() - 1);
+                    out.extend(variants[pick].iter());
                 }
                 a => out.push(a),
             }
@@ -1117,6 +1143,40 @@ mod tests {
         // Daarna komt er van dit effect niets meer.
         rt.process(t + Duration::from_millis(2000));
         assert_eq!(rt.leds()[99], 0);
+    }
+
+    /// Geautomatiseerde ketenkiezer: de waarde van de lijn op de tel van de druk kiest de variant;
+    /// een wissel op dezelfde tel telt mee; vrij spelen gebruikt de beginwaarde. Loslaten volgt de
+    /// gekozen variant (alleen sample 1 heeft gate).
+    #[test]
+    fn select_follows_the_automation_at_the_press() {
+        let mut p = project();
+        p.automations.push(Automation { name: "k".into(), initial: 0.0, points: vec![(2.0, 0.0), (2.0, 1.0), (4.0, 0.0)] });
+        p.bindings.push(Binding {
+            page: 0,
+            note: 38,
+            choke: 0,
+            press: vec![Action::Select { automation: 0, values: vec![0, 1], variants: vec![vec![Action::PlaySample { sample: 0 }], vec![Action::PlaySample { sample: 1 }]] }],
+            release: vec![],
+        });
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let rec = Arc::new(Rec::default());
+        let sounds = vec![Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 0, end: 100 }), Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 200, end: 300 })];
+        let mut rt = Rt::new(Arc::new(p), sounds, Some(Box::new(Out(rec.clone()))), None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        let at = |beat: f64| t + Duration::from_secs_f64(beat * 0.5);
+        // Vrij spelen: beginwaarde.
+        rt.press(38, 127, t);
+        rt.release(38, t + Duration::from_millis(10));
+        // Met een lopende tijdlijn (120 BPM): tel 1 → 0, tel 2 (wissel op die tel) → 1, tel 3 → 1, tel 5 → 0.
+        rt.run_start = Some(t);
+        for beat in [1.0, 2.0, 3.0, 5.0] {
+            rt.press(38, 127, at(beat));
+            rt.release(38, at(beat + 0.1));
+        }
+        let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
+        assert_eq!(starts, vec![0, 0, 200, 200, 0]);
+        assert_eq!(rec.releases.lock().unwrap().len(), 2, "alleen de gate-variant geeft een release");
     }
 
     /// Depths: een lagere laag onder een brandende hogere blijft onzichtbaar; gaat de hogere uit,

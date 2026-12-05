@@ -36,13 +36,25 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
 | Project Control niet nagebootst | 5 | Kaskobi-bediening; geen invloed op klank of licht gevonden. |
 | RGB-lichteffecten deels | 4 | Een deel van de RGB-lichten speelt met paletkleuren. |
 | Depths Mixer / Selector benaderd | 3 | Lagen nagebootst (per kanaal en noot de bovenste laag); gedrag afgeleid uit de patch, niet gemeten in Ableton. |
-| Automatisering deels | 2 | Alleen paginawissels uit automatisering worden gevolgd. |
+| Automatisering deels | 1 | xenogenesis: één lijn op Project Control (niet nagebootst). Paginawissels en geautomatiseerde ketenkiezers worden gevolgd. |
 | Multi Effect benaderd | 2 | Round-robin nagebootst, overige opties niet. |
 | Resonator v3.0 (kruis/lijn/puls) benaderd | 1–2 | Vormen nagebootst uit metingen in Ableton. |
 | Resonator v3.0.1, Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert) | 1 elk | Niet nagebootst. |
 | MidiVelocity (xenogenesis, lichtspoor) | 1 | Niet nagebootst; bereik 1–127 is bijna neutraal, maar dat is niet bewezen. |
 
 ## Opgelost in deze ronde
+
+- **Automatisering van ketenkiezers (Carol of the BASS).** De vier lijnen die "niet gevolgd" werden,
+  zitten op macro 1 van geneste Instrument Racks op pagina 6 (pads 40, 41, 42, 49). Vóór elk rack
+  staat een Multi Effect. Elke wissel in de lijn valt 0,03–0,05 tel ná een druk op die pad: het zijn
+  opnames van het Multi Effect dat na elke druk doorschakelt. PadPlay bootst dat al na (druk 1
+  keten 0, druk 2 keten 1), en dat klopt met de lijn. Het rapport telt ze nu als gevolgd.
+  Daarnaast volgt PadPlay nu een geautomatiseerde ketenkiezer zonder Multi Effect (`Action::Select`):
+  bij een druk telt de waarde van de lijn op die tel van de tijdlijn, bij vrij spelen de beginwaarde.
+  In de vijf projecten komt dat niet voor; het is alleen met tests gedekt.
+- **MidiChord, MidiScale en MidiPitcher (Senorita) bewust niet gebouwd.** Ze staan allemaal ná Iris
+  in de lichtketen en bewerken dus Iris-uitvoer. Zolang Iris niet wordt nagebootst, verandert
+  nabootsen ervan niets aan het beeld.
 
 - **Depths-lichtlagen (Bilewater, Carol of the BASS, xenogenesis).** Eerst won de laatst gezette
   kleur. Nu krijgt elk licht dat door een Depths Selector loopt zijn kanaal en laag (-3..3), en licht
