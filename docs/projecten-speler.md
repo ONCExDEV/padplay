@@ -132,7 +132,14 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
 - **Practice Mode**: telt als "niet nodig" als hij in het project uit staat. Staat hij aan, dan blijft hij "onbekend".
 - **Pitch (MidiPitcher)**:
   - Met toonhoogte 0 en het volle bereik is het alleen een notenfilter vóór het volgende effect (de Resonator). Dat telt als "niet nodig".
+  - Een rack met alleen zulke Pitch-ketens wordt ook echt als filter toegepast: de effecten erna (lichtbestanden en Resonator) krijgen alleen de noten binnen de toetsbereiken van die ketens. In xenogenesis valt zo pad 55 weg vóór de Resonator op 52–67, en speelt `b43.mid` op pagina 3 alleen op de 16 doorgelaten pads (eerder op 58).
   - Een Pitch die echt transponeert wordt apart gemeld als niet ondersteund.
+- **Resonator v3.0** (benaderd, sinds omzetversie 4): de vorm komt uit de opgeslagen instellingen; kleur en snelheid zijn gemeten in een schermopname van xenogenesis (tel 46–63).
+  - Alleen exemplaren met versie v3.0, de standaardtabellen (vaste vingerafdruk, dezelfde in alle exemplaren van xenogenesis en Bilewater), `live.numbox[1]` = 13 en menu's op 0.
+  - Richtingen 8 en 9 aan: een lijn die vanaf de pad naar links en rechts wegloopt, 1/8 tel per pad in de linkerhelft (wit → cyaan → lila → magenta) en 1/12 tel per pad in de rechterhelft (wit → geel → oranje → roze → violet).
+  - Richtingen 8, 9, 10 en 11 aan: een kruis waarvan de armen in rij en kolom vanaf afstand 7 naar de pad toe lopen, 1/8 tel per stap; de pad zelf als laatste (wit → cyaan → blauw).
+  - Elke pad licht ongeveer 0,3–0,4 seconde op en gaat dan uit. Het verschil tussen de helften volgt niet uit de instellingen (alle exemplaren zijn gelijk) en is dus benaderd.
+  - Niet nagebootst: herhaling bij lang vasthouden (in de opname twee keer, een tel uit elkaar, maar zonder duidelijke regel), andere combinaties van richtingen, afwijkende tabellen en Resonator v3.0.1 (Bilewater, met benoemde richtingen; daar is nog geen opname van).
 - **Opnieuw omzetten**: elk project onthoudt met welke versie van de omzetting het gemaakt is (`CONVERTER_VERSION`). Importeer je een ouder omgezet project opnieuw, dan wordt het opnieuw omgezet in plaats van "staat er al".
 - **Tutorial**: noten uit de arrangement-clip van het tutorialspoor (ook herhalende clips), met de gidskleur uit Set Notes.
 - **Automatisch spelen**:
@@ -196,7 +203,7 @@ Uitgevoerd met `cargo test bilewater -- --ignored --nocapture` (zie §5).
 
 ### Niet ondersteund (eerlijk gemeld in het rapport)
 
-- **Resonator** en **Grid Filter**: de gegenereerde rimpeleffecten worden niet nagebootst. Daarvoor zou het gedrag van de Max-patch nagebouwd moeten worden, en dat is niet aantoonbaar uit de Set af te leiden.
+- **Resonator** (behalve de vormen van v3.0 hierboven) en **Grid Filter**: de gegenereerde rimpeleffecten worden niet nagebootst. Daarvoor zou het gedrag van de Max-patch nagebouwd moeten worden, en dat is niet aantoonbaar uit de Set af te leiden.
 - **Project Control**: Ableton-bediening (transport, opnemen, maskers).
 - **EQ Eight** en andere audio-effecten.
 - **Video Palette**: niet nodig voor de Launchpad.
@@ -270,7 +277,7 @@ De diagnose toont de gemeten invoerlatentie.
 ## 6. Volgende stappen
 
 - De resultaten van de fysieke test op de Mini MK3 verwerken.
-- Resonator / Grid Filter: alleen als het gedrag aantoonbaar vast te stellen is.
+- Resonator v3.0 op de Mini MK3 vergelijken met de opname; v3.0.1 (Bilewater) en Grid Filter alleen met een eigen opname van het gedrag.
 - Depths: echte lagen in plaats van "laatste wint".
 - Tempo-automatisering, transpose en warp.
 - Apollo / APPROJ-importer.

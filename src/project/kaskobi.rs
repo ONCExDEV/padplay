@@ -19,7 +19,7 @@ pub enum Kind {
     MidiLauncher,
     /// Lagen van lichteffecten (benaderd: laatste kleur wint).
     Depths,
-    /// Gegenereerde rimpel-/golfeffecten; niet nagebootst.
+    /// Gegenereerde rimpel-/golfeffecten; alleen bekende v3.0-vormen worden benaderd (zie `resonator`).
     Resonator,
     /// Iris: gegenereerde kleureffecten uit kleurtabellen; niet nagebootst.
     Iris,

@@ -17,6 +17,7 @@ pub mod layout;
 pub mod limits;
 pub mod midifile;
 pub mod model;
+pub mod resonator;
 pub mod runtime;
 pub mod store;
 pub mod xml;

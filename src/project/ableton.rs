@@ -16,6 +16,7 @@ use super::layout::note_to_pad;
 use super::limits::Limits;
 use super::midifile::{self, MidiFile};
 use super::model::*;
+use super::resonator;
 use super::xml::{Doc, Node};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -205,6 +206,36 @@ fn page_branches<'a>(rack: Node<'a>, max_pages: usize) -> Vec<(usize, Node<'a>)>
     out
 }
 
+/// Noten `lo..=hi` als bitmasker (bit n = noot n).
+fn range_mask((lo, hi): (u8, u8)) -> u128 {
+    let hi = hi.min(127);
+    if lo > hi {
+        return 0;
+    }
+    let upto = |n: u8| if n >= 127 { u128::MAX } else { (1u128 << (n + 1)) - 1 };
+    upto(hi) & !(if lo == 0 { 0 } else { upto(lo - 1) })
+}
+
+/// Een MIDI-rack dat alleen uit doorlatende Pitch-devices bestaat: welke noten hij doorlaat
+/// (de toetsbereiken van zijn hoorbare ketens samen). Anders `None`.
+fn note_filter(rack: Node<'_>) -> Option<u128> {
+    let mut pass = 0u128;
+    let mut any = false;
+    for b in branches(rack) {
+        let devs = branch_devices(b)?;
+        let mut list = devs.children().filter(|d| is_on(*d)).peekable();
+        list.peek()?;
+        if !list.all(|d| d.tag() == "MidiPitcher" && pitcher_passes_through(d)) {
+            return None;
+        }
+        any = true;
+        if branch_audible(b) {
+            pass |= range_mask(key_range(b));
+        }
+    }
+    any.then_some(pass)
+}
+
 fn contains_tag(devices: Node<'_>, tag: &str) -> bool {
     devices.children().any(|d| d.tag() == tag)
 }
@@ -223,6 +254,9 @@ struct Builder<'r> {
     /// MIDIext-lichten met een "Shift" ≠ 0 of andere afwijkende instellingen (niet toegepast).
     midiext_shifted: usize,
     midiext_other: usize,
+    /// Gegenereerde Resonator-clips per (vorm, noot) en het aantal pads dat er een start.
+    resonator_clips: HashMap<(resonator::Shape, u8), usize>,
+    resonator_pads: usize,
     flags: Flags,
 }
 
@@ -500,15 +534,36 @@ impl Builder<'_> {
         Some(i)
     }
 
-    /// Lichteffecten in een keten: MIDI Launchers voor de noten in `keys`.
-    fn lights(&mut self, page: usize, devices: Node<'_>, keys: (u8, u8)) {
+    /// Gegenereerde Resonator-clip voor één pad (één keer per vorm en noot).
+    fn resonator_clip(&mut self, shape: resonator::Shape, note: u8) -> Option<usize> {
+        if let Some(&i) = self.resonator_clips.get(&(shape, note)) {
+            return Some(i);
+        }
+        if self.project.lights.len() >= self.limits.max_light_clips {
+            return None;
+        }
+        let clip = resonator::clip(shape, note)?;
+        self.project.lights.push(clip);
+        let i = self.project.lights.len() - 1;
+        self.resonator_clips.insert((shape, note), i);
+        Some(i)
+    }
+
+    /// Lichteffecten in een keten voor de noten in `keys` (bit n = noot n): MIDI Launchers en
+    /// Resonators. Een rack met alleen doorlatende Pitch-devices werkt als notenfilter voor wat
+    /// erna komt: alleen noten binnen het toetsbereik van een van zijn ketens gaan door.
+    fn lights(&mut self, page: usize, devices: Node<'_>, keys: u128) {
+        let mut keys = keys;
         for d in devices.children().filter(|d| is_on(*d)) {
             match d.tag() {
                 "MidiEffectGroupDevice" => {
+                    if let Some(pass) = note_filter(d) {
+                        keys &= pass;
+                        continue;
+                    }
                     for b in branches(d) {
-                        let (lo, hi) = key_range(b);
-                        let k = (lo.max(keys.0), hi.min(keys.1));
-                        if k.0 > k.1 {
+                        let k = keys & range_mask(key_range(b));
+                        if k == 0 {
                             continue;
                         }
                         if let Some(inner) = branch_devices(b) {
@@ -518,17 +573,27 @@ impl Builder<'_> {
                 }
                 t if t.starts_with("MxDevice") => {
                     let name = device_name(d);
+                    let playable = |note: u8| (keys >> note) & 1 == 1 && note_to_pad(note).is_some() && !(100..=107).contains(&note);
                     match kaskobi::identify(&name).kind {
                         Kind::MidiLauncher => {
                             if let Some(clip) = self.light_clip(d) {
-                                for note in keys.0..=keys.1 {
-                                    if note_to_pad(note).is_some() && !(100..=107).contains(&note) {
-                                        self.binding(page, note).press.push(Action::StartLight { clip });
-                                    }
+                                for note in (0..=127u8).filter(|&n| playable(n)) {
+                                    self.binding(page, note).press.push(Action::StartLight { clip });
                                 }
                             }
                         }
-                        Kind::Resonator | Kind::GridFilter => self.flags.resonator = true,
+                        Kind::Resonator => match resonator::shape(&name, &kaskobi::blob(d)) {
+                            Ok(shape) => {
+                                for note in (0..=127u8).filter(|&n| playable(n)) {
+                                    if let Some(clip) = self.resonator_clip(shape, note) {
+                                        self.binding(page, note).press.push(Action::StartLight { clip });
+                                        self.resonator_pads += 1;
+                                    }
+                                }
+                            }
+                            Err(_) => self.flags.resonator = true,
+                        },
+                        Kind::GridFilter => self.flags.resonator = true,
                         Kind::Iris => self.flags.iris = true,
                         Kind::Depths => self.flags.depths = true,
                         _ => {}
@@ -675,6 +740,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         lights_other_channels: 0,
         midiext_shifted: 0,
         midiext_other: 0,
+        resonator_clips: HashMap::new(),
+        resonator_pads: 0,
         flags: Flags::default(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
@@ -706,6 +773,18 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     && let Some(v) = kaskobi::set_notes_velocity(d)
                 {
                     b.flags.guide_velocity = Some(v);
+                }
+                // Resonator v3.0 met een bekende vorm wordt nagebootst; per vorm een eigen regel,
+                // zodat niet-nagebootste exemplaren apart in het rapport blijven staan.
+                if a.kind == Kind::Resonator
+                    && let Ok(shape) = resonator::shape(&name, &kaskobi::blob(d))
+                {
+                    let (label, note) = match shape {
+                        resonator::Shape::Lines => ("lijn", "lijn vanaf de pad naar links en rechts; kleur en snelheid benaderd uit een opname"),
+                        resonator::Shape::Cross => ("kruis", "kruis dat naar de pad toe loopt; kleur en snelheid benaderd uit een opname"),
+                    };
+                    b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);
+                    return;
                 }
                 b.project.report.device(&name, a.support, a.note);
             } else {
@@ -784,11 +863,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 if page < n_pages
                     && let Some(inner) = branch_devices(br)
                 {
-                    b.lights(page, inner, (0, 127));
+                    b.lights(page, inner, u128::MAX);
                 }
             }
         } else {
-            b.lights(0, devs, (0, 127));
+            b.lights(0, devs, u128::MAX);
         }
     }
 
@@ -919,24 +998,30 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         r.area(AREA_PAGES, Level::Full, format!("{} pagina's via de rechterkolom{}", p.pages.len(), if auto > 0 { format!(", {auto} pads wisselen automatisch") } else { String::new() }));
     }
     // Lichten
+    let generated = b.resonator_clips.len();
+    let originals = p.lights.len() - generated;
     if p.lights.is_empty() {
         r.area(AREA_LIGHTS, Level::Absent, "Geen originele lichtbestanden");
     } else {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        if b.resonator_pads > 0 {
+            notes.push(format!("Resonator nagebootst op {} pads (vorm uit het project, kleur en snelheid benaderd)", b.resonator_pads));
+        }
         if b.flags.resonator {
-            notes.push("Resonator-rimpeleffecten worden niet nagebootst");
+            notes.push(if b.resonator_pads > 0 { "overige Resonator-instellingen worden niet nagebootst" } else { "Resonator-rimpeleffecten worden niet nagebootst" }.into());
         }
         if b.flags.iris {
-            notes.push("Iris-kleureffecten worden niet nagebootst");
+            notes.push("Iris-kleureffecten worden niet nagebootst".into());
         }
         if b.flags.depths {
-            notes.push("lichtlagen benaderd (laatste kleur wint)");
+            notes.push("lichtlagen benaderd (laatste kleur wint)".into());
         }
         if b.lights_other_channels > 0 {
-            notes.push("knipperen/pulseren getoond als vaste kleur");
+            notes.push("knipperen/pulseren getoond als vaste kleur".into());
         }
-        let lit = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::StartLight { .. }))).count();
-        let detail = format!("{} originele lichtbestanden op {lit} pads{}{}", p.lights.len(), if notes.is_empty() { "" } else { "; " }, notes.join("; "));
+        let is_generated = |c: usize| b.resonator_clips.values().any(|&g| g == c);
+        let lit = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)))).count();
+        let detail = format!("{originals} originele lichtbestanden op {lit} pads{}{}", if notes.is_empty() { "" } else { "; " }, notes.join("; "));
         r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
     }
     if b.midiext_shifted > 0 {
@@ -1177,5 +1262,36 @@ pub(crate) mod tests {
         let beats: Vec<f64> = notes.iter().map(|n| n.beat).collect();
         // Begint op 1 (StartRelative): 1.5 → tel 8.5; daarna elke 2 tellen 0 en 1.5.
         assert_eq!(beats, vec![8.5, 9.0, 10.5, 11.0, 12.5, 13.0, 14.5, 15.0]);
+    }
+
+    #[test]
+    fn note_masks() {
+        assert_eq!(range_mask((0, 127)), u128::MAX);
+        assert_eq!(range_mask((0, 0)), 1);
+        assert_eq!(range_mask((127, 127)), 1u128 << 127);
+        assert_eq!(range_mask((52, 54)).count_ones(), 3);
+        assert_eq!(range_mask((60, 50)), 0);
+    }
+
+    fn pitch_branch(lo: u8, hi: u8, pitch: i32) -> String {
+        format!(
+            r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{lo}"/><Max Value="{hi}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices><MidiPitcher><Pitch><Manual Value="{pitch}"/></Pitch></MidiPitcher></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+        )
+    }
+
+    #[test]
+    fn pass_through_pitch_rack_filters_notes() {
+        // Zoals in xenogenesis vóór de Resonator op 52–67: ketens 52–54 en 56–67, dus 55 valt weg.
+        let xml = format!("<MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice>", pitch_branch(52, 54, 0), pitch_branch(56, 67, 0));
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let pass = note_filter(doc.root()).unwrap();
+        let keys = range_mask((52, 67)) & pass;
+        assert_eq!(keys.count_ones(), 15);
+        assert_eq!((keys >> 55) & 1, 0);
+        assert_eq!((keys >> 52) & 1, 1);
+        // Een Pitch-device dat transponeert is geen filter.
+        let xml = format!("<MidiEffectGroupDevice><Branches>{}</Branches></MidiEffectGroupDevice>", pitch_branch(0, 127, 12));
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        assert_eq!(note_filter(doc.root()), None);
     }
 }
