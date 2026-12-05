@@ -11,8 +11,17 @@ niet meegeleverd.
 | Bilewater | Speelbaar | 7 | 226 | 0 | 0 | 0 |
 | Carol of the BASS | Speelbaar | 6 | 318 | 0 | 0 | 0 |
 | Dash | Speelbaar | 5 | 219 | 0 | 0 | 0 |
-| Senorita | Speelbaar | 5 | 186 | 0 | 0 | 1 (pagina 3, noot 38) |
-| xenogenesis | Speelbaar | 3 | 144 | 0 | 0 | 1 (pagina 2, noot 49) |
+| Senorita | Speelbaar | 5 | 186 | 0 | 0 | 0 (1 druk op een lege pad, zie onder) |
+| xenogenesis | Speelbaar | 3 | 144 | 0 | 0 | 0 (1 druk op een lege pad, zie onder) |
+
+**Lege pads (onderzocht 2026-12-05).** In Senorita (pagina 3, noot 38) en xenogenesis (pagina 2,
+noot 49) drukt het arrangement één keer op een pad die in de Live Set bestaat maar leeg is:
+- Senorita: een Instrument Rack zonder Simpler.
+- xenogenesis: een Simpler zonder sample.
+
+In Ableton is die druk dus ook stil. PadPlay legt zulke pads vast (`Project.empty_pads`), en de
+diagnose telt ze apart in plaats van als indelingsfout. Regressietests: `empty_pads_are_remembered`
+en `simulation_on_a_small_project`.
 
 "Stil" = knoppen die bij indrukken geen geluid en geen licht geven. "Speelbaar" betekent dat er geen
 blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Ableton.

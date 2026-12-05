@@ -46,6 +46,9 @@ pub struct Simulation {
     pub autoplay_unbound: u32,
     /// Voorbeelden van drukken zonder knop: "pagina 2, noot 51 (3×)".
     pub autoplay_unbound_examples: Vec<String>,
+    /// Drukken op pads die in het origineel bestaan maar leeg zijn (daar ook stil; geen fout).
+    #[serde(default)]
+    pub autoplay_on_empty_pads: u32,
     pub autoplay_page_changes: usize,
     pub samples_loaded: usize,
     pub samples_failed: Vec<String>,
@@ -238,6 +241,9 @@ pub fn simulate(project: &Project, dir: &Path, decode: bool) -> Simulation {
         sim.autoplay_sounds = counter.plays.load(Ordering::Relaxed) - plays0;
         let mut unbound: Vec<((usize, u8), u32)> = rt.unbound().iter().map(|(k, v)| (*k, *v)).collect();
         unbound.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        // Drukken op een pad die in het origineel leeg is: daar ook stil, dus geen fout.
+        let (empty, unbound): (Vec<_>, Vec<_>) = unbound.into_iter().partition(|((p, n), _)| project.empty_pads.iter().any(|e| e.page == *p && e.note == *n));
+        sim.autoplay_on_empty_pads = empty.iter().map(|u| u.1).sum();
         sim.autoplay_unbound = unbound.iter().map(|u| u.1).sum();
         sim.autoplay_unbound_examples = unbound.iter().take(8).map(|((p, n), c)| format!("pagina {}, noot {} ({c}×)", p + 1, n)).collect();
         rt.stop(now, true);
@@ -268,8 +274,9 @@ fn run_until(rt: &mut Rt, mut now: Instant, until: Instant) -> Instant {
 }
 
 /// De hele verzameling doorlichten.
-pub fn run_batch(paths: &[PathBuf], decode: bool, progress: &mut dyn FnMut(usize, usize, &str)) -> BatchReport {
-    let lib = std::env::temp_dir().join(format!("padplay-compat-{}", std::process::id()));
+/// `keep`: bewaar de omgezette projecten in deze map (om ze daarna te bekijken); anders tijdelijk.
+pub fn run_batch(paths: &[PathBuf], decode: bool, keep: Option<&Path>, progress: &mut dyn FnMut(usize, usize, &str)) -> BatchReport {
+    let lib = keep.map(Path::to_path_buf).unwrap_or_else(|| std::env::temp_dir().join(format!("padplay-compat-{}", std::process::id())));
     let _ = std::fs::create_dir_all(&lib);
     let mut projects = Vec::new();
     for (i, p) in paths.iter().enumerate() {
@@ -277,7 +284,9 @@ pub fn run_batch(paths: &[PathBuf], decode: bool, progress: &mut dyn FnMut(usize
         progress(i, paths.len(), &name);
         projects.push(check_project(p, &lib, decode));
     }
-    let _ = std::fs::remove_dir_all(&lib);
+    if keep.is_none() {
+        let _ = std::fs::remove_dir_all(&lib);
+    }
     let root_causes = group_causes(&projects);
     BatchReport {
         generated_unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
@@ -526,6 +535,9 @@ pub fn to_markdown(r: &BatchReport) -> String {
             if !m.autoplay_unbound_examples.is_empty() {
                 let _ = writeln!(s, "  - Zonder knop: {}", m.autoplay_unbound_examples.join(", "));
             }
+            if m.autoplay_on_empty_pads > 0 {
+                let _ = writeln!(s, "  - {} druk(ken) op pads die in het origineel leeg zijn (daar ook stil)", m.autoplay_on_empty_pads);
+            }
             if let Some(c) = &m.crashed {
                 let _ = writeln!(s, "- **Vastgelopen:** {c}");
             }
@@ -665,6 +677,14 @@ mod tests {
         assert_eq!(s.autoplay_notes, 2);
         assert_eq!(s.autoplay_sounds, 1);
         assert_eq!(s.autoplay_unbound, 1, "noot 51 heeft geen knop");
+        assert_eq!(s.autoplay_on_empty_pads, 0);
         assert!(s.crashed.is_none());
+        // Regressie (Senorita, xenogenesis): is pad 51 in het origineel een lege pad, dan is de
+        // stille druk trouw aan het origineel en geen indelingsfout.
+        let mut p = p;
+        p.empty_pads.push(PadRef { page: 0, note: 51 });
+        let s = simulate(&p, Path::new("."), false);
+        assert_eq!(s.autoplay_unbound, 0);
+        assert_eq!(s.autoplay_on_empty_pads, 1);
     }
 }

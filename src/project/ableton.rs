@@ -519,9 +519,6 @@ impl Builder<'_> {
     /// Eén Drum Rack (één pagina): elke keten = één noot.
     fn drum_rack(&mut self, page: usize, drum: Node<'_>, outer_gain: f32) {
         for db in branches(drum) {
-            if !branch_audible(db) {
-                continue;
-            }
             let Some(rn) = db.val_i64("BranchInfo/ReceivingNote") else { continue };
             // Ableton bewaart 128 − noot.
             let note = 128 - rn;
@@ -529,6 +526,12 @@ impl Builder<'_> {
                 continue;
             }
             let note = note as u8;
+            // Een pad die er wel is maar niets doet (uit, of zonder klank): onthouden, zodat de
+            // diagnose een druk erop niet als fout in de indeling ziet.
+            if !branch_audible(db) {
+                self.project.empty_pads.push(PadRef { page, note });
+                continue;
+            }
             let choke = db.val_i64("BranchInfo/ChokeGroup").unwrap_or(0).clamp(0, 16) as u8;
             let Some(devs) = branch_devices(db) else { continue };
             // De noot die de pad doorgeeft aan zijn keten (standaard C3 = 60).
@@ -536,6 +539,7 @@ impl Builder<'_> {
             let mut press = Vec::new();
             self.pad_chain(devs, outer_gain * branch_volume(db), sending, 0, &mut press);
             if press.is_empty() {
+                self.project.empty_pads.push(PadRef { page, note });
                 continue;
             }
             let b = self.binding(page, note);
@@ -1130,6 +1134,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         anyhow::bail!("het project heeft meer dan {} pads met acties", limits.max_bindings);
     }
     b.project.bindings = bindings;
+    // Lege pads die toch iets doen (bijv. alleen licht) zijn niet leeg.
+    let mut empty = std::mem::take(&mut b.project.empty_pads);
+    empty.retain(|e| e.page < n_pages && b.project.binding(e.page, e.note).is_none());
+    empty.sort_by_key(|e| (e.page, e.note));
+    empty.dedup();
+    b.project.empty_pads = empty;
     let mut assets: Vec<Asset> = b.assets.iter().map(|(s, d)| Asset { source: s.clone(), dest: d.clone() }).collect();
     assets.sort_by(|a, c| a.dest.cmp(&c.dest));
     let title = als_name.trim_end_matches(".als").trim().to_string();
@@ -1416,6 +1426,23 @@ pub(crate) mod tests {
         assert!(p.validate().is_ok(), "{:?}", p.validate());
         assert_eq!(c.assets.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regressie (Senorita, xenogenesis): een pad zonder klank bestaat wel; hij komt in
+    /// `empty_pads`, zodat een druk erop niet als indelingsfout telt.
+    #[test]
+    fn empty_pads_are_remembered() {
+        let s = sample_set();
+        // Pagina 2 (index 1): daar geeft het lichtrek alleen noot 36 een effect.
+        let at = s.rfind("</Branches></DrumGroupDevice>").unwrap();
+        let xml = format!("{}{}{}", &s[..at], drum_branch(40, 0, ""), &s[at..]);
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let dir = std::env::temp_dir();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Song.als").unwrap().project;
+        assert!(p.binding(1, 40).is_none());
+        assert!(p.empty_pads.contains(&PadRef { page: 1, note: 40 }), "{:?}", p.empty_pads);
+        // Pads met een actie zijn niet leeg.
+        assert!(p.empty_pads.iter().all(|e| p.binding(e.page, e.note).is_none()));
     }
 
     /// Regressie (Dash): een Velocity-effect met Out Low = Out Hi = 57 op het tutorialspoor

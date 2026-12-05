@@ -107,7 +107,9 @@ fn app_icon() -> egui::IconData {
     egui::IconData { rgba: logo::rgba(n), width: n, height: n }
 }
 
-/// `padplay --compat-report <map of project…> [--out <map>] [--baseline <json>] [--no-decode]`
+/// `padplay --compat-report <map of project…> [--out <map>] [--baseline <json>] [--library <map>] [--no-decode]`
+///
+/// `--library` bewaart de omgezette projecten (`<id>/project.json`) om ze daarna te bekijken.
 ///
 /// Lichtte alle projecten door (import, samples, virtuele Launchpad, Automatisch) en schrijft
 /// `compat-report.json` en `compat-report.md`. Met `--baseline` wordt vergeleken met een eerdere
@@ -117,6 +119,7 @@ fn cli_compat(args: &[String]) -> i32 {
     let mut out = std::path::PathBuf::from("compat-report");
     let mut baseline: Option<std::path::PathBuf> = None;
     let mut decode = true;
+    let mut keep: Option<std::path::PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -126,6 +129,10 @@ fn cli_compat(args: &[String]) -> i32 {
             }
             "--baseline" if i + 1 < args.len() => {
                 baseline = Some(args[i + 1].clone().into());
+                i += 1;
+            }
+            "--library" if i + 1 < args.len() => {
+                keep = Some(args[i + 1].clone().into());
                 i += 1;
             }
             "--no-decode" => decode = false,
@@ -142,7 +149,7 @@ fn cli_compat(args: &[String]) -> i32 {
         return 1;
     }
     println!("{} project(en) doorlichten (gesimuleerd, zonder hardware)…", paths.len());
-    let mut report = project::diagnose::run_batch(&paths, decode, &mut |i, n, name| println!("[{}/{n}] {name}", i + 1));
+    let mut report = project::diagnose::run_batch(&paths, decode, keep.as_deref(), &mut |i, n, name| println!("[{}/{n}] {name}", i + 1));
     if let Some(b) = &baseline {
         match util::load_json::<project::diagnose::BatchReport>(b) {
             Some(old) => report.regressions = project::diagnose::regressions(&old, &report),

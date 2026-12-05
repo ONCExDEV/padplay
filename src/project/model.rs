@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 8;
+pub const CONVERTER_VERSION: u32 = 9;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -30,6 +30,16 @@ pub struct Project {
     pub bindings: Vec<Binding>,
     pub timelines: Vec<Timeline>,
     pub report: Report,
+    /// Pads die in het origineel bestaan maar niets doen (uitgeschakeld, lege Simpler of leeg rack).
+    /// Een druk erop is in het origineel ook stil; de diagnose telt dat niet als indelingsfout.
+    #[serde(default)]
+    pub empty_pads: Vec<PadRef>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PadRef {
+    pub page: usize,
+    pub note: u8,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

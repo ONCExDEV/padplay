@@ -16,8 +16,11 @@
 - Niet nagebootst: Resonator v3.0.1, Iris, Grid Filter, Project Control, Chord, Scale, Pitch met
   transpositie, Velocity behalve een vaste uitkomst op het tutorialspoor.
 - Depths en Multi Effect zijn benaderd.
-- Senorita (pagina 3, noot 38) en xenogenesis (pagina 2, noot 49): elk één noot in Automatisch
-  zonder knop op de huidige pagina. Oorzaak nog niet onderzocht.
+- Automatisering wordt als trappen gelezen; Ableton verloopt tussen twee punten geleidelijk.
+  Bij de vijf projecten zijn alle paginawissels echte sprongen. Eén open vondst is xenogenesis: de
+  ketenkiezer van het lichtrek (Lights Channel) loopt geleidelijk van 0 naar 2 over tel 0–257,5.
+  Wat dat in Ableton precies doet met de lichtpagina's, is niet gemeten. PadPlay volgt daar de
+  pagina van het audiorek.
 
 ## Hardware
 - Alleen de Launchpad Mini MK3 is aangesloten geweest; andere modellen zijn niet getest.
