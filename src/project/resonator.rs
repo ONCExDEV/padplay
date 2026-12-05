@@ -1,23 +1,32 @@
 //! Resonator v3.0 (Kaskobi): gegenereerde lichtpatronen rond de ingedrukte pad.
 //!
-//! PadPlay voert de Max-patch niet uit. Wat hier staat is afgeleid uit de opgeslagen instellingen
-//! (welke richtingsknoppen aan staan) en uit een schermopname van het effect in xenogenesis:
-//! - richtingen 8 en 9 aan: een lijn die vanaf de pad naar links en rechts wegloopt;
-//! - richtingen 8, 9, 10 en 11 aan: een kruis waarvan de armen (rij en kolom, vanaf de rand)
-//!   naar de pad toe lopen; de pad zelf licht als laatste op.
+//! PadPlay voert de Max-patch niet uit. De vorm komt uit de opgeslagen instellingen (welke
+//! richtingsknoppen aan staan); kleuren en tijden zijn gemeten in de MIDI-uitvoer van Ableton
+//! (opnames `ableton-main-out.mid` en `ableton-right-corner.mid`, 96 ticks per tel, 145 BPM) en
+//! in een schermopname. De regel die daaruit volgt:
 //!
-//! Elke pad doorloopt kort een kleurverloop en gaat dan uit. Kleuren en snelheid zijn gemeten
-//! in de opname en daarom benaderd; ze verschillen daar per helft van het raster (links koel en
-//! iets trager, rechts warm en sneller) zonder dat de instellingen dat verklaren. Andere
-//! combinaties van richtingen, afwijkende kleurtabellen en andere versies worden niet nagebootst.
+//! - **De kleurfamilie hangt af van de pad die het effect start**, niet van het exemplaar (alle
+//!   exemplaren hebben dezelfde instellingen): een start in de linkerhelft (kolom 1–4) geeft cyaan,
+//!   in de rechterhelft (kolom 5–8) geel. Alle pads van één effect krijgen de familie van de start,
+//!   ook als ze in de andere helft liggen (lijn vanaf noot 67 tot in de rechterhelft: cyaan).
+//! - **De vorm bepaalt de reeks**: lijn en losse puls lopen door een lange reeks van zeven kleuren,
+//!   het kruis door een korte reeks van vier (licht → vol → donker van dezelfde tint).
+//! - Vormen:
+//!   - geen richting: alleen de pad zelf;
+//!   - richtingen 8 en 9: lijn vanaf de pad naar links en rechts, één stap per kleurstap;
+//!   - richtingen 8, 9, 10 en 11: kruis. Gemeten links: de armen lopen vanaf afstand 7 naar de pad
+//!     toe, de pad als laatste. Gemeten rechts: de pad zelf, één kleurstap later de vier buren.
+//!
+//! Andere combinaties van richtingen, afwijkende tabellen en andere versies worden niet nagebootst.
 
 use super::layout::{note_to_pad, pad_to_note};
 use super::model::{LightClip, LightEvent};
 use crate::device::Pad;
 use serde_json::Value;
 
-/// Ticks per tel van de gegenereerde lichtclips.
-pub const TPB: u16 = 96;
+/// Ticks per tel van de gegenereerde lichtclips (twee keer de 96 van de metingen, zodat een
+/// gemeten stap van 13,5 tick exact past).
+pub const TPB: u16 = 192;
 
 /// Vingerafdruk (FNV-1a) van de standaard-kleur- en vormtabellen van Resonator v3.0,
 /// zoals ze in alle zeven exemplaren in xenogenesis en alle 45 in Bilewater staan.
@@ -25,9 +34,11 @@ const DEFAULT_TABLES: u64 = 0x9c20_3afb_9665_624e;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
+    /// Geen richting: alleen de pad zelf.
+    Single,
     /// Lijn vanaf de pad naar links en rechts.
     Lines,
-    /// Kruis dat vanaf de rand naar de pad toe loopt.
+    /// Kruis (rij en kolom van de pad).
     Cross,
 }
 
@@ -55,7 +66,7 @@ pub fn shape(patch: &str, blob: &Value) -> Result<Shape, &'static str> {
     match on.as_slice() {
         [8, 9] => Ok(Shape::Lines),
         [8, 9, 10, 11] => Ok(Shape::Cross),
-        [] => Err("geen richting ingeschakeld"),
+        [] => Ok(Shape::Single),
         _ => Err("deze combinatie van richtingen is nog niet nagebootst"),
     }
 }
@@ -81,60 +92,108 @@ pub fn tables_hash(blob: &Value) -> u64 {
     h
 }
 
-/// Kleurverloop van één pad: (paletkleur, duur in ticks).
-///
-/// Paletkleuren gekozen bij de tinten die in de opname gemeten zijn (camera-RGB):
-/// wit 3; lichtcyaan (150,255,255) → 119; cyaan (0,230,255) → 37; blauw (40,140,255) → 40;
-/// lila (220,150,255) → 115; magenta (230,30,120) → 95; geel (255,240,60) → 12;
-/// oranje (255,150,40) → 96; roodroze (255,60,130) → 56; rozelila (240,130,230) → 52;
-/// violet (150,90,255) → 116. Voor lichtcyaan is 119 gekozen in plaats van de wiskundig
-/// dichtstbijzijnde 114, omdat die groenig is.
-type Envelope = &'static [(u8, u32)];
+/// Kleurfamilie, gekozen door de kolom van de pad die het effect start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// Start in kolom 1–4.
+    Cyan,
+    /// Start in kolom 5–8.
+    Yellow,
+}
 
-/// Lijn in de linkerhelft: wit, lichtcyaan, cyaan, lila, magenta.
-const COOL_LINE: Envelope = &[(3, 16), (119, 12), (37, 24), (115, 24), (95, 16)];
-/// Lijn in de rechterhelft: wit, geel, oranje, roodroze, rozelila, violet.
-const WARM_LINE: Envelope = &[(3, 16), (12, 16), (96, 8), (56, 8), (52, 8), (116, 16)];
-/// Kruis: wit, lichtcyaan, cyaan, blauw.
-const CROSS: Envelope = &[(3, 24), (119, 24), (37, 32), (40, 8)];
+impl Family {
+    pub fn of(origin: Pad) -> Family {
+        if origin.x <= 4 { Family::Cyan } else { Family::Yellow }
+    }
+}
+
+/// Kleurverloop van één pad, in ticks van [`TPB`] (dus twee keer de gemeten waarde).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Look {
+    /// Paletkleuren, elk `step` ticks lang.
+    pub colors: &'static [u8],
+    pub step: u32,
+    /// Moment van de Note Off na de start.
+    pub off: u32,
+}
+
+/// Lange reeks (lijn en losse puls). Geel: `3,113,13,9,5,57,51` om de 8 tick, uit op 60–62
+/// (zeven keer gemeten, noten 96–99). Cyaan: `3,36,37,41,81,57,7` om de 13–14 tick, laatste kleur
+/// ongeveer 19 tick (lijn vanaf noot 67, twee keer gemeten).
+const LONG_YELLOW: Look = Look { colors: &[3, 113, 13, 9, 5, 57, 51], step: 16, off: 122 };
+const LONG_CYAN: Look = Look { colors: &[3, 36, 37, 41, 81, 57, 7], step: 27, off: 200 };
+/// Korte reeks (kruis). Geel: `3,113,13,15` om de 9 tick, uit op 41–42 (noten 94, 95, 99).
+/// Cyaan: `3,36,37,39` om de 20 tick, uit op 85–88 (kruis vanaf noot 36).
+const SHORT_YELLOW: Look = Look { colors: &[3, 113, 13, 15], step: 18, off: 83 };
+const SHORT_CYAN: Look = Look { colors: &[3, 36, 37, 39], step: 40, off: 172 };
+
+/// Het kleurverloop voor een vorm en kleurfamilie.
+pub fn look(shape: Shape, family: Family) -> &'static Look {
+    match (shape, family) {
+        (Shape::Cross, Family::Cyan) => &SHORT_CYAN,
+        (Shape::Cross, Family::Yellow) => &SHORT_YELLOW,
+        (_, Family::Cyan) => &LONG_CYAN,
+        (_, Family::Yellow) => &LONG_YELLOW,
+    }
+}
+
+/// Stap per afstand bij het naar binnen lopende kruis (gemeten 11,9 tick).
+const CROSS_INWARD_STEP: u32 = 24;
+
+/// Welke pads oplichten en wanneer (ticks na de druk).
+fn hits(shape: Shape, origin: Pad, family: Family) -> Vec<(Pad, u32)> {
+    let mut out = Vec::new();
+    match shape {
+        Shape::Single => out.push((origin, 0)),
+        Shape::Lines => {
+            let step = look(shape, family).step;
+            for x in 1..=8u8 {
+                out.push((Pad::new(x, origin.y), x.abs_diff(origin.x) as u32 * step));
+            }
+        }
+        Shape::Cross if family == Family::Cyan => {
+            let at = |d: u8| (7 - d as u32) * CROSS_INWARD_STEP;
+            for x in 1..=8u8 {
+                out.push((Pad::new(x, origin.y), at(x.abs_diff(origin.x))));
+            }
+            for y in (1..=8u8).filter(|&y| y != origin.y) {
+                out.push((Pad::new(origin.x, y), at(y.abs_diff(origin.y))));
+            }
+        }
+        Shape::Cross => {
+            let step = look(shape, family).step;
+            out.push((origin, 0));
+            for (dx, dy) in [(-1i8, 0i8), (1, 0), (0, -1), (0, 1)] {
+                let (x, y) = (origin.x as i8 + dx, origin.y as i8 + dy);
+                if (1..=8).contains(&x) && (1..=8).contains(&y) {
+                    out.push((Pad::new(x as u8, y as u8), step));
+                }
+            }
+        }
+    }
+    out
+}
 
 /// De lichtclip die hoort bij een druk op `note` (alleen pads van het 8×8-veld).
 pub fn clip(shape: Shape, note: u8) -> Option<LightClip> {
     let origin = note_to_pad(note).filter(|p| (1..=8).contains(&p.x) && (1..=8).contains(&p.y))?;
-    let left = origin.x <= 4;
-    // (pad, starttick)
-    let mut hits: Vec<(Pad, u32)> = Vec::new();
-    let (env, name) = match shape {
-        Shape::Lines => {
-            let step = if left { 12 } else { 8 };
-            for x in 1..=8u8 {
-                hits.push((Pad::new(x, origin.y), x.abs_diff(origin.x) as u32 * step));
-            }
-            (if left { COOL_LINE } else { WARM_LINE }, "lijn")
-        }
-        Shape::Cross => {
-            let step = 12;
-            for x in 1..=8u8 {
-                hits.push((Pad::new(x, origin.y), (7 - x.abs_diff(origin.x) as u32) * step));
-            }
-            for y in (1..=8u8).filter(|&y| y != origin.y) {
-                hits.push((Pad::new(origin.x, y), (7 - y.abs_diff(origin.y) as u32) * step));
-            }
-            (CROSS, "kruis")
-        }
-    };
+    let family = Family::of(origin);
+    let look = look(shape, family);
     let mut events = Vec::new();
-    for (pad, start) in hits {
+    for (pad, start) in hits(shape, origin, family) {
         let Some(n) = pad_to_note(pad) else { continue };
-        let mut t = start;
-        for &(color, len) in env {
-            events.push(LightEvent { tick: t, note: n, color });
-            t += len;
+        for (i, &color) in look.colors.iter().enumerate() {
+            events.push(LightEvent { tick: start + i as u32 * look.step, note: n, color });
         }
-        events.push(LightEvent { tick: t, note: n, color: 0 });
+        events.push(LightEvent { tick: start + look.off, note: n, color: 0 });
     }
     events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
-    Some(LightClip { name: format!("Resonator {name} {}", note), ticks_per_beat: TPB, events, skip_silence: false })
+    let name = match shape {
+        Shape::Single => "puls",
+        Shape::Lines => "lijn",
+        Shape::Cross => "kruis",
+    };
+    Some(LightClip { name: format!("Resonator {name} {note}"), ticks_per_beat: TPB, events, skip_silence: false })
 }
 
 #[cfg(test)]
@@ -190,58 +249,94 @@ mod tests {
         assert!(shape("Resonator v3.0", &Value::Null).is_err());
     }
 
-    #[test]
-    fn line_runs_outward_from_the_pad() {
-        // Noot 52 = x1,y5 (linkerhelft): koel, 12 ticks per pad.
-        let c = clip(Shape::Lines, 52).unwrap();
-        let s = starts(&c);
-        assert_eq!(s.len(), 8);
-        assert!(s.keys().all(|&(_, y)| y == 5));
-        assert_eq!(s[&(1, 5)], 0);
-        assert_eq!(s[&(2, 5)], 12);
-        assert_eq!(s[&(8, 5)], 84);
-        // Noot 74 = x7,y2 (rechterhelft): warm en sneller, naar beide kanten.
-        let c = clip(Shape::Lines, 74).unwrap();
-        let s = starts(&c);
-        assert_eq!(s[&(7, 2)], 0);
-        assert_eq!(s[&(8, 2)], 8);
-        assert_eq!(s[&(6, 2)], 8);
-        assert_eq!(s[&(1, 2)], 48);
-        assert_eq!(c.ticks_per_beat, TPB);
+    /// (tick in 96 per tel, kleur) van één noot, zoals in de Ableton-opnames.
+    fn seq96(c: &LightClip, note: u8) -> Vec<(f64, u8)> {
+        c.events.iter().filter(|e| e.note == note).map(|e| (e.tick as f64 * 96.0 / c.ticks_per_beat as f64, e.color)).collect()
+    }
+
+    /// Kleuren van één noot (zonder tijden).
+    fn colors(c: &LightClip, note: u8) -> Vec<u8> {
+        c.events.iter().filter(|e| e.note == note).map(|e| e.color).collect()
     }
 
     #[test]
-    fn cross_converges_on_the_pad() {
-        // Noot 50 = x3,y4: de armen lopen vanaf afstand 7 naar binnen, de pad als laatste.
-        let c = clip(Shape::Cross, 50).unwrap();
+    fn no_directions_is_a_single_pulse() {
+        assert_eq!(shape("Resonator v3.0", &blob(&[])), Err("afwijkende kleur- of vormtabellen"));
+        let c = clip(Shape::Single, 99).unwrap();
+        assert_eq!(starts(&c).len(), 1);
+    }
+
+    /// Regressie: rechtsboven (noot 99) is in Ableton een gele puls, geen wit-blauw.
+    /// Gemeten in `ableton-right-corner.mid` (tick 6836 en 6921) en `ableton-main-out.mid`.
+    #[test]
+    fn top_right_pad_matches_ableton_trace() {
+        // Losse puls (geen richting): 3,113,13,9,5,57,51 om de 8 tick, uit op 60–62.
+        let c = clip(Shape::Single, 99).unwrap();
+        let s = seq96(&c, 99);
+        let want = [3, 113, 13, 9, 5, 57, 51];
+        assert_eq!(s.iter().map(|p| p.1).collect::<Vec<_>>(), [&want[..], &[0]].concat());
+        for (i, (t, _)) in s.iter().take(7).enumerate() {
+            assert_eq!(*t, i as f64 * 8.0);
+        }
+        assert!((60.0..=62.0).contains(&s[7].0));
+
+        // Kruis (richtingen 8–11): 99 zelf 3,113,13,15 om de 9 tick, uit op 41–42;
+        // de buren 98 (links) en 95 (onder) een stap later, verder niets.
+        let c = clip(Shape::Cross, 99).unwrap();
+        let s = seq96(&c, 99);
+        assert_eq!(s, vec![(0.0, 3), (9.0, 113), (18.0, 13), (27.0, 15), (41.5, 0)]);
+        let lit = starts(&c);
+        assert_eq!(lit.len(), 3);
+        assert_eq!(lit[&(8, 8)], 0);
+        assert_eq!(lit[&(7, 8)] as f64 * 96.0 / TPB as f64, 9.0);
+        assert_eq!(lit[&(8, 7)] as f64 * 96.0 / TPB as f64, 9.0);
+        // Geen enkele cyaan- of blauwwaarde meer op die pad.
+        assert!(c.events.iter().all(|e| ![36, 37, 39, 40, 41, 119].contains(&e.color)));
+    }
+
+    #[test]
+    fn family_follows_the_starting_pad() {
+        // Lijn vanaf noot 67 (x4,y8): cyaan op de hele rij, ook in de rechterhelft (noot 99).
+        let c = clip(Shape::Lines, 67).unwrap();
+        assert_eq!(colors(&c, 99), vec![3, 36, 37, 41, 81, 57, 7, 0]);
+        let s = seq96(&c, 99);
+        assert_eq!(s[0].0, 4.0 * 13.5);
+        // Lijn vanaf noot 75 (x8,y2): geel, ook op x1 (noot 40).
+        let c = clip(Shape::Lines, 75).unwrap();
+        assert_eq!(colors(&c, 40), vec![3, 113, 13, 9, 5, 57, 51, 0]);
+        // Grens: kolom 4 cyaan, kolom 5 geel.
+        assert_eq!(Family::of(Pad::new(4, 1)), Family::Cyan);
+        assert_eq!(Family::of(Pad::new(5, 1)), Family::Yellow);
+    }
+
+    #[test]
+    fn cyan_cross_converges_on_the_pad() {
+        // Noot 36 (x1,y1) in `ableton-main-out.mid`: 71 en 64 op tick 0, dan elke ~12 tick een
+        // stap naar binnen, 36 als laatste op tick 83; per pad 3,36,37,39 om de 20 tick.
+        let c = clip(Shape::Cross, 36).unwrap();
         let s = starts(&c);
         assert_eq!(s.len(), 15);
-        assert_eq!(s[&(3, 4)], 84);
-        assert_eq!(s[&(8, 4)], 24); // afstand 5
-        assert_eq!(s[&(3, 8)], 36); // afstand 4
-        assert_eq!(s[&(3, 1)], 48); // afstand 3
-        assert_eq!(s.values().max(), Some(&84));
-        assert!(s.iter().all(|(&(x, y), _)| x == 3 || y == 4));
+        assert_eq!(s[&(8, 1)], 0);
+        assert_eq!(s[&(1, 8)], 0);
+        assert_eq!(s[&(1, 1)] as f64 * 96.0 / TPB as f64, 84.0);
+        assert_eq!(seq96(&c, 36).iter().map(|p| p.1).collect::<Vec<_>>(), vec![3, 36, 37, 39, 0]);
+        assert_eq!(seq96(&c, 71), vec![(0.0, 3), (20.0, 36), (40.0, 37), (60.0, 39), (86.0, 0)]);
     }
 
     #[test]
-    fn every_pad_ends_dark_and_colors_are_valid() {
-        for (shape, note) in [(Shape::Lines, 60), (Shape::Lines, 83), (Shape::Cross, 50), (Shape::Cross, 99)] {
-            let c = clip(shape, note).unwrap();
-            let mut last = std::collections::BTreeMap::new();
-            for e in &c.events {
-                assert!(e.color <= 127);
-                last.insert(e.note, e.color);
+    fn every_pad_ends_dark_and_events_are_ordered() {
+        for shape in [Shape::Single, Shape::Lines, Shape::Cross] {
+            for note in [36, 50, 60, 67, 68, 83, 94, 99] {
+                let c = clip(shape, note).unwrap();
+                let mut last = std::collections::BTreeMap::new();
+                for e in &c.events {
+                    assert!(e.color <= 127);
+                    last.insert(e.note, e.color);
+                }
+                assert!(last.values().all(|&v| v == 0), "{shape:?} {note}");
+                assert!(c.events.windows(2).all(|w| w[0].tick <= w[1].tick));
             }
-            assert!(last.values().all(|&v| v == 0), "{shape:?} {note}");
-            assert!(c.events.windows(2).all(|w| w[0].tick <= w[1].tick));
         }
-        // Elke pad begint wit (paletkleur 3); links koel, rechts warm.
-        let first = |c: &LightClip, n: u8| c.events.iter().filter(|e| e.note == n).map(|e| e.color).collect::<Vec<_>>();
-        assert_eq!(first(&clip(Shape::Lines, 52).unwrap(), 52), vec![3, 119, 37, 115, 95, 0]);
-        assert_eq!(first(&clip(Shape::Lines, 75).unwrap(), 75), vec![3, 12, 96, 56, 52, 116, 0]);
-        assert_eq!(first(&clip(Shape::Cross, 50).unwrap(), 50), vec![3, 119, 37, 40, 0]);
-        // Buiten het 8×8-veld: geen patroon.
         assert!(clip(Shape::Lines, 100).is_none());
     }
 }

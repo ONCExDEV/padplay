@@ -780,8 +780,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     && let Ok(shape) = resonator::shape(&name, &kaskobi::blob(d))
                 {
                     let (label, note) = match shape {
-                        resonator::Shape::Lines => ("lijn", "lijn vanaf de pad naar links en rechts; kleur en snelheid benaderd uit een opname"),
-                        resonator::Shape::Cross => ("kruis", "kruis dat naar de pad toe loopt; kleur en snelheid benaderd uit een opname"),
+                        resonator::Shape::Single => ("puls", "puls op de pad zelf; kleurreeks per helft gemeten in Ableton"),
+                        resonator::Shape::Lines => ("lijn", "lijn vanaf de pad naar links en rechts; kleurreeks per helft gemeten in Ableton"),
+                        resonator::Shape::Cross => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
                     };
                     b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);
                     return;

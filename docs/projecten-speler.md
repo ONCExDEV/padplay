@@ -134,12 +134,21 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
   - Met toonhoogte 0 en het volle bereik is het alleen een notenfilter vóór het volgende effect (de Resonator). Dat telt als "niet nodig".
   - Een rack met alleen zulke Pitch-ketens wordt ook echt als filter toegepast: de effecten erna (lichtbestanden en Resonator) krijgen alleen de noten binnen de toetsbereiken van die ketens. In xenogenesis valt zo pad 55 weg vóór de Resonator op 52–67, en speelt `b43.mid` op pagina 3 alleen op de 16 doorgelaten pads (eerder op 58).
   - Een Pitch die echt transponeert wordt apart gemeld als niet ondersteund.
-- **Resonator v3.0** (benaderd, sinds omzetversie 4): de vorm komt uit de opgeslagen instellingen; kleur en snelheid zijn gemeten in een schermopname van xenogenesis (tel 46–63).
+- **Resonator v3.0** (benaderd, sinds omzetversie 4; kleurregel sinds versie 5): de vorm komt uit de opgeslagen instellingen. Kleuren en tijden zijn gemeten in de MIDI-uitvoer van Ableton (`ableton-main-out.mid`, `ableton-right-corner.mid`, zie `research/padplay-compatibility/XENOGENESIS_LED_TRACE.md`).
   - Alleen exemplaren met versie v3.0, de standaardtabellen (vaste vingerafdruk, dezelfde in alle exemplaren van xenogenesis en Bilewater), `live.numbox[1]` = 13 en menu's op 0.
-  - Richtingen 8 en 9 aan: een lijn die vanaf de pad naar links en rechts wegloopt, 1/8 tel per pad in de linkerhelft (wit → cyaan → lila → magenta) en 1/12 tel per pad in de rechterhelft (wit → geel → oranje → roze → violet).
-  - Richtingen 8, 9, 10 en 11 aan: een kruis waarvan de armen in rij en kolom vanaf afstand 7 naar de pad toe lopen, 1/8 tel per stap; de pad zelf als laatste (wit → cyaan → blauw).
-  - Elke pad licht ongeveer 0,3–0,4 seconde op en gaat dan uit. Het verschil tussen de helften volgt niet uit de instellingen (alle exemplaren zijn gelijk) en is dus benaderd.
-  - Niet nagebootst: herhaling bij lang vasthouden (in de opname twee keer, een tel uit elkaar, maar zonder duidelijke regel), andere combinaties van richtingen, afwijkende tabellen en Resonator v3.0.1 (Bilewater, met benoemde richtingen; daar is nog geen opname van).
+  - **Kleurregel:** de kolom van de pad die het effect start bepaalt de familie: kolom 1–4 cyaan, kolom 5–8 geel. Alle pads van dat effect krijgen die familie, ook in de andere helft. Alle exemplaren hebben dezelfde instellingen, dus het verschil zit niet in de instellingen.
+  - Geen richting aan: alleen de pad zelf, lange reeks.
+  - Richtingen 8 en 9: een lijn vanaf de pad naar links en rechts, één kleurstap per pad, lange reeks.
+  - Richtingen 8, 9, 10 en 11: een kruis met de korte reeks. Start links: de armen in rij en kolom lopen vanaf afstand 7 naar de pad toe (ongeveer 12 tick per stap), de pad als laatste. Start rechts: de pad zelf, één kleurstap later de vier buren.
+  - Reeksen (96 tick per tel):
+
+    | | Lang (puls, lijn) | Kort (kruis) |
+    | --- | --- | --- |
+    | Cyaan | 3, 36, 37, 41, 81, 57, 7 om de 13,5 tick, uit na ~100 | 3, 36, 37, 39 om de 20 tick, uit op 86 |
+    | Geel | 3, 113, 13, 9, 5, 57, 51 om de 8 tick, uit op 61 | 3, 113, 13, 15 om de 9 tick, uit op 41,5 |
+
+  - Niet nagebootst: herhaling bij lang vasthouden (de cyaan lijn liep in de meting twee keer, 108 tick uit elkaar), een enkele richting (8 of 9 alleen, xenogenesis pagina 3), andere combinaties van richtingen, afwijkende tabellen en Resonator v3.0.1 (Bilewater).
+  - De Depths-lagen veranderen de kleur niet. Ze bepalen alleen welke laag zichtbaar is, en PadPlay benadert dat nog met "laatste wint".
 - **Opnieuw omzetten**: elk project onthoudt met welke versie van de omzetting het gemaakt is (`CONVERTER_VERSION`). Importeer je een ouder omgezet project opnieuw, dan wordt het opnieuw omgezet in plaats van "staat er al".
 - **Tutorial**: noten uit de arrangement-clip van het tutorialspoor (ook herhalende clips), met de gidskleur uit Set Notes.
 - **Automatisch spelen**:
