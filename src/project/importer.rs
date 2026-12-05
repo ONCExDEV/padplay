@@ -57,7 +57,7 @@ pub enum Detected {
 
 pub fn detect(path: &Path) -> Detected {
     if path.is_dir() {
-        return if find_als(path).is_some() { Detected::Folder } else { Detected::Other };
+        return if find_als(path).is_some() || find_apollo(path).is_some() { Detected::Folder } else { Detected::Other };
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let mut magic = [0u8; 4];
@@ -67,8 +67,9 @@ pub fn detect(path: &Path) -> Detected {
         "als" => Detected::Als,
         "mid" | "midi" => Detected::MidiFile,
         "amxd" => Detected::MaxDevice,
-        "approj" | "apollo" => Detected::Apollo,
+        "approj" | "apollo" | "aptrk" => Detected::Apollo,
         _ if head == 4 && &magic == b"PK\x03\x04" => Detected::Zip,
+        _ if head == 4 && &magic == b"APOL" => Detected::Apollo,
         _ => Detected::Other,
     }
 }
@@ -109,6 +110,65 @@ pub fn find_als(base: &Path) -> Option<PathBuf> {
     best.map(|b| b.2)
 }
 
+/// Een Apollo-project in een map: het minst diep geneste `.approj` (of `.aptrk`), bij gelijke diepte het grootste.
+pub fn find_apollo(base: &Path) -> Option<PathBuf> {
+    let mut best: Option<(usize, u64, PathBuf)> = None;
+    for e in walkdir::WalkDir::new(base).max_depth(6).follow_links(false).into_iter().filter_map(|e| e.ok()).take(50_000) {
+        let p = e.path();
+        let ok = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("approj") || x.eq_ignore_ascii_case("aptrk"));
+        if !e.file_type().is_file() || !ok || p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._")) {
+            continue;
+        }
+        let (depth, size) = (e.depth(), e.metadata().map(|m| m.len()).unwrap_or(0));
+        if best.as_ref().is_none_or(|(d, s, _)| depth < *d || (depth == *d && size > *s)) {
+            best = Some((depth, size, p.to_path_buf()));
+        }
+    }
+    best.map(|b| b.2)
+}
+
+/// Een Apollo-bestand importeren (alleen licht; geen bijbehorende bestanden).
+fn run_apollo(file: &Path, source: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+    step(tx, "Apollo-project lezen…", 0.4);
+    if std::fs::metadata(file)?.len() > limits.max_xml_bytes {
+        bail!("het Apollo-project is te groot");
+    }
+    let bytes = std::fs::read(file).context("kan het Apollo-project niet lezen")?;
+    let id = format!("{:016x}", crate::util::fnv1a(&bytes));
+    std::fs::create_dir_all(library)?;
+    let existing = library.join(&id);
+    if existing.join("project.json").is_file()
+        && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
+        && s.meta.converter >= CONVERTER_VERSION
+    {
+        return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        bail!("geannuleerd");
+    }
+    step(tx, "Ketens doorrekenen…", 0.55);
+    let name = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut project = super::apollo_play::convert(&bytes, &name)?.project;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("geannuleerd");
+    }
+    step(tx, "Opslaan…", 0.95);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = TempDir(library.join(format!(".import-{}-{nanos}", std::process::id())));
+    let stage = tmp.0.join("project");
+    std::fs::create_dir_all(&stage)?;
+    project.id = id.clone();
+    project.meta.source_file = source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    project.meta.converter = CONVERTER_VERSION;
+    project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
+    store::write(&stage, &project)?;
+    let backup = library.join(format!(".backup-{id}-{nanos}"));
+    publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
+    step(tx, "Klaar", 1.0);
+    Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
+}
+
 /// Tijdelijke map die zichzelf opruimt (ook bij een fout of annuleren).
 struct TempDir(PathBuf);
 
@@ -140,8 +200,8 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     match kind {
         Detected::MidiFile => bail!("Een los MIDI-bestand is een lichtbestand zonder geluid. Sleep het hele project (ZIP, map of .als) erin."),
         Detected::MaxDevice => bail!("Dit is een Max for Live-device, geen project. PadPlay voert geen devices uit; sleep het project zelf erin."),
-        Detected::Apollo => bail!("Apollo-projecten worden nog niet ondersteund."),
-        Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, map of .als)."),
+        Detected::Apollo => return run_apollo(path, path, library, limits, cancel, tx),
+        Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, map, .als of .approj)."),
         _ => {}
     }
     std::fs::create_dir_all(library)?;
@@ -170,7 +230,17 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
         _ => path.to_path_buf(),
     };
     check()?;
-    let als = if kind == Detected::Als { path.to_path_buf() } else { find_als(&search_base).context("geen Ableton Live Set (.als) gevonden in het project")? };
+    let als = if kind == Detected::Als {
+        path.to_path_buf()
+    } else {
+        match find_als(&search_base) {
+            Some(a) => a,
+            None => match find_apollo(&search_base) {
+                Some(ap) => return run_apollo(&ap, path, library, limits, cancel, tx),
+                None => bail!("geen Ableton Live Set (.als) of Apollo-project (.approj) gevonden in het project"),
+            },
+        }
+    };
     let project_dir = als.parent().context("ongeldig pad")?.to_path_buf();
 
     // 2. Live Set lezen.
@@ -302,7 +372,7 @@ mod tests {
         let lib = dir.join("lib");
         let (tx, _rx) = unbounded();
         let cancel = AtomicBool::new(false);
-        for (name, want) in [("x.mid", "lichtbestand"), ("d.amxd", "Max for Live"), ("s.approj", "Apollo"), ("a.txt", "niet herkend")] {
+        for (name, want) in [("x.mid", "lichtbestand"), ("d.amxd", "Max for Live"), ("s.approj", "geen Apollo-bestand"), ("a.txt", "niet herkend")] {
             let p = dir.join(name);
             std::fs::write(&p, b"data").unwrap();
             let e = run(&p, &lib, &Limits::default(), &cancel, &tx).unwrap_err().to_string();
@@ -378,6 +448,34 @@ mod tests {
             put(MID, &crate::project::midifile::tests::build(&[(0, 0x90, 36, 5), (96, 0x80, 36, 0)]));
         }
         dir.join("Song.als")
+    }
+
+    /// Apollo-project: los bestand en in een map; tweede import hergebruikt het resultaat.
+    #[test]
+    fn apollo_project_imports() {
+        use crate::project::apollo::tests as ap;
+        let w = Work::new("apollo");
+        let lib = w.lib();
+        let bytes = ap::project(120, &[ap::key_filter(&[11]), ap::pattern(&[(100, vec![(11, [63, 0, 0])])], false)]);
+        let file = w.0.join("Show.approj");
+        std::fs::write(&file, &bytes).unwrap();
+        let (tx, _rx) = unbounded();
+        let cancel = AtomicBool::new(false);
+        let o = run(&file, &lib, &Limits::default(), &cancel, &tx).unwrap();
+        assert!(!o.already);
+        assert!(o.status.can_play(), "{:?}", o.status);
+        let p = project(&lib, &o.id);
+        assert_eq!(p.meta.source_format, crate::project::model::SourceFormat::Apollo);
+        assert_eq!(p.bindings.len(), 1);
+        assert!(p.lights[0].events.iter().any(|e| e.rgb == Some([63, 0, 0])));
+        // In een map (zoals uit een ZIP): zelfde inhoud = zelfde project, niets opnieuw.
+        let dir = w.0.join("Folder/Sub");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("show.approj"), &bytes).unwrap();
+        assert_eq!(detect(&w.0.join("Folder")), Detected::Folder);
+        let o2 = run(&w.0.join("Folder"), &lib, &Limits::default(), &cancel, &tx).unwrap();
+        assert_eq!(o2.id, o.id);
+        assert!(o2.already);
     }
 
     /// Live 10-Set (oude bestandsverwijzingen) uit een map en uit een ZIP: pad, klank en licht.

@@ -38,3 +38,20 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Project Control | Niet nagebootst |
 
 De volledige lijst met notities staat in `kaskobi.rs` (`adapter`).
+
+## Apollo Studio-devices
+
+| Device | Niveau | Notitie |
+|---|---|---|
+| Key Filter, Delay, Paint, Group, Flip, Rotate, Layer Filter, Preview, Refresh, Loop | Nagebootst | |
+| Hold | Nagebootst | Alle standen, ook loslaten en "minimaal". |
+| Pattern | Nagebootst / Benaderd | Frames, herhalingen, grondtoon, oneindig. Benaderd: pinch (tijdsvervorming) en de lus-stand (stopt bij loslaten, uiterlijk na 30 s). |
+| Multi | Nagebootst / Benaderd | Vooruit, achteruit en per knop. Willekeurig wordt een vaste volgorde. De teller is per knop, niet gedeeld. |
+| Output | Nagebootst | Alleen naar dezelfde Launchpad. |
+| Fade | Benaderd | 60 stappen per seconde; andere curves dan lineair benaderd. |
+| Choke | Benaderd | Andere knoppen in dezelfde groep worden niet afgekapt. |
+| Layer | Benaderd | De laatste kleur wint; mengmodi genegeerd. |
+| Copy, Move | Benaderd | Verschuivingsregels aangenomen; Copy-animatie wordt "alle kopieën tegelijk". |
+| Tone, Color Filter | Benaderd | Volgorde van de instellingen aangenomen. |
+| Macro Filter | Benaderd | Beginwaarde van de macro. |
+| Switch, Clear | Niet nagebootst | Macro's wisselen en wissen worden niet gevolgd. |

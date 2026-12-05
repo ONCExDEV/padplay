@@ -14,7 +14,7 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 | Audio-engine met lage vertraging | Aanwezig; vertraging niet gemeten |
 | Lichteffecten voor eigen liedjes, editor | Klaar |
 | Muziekbibliotheek en projectbibliotheek gescheiden | Klaar |
-| Apollo `.approj` | Onderzocht, niet gebouwd |
+| Apollo `.approj` / `.aptrk` | Gebouwd (lezer, omzetting naar RGB-lichtclips, import); alleen met zelfgemaakte testbestanden getest |
 | UniPack | Niet gebouwd |
 | Spotify / YouTube Music, previews | Niet gebouwd |
 | MP3-conversie 192 kbps | Niet gebouwd |

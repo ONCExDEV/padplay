@@ -183,9 +183,9 @@ pub fn clip(shape: Shape, note: u8) -> Option<LightClip> {
     for (pad, start) in hits(shape, origin, family) {
         let Some(n) = pad_to_note(pad) else { continue };
         for (i, &color) in look.colors.iter().enumerate() {
-            events.push(LightEvent { tick: start + i as u32 * look.step, note: n, color });
+            events.push(LightEvent { tick: start + i as u32 * look.step, note: n, color, rgb: None });
         }
-        events.push(LightEvent { tick: start + look.off, note: n, color: 0 });
+        events.push(LightEvent { tick: start + look.off, note: n, color: 0, rgb: None });
     }
     events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
     let name = match shape {

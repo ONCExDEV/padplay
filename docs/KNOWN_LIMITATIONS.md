@@ -1,7 +1,11 @@
 # Bekende beperkingen
 
 ## Formaten
-- Apollo `.approj` en UniPack worden niet ingelezen.
+- UniPack wordt niet ingelezen.
+- Apollo: alleen licht (Apollo heeft geen geluid). Alleen getest met zelfgemaakte testbestanden,
+  niet met echte projecten. Macro's wisselen (Switch), Clear en Choke tussen knoppen worden niet
+  gevolgd; lussen stoppen uiterlijk na 30 s; meerdere Launchpads in één project: alleen de meest
+  gebruikte speelt.
 - `.amxd` wordt nooit uitgevoerd; alleen bekende Kaskobi-devices in een Live Set worden nagebootst.
 
 ## Nabootsing

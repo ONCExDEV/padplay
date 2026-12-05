@@ -4,11 +4,14 @@
 //! Lagen:
 //! - `archive`, `xml`, `midifile`: veilig inlezen (ZIP, gzip-XML, MIDI) met harde limieten.
 //! - `ableton` + `kaskobi`: een Live Set omzetten naar het eigen `model`.
+//! - `apollo` + `apollo_play`: een Apollo Studio-project (alleen licht) omzetten.
 //! - `importer`: de hele stap van bestand tot opgeslagen project, op de achtergrond.
 //! - `runtime`: het afspelen op een eigen thread met één monotone klok.
 //! - `store`: de projectbibliotheek op schijf.
 
 pub mod ableton;
+pub mod apollo;
+pub mod apollo_play;
 pub mod archive;
 pub mod cache;
 pub mod diagnose;

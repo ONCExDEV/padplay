@@ -12,6 +12,8 @@
 ## Geïmporteerde projecten (`src/project/runtime.rs`)
 
 - Lichtclips uit MIDI-bestanden spelen paletkleuren (velocity = kleur) op `leds[128]`.
+- Lichtclips uit Apollo-projecten hebben echte RGB-kleuren (0–63 per kanaal); die gaan buiten het
+  palet om naar het apparaat (Mini MK3: SysEx-type 3).
 - Resonator v3.0-vormen worden nagebootst uit metingen in Ableton (`resonator.rs`).
 - Na Stop gaan alle lampjes uit; de diagnose controleert dat (0 lampjes aan in alle 5 projecten).
 - PadPlay maakt **nooit stil een andere lichtshow** in plaats van het origineel: wat niet wordt

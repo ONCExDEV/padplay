@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 7;
+pub const CONVERTER_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -55,6 +55,7 @@ pub enum SourceFormat {
     #[default]
     AbletonLive,
     MidiFile,
+    Apollo,
 }
 
 impl SourceFormat {
@@ -62,6 +63,7 @@ impl SourceFormat {
         match self {
             SourceFormat::AbletonLive => "Ableton Live Set",
             SourceFormat::MidiFile => "MIDI-bestand",
+            SourceFormat::Apollo => "Apollo Studio-project",
         }
     }
 }
@@ -116,6 +118,9 @@ pub struct LightEvent {
     pub note: u8,
     /// 0 = uit; anders het paletnummer.
     pub color: u8,
+    /// Echte kleur (R, G, B in 0..=63, zoals Apollo). Gaat voor `color` als hij er is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb: Option<[u8; 3]>,
 }
 
 impl LightClip {
@@ -409,7 +414,7 @@ impl Report {
         let pads = self.area_level(AREA_PADS);
         self.status = if self.issues.iter().any(|i| i.severity == Severity::Error) && (audio != Level::Full && audio != Level::Partial) {
             Compat::InvalidProject
-        } else if matches!(audio, Level::None | Level::Absent) || matches!(pads, Level::None | Level::Absent) {
+        } else if audio == Level::None || (audio == Level::Absent && !matches!(self.area_level(AREA_LIGHTS), Level::Full | Level::Partial)) || matches!(pads, Level::None | Level::Absent) {
             Compat::UnsupportedProject
         } else if !self.missing_files.is_empty() {
             Compat::MissingAssets
@@ -573,5 +578,10 @@ mod tests {
         r.area(AREA_AUDIO, Level::Absent, "");
         r.finish();
         assert_eq!(r.status, Compat::UnsupportedProject);
+        // Alleen licht (Apollo): wel speelbaar.
+        r.area(AREA_PADS, Level::Full, "");
+        r.area(AREA_LIGHTS, Level::Full, "");
+        r.finish();
+        assert_eq!(r.status, Compat::FullySupported);
     }
 }

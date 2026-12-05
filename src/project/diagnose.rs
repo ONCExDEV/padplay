@@ -639,7 +639,7 @@ mod tests {
                 name: "l".into(),
                 ticks_per_beat: 96,
                 skip_silence: false,
-                events: vec![LightEvent { tick: 0, note: 36, color: 5 }, LightEvent { tick: 1000, note: 37, color: 9 }],
+                events: vec![LightEvent { tick: 0, note: 36, color: 5, rgb: None }, LightEvent { tick: 1000, note: 37, color: 9, rgb: None }],
             }],
             bindings: vec![
                 Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }], release: vec![] },

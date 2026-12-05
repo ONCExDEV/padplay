@@ -6,12 +6,15 @@
 cargo test
 ```
 
-Stand 2026-12-05: 178 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
+Stand 2026-12-05: 188 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
 nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
 - `ableton::tests::fixed_velocity_on_tutorial_sets_guide_color` – regressie voor Dash.
 - `diagnose::tests::*` – groeperen van oorzaken, regressies, simulatie van een klein project.
+- `apollo::tests::*` en `apollo_play::tests::*` – Apollo-lezer (ook oude versies en afgekapte
+  bestanden) en omzetting (Pattern, Multi-varianten, Group+Delay, Hold bij loslaten).
+- `importer::tests::apollo_project_imports` – Apollo los en in een map.
 - Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
 
 ## Batch-diagnose van projecten

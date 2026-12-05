@@ -375,6 +375,9 @@ impl Groups {
     }
 }
 
+/// Markering in `leds`: dit lampje heeft een eigen RGB-kleur (paletkleuren zijn 0..=127).
+pub(super) const RGB_LED: u8 = 0x80;
+
 pub struct Rt {
     project: Arc<Project>,
     sounds: Vec<Option<Sound>>,
@@ -387,7 +390,9 @@ pub struct Rt {
     queue: BinaryHeap<Timed>,
     seq: u64,
     plays: Vec<LightPlay>,
+    /// Per noot: paletkleur, 0 = uit, `RGB_LED` = eigen kleur in `rgb`.
     leds: [u8; 128],
+    rgb: [[u8; 3]; 128],
     guide: [u8; 128],
     dirty: bool,
     held: HashMap<u8, usize>,
@@ -422,6 +427,7 @@ impl Rt {
             seq: 0,
             plays: Vec::new(),
             leds: [0; 128],
+            rgb: [[0; 3]; 128],
             guide: [0; 128],
             dirty: true,
             held: HashMap::new(),
@@ -742,8 +748,23 @@ impl Rt {
                     break;
                 }
                 if e.tick >= p.origin {
-                    self.leds[e.note as usize & 0x7F] = e.color;
-                    if e.color > 0 {
+                    let n = e.note as usize & 0x7F;
+                    let lit = match e.rgb {
+                        Some(c) if c != [0, 0, 0] => {
+                            self.leds[n] = RGB_LED;
+                            self.rgb[n] = c;
+                            true
+                        }
+                        Some(_) => {
+                            self.leds[n] = 0;
+                            false
+                        }
+                        None => {
+                            self.leds[n] = e.color & 0x7F;
+                            e.color & 0x7F > 0
+                        }
+                    };
+                    if lit {
                         if !p.held.contains(&e.note) {
                             p.held.push(e.note);
                         }
@@ -795,8 +816,15 @@ impl Rt {
             if self.mode == Mode::Learn && self.guide[n as usize] > 0 {
                 c = self.guide[n as usize];
             }
-            pal[pad.index()] = c & 0x7F;
-            frame.0[pad.index()] = palette_rgb(c);
+            if c == RGB_LED {
+                // Eigen kleur (0..=63 per kanaal) buiten het palet om.
+                let [r, g, b] = self.rgb[n as usize].map(|v| (v.min(63) as u32 * 255 / 63) as u8);
+                pal[pad.index()] = crate::device::grid::NO_PALETTE;
+                frame.0[pad.index()] = crate::device::color::Rgb::new(r, g, b);
+            } else {
+                pal[pad.index()] = c & 0x7F;
+                frame.0[pad.index()] = palette_rgb(c);
+            }
         }
         (frame, pal)
     }
@@ -913,7 +941,13 @@ mod tests {
                 name: "l".into(),
                 ticks_per_beat: 96,
                 skip_silence: true,
-                events: vec![LightEvent { tick: 96, note: 36, color: 5 }, LightEvent { tick: 144, note: 36, color: 0 }, LightEvent { tick: 192, note: 99, color: 21 }],
+                events: vec![
+                    LightEvent { tick: 96, note: 36, color: 5, rgb: None },
+                    LightEvent { tick: 144, note: 36, color: 0, rgb: None },
+                    LightEvent { tick: 192, note: 99, color: 21, rgb: None },
+                    LightEvent { tick: 200, note: 40, color: 5, rgb: Some([63, 0, 0]) },
+                    LightEvent { tick: 210, note: 40, color: 0, rgb: None },
+                ],
             }],
             bindings: vec![
                 Binding { page: 0, note: 36, choke: 1, press: vec![Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }], release: vec![] },
@@ -1021,6 +1055,15 @@ mod tests {
         // Het beeld gebruikt het palet: pad van noot 99 = rechtsboven (88) met kleur 21.
         let (_, pal) = rt.compose();
         assert_eq!(pal[88], 21);
+        // RGB-gebeurtenis (Apollo): eigen kleur, buiten het palet om.
+        rt.process(t + Duration::from_millis(560));
+        assert_eq!(rt.leds()[40], RGB_LED);
+        let (frame, pal) = rt.compose();
+        let i = note_to_pad(40).unwrap().index();
+        assert_eq!(pal[i], crate::device::grid::NO_PALETTE);
+        assert_eq!(frame.0[i], crate::device::color::Rgb::new(255, 0, 0));
+        rt.process(t + Duration::from_millis(595));
+        assert_eq!(rt.leds()[40], 0);
         // Opnieuw drukken: eerst alles van de vorige keer uit.
         rt.press(36, 127, t + Duration::from_millis(600));
         assert_eq!(rt.leds()[99], 0);

@@ -627,7 +627,7 @@ impl Builder<'_> {
             if e.channel != 0 && color != 0 {
                 self.lights_other_channels += 1;
             }
-            events.push(LightEvent { tick: e.tick.min(u32::MAX as u64) as u32, note: e.a, color });
+            events.push(LightEvent { tick: e.tick.min(u32::MAX as u64) as u32, note: e.a, color, rgb: None });
         }
         if self.project.lights.len() >= self.limits.max_light_clips {
             return None;
