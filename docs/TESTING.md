@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand 2026-12-05: 200 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
+Stand 2026-12-05: 202 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
 nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
@@ -26,6 +26,9 @@ nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
   `ableton::tests::limiters_eq_and_utility_follow_ableton_order`.
 - `runtime::tests::stop_light_on_release_and_looped_sample` – eindeloos licht en lus-klank stoppen
   bij loslaten.
+- `runtime::tests::depth_layers_show_the_top_layer_and_reveal_below` en
+  `ableton::tests::depths_selector_puts_lights_in_a_layer` – Depths-lagen: verborgen onder een
+  hogere laag, terug als die uitgaat, kanalen los van elkaar; Selector, bypass en Mixer in de omzetter.
 - Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
 
 ## Batch-diagnose van projecten

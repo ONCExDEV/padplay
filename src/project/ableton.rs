@@ -390,6 +390,8 @@ struct Builder<'r> {
     /// Gegenereerde Resonator-clips per (vorm, noot) en het aantal pads dat er een start.
     resonator_clips: HashMap<(resonator::Shape, u8), usize>,
     resonator_pads: usize,
+    /// Kopieën van lichtclips in een Depths-laag: (bronclip, laag) → kopie.
+    layered: HashMap<(usize, Depth), usize>,
     flags: Flags,
     /// EQ Eight-devices in de ketens rond de klank die nu gelezen wordt (buiten naar binnen).
     eq_stack: Vec<EqDevice>,
@@ -740,7 +742,7 @@ impl Builder<'_> {
             return None;
         }
         let name = src.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        self.project.lights.push(LightClip { name, ticks_per_beat: midi.ticks_per_beat.max(1), events, skip_silence });
+        self.project.lights.push(LightClip { name, ticks_per_beat: midi.ticks_per_beat.max(1), events, skip_silence, depth: None });
         let i = self.project.lights.len() - 1;
         self.light_files.insert(src, Some(i));
         Some(i)
@@ -793,6 +795,53 @@ impl Builder<'_> {
         true
     }
 
+    /// Depths Selector: de lichten die deze keten sinds `before` aan de noten gaf, in `depth` zetten.
+    fn layer_lights(&mut self, page: usize, before: &[(u8, usize)], depth: Depth) {
+        for &(n, from) in before {
+            let Some(b) = self.bindings.get_mut(&(page, n)) else { continue };
+            let mut added = b.press.split_off(from.min(b.press.len()));
+            for a in &mut added {
+                self.layer_action(a, depth);
+            }
+            if let Some(b) = self.bindings.get_mut(&(page, n)) {
+                b.press.extend(added);
+            }
+        }
+    }
+
+    fn layer_action(&mut self, a: &mut Action, depth: Depth) {
+        match a {
+            Action::StartLight { clip } | Action::StopLight { clip } => *clip = self.layered_clip(*clip, depth),
+            Action::Cycle { variants } => {
+                for a in variants.iter_mut().flatten() {
+                    self.layer_action(a, depth);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Kopie van een lichtclip in een laag (één keer per clip en laag). Een clip die al in een
+    /// laag staat (een Selector dieper in de keten) blijft zoals hij is.
+    fn layered_clip(&mut self, clip: usize, depth: Depth) -> usize {
+        if self.project.lights.get(clip).is_none_or(|c| c.depth.is_some()) {
+            return clip;
+        }
+        if let Some(&i) = self.layered.get(&(clip, depth)) {
+            return i;
+        }
+        if self.project.lights.len() >= self.limits.max_light_clips {
+            self.flags.depths = true;
+            return clip;
+        }
+        let mut copy = self.project.lights[clip].clone();
+        copy.depth = Some(depth);
+        self.project.lights.push(copy);
+        let i = self.project.lights.len() - 1;
+        self.layered.insert((clip, depth), i);
+        i
+    }
+
     /// Gegenereerde Resonator-clip voor één pad (één keer per vorm en noot).
     fn resonator_clip(&mut self, shape: resonator::Shape, note: u8) -> Option<usize> {
         if let Some(&i) = self.resonator_clips.get(&(shape, note)) {
@@ -812,6 +861,9 @@ impl Builder<'_> {
     /// Resonators. Een rack met alleen doorlatende Pitch-devices werkt als notenfilter voor wat
     /// erna komt: alleen noten binnen het toetsbereik van een van zijn ketens gaan door.
     fn lights(&mut self, page: usize, devices: Node<'_>, keys: u128) {
+        // Hoeveel acties elke noot al had: wat er in deze keten bijkomt, kan een Depths Selector
+        // verderop in een laag zetten.
+        let before: Vec<(u8, usize)> = (0..=127u8).filter(|n| (keys >> n) & 1 == 1).map(|n| (n, self.bindings.get(&(page, n)).map_or(0, |b| b.press.len()))).collect();
         let mut keys = keys;
         let mut cycle_next_rack = false;
         for d in devices.children().filter(|d| is_on(*d)) {
@@ -872,7 +924,21 @@ impl Builder<'_> {
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
                         Kind::GridFilter => self.flags.resonator = true,
                         Kind::Iris => self.flags.iris = true,
-                        Kind::Depths => self.flags.depths = true,
+                        Kind::Depths if name.to_ascii_lowercase().contains("selector") => match kaskobi::depths_selector(d) {
+                            Ok(Some(depth)) => {
+                                self.layer_lights(page, &before, depth);
+                                // De Selector stuurt de noten naar de Mixer, niet verder de keten in.
+                                keys = 0;
+                            }
+                            Ok(None) => {}
+                            Err(()) => self.flags.depths = true,
+                        },
+                        // Depths Mixer: wat er in deze keten nog zonder laag binnenkomt, valt in laag 0
+                        // van zijn kanaal. De lagen zelf zitten in de speler.
+                        Kind::Depths => match kaskobi::depths_mixer(d) {
+                            Some(depth) => self.layer_lights(page, &before, depth),
+                            None => self.flags.depths = true,
+                        },
                         _ => {}
                     }
                 }
@@ -1019,6 +1085,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         midiext_other: 0,
         resonator_clips: HashMap::new(),
         resonator_pads: 0,
+        layered: HashMap::new(),
         flags: Flags::default(),
         eq_stack: Vec::new(),
     };
@@ -1274,6 +1341,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     b.project.meta = Meta { title, source, source_format: SourceFormat::AbletonLive, ..Default::default() };
     b.project.report.missing_files = b.missing.clone();
     report(&mut b, audio_track.is_some(), automation, followed);
+    // Lichtclips die alleen nog als laagkopie gebruikt worden, hoeven niet mee.
+    b.project.drop_unused_lights();
     Ok(Converted { project: b.project, assets })
 }
 
@@ -1309,8 +1378,8 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         r.area(AREA_PAGES, Level::Full, format!("{} pagina's via de rechterkolom{}", p.pages.len(), if auto > 0 { format!(", {auto} pads wisselen automatisch") } else { String::new() }));
     }
     // Lichten
-    let generated = b.resonator_clips.len();
-    let originals = p.lights.len() - generated;
+    // Kopieën in een Depths-laag tellen niet als eigen bestand.
+    let originals = p.lights.len() - b.resonator_clips.len() - b.layered.len();
     if p.lights.is_empty() {
         r.area(AREA_LIGHTS, Level::Absent, "Geen originele lichtbestanden");
     } else {
@@ -1325,12 +1394,18 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
             notes.push("Iris-kleureffecten worden niet nagebootst".into());
         }
         if b.flags.depths {
-            notes.push("lichtlagen benaderd (laatste kleur wint)".into());
+            notes.push("niet alle Depths-lichtlagen gelezen; daar wint de laatste kleur".into());
+        }
+        if !b.layered.is_empty() {
+            let layers: std::collections::BTreeSet<Depth> = b.layered.keys().map(|(_, d)| *d).collect();
+            let n = layers.len();
+            notes.push(format!("Depths-lichtlagen nagebootst ({n} {}, afgeleid uit de patch)", if n == 1 { "laag" } else { "lagen" }));
         }
         if b.lights_other_channels > 0 {
             notes.push("knipperen/pulseren getoond als vaste kleur".into());
         }
-        let is_generated = |c: usize| b.resonator_clips.values().any(|&g| g == c);
+        let resonator = |c: usize| b.resonator_clips.values().any(|&g| g == c);
+        let is_generated = |c: usize| resonator(c) || b.layered.iter().any(|(&(src, _), &copy)| copy == c && resonator(src));
         let lit = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)))).count();
         let detail = format!("{originals} originele lichtbestanden op {lit} pads{}{}", if notes.is_empty() { "" } else { "; " }, notes.join("; "));
         r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
@@ -1843,6 +1918,56 @@ pub(crate) mod tests {
         let b = p.binding(0, 36).unwrap();
         let [Action::PlaySample { .. }, Action::Cycle { variants }] = b.press.as_slice() else { panic!("{:?}", b.press) };
         assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Depths Selector na een lichtbron zet die lichten in zijn laag (zoals xenogenesis); bypass laat
+    /// ze door naar de Depths Mixer (laag 0 van zijn kanaal); een lichtbron ná een Selector krijgt
+    /// geen noten meer.
+    #[test]
+    fn depths_selector_puts_lights_in_a_layer() {
+        let dir = std::env::temp_dir().join(format!("padplay-depths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        for (f, c) in [("a", 5), ("b", 9), ("c", 21)] {
+            write(&dir, &format!("Lights/{f}.mid"), &midifile::tests::build(&[(0, 0x90, 36, c)]));
+        }
+        let launcher = |file: &str| {
+            mx("MIDI Launcher", r#"<MxDIntParameter><Name Value="Skip Silence"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>"#, r#"{"Load MIDI":[0]}"#)
+                .replace("<ParameterList>", &format!(r#"<MxDFullFileDrop><FileRef><RelativePath Value="{file}"/></FileRef></MxDFullFileDrop><ParameterList>"#))
+        };
+        let sel = |ch: u8, layer: i8, bypass: u8| mx("Depths Selector", "", &format!(r#"{{"live.numbox":[{ch}],"live.numbox[1]":[{layer}],"pictctrl":[{bypass}]}}"#));
+        let branch = |devices: String| {
+            format!(
+                r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="0"/><Max Value="127"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{devices}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let rack = format!(
+            r#"<MidiEffectGroupDevice><Branches>{}{}{}</Branches></MidiEffectGroupDevice>{}"#,
+            branch(format!("{}{}", launcher("Lights/a.mid"), sel(1, 2, 0))),
+            branch(format!("{}{}{}", launcher("Lights/b.mid"), sel(1, -1, 0), launcher("Lights/c.mid"))),
+            branch(format!("{}{}", launcher("Lights/c.mid"), sel(3, 0, 1))),
+            mx("Depths Mixer", "", r#"{"live.numbox":[1]}"#)
+        );
+        let set = mini_set("Samples/a.wav", "Lights/a.mid").replace(&launcher("Lights/a.mid"), &rack);
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Depths.als").unwrap().project;
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let b = p.binding(0, 36).unwrap();
+        let lights: Vec<(String, Option<Depth>)> =
+            b.press.iter().filter_map(|a| if let Action::StartLight { clip } = a { Some((p.lights[*clip].name.clone(), p.lights[*clip].depth)) } else { None }).collect();
+        assert_eq!(
+            lights,
+            [("a".to_string(), Some(Depth { channel: 1, layer: 2 })), ("b".to_string(), Some(Depth { channel: 1, layer: -1 })), ("c".to_string(), Some(Depth { channel: 1, layer: 0 }))],
+            "c na de Selector valt weg; c met bypass gaat door naar de Mixer en komt in laag 0"
+        );
+        assert!(p.report.devices.iter().any(|d| d.name.starts_with("Depths") && d.support == Support::Approximated));
+        let area = p.report.areas.iter().find(|a| a.name == AREA_LIGHTS).unwrap();
+        assert!(area.detail.starts_with("3 originele lichtbestanden"), "{}", area.detail);
+        assert!(area.detail.contains("Depths-lichtlagen nagebootst (3 lagen"), "{}", area.detail);
+        assert!(!area.detail.contains("laatste kleur"), "{}", area.detail);
+        // De originelen zijn alleen nog als laagkopie in gebruik en gaan eruit.
+        assert_eq!(p.lights.len(), 3, "{:?}", p.lights.iter().map(|l| (&l.name, l.depth)).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

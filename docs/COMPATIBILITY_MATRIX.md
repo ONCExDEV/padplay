@@ -35,7 +35,7 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
 | EQ Eight benaderd | 1 | Bilewater: low cut 48 dB + high shelf op de "Sample"-pads, vooraf toegepast. |
 | Project Control niet nagebootst | 5 | Kaskobi-bediening; geen invloed op klank of licht gevonden. |
 | RGB-lichteffecten deels | 4 | Een deel van de RGB-lichten speelt met paletkleuren. |
-| Depths Mixer / Selector benaderd | 3 | Lagen van Depths worden vereenvoudigd. |
+| Depths Mixer / Selector benaderd | 3 | Lagen nagebootst (per kanaal en noot de bovenste laag); gedrag afgeleid uit de patch, niet gemeten in Ableton. |
 | Automatisering deels | 2 | Alleen paginawissels uit automatisering worden gevolgd. |
 | Multi Effect benaderd | 2 | Round-robin nagebootst, overige opties niet. |
 | Resonator v3.0 (kruis/lijn/puls) benaderd | 1–2 | Vormen nagebootst uit metingen in Ableton. |
@@ -43,6 +43,16 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
 | MidiVelocity (xenogenesis, lichtspoor) | 1 | Niet nagebootst; bereik 1–127 is bijna neutraal, maar dat is niet bewezen. |
 
 ## Opgelost in deze ronde
+
+- **Depths-lichtlagen (Bilewater, Carol of the BASS, xenogenesis).** Eerst won de laatst gezette
+  kleur. Nu krijgt elk licht dat door een Depths Selector loopt zijn kanaal en laag (-3..3), en licht
+  dat rechtstreeks een Depths Mixer binnenkomt laag 0 van diens kanaal. De speler houdt per kanaal en
+  noot zeven lagen bij en toont de bovenste die aan staat. Gaat een hogere laag uit, dan komt de
+  lagere terug. Gemeten (gesimuleerd): Carol 64 van 214 lichtclips in een laag, xenogenesis 79 van
+  125, Bilewater 22 van 99. In Bilewater zitten de meeste Selectors achter Resonator v3.0.1, die niet
+  wordt nagebootst; daar verandert dus weinig. Het gedrag is afgeleid uit de opbouw van de patches
+  (alleen gelezen, niet uitgevoerd) en niet tegen Ableton of een echte Launchpad vergeleken. Niet
+  nagebootst: het wissen van alle lagen als een Selector-instelling verandert.
 
 - **Audio na het optellen (alle 5 projecten).** Eerst werd alleen de Gain van de Limiter van het
   audiospoor als versterking in de klanken gezet. Daardoor:

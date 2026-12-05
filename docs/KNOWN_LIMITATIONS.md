@@ -20,7 +20,11 @@
 - Automatisering: alleen paginawissels van de ketenkiezer worden gevolgd.
 - Niet nagebootst: Resonator v3.0.1, Iris, Grid Filter, Project Control, Chord, Scale, Pitch met
   transpositie, Velocity behalve een vaste uitkomst op het tutorialspoor.
-- Depths en Multi Effect zijn benaderd.
+- Multi Effect is benaderd.
+- Depths: de lagen volgen de opbouw van de patch, maar zijn niet tegen Ableton gemeten. Een
+  wijziging van een Selector-instelling (die in Ableton alle lagen wist) gebeurt in PadPlay niet.
+  Licht dat niet via een Selector of Mixer loopt, staat buiten de lagen: daar wint de laatste kleur,
+  ook boven een laag. Lagen achter een niet-nagebootste Resonator v3.0.1 blijven donker.
 - Automatisering wordt als trappen gelezen; Ableton verloopt tussen twee punten geleidelijk.
   Bij de vijf projecten zijn alle paginawissels echte sprongen. Eén open vondst is xenogenesis: de
   ketenkiezer van het lichtrek (Lights Channel) loopt geleidelijk van 0 naar 2 over tel 0–257,5.

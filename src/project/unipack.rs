@@ -420,7 +420,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
             let (events, cut) = unroll(&evs, len, repeats);
             cut_clips += cut as usize;
             led_files += 1;
-            project.lights.push(LightClip { name: path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), ticks_per_beat: TPB, events, skip_silence: false });
+            project.lights.push(LightClip { name: path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), ticks_per_beat: TPB, events, skip_silence: false, depth: None });
             let clip = project.lights.len() - 1;
             let p = pads.entry((page, note)).or_default();
             p.lights.push(clip);

@@ -4,7 +4,7 @@
 //! instellingen in de Live Set en uit wat de devices aantoonbaar doen; elk device krijgt een
 //! eerlijke status (nagebootst, benaderd, niet nodig, niet ondersteund of onbekend).
 
-use super::model::{Delay, Support};
+use super::model::{Delay, Depth, Support};
 use super::xml::Node;
 use serde_json::Value;
 
@@ -75,7 +75,9 @@ pub fn identify(patch: &str) -> Adapter {
         // formaat (96 ticks per tel, aanslag = paletkleur); gezien in Senorita (Robbie Mendez Remix).
         (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
     } else if has("depths") {
-        (Kind::Depths, Support::Approximated, "lichtlagen: PadPlay toont de laatst gezette kleur")
+        // Gedrag afgeleid uit de opbouw van de patch (niet gemeten in Ableton): Selector stuurt de
+        // noten naar een laag van een kanaal, Mixer toont per noot de bovenste laag die aan staat.
+        (Kind::Depths, Support::Approximated, "lichtlagen: per kanaal en noot de bovenste laag die aan staat (afgeleid uit de patch)")
     } else if has("resonator") {
         (Kind::Resonator, Support::Unsupported, "gegenereerde rimpeleffecten worden niet nagebootst")
     } else if p.trim() == "iris" || p.starts_with("iris ") || p.starts_with("iris-") {
@@ -113,6 +115,29 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.note = "afwijkende instellingen (loslaten of geen multi-sample-modus); gedrag onbekend";
     }
     a
+}
+
+/// Depths Selector: kanaal (`live.numbox`, 1..=8) en laag (`live.numbox[1]`, -3..=3).
+/// `Ok(None)` bij bypass (`pictctrl` aan: noten gaan gewoon door), `Err` als de instellingen
+/// ontbreken of buiten bereik liggen.
+pub fn depths_selector(device: Node<'_>) -> Result<Option<Depth>, ()> {
+    let b = blob(device);
+    if blob_num(&b, "pictctrl").is_some_and(|v| v >= 0.5) {
+        return Ok(None);
+    }
+    let channel = blob_num(&b, "live.numbox").ok_or(())?;
+    let layer = blob_num(&b, "live.numbox[1]").ok_or(())?;
+    if !(1.0..=8.0).contains(&channel) || !(-3.0..=3.0).contains(&layer) {
+        return Err(());
+    }
+    Ok(Some(Depth { channel: channel.round() as u8, layer: layer.round() as i8 }))
+}
+
+/// Depths Mixer: zijn kanaal (`live.numbox`, 1..=8). Noten die hem rechtstreeks bereiken (niet via
+/// een Selector) komen in laag 0 van dat kanaal.
+pub fn depths_mixer(device: Node<'_>) -> Option<Depth> {
+    let channel = blob_num(&blob(device), "live.numbox").filter(|c| (1.0..=8.0).contains(c))?;
+    Some(Depth { channel: channel.round() as u8, layer: 0 })
 }
 
 /// Multi Effect in de vorm die PadPlay kent: multi-sample-modus aan, niet op loslaten.

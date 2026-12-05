@@ -21,7 +21,8 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 | Reactieve lichtshow op willekeurige audio | Deels (lichteffecten op eigen liedjes volgen de analyse) |
 | Hardware-verificatie in de testpijplijn | Niet gebouwd |
 | Golden audio-tests tegen Ableton | Niet gebouwd |
-| Depths-lagen, Resonator v3.0.1, Iris | Niet gebouwd |
+| Depths-lichtlagen | Gebouwd; gedrag afgeleid uit de patch, niet tegen Ableton gemeten |
+| Resonator v3.0.1, Iris | Niet gebouwd |
 
 ## Deze ronde
 
@@ -35,3 +36,5 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 8. UniPack-import.
 9. Audio-effecten (meest geraakte oorzaak, 5 projecten): Limiter-keten spoor → groep → master en EQ
    Eight nagebootst (`audio/mastering.rs`). Niet tegen Ableton's uitvoer vergeleken.
+10. Depths-lichtlagen (3 projecten): Selector en Mixer geven lichtclips een kanaal en laag; de
+    speler toont per noot de bovenste laag die aan staat. Geen regressies in het corpus.

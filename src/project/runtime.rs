@@ -388,6 +388,34 @@ impl Groups {
 /// Markering in `leds`: dit lampje heeft een eigen RGB-kleur (paletkleuren zijn 0..=127).
 pub(super) const RGB_LED: u8 = 0x80;
 
+/// Zeven lichtlagen van één noot, laag 3 (bovenop) eerst: (kleur zoals in `leds`, rgb). 0 = leeg.
+type Layers = [(u8, [u8; 3]); 7];
+
+/// Een lampje zetten. Zonder laag rechtstreeks (laatste schrijver wint). Met een Depths-laag zoals
+/// Depths Mixer: de waarde komt in zijn laag en het lampje toont de bovenste laag die aan staat;
+/// alleen als dat verandert, wordt het lampje overschreven. Uit in een hogere laag laat zo de
+/// lagere weer zien, en een lagere laag onder een brandende hogere blijft onzichtbaar.
+fn put_led(leds: &mut [u8; 128], rgb: &mut [[u8; 3]; 128], layers: &mut HashMap<(u8, u8), Layers>, n: usize, depth: Option<Depth>, color: u8, c: [u8; 3]) {
+    let show = |leds: &mut [u8; 128], rgb: &mut [[u8; 3]; 128], (color, c): (u8, [u8; 3])| {
+        leds[n] = color;
+        if color == RGB_LED {
+            rgb[n] = c;
+        }
+    };
+    let Some(d) = depth else {
+        show(leds, rgb, (color, c));
+        return;
+    };
+    let top = |l: &Layers| l.iter().copied().find(|v| v.0 != 0).unwrap_or((0, [0; 3]));
+    let entry = layers.entry((d.channel, n as u8)).or_insert([(0, [0; 3]); 7]);
+    let before = top(entry);
+    entry[(3 - d.layer.clamp(-3, 3)) as usize] = (color, if color == RGB_LED { c } else { [0; 3] });
+    let after = top(entry);
+    if after != before {
+        show(leds, rgb, after);
+    }
+}
+
 pub struct Rt {
     project: Arc<Project>,
     sounds: Vec<Option<Sound>>,
@@ -403,6 +431,8 @@ pub struct Rt {
     /// Per noot: paletkleur, 0 = uit, `RGB_LED` = eigen kleur in `rgb`.
     leds: [u8; 128],
     rgb: [[u8; 3]; 128],
+    /// Depths-lichtlagen: (kanaal, noot) → zeven lagen, bovenste eerst (zie `put_led`).
+    layers: HashMap<(u8, u8), Layers>,
     guide: [u8; 128],
     dirty: bool,
     held: HashMap<u8, usize>,
@@ -441,6 +471,7 @@ impl Rt {
             plays: Vec::new(),
             leds: [0; 128],
             rgb: [[0; 3]; 128],
+            layers: HashMap::new(),
             guide: [0; 128],
             dirty: true,
             held: HashMap::new(),
@@ -637,8 +668,9 @@ impl Rt {
     fn stop_light(&mut self, key: (usize, u8, usize)) {
         if let Some(i) = self.plays.iter().position(|p| p.key == key) {
             let old = self.plays.remove(i);
+            let depth = self.project.lights.get(old.clip).and_then(|c| c.depth);
             for n in old.held {
-                self.leds[n as usize & 0x7F] = 0;
+                put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n as usize & 0x7F, depth, 0, [0; 3]);
             }
             self.dirty = true;
         }
@@ -709,6 +741,7 @@ impl Rt {
         }
         self.plays.clear();
         self.leds = [0; 128];
+        self.layers.clear();
         self.guide = [0; 128];
         self.held.clear();
         if reset {
@@ -769,21 +802,13 @@ impl Rt {
                 }
                 if e.tick >= p.origin {
                     let n = e.note as usize & 0x7F;
-                    let lit = match e.rgb {
-                        Some(c) if c != [0, 0, 0] => {
-                            self.leds[n] = RGB_LED;
-                            self.rgb[n] = c;
-                            true
-                        }
-                        Some(_) => {
-                            self.leds[n] = 0;
-                            false
-                        }
-                        None => {
-                            self.leds[n] = e.color & 0x7F;
-                            e.color & 0x7F > 0
-                        }
+                    let (color, c) = match e.rgb {
+                        Some(c) if c != [0, 0, 0] => (RGB_LED, c),
+                        Some(_) => (0, [0; 3]),
+                        None => (e.color & 0x7F, [0; 3]),
                     };
+                    put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n, clip.depth, color, c);
+                    let lit = color != 0;
                     if lit {
                         if !p.held.contains(&e.note) {
                             p.held.push(e.note);
@@ -975,6 +1000,7 @@ mod tests {
                 name: "l".into(),
                 ticks_per_beat: 96,
                 skip_silence: true,
+                depth: None,
                 events: vec![
                     LightEvent { tick: 96, note: 36, color: 5, rgb: None },
                     LightEvent { tick: 144, note: 36, color: 0, rgb: None },
@@ -1091,6 +1117,51 @@ mod tests {
         // Daarna komt er van dit effect niets meer.
         rt.process(t + Duration::from_millis(2000));
         assert_eq!(rt.leds()[99], 0);
+    }
+
+    /// Depths: een lagere laag onder een brandende hogere blijft onzichtbaar; gaat de hogere uit,
+    /// dan komt de lagere terug. Een ander kanaal is los daarvan (laatste schrijver wint).
+    #[test]
+    fn depth_layers_show_the_top_layer_and_reveal_below() {
+        let mut p = project();
+        let clip = |name: &str, color: u8, off_tick: u32, channel: u8, layer: i8| LightClip {
+            name: name.into(),
+            ticks_per_beat: 96,
+            skip_silence: false,
+            depth: Some(Depth { channel, layer }),
+            events: vec![LightEvent { tick: 0, note: 50, color, rgb: None }, LightEvent { tick: off_tick, note: 50, color: 0, rgb: None }],
+        };
+        // Clip 1: laag 2 (boven), kleur 5, uit na 2 tellen. Clip 2: laag -1, kleur 9, uit na 8 tellen.
+        // Clip 3: kanaal 2, kleur 21, uit na 1 tel.
+        p.lights.push(clip("boven", 5, 192, 1, 2));
+        p.lights.push(clip("onder", 9, 768, 1, -1));
+        p.lights.push(clip("ander", 21, 96, 2, 0));
+        for (note, clip) in [(41u8, 1usize), (42, 2), (43, 3)] {
+            p.bindings.push(Binding { page: 0, note, choke: 0, press: vec![Action::StartLight { clip }], release: vec![] });
+        }
+        let mut rt = Rt::new(Arc::new(p), vec![None, None], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        let ms = |m: u64| t + Duration::from_millis(m);
+        rt.press(41, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds()[50], 5);
+        // Lagere laag eronder: niet te zien.
+        rt.press(42, 127, ms(100));
+        rt.process(ms(100));
+        assert_eq!(rt.leds()[50], 5, "lagere laag blijft verborgen");
+        // Ander kanaal schrijft er gewoon overheen.
+        rt.press(43, 127, ms(200));
+        rt.process(ms(200));
+        assert_eq!(rt.leds()[50], 21);
+        // Kanaal 2 gaat uit (na 1 tel = 0,5 s): lampje uit; kanaal 1 meldt niets nieuws.
+        rt.process(ms(750));
+        assert_eq!(rt.leds()[50], 0);
+        // Bovenste laag uit (na 2 tellen = 1 s): de lagere laag komt tevoorschijn.
+        rt.process(ms(1050));
+        assert_eq!(rt.leds()[50], 9, "lagere laag zichtbaar als de hogere uitgaat");
+        // Ook de lagere uit: alles uit.
+        rt.process(ms(4200));
+        assert_eq!(rt.leds()[50], 0);
     }
 
     #[test]

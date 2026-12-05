@@ -148,7 +148,7 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
     | Geel | 3, 113, 13, 9, 5, 57, 51 om de 8 tick, uit op 61 | 3, 113, 13, 15 om de 9 tick, uit op 41,5 |
 
   - Niet nagebootst: herhaling bij lang vasthouden (de cyaan lijn liep in de meting twee keer, 108 tick uit elkaar), een enkele richting (8 of 9 alleen, xenogenesis pagina 3), andere combinaties van richtingen, afwijkende tabellen en Resonator v3.0.1 (Bilewater).
-  - De Depths-lagen veranderen de kleur niet. Ze bepalen alleen welke laag zichtbaar is, en PadPlay benadert dat nog met "laatste wint".
+  - De Depths-lagen veranderen de kleur niet. Ze bepalen alleen welke laag zichtbaar is; PadPlay bootst dat sinds omzetversie 12 na (zie Depths hieronder).
 - **Bestandsverwijzingen uit Live 10 en Live 11/12** (sinds omzetversie 6): één lezer (`ableton::file_ref`) voor samples, lichtbestanden en Max-devices.
   - Live 11/12: `RelativePath Value="Lights/a1.mid"` plus `Path`.
   - Live 10: mappen als `RelativePathElement Dir="…"` met de bestandsnaam los in `Name`; een lege `Dir` is de bovenliggende map. Lichtbestanden staan in een geneste `FileRef/FileRef`.
@@ -216,8 +216,8 @@ Uitgevoerd met `cargo test bilewater -- --ignored --nocapture` (zie §5).
 
 ### Gedeeltelijk (benaderd)
 
-- **Depths (Mixer/Selector)**: lichtlagen worden niet gemengd; de laatst gezette kleur wint.
-- **Limiter**: alleen de versterking wordt toegepast; PadPlay begrenst zelf.
+- **Depths (Mixer/Selector)**: per kanaal en noot zeven lagen; het lampje toont de bovenste laag die aan staat (afgeleid uit de patch, niet gemeten). Licht buiten de lagen: de laatste kleur wint.
+- **Limiter**: begrenzer met vooruitkijken op spoor, groep en master; automatische release benaderd.
 - **Utility**: alleen het volume.
 - **Lichtgebeurtenissen op knoppen zonder bekende plek op de Mini MK3**: worden niet getoond en wel gemeld.
   - Het gaat om noten 12–19, 27, 126 en 127 (voor grotere Launchpads).
@@ -301,7 +301,7 @@ De diagnose toont de gemeten invoerlatentie.
 
 - De resultaten van de fysieke test op de Mini MK3 verwerken.
 - Resonator v3.0 op de Mini MK3 vergelijken met de opname; v3.0.1 (Bilewater) en Grid Filter alleen met een eigen opname van het gedrag.
-- Depths: echte lagen in plaats van "laatste wint".
+- Depths-lagen vergelijken met een opname uit Ableton.
 - Tempo-automatisering, transpose en warp.
 - Apollo / APPROJ-importer.
 - Indelingen voor grotere Launchpads (Pro MK3, X), zodat de extra knoppen een plek krijgen.

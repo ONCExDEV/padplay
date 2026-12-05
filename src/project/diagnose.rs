@@ -653,6 +653,7 @@ mod tests {
                 name: "l".into(),
                 ticks_per_beat: 96,
                 skip_silence: false,
+                depth: None,
                 events: vec![LightEvent { tick: 0, note: 36, color: 5, rgb: None }, LightEvent { tick: 1000, note: 37, color: 9, rgb: None }],
             }],
             bindings: vec![

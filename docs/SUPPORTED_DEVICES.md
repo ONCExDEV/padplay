@@ -34,7 +34,7 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Multi Effect, MultiMIDI 4.0 | Benaderd (round-robin) |
 | Resonator v3.0 (puls, lijn, kruis) | Benaderd (vormen gemeten in Ableton) |
 | Resonator v3.0.1, Iris, Grid Filter | Niet nagebootst |
-| Depths Mixer / Selector | Benaderd |
+| Depths Mixer / Selector | Benaderd (lagen nagebootst, afgeleid uit de patch, niet gemeten) |
 | Project Control | Niet nagebootst |
 
 De volledige lijst met notities staat in `kaskobi.rs` (`adapter`).

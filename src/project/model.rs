@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 11;
+pub const CONVERTER_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -133,6 +133,19 @@ pub struct LightClip {
     pub events: Vec<LightEvent>,
     /// Stilte aan het begin overslaan (eerste gebeurtenis meteen).
     pub skip_silence: bool,
+    /// Lichtlaag (Depths Selector): dit effect schrijft in een laag i.p.v. rechtstreeks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Depth>,
+}
+
+/// Een lichtlaag zoals Depths Selector/Mixer: per kanaal en noot zijn er zeven lagen (-3..=3);
+/// het lampje toont de bovenste laag die aan staat. Uit in een hogere laag laat de lagere zien.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Depth {
+    /// Depths-kanaal 1..=8.
+    pub channel: u8,
+    /// Laag -3..=3; 3 ligt bovenop.
+    pub layer: i8,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -468,6 +481,52 @@ pub const AREA_AUDIO_FX: &str = "Audio-effecten";
 pub const AREA_AUTOMATION: &str = "Automatisering";
 
 impl Project {
+    /// Lichtclips waar geen knop meer naar verwijst weghalen (en de verwijzingen bijwerken).
+    pub fn drop_unused_lights(&mut self) {
+        fn visit(a: &mut Action, f: &mut impl FnMut(&mut usize)) {
+            match a {
+                Action::StartLight { clip } | Action::StopLight { clip } => f(clip),
+                Action::Cycle { variants } => variants.iter_mut().flatten().for_each(|a| visit(a, f)),
+                _ => {}
+            }
+        }
+        let mut used = vec![false; self.lights.len()];
+        for b in &mut self.bindings {
+            for a in b.press.iter_mut().chain(b.release.iter_mut()) {
+                visit(a, &mut |c| {
+                    if let Some(u) = used.get_mut(*c) {
+                        *u = true;
+                    }
+                });
+            }
+        }
+        if used.iter().all(|u| *u) {
+            return;
+        }
+        let mut new_index = vec![usize::MAX; self.lights.len()];
+        let mut next = 0;
+        for (i, u) in used.iter().enumerate() {
+            if *u {
+                new_index[i] = next;
+                next += 1;
+            }
+        }
+        let mut i = 0;
+        self.lights.retain(|_| {
+            i += 1;
+            used[i - 1]
+        });
+        for b in &mut self.bindings {
+            for a in b.press.iter_mut().chain(b.release.iter_mut()) {
+                visit(a, &mut |c| {
+                    if let Some(&n) = new_index.get(*c) {
+                        *c = n;
+                    }
+                });
+            }
+        }
+    }
+
     /// Basiscontroles na het laden of importeren: verwijzingen moeten kloppen.
     pub fn validate(&self) -> Result<(), String> {
         if self.pages.is_empty() {

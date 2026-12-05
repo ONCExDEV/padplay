@@ -15,6 +15,12 @@
 - Lichtclips uit Apollo-projecten hebben echte RGB-kleuren (0–63 per kanaal); die gaan buiten het
   palet om naar het apparaat (Mini MK3: SysEx-type 3).
 - Resonator v3.0-vormen worden nagebootst uit metingen in Ableton (`resonator.rs`).
+- Depths-lagen: een lichtclip kan een `depth` (kanaal 1–8, laag -3..3) hebben. Dan schrijft hij
+  niet rechtstreeks, maar in zijn laag (`put_led`): per kanaal en noot zeven lagen, het lampje toont
+  de bovenste laag die aan staat en verandert alleen als die verandert. Zonder `depth` wint de
+  laatste schrijver. De omzetter geeft clips een laag als een Depths Selector na de lichtbron staat
+  (en laat daarna in die keten niets meer door), of laag 0 als het licht rechtstreeks een Depths
+  Mixer bereikt. Afgeleid uit de patches, niet gemeten in Ableton.
 - Na Stop gaan alle lampjes uit; de diagnose controleert dat (0 lampjes aan in alle 5 projecten).
 - PadPlay maakt **nooit stil een andere lichtshow** in plaats van het origineel: wat niet wordt
   nagebootst, staat in het rapport.

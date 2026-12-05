@@ -655,7 +655,7 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
         if events.is_empty() {
             return None;
         }
-        project.lights.push(LightClip { name, ticks_per_beat: TPB, events, skip_silence: false });
+        project.lights.push(LightClip { name, ticks_per_beat: TPB, events, skip_silence: false, depth: None });
         Some(project.lights.len() - 1)
     };
 

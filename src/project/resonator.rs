@@ -193,7 +193,7 @@ pub fn clip(shape: Shape, note: u8) -> Option<LightClip> {
         Shape::Lines => "lijn",
         Shape::Cross => "kruis",
     };
-    Some(LightClip { name: format!("Resonator {name} {note}"), ticks_per_beat: TPB, events, skip_silence: false })
+    Some(LightClip { name: format!("Resonator {name} {note}"), ticks_per_beat: TPB, events, skip_silence: false, depth: None })
 }
 
 #[cfg(test)]
