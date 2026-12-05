@@ -269,6 +269,20 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
   - **Kleurtoon** (*tone*): saturation and hue drift (degrees per second).
   - Saved presets show up under **Mijn presets** and in the quick menu. You can also put the effect straight on
     the pads you had selected.
+- **Randlicht** (*edge light*): the on-screen Launchpad looks like the Mini MK3, with the arrows,
+  Session/Drums/Keys/User on top, the arrow buttons and Stop Solo Mute on the right, and the logo. Like on the
+  device, those buttons light up along their edge and printing rather than as a full square. Click one in the
+  Studio (Ctrl+click for more) to give it its own light. The button keeps doing its job; only its lamp changes.
+  - **Presets**: white, breathing blue, on the beat, heartbeat, on the bar, disco, police, rainbow, rainbow wave,
+    chase, neon chase, ocean, sunset, fire, stars, volume, section colour, on press.
+  - **Animatie**: steady, breathe, on the beat, on the bar, blink, colour per beat, colour flow, rainbow, wave,
+    chase, sparkle, volume, section colour, on press. Everything follows the tempo of the song.
+  - **Kleuren**: your own colour list (up to 16), soft or hard transitions.
+  - **Tempo en helderheid**: speed, brightness, lowest level and offset (comma or dot).
+  - **Op meer knoppen**: copy to the whole top row, the right column or every edge button, or make them follow
+    one another.
+  - **Hele rand**: let the pad light effects continue over the edge buttons and the logo, or clear all edge light.
+  - Edge light is saved with the song and its versions, and also shows in Play mode and on the real Launchpad.
 - **Copy a style**: drag one pad onto another to copy its **colour and light effect** together, or use the copy/paste
   buttons (Ctrl+C / Ctrl+V). The style also goes onto the Windows clipboard, so you can paste it into another song.
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).

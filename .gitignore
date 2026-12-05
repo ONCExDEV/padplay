@@ -7,3 +7,6 @@
 *.approj
 *.zip
 /Launchpad Projects/
+
+# Grote SoundFont uit het archief: alleen lokaal bewaard.
+*.sf2

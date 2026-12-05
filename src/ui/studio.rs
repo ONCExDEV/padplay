@@ -371,16 +371,12 @@ impl App {
                 },
             );
         }
-        // Tijdens het aftellen knippert de logo-rij niet; tel zichtbaar op het scherm.
-        let labels: [String; 8] = std::array::from_fn(|i| format!("{}", i + 1));
-        let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
         // Tijdens het opnemen: de ←-knop haalt de vorige druk weg (oranje als er iets weg kan).
         let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
-        let top_icons: [&str; 8] = std::array::from_fn(|i| if i == REC_BACK_BUTTON as usize && self.editor.rec.is_some() { icon::UNDO } else { "" });
         if self.editor.rec.is_some() {
             frame.set(Pad::top(REC_BACK_BUTTON), if can_back { Rgb::new(255, 140, 0).scale(0.8) } else { Rgb::new(40, 40, 48) });
         }
-        let opts = PadOptions { right_labels: Some(label_refs), top_icons: Some(top_icons), ..Default::default() };
+        let opts = PadOptions::default();
         let t = self.rec_time(now);
         let dur = s.analysis.duration;
         let presses: Vec<f64> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| p.0).collect()).unwrap_or_default();

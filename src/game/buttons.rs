@@ -64,22 +64,6 @@ impl ButtonAction {
         }
     }
 
-    /// Kort label voor de knop op het scherm.
-    pub fn short(self) -> String {
-        match self {
-            ButtonAction::Page(p) => format!("{}", p + 1),
-            ButtonAction::Loop(i) => format!("L{}", i + 1),
-            ButtonAction::PagePrev => "‹".into(),
-            ButtonAction::PageNext => "›".into(),
-            ButtonAction::LoopsMute => "M".into(),
-            ButtonAction::LoopsClear => "C".into(),
-            ButtonAction::Metronome => "♩".into(),
-            ButtonAction::Quantize => "Q".into(),
-            ButtonAction::Demo => "D".into(),
-            _ => String::new(),
-        }
-    }
-
     /// Basiskleur van het lampje.
     pub fn color(self) -> Rgb {
         match self {

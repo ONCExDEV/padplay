@@ -5,7 +5,7 @@ use super::App;
 use super::pad_view::{self, Guide, PadOptions};
 use super::theme::{self, icon};
 use crate::device::Pad;
-use crate::game::{ButtonAction, Judgement, LoopState, Mode, Quantize};
+use crate::game::{Judgement, LoopState, Mode, Quantize};
 use crate::song::Difficulty;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -16,25 +16,6 @@ pub fn mode_icon(m: Mode) -> &'static str {
         Mode::Rhythm => icon::TARGET,
         Mode::Follow => icon::EYE,
         Mode::Free => icon::GRID,
-    }
-}
-
-/// Wat er op een knop boven/rechts op het scherm staat.
-pub fn button_label(a: ButtonAction) -> String {
-    match a {
-        ButtonAction::None => String::new(),
-        ButtonAction::Restart => icon::RESTART.into(),
-        ButtonAction::PlayPause => icon::PLAY.into(),
-        ButtonAction::Stop => icon::STOP.into(),
-        ButtonAction::PrevSong => icon::PREV.into(),
-        ButtonAction::NextSong => icon::NEXT.into(),
-        ButtonAction::Mode(m) => mode_icon(m).into(),
-        ButtonAction::NextMode => icon::SYNC.into(),
-        ButtonAction::LoopsMute => icon::VOLUME.into(),
-        ButtonAction::LoopsClear => icon::DELETE.into(),
-        ButtonAction::Metronome => icon::METRONOME.into(),
-        ButtonAction::Demo => icon::BOLT.into(),
-        other => other.short(),
     }
 }
 
@@ -60,12 +41,7 @@ impl App {
             // ---- Virtuele Launchpad ----
             ui.vertical(|ui| {
                 let guides = self.guides(now);
-                let jam = self.game.mode == Mode::Free;
-                let top: [String; 8] = std::array::from_fn(|i| button_label(self.game.buttons.top(jam)[i]));
-                let right: [String; 8] = std::array::from_fn(|i| self.right_label(i));
-                let top_refs: [&str; 8] = std::array::from_fn(|i| top[i].as_str());
-                let right_refs: [&str; 8] = std::array::from_fn(|i| right[i].as_str());
-                let opts = PadOptions { guides: &guides, top_icons: Some(top_refs), right_labels: Some(right_refs), ..Default::default() };
+                let opts = PadOptions { guides: &guides, ..Default::default() };
                 let frame = self.screen_frame.clone();
                 let r = pad_view::launchpad(ui, &frame, pad_size, &mut self.pad_state, &opts);
                 self.feed_pad_response(&r);
@@ -97,29 +73,13 @@ impl App {
         self.note_lane(ui, now, lane_h);
     }
 
-    fn right_label(&self, i: usize) -> String {
-        let jam = self.game.mode == Mode::Free;
-        let a = self.game.buttons.right(jam)[i];
-        // In Ritme/Volg is de rechterkolom een VU-meter.
-        if self.cfg.show.vu_meter && matches!(self.game.mode, Mode::Rhythm | Mode::Follow) {
-            return String::new();
-        }
-        if let ButtonAction::Page(p) = a {
-            let pages = self.game.song.as_ref().map(|s| s.map.pages).unwrap_or(1);
-            if p >= pages || pages <= 1 {
-                return String::new();
-            }
-        }
-        button_label(a)
-    }
-
     fn hover_help(&self, p: Pad) -> String {
         let jam = self.game.mode == Mode::Free;
-        if let Some(i) = p.top_index() {
-            return self.game.buttons.top(jam)[i as usize].name();
-        }
-        if let Some(i) = p.right_index() {
-            return self.game.buttons.right(jam)[i as usize].name();
+        let action = p.top_index().map(|i| self.game.buttons.top(jam)[i as usize]).or_else(|| p.right_index().map(|i| self.game.buttons.right(jam)[i as usize]));
+        if let Some(a) = action {
+            let vu = p.right_index().is_some() && self.cfg.show.vu_meter && matches!(self.game.mode, Mode::Rhythm | Mode::Follow);
+            let what = if vu { "volumemeter".to_string() } else { a.name() };
+            return format!("{}: {}", pad_view::edge_name(p), what);
         }
         if p.is_grid() {
             if let Some(s) = &self.game.song

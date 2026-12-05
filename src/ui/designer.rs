@@ -83,7 +83,7 @@ fn param(ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f32, range: std::ops
 }
 
 /// Rij met een label en een schakelaar.
-fn switch(ui: &mut egui::Ui, label: &str, tip: &str, on: &mut bool) -> bool {
+pub(super) fn switch(ui: &mut egui::Ui, label: &str, tip: &str, on: &mut bool) -> bool {
     let mut changed = false;
     theme::row(ui, label, |ui| {
         changed = theme::toggle(ui, on).on_hover_text(tip).changed();
@@ -476,6 +476,13 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
 /// De eigen kleurenlijst: elke kleur aanpassen, verschuiven of weghalen, en kleuren toevoegen.
 fn stops_editor(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     let mut list = fx.color_list();
+    color_list_editor(ui, &mut list, &mut fx.hard, recent);
+    fx.stops = list;
+}
+
+/// Een kleurenlijst bewerken (ook gebruikt voor het randlicht).
+pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut bool, recent: &[Rgb]) {
+    let mut list = *stops;
     // Voorbeeldbalk van het hele verloop.
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
     let steps = 48;
@@ -484,7 +491,7 @@ fn stops_editor(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
         let x0 = bar.left() + bar.width() * i as f32 / steps as f32;
         let x1 = bar.left() + bar.width() * (i + 1) as f32 / steps as f32;
         let r = Rect::from_min_max(egui::pos2(x0, bar.top()), egui::pos2(x1 + 0.5, bar.bottom()));
-        ui.painter().rect_filled(r, 0.0, theme::led(list.sample(u, fx.hard)));
+        ui.painter().rect_filled(r, 0.0, theme::led(list.sample(u, *hard)));
     }
     ui.painter().rect_stroke(bar, CornerRadius::same(6), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
     ui.add_space(6.0);
@@ -560,6 +567,6 @@ fn stops_editor(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
         });
     }
     ui.add_space(4.0);
-    switch(ui, "Harde overgangen", "Aan: vlakken van elke kleur. Uit: zacht overlopen van kleur naar kleur.", &mut fx.hard);
-    fx.stops = list;
+    switch(ui, "Harde overgangen", "Aan: vlakken van elke kleur. Uit: zacht overlopen van kleur naar kleur.", hard);
+    *stops = list;
 }

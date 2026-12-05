@@ -221,6 +221,9 @@ pub struct SongMap {
     /// Drumkit in een vaste zone (op elke pagina hetzelfde).
     #[serde(default)]
     pub kit: Option<Kit>,
+    /// Eigen lichtjes voor de randknoppen en het logo.
+    #[serde(default)]
+    pub edge: crate::lights::edge::EdgeLights,
 }
 
 impl SongMap {
@@ -1143,7 +1146,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         s.group = group_of_key[k];
     }
     let pages = groups.iter().map(|g| g.page + 1).max().unwrap_or(1);
-    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit }
+    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default() }
 }
 
 /// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.

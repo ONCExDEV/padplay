@@ -1,9 +1,13 @@
 //! Virtuele Launchpad op het scherm: toont precies wat de echte laat zien (of de aanwijzingen),
 //! en is met de muis te bespelen.
+//!
+//! Getekend als een Launchpad Mini MK3: 64 pads, de bovenrij met pijlen en Session/Drums/Keys/User,
+//! de rechterkolom met pijltjes en Stop Solo Mute, en het logo rechtsboven. De randknoppen lichten
+//! zoals op het apparaat: niet het hele vlak, maar de rand en de opdruk.
 
 use super::theme;
-use crate::device::{Frame, Pad, PadKind};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::device::{Frame, Pad, PadKind, Rgb};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 /// De "stip" die je volgt: waar je moet drukken en hoe dichtbij het moment is.
 #[derive(Clone, Copy, Debug)]
@@ -17,12 +21,8 @@ pub struct Guide {
 #[derive(Default)]
 pub struct PadOptions<'a> {
     pub guides: &'a [Guide],
-    /// Geselecteerde pads (Studio).
+    /// Geselecteerde pads en randknoppen (Studio).
     pub selected: &'a [Pad],
-    /// Pictogrammen op de bovenrij tonen.
-    pub top_icons: Option<[&'a str; 8]>,
-    /// Tekst op de rechterknoppen.
-    pub right_labels: Option<[&'a str; 8]>,
     /// Tekst in de pads (editor: nummer van het stukje).
     pub pad_text: Option<&'a dyn Fn(Pad) -> Option<String>>,
     /// Pad waar iets op losgelaten kan worden (slepen van een preset).
@@ -50,89 +50,138 @@ pub struct PadState {
     pub drag_from: Option<Pad>,
 }
 
-fn cell_rect(origin: Pos2, cell: f32, pad: Pad) -> Rect {
-    // Kolom 0..8 = x 1..9, rij 0 = bovenrij (y=9).
-    let col = pad.x as f32 - 1.0;
-    let row = 9.0 - pad.y as f32;
-    let gap = cell * 0.12;
-    Rect::from_min_size(Pos2::new(origin.x + col * cell + gap / 2.0, origin.y + row * cell + gap / 2.0), Vec2::splat(cell - gap))
+/// Het logo rechtsboven (geeft ook licht, maar is geen knop).
+pub const LOGO: Pad = Pad::new(9, 9);
+
+/// Wat er op een randknop gedrukt staat, zoals op de Mini MK3.
+#[derive(Clone, Copy)]
+enum Print {
+    Arrow(Vec2),
+    Text(&'static str),
+    Chevron,
+    Lines(&'static [&'static str]),
+}
+
+fn print_of(p: Pad) -> Option<Print> {
+    if let Some(i) = p.top_index() {
+        return Some(match i {
+            0 => Print::Arrow(vec2(0.0, -1.0)),
+            1 => Print::Arrow(vec2(0.0, 1.0)),
+            2 => Print::Arrow(vec2(-1.0, 0.0)),
+            3 => Print::Arrow(vec2(1.0, 0.0)),
+            4 => Print::Text("Session"),
+            5 => Print::Text("Drums"),
+            6 => Print::Text("Keys"),
+            _ => Print::Text("User"),
+        });
+    }
+    match p.right_index() {
+        Some(7) => Some(Print::Lines(&["Stop", "Solo", "Mute"])),
+        Some(_) => Some(Print::Chevron),
+        None => None,
+    }
+}
+
+/// Naam van een randknop zoals hij op het apparaat heet.
+pub fn edge_name(p: Pad) -> String {
+    if p == LOGO {
+        return "Logo".into();
+    }
+    if let Some(i) = p.top_index() {
+        return ["Pijl omhoog", "Pijl omlaag", "Pijl links", "Pijl rechts", "Session", "Drums", "Keys", "User"][i as usize].into();
+    }
+    match p.right_index() {
+        Some(7) => "Stop Solo Mute".into(),
+        Some(i) => format!("Rechts {}", i + 1),
+        None => pad_name(p),
+    }
+}
+
+/// Maten van de behuizing: binnenvlak en celgrootte.
+struct Layout {
+    origin: Pos2,
+    cell: f32,
+}
+
+impl Layout {
+    fn new(rect: Rect) -> Self {
+        let side = rect.width() * 0.045;
+        // Bovenaan iets meer ruimte voor het woord "Custom".
+        let top = rect.height() * 0.07;
+        let inner = Rect::from_min_max(pos2(rect.left() + side, rect.top() + top), pos2(rect.right() - side, rect.bottom() - side));
+        let cell = (inner.width() / 9.0).min(inner.height() / 9.0);
+        let origin = pos2(inner.center().x - cell * 4.5, inner.top());
+        Self { origin, cell }
+    }
+
+    fn cell_rect(&self, pad: Pad) -> Rect {
+        // Kolom 0..8 = x 1..9, rij 0 = bovenrij (y=9).
+        let col = pad.x as f32 - 1.0;
+        let row = 9.0 - pad.y as f32;
+        let gap = self.cell * 0.12;
+        Rect::from_min_size(pos2(self.origin.x + col * self.cell + gap / 2.0, self.origin.y + row * self.cell + gap / 2.0), Vec2::splat(self.cell - gap))
+    }
+
+    /// Het vlak dat je ziet en aanklikt: randknoppen zijn iets kleiner dan de pads.
+    fn button_rect(&self, pad: Pad) -> Rect {
+        let r = self.cell_rect(pad);
+        if pad.kind() == PadKind::Grid { r } else { r.shrink(self.cell * 0.05) }
+    }
 }
 
 fn all_pads() -> impl Iterator<Item = Pad> {
     let grid = Pad::all_grid();
     let top = (0..8u8).map(Pad::top);
     let right = (0..8u8).map(Pad::right);
-    grid.chain(top).chain(right).chain(std::iter::once(Pad::new(9, 9)))
+    grid.chain(top).chain(right).chain(std::iter::once(LOGO))
 }
 
 pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadState, opts: &PadOptions) -> PadResponse {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     let painter = ui.painter_at(rect.expand(24.0));
     let mut out = PadResponse::default();
-    // Behuizing: donker, rond, met een zachte schaduw en zonder randen.
-    let radius_body = CornerRadius::same((size * 0.045).clamp(12.0, 26.0) as u8);
+    // Behuizing: donker, rond, met een zachte schaduw.
+    let radius_body = CornerRadius::same((size * 0.04).clamp(10.0, 24.0) as u8);
     let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(46) };
     painter.add(shadow.as_shape(rect, radius_body));
     painter.rect_filled(rect, radius_body, theme::DEVICE());
-    let margin = size * 0.045;
-    let inner = rect.shrink(margin);
-    let cell = inner.width() / 9.0;
-    let origin = inner.min;
+    painter.rect_stroke(rect, radius_body, Stroke::new(1.0, Color32::from_white_alpha(10)), StrokeKind::Inside);
+    let lay = Layout::new(rect);
+    let cell = lay.cell;
 
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let pad_at = |p: Pos2| -> Option<Pad> { all_pads().find(|pad| cell_rect(origin, cell, *pad).expand(cell * 0.05).contains(p)) };
+    let pad_at = |p: Pos2| -> Option<Pad> { all_pads().find(|pad| lay.cell_rect(*pad).contains(p)) };
     out.hovered = pointer.filter(|p| rect.contains(*p)).and_then(pad_at);
 
+    custom_label(&painter, &lay, rect);
+
     for pad in all_pads() {
-        let r = cell_rect(origin, cell, pad);
+        let r = lay.button_rect(pad);
         let c = frame.get(pad);
-        let kind = pad.kind();
-        let lit = !c.is_off();
-        let radius = match kind {
-            PadKind::Grid => CornerRadius::same((cell * 0.16) as u8),
-            PadKind::Logo => CornerRadius::same((cell * 0.22) as u8),
-            _ => CornerRadius::same((cell * 0.5) as u8),
-        };
-        // Randknoppen zijn kleiner en rond, zoals op de Mini MK3.
-        let shrink = if kind == PadKind::Grid { 0.0 } else { cell * 0.16 };
-        let r = r.shrink(shrink);
-        let col = theme::led(c);
         let hovered = Some(pad) == out.hovered;
-        let off = if kind == PadKind::Grid { theme::DEVICE_PAD } else { theme::DEVICE_SIDE };
-        let fill = if lit {
-            col
-        } else if hovered {
-            off.lerp_to_gamma(Color32::WHITE, 0.08)
-        } else {
-            off
-        };
-        painter.rect_filled(r, radius, fill);
-        if lit && hovered {
-            painter.rect_filled(r, radius, Color32::from_white_alpha(30));
+        match pad.kind() {
+            PadKind::Grid => draw_pad(&painter, &lay, pad, r, c, hovered),
+            _ if pad == LOGO => draw_logo(&painter, r, c, hovered),
+            _ => draw_edge(&painter, r, c, hovered, print_of(pad), cell),
         }
+        let radius = if pad.kind() == PadKind::Grid { CornerRadius::same((cell * 0.14) as u8) } else { CornerRadius::same((cell * 0.12) as u8) };
         if opts.selected.contains(&pad) {
-            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+            painter.rect_stroke(r.expand(cell * 0.05), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
         if opts.drop_target == Some(pad) {
-            painter.rect_stroke(r.expand(cell * 0.045), radius, Stroke::new(2.5, theme::ACCENT()), StrokeKind::Outside);
-        }
-        let text_col = if lit && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
-        if let (Some(icons), Some(i)) = (opts.top_icons, pad.top_index()) {
-            painter.text(r.center(), Align2::CENTER_CENTER, icons[i as usize], FontId::proportional(cell * 0.32), text_col);
-        }
-        if let (Some(labels), Some(i)) = (opts.right_labels, pad.right_index()) {
-            painter.text(r.center(), Align2::CENTER_CENTER, labels[i as usize], FontId::proportional(cell * 0.28), text_col);
+            painter.rect_stroke(r.expand(cell * 0.05), radius, Stroke::new(2.5, theme::ACCENT()), StrokeKind::Outside);
         }
         if let Some(f) = opts.pad_text
             && let Some(t) = f(pad)
         {
+            let text_col = if !c.is_off() && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
             painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::monospace(cell * 0.24), text_col);
         }
     }
 
     // Volg-stippen met naderende ring.
     for g in opts.guides {
-        let r = cell_rect(origin, cell, g.pad);
+        let r = lay.cell_rect(g.pad);
         let center = r.center();
         let p = g.progress.clamp(0.0, 1.0);
         let ring = cell * (0.48 + 1.3 * (1.0 - p));
@@ -201,6 +250,142 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         }
     }
     out
+}
+
+/// Het woordje "Custom" met een lijntje boven Drums, Keys en User.
+fn custom_label(painter: &Painter, lay: &Layout, body: Rect) {
+    let a = lay.button_rect(Pad::top(5));
+    let b = lay.button_rect(Pad::top(7));
+    let y = (body.top() + a.top()) / 2.0 + lay.cell * 0.02;
+    let col = Color32::from_rgb(120, 122, 130);
+    let font = FontId::proportional((lay.cell * 0.13).max(8.0));
+    let galley = painter.layout_no_wrap("Custom".into(), font, col);
+    let w = galley.size().x;
+    let cx = (a.left() + b.right()) / 2.0;
+    painter.galley(pos2(cx - w / 2.0, y - galley.size().y / 2.0), galley, col);
+    let stroke = Stroke::new(1.0, col.gamma_multiply(0.7));
+    let pad = lay.cell * 0.08;
+    painter.line_segment([pos2(a.left(), y), pos2(cx - w / 2.0 - pad, y)], stroke);
+    painter.line_segment([pos2(cx + w / 2.0 + pad, y), pos2(b.right(), y)], stroke);
+}
+
+/// Een van de 64 pads: vol licht. De vier middelste pads hebben een schuin hoekje naar het midden.
+fn draw_pad(painter: &Painter, lay: &Layout, pad: Pad, r: Rect, c: Rgb, hovered: bool) {
+    let radius = CornerRadius::same((lay.cell * 0.14) as u8);
+    let lit = !c.is_off();
+    let fill = if lit {
+        theme::led(c)
+    } else if hovered {
+        theme::DEVICE_PAD.lerp_to_gamma(Color32::WHITE, 0.08)
+    } else {
+        theme::DEVICE_PAD
+    };
+    if lit {
+        // Zachte gloed om een brandende pad.
+        let glow = theme::led(c).gamma_multiply(0.16);
+        painter.rect_filled(r.expand(lay.cell * 0.035), CornerRadius::same((lay.cell * 0.18) as u8), glow);
+    }
+    painter.rect_filled(r, radius, fill);
+    if lit && hovered {
+        painter.rect_filled(r, radius, Color32::from_white_alpha(30));
+    }
+    if let Some((col, row)) = pad.grid_pos()
+        && (3..=4).contains(&col)
+        && (3..=4).contains(&row)
+    {
+        // Hoek naar het midden van het apparaat schuin afgesneden.
+        let s = lay.cell * 0.2;
+        let (cx, sx) = if col == 3 { (r.right(), -1.0) } else { (r.left(), 1.0) };
+        let (cy, sy) = if row == 3 { (r.bottom(), -1.0) } else { (r.top(), 1.0) };
+        let e = 1.5;
+        let pts = vec![pos2(cx - sx * e, cy - sy * e), pos2(cx + sx * s, cy - sy * e), pos2(cx - sx * e, cy + sy * s)];
+        painter.add(Shape::convex_polygon(pts, theme::DEVICE(), Stroke::NONE));
+    }
+}
+
+/// Randknop: donker vlak met een dunne rand en opdruk; als hij brandt, lichten rand en opdruk op.
+fn draw_edge(painter: &Painter, r: Rect, c: Rgb, hovered: bool, print: Option<Print>, cell: f32) {
+    let radius = CornerRadius::same((cell * 0.12) as u8);
+    let lit = !c.is_off();
+    let led = theme::led(c);
+    // Hoe fel (0..1): een zwak lampje geeft een zwakke gloed.
+    let k = (c.max_channel() as f32 / 255.0).clamp(0.0, 1.0);
+    let body = theme::DEVICE().lerp_to_gamma(Color32::from_rgb(30, 31, 35), 0.8);
+    let mut fill = if hovered { body.lerp_to_gamma(Color32::WHITE, 0.06) } else { body };
+    if lit {
+        // Gloed naar buiten, in lagen.
+        for (i, a) in [0.22f32, 0.12, 0.05].iter().enumerate() {
+            let e = cell * 0.03 * (i as f32 + 1.0);
+            painter.rect_stroke(r.expand(e * 0.5), CornerRadius::same((cell * 0.12 + e) as u8), Stroke::new(e, led.gamma_multiply(a * (0.4 + 0.6 * k))), StrokeKind::Outside);
+        }
+        fill = fill.lerp_to_gamma(led, 0.10 + 0.08 * k);
+    }
+    painter.rect_filled(r, radius, fill);
+    // Bij een zwak lampje blijft de opdruk leesbaar (er schemert wat grijs door).
+    let (rim, ink) = if lit {
+        (Stroke::new(1.6, led), led.lerp_to_gamma(Color32::WHITE, 0.25 * k).lerp_to_gamma(Color32::from_gray(150), 0.45 * (1.0 - k)))
+    } else {
+        (Stroke::new(1.0, Color32::from_rgb(78, 80, 88)), Color32::from_rgb(196, 198, 205))
+    };
+    if lit {
+        // Licht dat binnen langs de rand valt.
+        painter.rect_stroke(r.shrink(1.5), radius, Stroke::new(cell * 0.07, led.gamma_multiply(0.18 * (0.4 + 0.6 * k))), StrokeKind::Inside);
+    }
+    painter.rect_stroke(r, radius, rim, StrokeKind::Inside);
+    let Some(print) = print else { return };
+    let center = r.center();
+    match print {
+        Print::Arrow(d) => {
+            let s = cell * 0.11;
+            let n = vec2(-d.y, d.x);
+            let tip = center + d * s;
+            let pts = vec![tip, center - d * s * 0.8 + n * s, center - d * s * 0.8 - n * s];
+            painter.add(Shape::convex_polygon(pts, ink, Stroke::NONE));
+        }
+        Print::Text(t) => {
+            painter.text(center, Align2::CENTER_CENTER, t, FontId::proportional((cell * 0.15).max(7.0)), ink);
+        }
+        Print::Chevron => {
+            let s = cell * 0.09;
+            let pts = vec![center + vec2(-s * 0.55, -s), center + vec2(s * 0.55, 0.0), center + vec2(-s * 0.55, s)];
+            painter.add(Shape::line(pts, Stroke::new((cell * 0.028).max(1.4), ink)));
+        }
+        Print::Lines(lines) => {
+            let size = (cell * 0.125).max(6.5);
+            let h = size * 1.12;
+            for (i, t) in lines.iter().enumerate() {
+                let y = center.y + (i as f32 - (lines.len() as f32 - 1.0) / 2.0) * h;
+                painter.text(pos2(center.x, y), Align2::CENTER_CENTER, *t, FontId::proportional(size), ink);
+            }
+        }
+    }
+}
+
+/// Het logo: een eenvoudig, strak vlak met een schuin merkteken. Brandt het, dan licht het vlak op
+/// en wordt het teken donker (zoals de witte logo-knop op het apparaat).
+fn draw_logo(painter: &Painter, r: Rect, c: Rgb, hovered: bool) {
+    let r = r.shrink(r.width() * 0.06);
+    let radius = CornerRadius::same((r.width() * 0.14) as u8);
+    let lit = !c.is_off();
+    let led = theme::led(c);
+    let (fill, mark) = if lit {
+        let k = (c.max_channel() as f32 / 255.0).clamp(0.0, 1.0);
+        painter.rect_filled(r.expand(r.width() * 0.08), CornerRadius::same((r.width() * 0.2) as u8), led.gamma_multiply(0.18 * k));
+        (led, Color32::from_rgb(16, 16, 20))
+    } else {
+        let base = Color32::from_rgb(36, 37, 42);
+        (if hovered { base.lerp_to_gamma(Color32::WHITE, 0.06) } else { base }, Color32::from_rgb(150, 152, 160))
+    };
+    painter.rect_filled(r, radius, fill);
+    // Merkteken: twee schuine balken die samen een hoekig "N"-achtig teken vormen.
+    let w = r.width();
+    let m = r.shrink(w * 0.24);
+    let t = w * 0.12;
+    let left = vec![m.left_bottom(), pos2(m.left(), m.top() + t), pos2(m.left() + t, m.top()), pos2(m.left() + t, m.bottom())];
+    let right = vec![pos2(m.right() - t, m.top()), m.right_top(), pos2(m.right(), m.bottom() - t), pos2(m.right() - t, m.bottom())];
+    painter.add(Shape::convex_polygon(left, mark, Stroke::NONE));
+    painter.add(Shape::convex_polygon(right, mark, Stroke::NONE));
+    painter.add(Shape::line(vec![pos2(m.left() + t * 0.5, m.top() + t * 0.6), pos2(m.right() - t * 0.5, m.bottom() - t * 0.6)], Stroke::new(t, mark)));
 }
 
 /// Klein label voor een pad (kolom-letter + rij-nummer), bv. "C3".

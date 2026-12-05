@@ -3,6 +3,7 @@
 
 mod covers;
 mod designer;
+mod edge_panel;
 mod editor;
 mod library;
 mod pad_view;
@@ -677,6 +678,11 @@ impl App {
                 if !f.get(Pad::top(i)).is_off() {
                     dev.set(Pad::top(i), f.get(Pad::top(i)));
                 }
+            }
+            // Eigen randlicht op het logo.
+            let logo = Pad::new(9, 9);
+            if !f.get(logo).is_off() {
+                dev.set(logo, f.get(logo));
             }
         }
         if now < self.test_lights_until {

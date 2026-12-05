@@ -1,6 +1,7 @@
 //! Light engine: effects when pads are pressed and an automatic light show on the music.
 //! Everything is recalculated every frame (60×/s) into a `Frame`.
 
+pub mod edge;
 pub mod fx;
 pub mod presets;
 
@@ -215,6 +216,23 @@ impl LightEngine {
                 }
             }
             frame.add(pad, c);
+        }
+    }
+
+    /// De lopende effecten ook op de randknoppen laten zien (alsof het licht doorloopt over de rand).
+    pub fn render_edges(&self, frame: &mut Frame, now: f64) {
+        for pad in edge::all() {
+            let (col, row) = pos(pad);
+            let mut c = Rgb::BLACK;
+            for e in &self.effects {
+                let s = e.sample(col, row, now);
+                if !s.is_off() {
+                    c = c.add(s);
+                }
+            }
+            if !c.is_off() {
+                frame.add(pad, c);
+            }
         }
     }
 }

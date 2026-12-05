@@ -23,6 +23,7 @@ use crate::audio::AudioEngine;
 use crate::audio::SongBuffer;
 use crate::audio::engine::{self as eng, GROUP_DRUM, OfflineEvent, PlayOpts, SLOT_DRUMS, SLOT_MELODY, SLOT_SONG, SLOT_USER};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
+use crate::lights::edge::{self, EdgeCtx};
 use crate::lights::{self, LightEngine};
 use crate::lights::{LightFx, Shape};
 #[cfg(test)]
@@ -386,6 +387,8 @@ pub struct Game {
     hold: Option<(Pad, f64)>,
     /// Jam: vastgehouden pad speelt door in het liedje: (pad, volgend stukje, wanneer).
     jam_hold: Option<(Pad, usize, f64)>,
+    /// Wanneer elke randknop het laatst ingedrukt is (voor het randlicht "Bij indrukken").
+    pub edge_presses: [f64; edge::EDGE_COUNT],
 }
 
 /// Zo lang moet je een pad vasthouden voordat het liedje vanzelf doorspeelt (een gewone tik is korter).
@@ -431,6 +434,7 @@ impl Game {
             session: None,
             hold: None,
             jam_hold: None,
+            edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
         }
     }
 
@@ -723,6 +727,9 @@ impl Game {
             return;
         }
         self.last_now = self.last_now.max(now);
+        if let Some(s) = edge::slot(ev.pad) {
+            self.edge_presses[s] = now;
+        }
         let jam = self.mode == Mode::Free;
         if let Some(i) = ev.pad.top_index() {
             let a = self.buttons.top(jam)[i as usize];
@@ -1529,7 +1536,33 @@ impl Game {
                 lights::draw_vu(&mut screen, level);
             }
         }
+        // Eigen randlicht uit de Studio: over de knoppenkleuren heen.
+        if let Some(song) = &self.song
+            && !song.map.edge.is_empty()
+        {
+            if song.map.edge.spill {
+                self.lights.render_edges(&mut device, now);
+                self.lights.render_edges(&mut screen, now);
+            }
+            let ctx = self.edge_ctx(now, level);
+            song.map.edge.draw(&mut device, &ctx);
+            song.map.edge.draw(&mut screen, &ctx);
+        }
         (device, screen)
+    }
+
+    /// Alles wat het randlicht nodig heeft: tel, luidheid, kleur van het deel, laatste drukken.
+    pub fn edge_ctx(&self, now: f64, level: f32) -> EdgeCtx {
+        let mut c = EdgeCtx::free(now);
+        c.level = level;
+        c.presses = self.edge_presses;
+        if let Some(song) = &self.song {
+            let a = &song.analysis;
+            let t = self.song_time(now);
+            c.section = section_color(a, &song.map, t);
+            c.beat = if self.running && !self.paused && !a.beats.is_empty() && t >= 0.0 { a.beat_at(t) as f64 + beat_phase(a, t) as f64 } else { now / a.beat_period().max(0.1) };
+        }
+        c
     }
 
     fn draw_layout(&self, f: &mut Frame, dim: f32) {

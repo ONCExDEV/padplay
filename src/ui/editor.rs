@@ -8,6 +8,7 @@ use super::pad_view::{self, PadOptions, PadState};
 use super::theme::{self, icon};
 use crate::analysis::{self, TempoEdit};
 use crate::device::{Frame, Pad, Rgb};
+use crate::lights::edge;
 use crate::lights::fx::{Direction, Instance, LightFx, Palette, Shape, ShapeGroup};
 use crate::lights::presets::{self, Category, UserPreset};
 use crate::lights::{self, LightEngine};
@@ -68,6 +69,10 @@ pub struct EditorState {
     pad_state: PadState,
     // ---- Licht ----
     sel_pads: Vec<Pad>,
+    /// Gekozen randknoppen (bovenrij, logo, rechterkolom) voor het randlicht.
+    pub(super) sel_edges: Vec<Pad>,
+    /// Wanneer elke randknop in de Studio het laatst is aangeklikt (voorbeeld van "Bij indrukken").
+    pub(super) edge_presses: [f64; crate::lights::edge::EDGE_COUNT],
     layer: usize,
     filter: PresetFilter,
     preset_search: String,
@@ -124,6 +129,8 @@ impl Default for EditorState {
             page: 0,
             pad_state: PadState::default(),
             sel_pads: Vec::new(),
+            sel_edges: Vec::new(),
+            edge_presses: [f64::NEG_INFINITY; crate::lights::edge::EDGE_COUNT],
             layer: 0,
             filter: PresetFilter::All,
             preset_search: String::new(),
@@ -796,9 +803,8 @@ impl App {
             f.set(*p, *c);
         }
         self.editor.fx_engine.render(&mut f, now, None);
-        for i in 0..8 {
-            f.set(Pad::right(i), screen.get(Pad::right(i)));
-            f.set(Pad::top(i), screen.get(Pad::top(i)));
+        for p in edge::all() {
+            f.set(p, screen.get(p));
         }
         f
     }
@@ -812,16 +818,25 @@ impl App {
 
     fn studio_press(&mut self, pad: Pad, ctrl: bool, now: f64) {
         let Some(s) = &self.game.song else { return };
-        if let Some(i) = pad.right_index() {
-            if i < s.map.pages {
-                self.editor.page = i;
-                self.editor.sel_pads.clear();
+        // Randknop: kiezen voor het randlicht (Ctrl+klik = meer knoppen).
+        if let Some(slot) = edge::slot(pad) {
+            self.editor.edge_presses[slot] = now;
+            self.editor.sel_pads.clear();
+            if ctrl {
+                if let Some(k) = self.editor.sel_edges.iter().position(|p| *p == pad) {
+                    self.editor.sel_edges.remove(k);
+                } else {
+                    self.editor.sel_edges.push(pad);
+                }
+            } else {
+                self.editor.sel_edges = vec![pad];
             }
             return;
         }
         if !pad.is_grid() {
             return;
         }
+        self.editor.sel_edges.clear();
         if ctrl {
             if let Some(k) = self.editor.sel_pads.iter().position(|p| *p == pad) {
                 self.editor.sel_pads.remove(k);
@@ -851,19 +866,22 @@ impl App {
             frame.set(g.pad, g.color.scale(if sel { 0.55 } else { 0.2 }));
         }
         self.editor.fx_engine.render(&mut frame, now, None);
-        for p in 0..m.pages.min(8) {
-            frame.set(Pad::right(p), if p == page { Rgb::WHITE.scale(0.7) } else { Rgb::new(40, 40, 48) });
+        // Randknoppen: hun eigen randlicht (of zwak, zodat je ziet dat je ze kunt kiezen).
+        if m.edge.spill {
+            self.editor.fx_engine.render_edges(&mut frame, now);
         }
-        let labels: [String; 8] = std::array::from_fn(|i| if (i as u8) < m.pages && m.pages > 1 { format!("{}", i + 1) } else { String::new() });
-        let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
-        let sel = self.editor.sel_pads.clone();
+        let mut ectx = self.game.edge_ctx(now, self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0));
+        ectx.presses = self.editor.edge_presses;
+        m.edge.draw(&mut frame, &ectx);
+        let mut sel = self.editor.sel_pads.clone();
+        sel.extend(self.editor.sel_edges.iter().copied());
         // Slepen: een preset uit de lijst, of de stijl van een andere pad.
         let ctx = ui.ctx().clone();
         let preset_drag = egui::DragAndDrop::has_payload_of_type::<PresetDrag>(&ctx);
         let pad_drag = self.editor.pad_state.drag_from.filter(|f| self.editor.grid_hover.is_some_and(|h| h != *f));
         let hover_target = self.editor.grid_hover.filter(|h| m.group_at(page, *h).is_some());
         let drop_target = if preset_drag || pad_drag.is_some() { hover_target } else { None };
-        let opts = PadOptions { selected: &sel, right_labels: Some(label_refs), drop_target, ..Default::default() };
+        let opts = PadOptions { selected: &sel, drop_target, ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.pad_state, &opts);
         self.studio_frame = Some(self.studio_device(&frame, page, true, &[], now));
         self.editor.grid_hover = r.hovered;
@@ -1239,6 +1257,7 @@ impl App {
         }
         if let Some(s) = &self.game.song {
             self.editor.sel_pads = s.map.groups_on_page(self.editor.page).map(|(_, g)| g.pad).collect();
+            self.editor.sel_edges.clear();
         }
     }
 
@@ -1297,13 +1316,17 @@ impl App {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, now: f64) {
+        if self.editor.sel_pads.is_empty() && !self.editor.sel_edges.is_empty() {
+            self.edge_inspector(ui);
+            return;
+        }
         let groups = self.selected_groups();
         let Some(&primary) = groups.first() else {
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(if self.editor.sel_pads.is_empty() { "Kies een pad" } else { "Lege pad" }));
-                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
+                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nKlik een knop boven of rechts, of het logo = eigen randlicht\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
                 });
             });
             return;
@@ -2184,9 +2207,7 @@ impl App {
         let sel_pad: Vec<Pad> = self.editor.selected_group.and_then(|g| m.groups.get(g)).filter(|g| g.page == page).map(|g| g.pad).into_iter().collect();
         let counts: Vec<(Pad, usize)> = m.groups_on_page(page).map(|(gi, g)| (g.pad, m.slices.iter().filter(|s| s.group == gi).count())).collect();
         let text_fn = |p: Pad| -> Option<String> { counts.iter().find(|(pp, _)| *pp == p).map(|(_, c)| format!("×{c}")) };
-        let labels: [String; 8] = std::array::from_fn(|i| if (i as u8) < m.pages { format!("{}", i + 1) } else { String::new() });
-        let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
-        let opts = PadOptions { selected: &sel_pad, right_labels: Some(label_refs), pad_text: Some(&text_fn), ..Default::default() };
+        let opts = PadOptions { selected: &sel_pad, pad_text: Some(&text_fn), ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.arrange_pad_state, &opts);
         let mut play: Option<(f64, f64)> = None;
         if let Some((from, to)) = r.dragged

@@ -456,10 +456,7 @@ impl App {
         let mut pad_events: Vec<PadEvent> = Vec::new();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                let labels: [String; 8] =
-                    std::array::from_fn(|i| if i < project.pages.len().min(8) && project.page_buttons.iter().any(|b| b.page == i) { format!("{}", i + 1) } else { String::new() });
-                let label_refs: [&str; 8] = std::array::from_fn(|i| labels[i].as_str());
-                let opts = PadOptions { right_labels: Some(label_refs), ..Default::default() };
+                let opts = PadOptions::default();
                 let r = pad_view::launchpad(ui, &view.frame, pad_size, &mut self.projects.pad_state, &opts);
                 for p in r.pressed {
                     pad_events.push(PadEvent { pad: p, pressed: true, velocity: 100 });

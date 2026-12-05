@@ -18,12 +18,15 @@ die onderdelen later terug kunt zetten. Deze map wordt niet meegebouwd.
 
 ## SoundFont (GeneralUser GS)
 
-De SoundFont zat niet in de repository. De app downloadde hem pas als je erom vroeg, naar
-`%APPDATA%\PadPlay\data\soundfonts\GeneralUser-GS.sf2`. Op deze computer was hij nooit gedownload:
-die map is leeg.
+De app downloadde de SoundFont pas als je erom vroeg, naar
+`%APPDATA%\PadPlay\data\soundfonts\GeneralUser-GS.sf2` (op deze computer gedownload op 2026-12-04,
+32 MB). Een kopie staat hier in `soundfont/GeneralUser-GS.sf2`. Die kopie staat alleen op deze
+computer: `*.sf2` staat in `.gitignore`, omdat het bestand groot is en niet van ons. Het origineel in
+`%APPDATA%` is niet weggehaald.
 
 De download-code staat in `src/audio/instruments.rs` (`GENERALUSER_URL`, `download_generaluser`).
-Zet je de piano terug, dan werkt die download weer zoals vroeger.
+Zet je de piano terug, dan werkt die download weer zoals vroeger; of zet de kopie terug in de map
+hierboven.
 
 GeneralUser GS is gemaakt door S. Christian Collins en mag vrij gebruikt worden
 ([licentie](https://github.com/mrbumpy409/GeneralUser-GS)).
