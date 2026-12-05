@@ -647,6 +647,7 @@ mod tests {
                 fade_out_ms: 0.0,
                 gate: false,
                 looped: false,
+                eq: Vec::new(),
             }],
             lights: vec![LightClip {
                 name: "l".into(),

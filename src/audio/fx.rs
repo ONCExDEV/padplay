@@ -11,6 +11,8 @@ use std::f32::consts::PI;
 pub const BUSES: usize = 16;
 /// Kanaal voor de piano.
 pub const BUS_PIANO: u8 = 9;
+/// Kanaal voor geïmporteerde projecten (met hun eigen keten na het optellen, zie `mastering`).
+pub const BUS_PROJECT: u8 = 10;
 
 /// Effecten van één spoor.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

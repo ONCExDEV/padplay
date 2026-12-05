@@ -33,3 +33,5 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 6. Apollo-import (alleen licht).
 7. Lege pads in Senorita en xenogenesis onderzocht: in Ableton ook stil; apart geteld.
 8. UniPack-import.
+9. Audio-effecten (meest geraakte oorzaak, 5 projecten): Limiter-keten spoor → groep → master en EQ
+   Eight nagebootst (`audio/mastering.rs`). Niet tegen Ableton's uitvoer vergeleken.

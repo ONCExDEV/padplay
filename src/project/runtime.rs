@@ -166,9 +166,14 @@ pub trait AudioOut: Send {
     fn cancel(&self);
     fn rate(&self) -> u32;
     fn latency(&self) -> f64;
+    /// De keten na het optellen (Limiter e.d. uit het project) instellen.
+    fn set_bus(&self, _stages: &[super::model::BusStage]) {}
 }
 
 impl AudioOut for EngineRemote {
+    fn set_bus(&self, stages: &[super::model::BusStage]) {
+        self.set_project_chain(stages);
+    }
     fn play(&self, at: Instant, opts: PlayOpts, buf: SongBuffer) {
         self.at(at, OWNER_PROJECT, Due::Play(opts, Some(buf)));
     }
@@ -229,7 +234,7 @@ pub struct Sound {
 pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &Mutex<View>, waker: &Arc<dyn Fn() + Send + Sync>) -> Vec<Option<Sound>> {
     let t0 = Instant::now();
     let limits = super::limits::Limits::default();
-    let mut files: HashMap<(String, u32), Option<SongBuffer>> = HashMap::new();
+    let mut files: HashMap<(String, u32, String), Option<SongBuffer>> = HashMap::new();
     let mut failed = Vec::new();
     let mut bytes = 0u64;
     let mut out = Vec::with_capacity(p.samples.len());
@@ -241,7 +246,8 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
             }
             waker();
         }
-        let key = (s.file.clone(), s.pan.to_bits());
+        let eq: Vec<_> = s.eq.iter().filter(|e| !e.is_neutral()).collect();
+        let key = (s.file.clone(), s.pan.to_bits(), if eq.is_empty() { String::new() } else { format!("{eq:?}") });
         if !files.contains_key(&key) {
             let path = super::archive::resolve_inside(dir, &s.file);
             let decoded = path.as_deref().map(crate::audio::decode_file);
@@ -255,6 +261,10 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                             f[0] *= l;
                             f[1] *= r;
                         }
+                    }
+                    // EQ Eight uit de keten: vooraf toegepast (lineair, dus gelijk aan live).
+                    for e in &eq {
+                        e.apply(&mut data, rate);
                     }
                     bytes += data.len() as u64 * 4;
                     Some(Arc::new(data))
@@ -414,6 +424,9 @@ pub struct Rt {
 impl Rt {
     pub fn new(project: Arc<Project>, sounds: Vec<Option<Sound>>, out: Option<Box<dyn AudioOut>>, link: Option<DeviceLink>, view: Arc<Mutex<View>>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
         let page_notes = project.page_buttons.iter().map(|b| (b.note, b.page)).collect();
+        if let Some(o) = &out {
+            o.set_bus(&project.bus);
+        }
         Self {
             page: project.start_page,
             project,
@@ -613,7 +626,7 @@ impl Rt {
         let looped = s.looped;
         let sound = sound.clone();
         let g = self.group(b);
-        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: 0 };
+        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: crate::audio::fx::BUS_PROJECT };
         if let Some(out) = &self.out {
             out.play(at, opts, sound.buf);
         }
@@ -931,7 +944,21 @@ mod tests {
     }
 
     fn sample(gate: bool) -> Sample {
-        Sample { file: "assets/a.wav".into(), start: 0, end: 100, source_rate: 1000, gain: 1.0, pan: 0.0, transpose: 0.0, vel_to_vol: 0.5, fade_in_ms: 0.0, fade_out_ms: 10.0, gate, looped: false }
+        Sample {
+            file: "assets/a.wav".into(),
+            start: 0,
+            end: 100,
+            source_rate: 1000,
+            gain: 1.0,
+            pan: 0.0,
+            transpose: 0.0,
+            vel_to_vol: 0.5,
+            fade_in_ms: 0.0,
+            fade_out_ms: 10.0,
+            gate,
+            looped: false,
+            eq: Vec::new(),
+        }
     }
 
     /// 2 pagina's. Pagina 0: pad 36 (choke 1) speelt + licht, pad 37 (choke 1) speelt + na 1 tel naar pagina 1.

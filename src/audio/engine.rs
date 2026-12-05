@@ -5,7 +5,7 @@
 //! groep eerst laten stoppen ("choke"), zodat melodie-stukjes netjes op elkaar aansluiten
 //! terwijl drums er gewoon doorheen blijven klinken.
 
-use super::fx::{BUS_PIANO, BUSES, Bus, Delay, MasterParams, Reverb, TrackFx};
+use super::fx::{BUS_PIANO, BUS_PROJECT, BUSES, Bus, Delay, MasterParams, Reverb, TrackFx};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -117,6 +117,8 @@ enum Cmd {
     SetVolume(f32),
     SetFx(u8, TrackFx),
     SetMaster(MasterParams),
+    /// Keten na het optellen voor het projectkanaal (Limiter e.d. uit het project).
+    SetProjectChain(Option<Box<crate::audio::mastering::BusChain>>),
     LiveSynth(Option<LiveSynth>),
     Midi([u8; 3]),
     /// Alle noten van de live synthesizer los (en het pedaal omhoog).
@@ -191,6 +193,7 @@ pub struct MixCore {
     delay_on: bool,
     reverb_on: bool,
     live: Option<Live>,
+    project_chain: Option<Box<crate::audio::mastering::BusChain>>,
 }
 
 const MAX_VOICES: usize = 96;
@@ -214,7 +217,12 @@ impl MixCore {
             delay_on: false,
             reverb_on: false,
             live: None,
+            project_chain: None,
         }
+    }
+
+    pub fn set_project_chain(&mut self, chain: Option<Box<crate::audio::mastering::BusChain>>) {
+        self.project_chain = chain;
     }
 
     /// Plan een stem over `delay` frames.
@@ -463,6 +471,10 @@ impl MixCore {
                 lv.pos += 1;
             }
         }
+        if let Some(chain) = &mut self.project_chain {
+            let a = &mut acc[BUS_PROJECT as usize];
+            *a = chain.process(a.0, a.1);
+        }
         let (mut l, mut r) = acc[0];
         let (mut dl, mut dr, mut rl, mut rr) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for (b, (x, y)) in self.buses.iter_mut().zip(acc).skip(1) {
@@ -529,6 +541,7 @@ impl Mixer {
                 Cmd::SetVolume(v) => self.core.volume = v.clamp(0.0, 1.5),
                 Cmd::SetFx(bus, fx) => self.core.set_fx(bus, fx),
                 Cmd::SetMaster(m) => self.core.set_master(m),
+                Cmd::SetProjectChain(c) => self.core.set_project_chain(c),
                 Cmd::LiveSynth(s) => self.core.set_live(s),
                 Cmd::Midi(m) => self.core.midi(m),
                 Cmd::LiveOff => self.core.live_off(),
@@ -797,6 +810,12 @@ impl EngineRemote {
     pub fn output_latency(&self) -> f64 {
         self.info.latency_nanos.load(Ordering::Relaxed) as f64 / 1e9
     }
+
+    /// De keten na het optellen voor het projectkanaal (leeg = gewoon doorgeven).
+    pub fn set_project_chain(&self, stages: &[crate::audio::mastering::BusStage]) {
+        let chain = (!stages.is_empty()).then(|| Box::new(crate::audio::mastering::BusChain::new(stages, self.sample_rate)));
+        let _ = self.cmd.send(Cmd::SetProjectChain(chain));
+    }
 }
 
 impl Drop for AudioEngine {
@@ -1029,6 +1048,25 @@ mod tests {
         }
         let (l, r) = d.next_frame();
         assert!(l > 0.3 && r > 0.3);
+    }
+
+    /// De projectketen (Limiter) werkt alleen op het projectkanaal.
+    #[test]
+    fn project_chain_limits_only_the_project_bus() {
+        use crate::audio::mastering::{BusChain, BusStage, LimiterParams};
+        let rate = 8000;
+        let stage = BusStage { gain: 4.0, limiter: Some(LimiterParams { ceiling_db: -6.0, release_ms: 100.0, lookahead_ms: 3.0, auto_release: false }) };
+        let peak = |bus: u8| {
+            let mut c = MixCore::new(rate);
+            c.volume = 1.0;
+            c.set_project_chain(Some(Box::new(BusChain::new(&[stage], rate))));
+            c.play_buffer(tone(4000, 0.3), PlayOpts { slot: 255, bus, ..PlayOpts::one_shot(255, 0, usize::MAX, 9) });
+            (0..3000).map(|_| c.next_frame().0.abs()).fold(0.0f32, f32::max)
+        };
+        let limited = peak(BUS_PROJECT);
+        assert!(limited <= 10f32.powf(-6.0 / 20.0) + 1e-4 && limited > 0.45, "{limited}");
+        // Ander kanaal: geen versterking, geen begrenzing.
+        assert!((peak(0) - 0.3).abs() < 0.02, "{}", peak(0));
     }
 
     #[test]

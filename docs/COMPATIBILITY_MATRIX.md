@@ -30,18 +30,31 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
 
 | Oorzaak | Projecten | Gevolg |
 |---|---|---|
-| Audio-effecten werken deels | 5 | EQ, filters e.d. worden niet toegepast. |
-| Limiter benaderd | 5 | Alleen de versterking; begrenzing door PadPlay zelf. |
+| Audio-effecten werken deels | 5 | Limiter en EQ Eight nagebootst (zie onder); niet tegen Ableton vergeleken. |
+| Limiter benaderd | 5 | Begrenzer met vooruitkijken op spoor, groep en master; automatische release benaderd. |
+| EQ Eight benaderd | 1 | Bilewater: low cut 48 dB + high shelf op de "Sample"-pads, vooraf toegepast. |
 | Project Control niet nagebootst | 5 | Kaskobi-bediening; geen invloed op klank of licht gevonden. |
 | RGB-lichteffecten deels | 4 | Een deel van de RGB-lichten speelt met paletkleuren. |
 | Depths Mixer / Selector benaderd | 3 | Lagen van Depths worden vereenvoudigd. |
 | Automatisering deels | 2 | Alleen paginawissels uit automatisering worden gevolgd. |
 | Multi Effect benaderd | 2 | Round-robin nagebootst, overige opties niet. |
 | Resonator v3.0 (kruis/lijn/puls) benaderd | 1–2 | Vormen nagebootst uit metingen in Ableton. |
-| Resonator v3.0.1, Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert), EQ Eight | 1 elk | Niet nagebootst. |
+| Resonator v3.0.1, Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert) | 1 elk | Niet nagebootst. |
 | MidiVelocity (xenogenesis, lichtspoor) | 1 | Niet nagebootst; bereik 1–127 is bijna neutraal, maar dat is niet bewezen. |
 
 ## Opgelost in deze ronde
+
+- **Audio na het optellen (alle 5 projecten).** Eerst werd alleen de Gain van de Limiter van het
+  audiospoor als versterking in de klanken gezet. Daardoor:
+  - werd er niet begrensd;
+  - stond de spoorfader op de verkeerde plek (vóór in plaats van na de Limiter);
+  - telden de groep-Limiter van Senorita (+3 dB) en de master niet mee.
+
+  Nu volgt PadPlay de keten spoor → groep → master met echte begrenzers (`Project.bus`).
+  Hermeting: geen regressies; alle 5 Speelbaar. Regressietest:
+  `limiters_eq_and_utility_follow_ableton_order`.
+- **EQ Eight (Bilewater, 6×)** wordt toegepast in plaats van genegeerd.
+- **Utility** met alleen volume (alle 6 in Bilewater) heet nu "Nagebootst".
 
 - **MidiVelocity met vaste uitkomst op het tutorialspoor** (Dash: Out Low = Out Hi = 57). Dat is de
   gidskleur van de tutorial; PadPlay gebruikte daar eerst de standaardkleur. Nu: gidskleur 57,

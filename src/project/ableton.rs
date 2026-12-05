@@ -190,6 +190,93 @@ fn is_on(d: Node<'_>) -> bool {
     d.val_bool("On/Manual").unwrap_or(true)
 }
 
+/// Utility die alleen het volume (en eventueel dempen) verandert: breedte 1, balans 0, geen mono
+/// of fase-omkering, beide kanalen. Dan is de nabootsing (lineaire versterking) exact.
+fn utility_is_plain(d: Node<'_>) -> bool {
+    let f = |p: &str, want: f64| d.val_f64(p).is_none_or(|v| (v - want).abs() < 1e-4);
+    let off = |p: &str| d.val_bool(p) != Some(true);
+    f("Balance/Manual", 0.0)
+        && f("StereoWidth/Manual", 1.0)
+        && f("MidSideBalance/Manual", 1.0)
+        && d.val_i64("ChannelMode/Manual").is_none_or(|m| m == 1)
+        && off("Mono/Manual")
+        && off("BassMono/Manual")
+        && off("PhaseInvertL/Manual")
+        && off("PhaseInvertR/Manual")
+}
+
+/// EQ Eight lezen: de aan-staande banden (parameterset A). `None` als het geen stereo-EQ is
+/// (L/R of M/S gebruikt aparte instellingen per kant; dat wordt niet nagebootst).
+fn eq_device(d: Node<'_>) -> Option<EqDevice> {
+    if d.val_i64("Mode_global").or_else(|| d.val_i64("Mode_global/Manual")).unwrap_or(0) != 0 {
+        return None;
+    }
+    let mut bands = Vec::new();
+    for i in 0..8 {
+        let p = |k: &str| format!("Bands.{i}/ParameterA/{k}/Manual");
+        if d.val_bool(&p("IsOn")) != Some(true) {
+            continue;
+        }
+        bands.push(EqBand {
+            mode: d.val_i64(&p("Mode")).unwrap_or(3).clamp(0, 7) as u8,
+            freq: d.val_f64(&p("Freq")).unwrap_or(1000.0) as f32,
+            gain_db: d.val_f64(&p("Gain")).unwrap_or(0.0) as f32,
+            q: d.val_f64(&p("Q")).unwrap_or(std::f64::consts::FRAC_1_SQRT_2) as f32,
+        });
+    }
+    Some(EqDevice { bands, scale: d.val_f64("Scale/Manual").unwrap_or(1.0).clamp(-2.0, 2.0) as f32, out_db: d.val_f64("GlobalGain/Manual").unwrap_or(0.0).clamp(-12.0, 12.0) as f32 })
+}
+
+/// Een Limiter-device: (versterking lineair, instellingen).
+fn limiter(d: Node<'_>) -> (f32, LimiterParams) {
+    let gain = 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0);
+    // Vooruitkijken: keuzelijst 1,5 / 3 / 6 ms.
+    let lookahead_ms = match d.val_i64("Lookahead/Manual").unwrap_or(1) {
+        0 => 1.5,
+        2 => 6.0,
+        _ => 3.0,
+    };
+    let p = LimiterParams {
+        ceiling_db: d.val_f64("Ceiling/Manual").unwrap_or(-0.3).clamp(-60.0, 0.0) as f32,
+        release_ms: d.val_f64("Release/Manual").unwrap_or(300.0).clamp(1.0, 3000.0) as f32,
+        lookahead_ms,
+        auto_release: d.val_bool("AutoRelease/Manual").unwrap_or(false),
+    };
+    (gain, p)
+}
+
+/// De keten na het optellen: devices (Limiter, Utility) en fader van het audiospoor, dan van de
+/// groepen waar het in zit, dan van de master. Lineaire versterking tussen twee Limiters wordt
+/// samengevoegd in de stap van de volgende Limiter.
+fn bus_chain(chain: &[Node<'_>]) -> (Vec<BusStage>, usize) {
+    let mut stages = Vec::new();
+    let mut pending = 1.0f32;
+    let mut limiters = 0;
+    for t in chain {
+        if let Some(devs) = track_devices(*t).or_else(|| t.path("DeviceChain/Devices")) {
+            for d in devs.children().filter(|d| is_on(*d)) {
+                match d.tag() {
+                    "Limiter" => {
+                        let (g, p) = limiter(d);
+                        stages.push(BusStage { gain: pending * g, limiter: Some(p) });
+                        pending = 1.0;
+                        limiters += 1;
+                    }
+                    "StereoGain" => {
+                        pending *= if d.val_bool("Mute/Manual") == Some(true) { 0.0 } else { d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32 };
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pending *= t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32;
+    }
+    if (pending - 1.0).abs() > 1e-6 || stages.is_empty() {
+        stages.push(BusStage { gain: pending, limiter: None });
+    }
+    (stages, limiters)
+}
+
 /// De devices van een rack-keten.
 fn branch_devices<'a>(branch: Node<'a>) -> Option<Node<'a>> {
     branch.child("DeviceChain")?.children().find_map(|c| c.child("Devices"))
@@ -304,6 +391,8 @@ struct Builder<'r> {
     resonator_clips: HashMap<(resonator::Shape, u8), usize>,
     resonator_pads: usize,
     flags: Flags,
+    /// EQ Eight-devices in de ketens rond de klank die nu gelezen wordt (buiten naar binnen).
+    eq_stack: Vec<EqDevice>,
 }
 
 #[derive(Default)]
@@ -313,8 +402,13 @@ struct Flags {
     iris: bool,
     depths: bool,
     eq: bool,
-    utility: bool,
+    /// EQ Eight in L/R- of M/S-stand (niet nagebootst).
+    eq_other: bool,
+    /// Utility die meer doet dan het volume (breedte, balans, mono …).
+    utility_extra: bool,
     limiter: bool,
+    /// Limiters in de keten na het optellen (nagebootst).
+    bus_limiters: usize,
     warped: bool,
     transposed: bool,
     sliced: bool,
@@ -422,6 +516,7 @@ impl Builder<'_> {
             fade_out_ms: fade_out.clamp(0.0, 60_000.0) as f32,
             gate,
             looped: false,
+            eq: self.eq_stack.clone(),
         };
         Some(self.add_sample(s))
     }
@@ -433,32 +528,39 @@ impl Builder<'_> {
         if depth > 8 {
             return;
         }
-        // Utility in de keten: volume (benaderd: lineaire versterking).
+        // Utility in de keten: volume (lineaire versterking; breedte e.d. staan in het rapport).
         let mut util = 1.0f32;
         for d in devs.children().filter(|d| d.tag() == "StereoGain" && is_on(*d)) {
-            self.flags.utility = true;
             util *= d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32;
             if d.val_bool("Mute/Manual") == Some(true) {
                 util = 0.0;
             }
         }
+        // EQ Eight in deze keten geldt voor elke klank erin (ook in geneste racks).
+        let eqs: Vec<EqDevice> = devs.children().filter(|d| d.tag() == "Eq8" && is_on(*d)).filter_map(eq_device).filter(|e| !e.is_neutral()).collect();
+        let pushed = eqs.len();
+        self.eq_stack.extend(eqs);
+        self.pad_chain_devices(devs, gain * util, note, depth, press);
+        self.eq_stack.truncate(self.eq_stack.len() - pushed);
+    }
+
+    fn pad_chain_devices(&mut self, devs: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
         // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
         let mut cycle_next_rack = false;
         for d in devs.children().filter(|d| is_on(*d)) {
             match d.tag() {
                 "OriginalSimpler" => {
-                    if let Some(i) = self.simpler(d, gain * util) {
+                    if let Some(i) = self.simpler(d, gain) {
                         press.push(Action::PlaySample { sample: i });
                     }
                 }
                 "InstrumentGroupDevice" => {
-                    let cycled = std::mem::take(&mut cycle_next_rack) && self.rack_cycle(d, gain * util, note, depth, press);
+                    let cycled = std::mem::take(&mut cycle_next_rack) && self.rack_cycle(d, gain, note, depth, press);
                     if !cycled {
                         let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
-                        self.rack_chains(d, gain * util, note, depth, chooser, press);
+                        self.rack_chains(d, gain, note, depth, chooser, press);
                     }
                 }
-                "Eq8" => self.flags.eq = true,
                 t if t.starts_with("MxDevice") => {
                     let name = device_name(d);
                     match kaskobi::identify(&name).kind {
@@ -918,6 +1020,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         resonator_clips: HashMap::new(),
         resonator_pads: 0,
         flags: Flags::default(),
+        eq_stack: Vec::new(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
     let tempo = master.and_then(|m| m.find("Tempo"));
@@ -968,9 +1071,20 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 let (support, note) = match d.tag() {
                     "OriginalSimpler" => (Support::Native, "klank per pad"),
                     "DrumGroupDevice" | "InstrumentGroupDevice" | "MidiEffectGroupDevice" | "AudioEffectGroupDevice" => (Support::Native, "pagina's en pads"),
-                    "StereoGain" => (Support::Approximated, "alleen het volume"),
-                    "Limiter" => (Support::Approximated, "versterking toegepast; begrenzing door PadPlay"),
-                    "Eq8" => (Support::Unsupported, "EQ wordt niet toegepast"),
+                    "StereoGain" if utility_is_plain(d) => (Support::Native, "volume"),
+                    "StereoGain" => {
+                        b.flags.utility_extra = true;
+                        (Support::Approximated, "alleen het volume; breedte, balans of mono niet")
+                    }
+                    "Limiter" => (Support::Approximated, "begrenzer met vooruitkijken en ingestelde release; Ableton's automatische release benaderd"),
+                    "Eq8" if eq_device(d).is_some() => {
+                        b.flags.eq = true;
+                        (Support::Approximated, "filters volgens standaardformules; 48 dB-filters en Q benaderd")
+                    }
+                    "Eq8" => {
+                        b.flags.eq_other = true;
+                        (Support::Unsupported, "L/R- of M/S-stand wordt niet toegepast")
+                    }
                     // Pitch op 0 over het hele notenbereik laat alles ongewijzigd door: zo'n keten dient
                     // alleen om (via het toetsbereik) te kiezen welke pads naar het volgende effect gaan.
                     "MidiPitcher" if pitcher_passes_through(d) => (Support::NotNeeded, "toonhoogte 0: alleen een notenfilter voor het volgende effect"),
@@ -1001,10 +1115,19 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut page_racks: Vec<(Node<'_>, Node<'_>)> = Vec::new();
     if let Some(t) = audio_track {
         let devs = track_devices(t).expect("gecontroleerd");
-        let track_gain = t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32;
-        // Limiter op het spoor: alleen de versterking (dB).
-        let lim_gain: f32 = devs.children().filter(|d| d.tag() == "Limiter" && is_on(*d)).map(|d| 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0)).product();
-        let gain = track_gain * lim_gain;
+        // Na het optellen: spoor (devices + fader), de groepen eromheen, de master.
+        let mut chain = vec![t];
+        let mut group = t.val_i64("TrackGroupId").unwrap_or(-1);
+        while group >= 0 && chain.len() < 16 {
+            let Some(g) = tracks.iter().copied().find(|x| x.tag() == "GroupTrack" && x.attr("Id").and_then(|v| v.parse::<i64>().ok()) == Some(group)) else { break };
+            chain.push(g);
+            group = g.val_i64("TrackGroupId").unwrap_or(-1);
+        }
+        chain.extend(master);
+        let (stages, limiters) = bus_chain(&chain);
+        b.project.bus = stages;
+        b.flags.bus_limiters = limiters;
+        let gain = 1.0;
         let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
         if let Some(rack) = paged {
             page_racks.push((t, rack));
@@ -1234,18 +1357,23 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         None => r.area(AREA_AUTOPLAY, Level::Absent, "Geen arrangement-clip om af te spelen"),
     }
     // Audio-effecten
-    let mut fx = Vec::new();
+    let mut fx: Vec<String> = Vec::new();
     if b.flags.eq {
-        fx.push("EQ Eight niet toegepast");
+        fx.push("EQ Eight toegepast (benaderd)".into());
     }
-    if b.flags.utility {
-        fx.push("Utility: alleen volume");
+    if b.flags.eq_other {
+        fx.push("EQ Eight in L/R- of M/S-stand niet toegepast".into());
     }
-    if b.flags.limiter {
-        fx.push("Limiter: alleen versterking");
+    if b.flags.utility_extra {
+        fx.push("Utility: alleen volume".into());
+    }
+    if b.flags.bus_limiters > 0 {
+        fx.push(format!("{} Limiter(s) na het optellen nagebootst (release benaderd)", b.flags.bus_limiters));
+    } else if b.flags.limiter {
+        fx.push("Limiter buiten het audiospoor niet toegepast".into());
     }
     if fx.is_empty() {
-        r.area(AREA_AUDIO_FX, Level::Absent, "Geen audio-effecten");
+        r.area(AREA_AUDIO_FX, Level::Absent, "Geen audio-effecten (of alleen volume)");
     } else {
         r.area(AREA_AUDIO_FX, Level::Partial, fx.join("; "));
     }
@@ -1372,6 +1500,68 @@ pub(crate) mod tests {
             mx("MIDI Manager v7.0", "", "{}"),
             mx("Mystery Device", "", "{}"),
         )
+    }
+
+    /// Audio-effecten zoals in de vijf projecten: Limiter op spoor, groep en master (met faders
+    /// ertussen), EQ Eight en Utility in de keten van een pad.
+    #[test]
+    fn limiters_eq_and_utility_follow_ableton_order() {
+        let lim = |g: f64| {
+            format!(
+                r#"<Limiter><On><Manual Value="true"/></On><Gain><Manual Value="{g}"/></Gain><Ceiling><Manual Value="-0.3000000119"/></Ceiling><Release><Manual Value="300"/></Release><AutoRelease><Manual Value="true"/></AutoRelease><Lookahead><Manual Value="1"/></Lookahead></Limiter>"#
+            )
+        };
+        let band = |i: u8, on: bool, mode: u8, freq: f64, gain: f64, q: f64| {
+            format!(
+                r#"<Bands.{i}><ParameterA><IsOn><Manual Value="{on}"/></IsOn><Mode><Manual Value="{mode}"/></Mode><Freq><Manual Value="{freq}"/></Freq><Gain><Manual Value="{gain}"/></Gain><Q><Manual Value="{q}"/></Q></ParameterA></Bands.{i}>"#
+            )
+        };
+        let eq = format!(
+            r#"<Eq8><On><Manual Value="true"/></On><Mode_global Value="0"/><GlobalGain><Manual Value="0"/></GlobalGain><Scale><Manual Value="1"/></Scale>{}{}{}</Eq8>"#,
+            band(0, true, 0, 2665.64673, 0.0, 0.3948532343),
+            band(1, true, 3, 200.0, 0.0, 0.7071067095),
+            band(3, true, 5, 10886.3604, -6.57024813, 0.7071067095)
+        );
+        let util = r#"<StereoGain><On><Manual Value="true"/></On><Gain><Manual Value="0.5"/></Gain><StereoWidth><Manual Value="1"/></StereoWidth><Balance><Manual Value="0"/></Balance></StereoGain>"#;
+        let set = mini_set("Samples/a.wav", "Lights/x.mid")
+            .replacen("<OriginalSimpler>", &format!("{eq}{util}<OriginalSimpler>"), 1)
+            .replacen("<Devices><InstrumentGroupDevice>", &format!("<Devices>{}<InstrumentGroupDevice>", lim(3.0)), 1)
+            .replace(
+                r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain>"#,
+                r#"<MidiTrack Id="5"><Name><EffectiveName Value="Audio Channel"/></Name><TrackGroupId Value="9"/><DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume></Mixer>"#,
+            )
+            .replace(
+                "<Tracks>",
+                &format!(r#"<Tracks><GroupTrack Id="9"><Name><EffectiveName Value="Audio Group"/></Name><TrackGroupId Value="-1"/><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>{}</Devices></DeviceChain></DeviceChain></GroupTrack>"#, lim(2.0)),
+            )
+            .replace("<MasterTrack><DeviceChain><Mixer>", &format!(r#"<MasterTrack><DeviceChain><DeviceChain><Devices>{}</Devices></DeviceChain><Mixer><Volume><Manual Value="0.8"/></Volume>"#, lim(0.0)));
+        let dir = std::env::temp_dir().join(format!("padplay-fx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let c = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Fx.als").unwrap();
+        let p = &c.project;
+        let db = |d: f32| 10f32.powf(d / 20.0);
+        let gains: Vec<f32> = p.bus.iter().map(|s| s.gain).collect();
+        let want = [db(3.0), 0.5 * db(2.0), 1.0, 0.8];
+        assert_eq!(gains.len(), 4, "{:?}", p.bus);
+        assert!(gains.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4), "{gains:?}");
+        assert_eq!(p.bus.iter().filter(|s| s.limiter.is_some()).count(), 3);
+        let l = p.bus[0].limiter.unwrap();
+        assert!((l.ceiling_db + 0.3).abs() < 1e-4 && l.lookahead_ms == 3.0 && l.release_ms == 300.0 && l.auto_release);
+        // Klank: Simpler −12 dB × Utility 0,5; spoorvolume en Limiter zitten nu in de keten.
+        let s = &p.samples[0];
+        assert!((s.gain - 0.251 * 0.5).abs() < 0.005, "{}", s.gain);
+        assert_eq!(s.eq.len(), 1);
+        assert_eq!(s.eq[0].bands.len(), 3);
+        assert_eq!((s.eq[0].bands[0].mode, s.eq[0].bands[2].mode), (0, 5));
+        assert!((s.eq[0].bands[2].gain_db + 6.57).abs() < 0.01);
+        let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
+        assert_eq!(dev("Utility"), Some(Support::Native));
+        assert_eq!(dev("EQ Eight"), Some(Support::Approximated));
+        let fx = p.report.areas.iter().find(|a| a.name == AREA_AUDIO_FX).unwrap();
+        assert!(fx.detail.contains("3 Limiter"), "{}", fx.detail);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

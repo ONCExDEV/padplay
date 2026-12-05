@@ -4,6 +4,7 @@
 //! model; de speler kent alleen dit model. Alles is serialiseerbaar, zodat een geïmporteerd
 //! project zonder het origineel opnieuw geopend kan worden.
 
+pub use crate::audio::mastering::{BusStage, EqBand, EqDevice, LimiterParams};
 use serde::{Deserialize, Serialize};
 
 /// Versie van het opgeslagen formaat (`project.json`).
@@ -11,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 10;
+pub const CONVERTER_VERSION: u32 = 11;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -34,6 +35,10 @@ pub struct Project {
     /// Een druk erop is in het origineel ook stil; de diagnose telt dat niet als indelingsfout.
     #[serde(default)]
     pub empty_pads: Vec<PadRef>,
+    /// Wat er na het optellen van alle klanken gebeurt (spoor-, groep- en masterversterking en
+    /// Limiters, in die volgorde). Leeg = niets (oudere imports: versterking zit in de klanken).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bus: Vec<BusStage>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,6 +120,9 @@ pub struct Sample {
     /// Herhaalt tot hij gestopt wordt (UniPack `loop 0`; samen met `gate`).
     #[serde(default)]
     pub looped: bool,
+    /// EQ Eight-devices in de keten van deze klank (vooraf toegepast bij het laden).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eq: Vec<EqDevice>,
 }
 
 /// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
@@ -543,6 +551,7 @@ mod tests {
                 fade_out_ms: 0.0,
                 gate: false,
                 looped: false,
+                eq: Vec::new(),
             }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()

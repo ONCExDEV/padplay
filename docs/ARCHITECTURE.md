@@ -7,20 +7,20 @@ server en geen netwerkcode. Ongeveer 29.000 regels Rust in `src/`.
 
 | Map | Wat |
 |---|---|
-| `audio/` | Decoderen (symphonia), resampling, de mixer met lage vertraging (`engine.rs`, cpal), ingebouwde drums, effecten. |
+| `audio/` | Decoderen (symphonia), resampling, de mixer met lage vertraging (`engine.rs`, cpal), ingebouwde drums, effecten, Ableton-Limiter en EQ Eight voor projecten (`mastering.rs`). |
 | `analysis/` | Tempo, tellen, maten, secties en stems van een liedje (eigen DSP, rustfft). |
 | `song/` | De muziekbibliotheek (SQLite via rusqlite), het automatisch gemaakte padplan (`map.rs`), versies. |
 | `lights/` | Lichteffecten per pad (`fx.rs`), presets, randlicht van de knoppen boven/rechts en het logo (`edge.rs`). |
 | `game/` | Spelen: invoer van de Launchpad, timing, looper, opname, scores. |
 | `device/` | Launchpad-modellen, MIDI-poorten (midir), het protocol per generatie, kleurpalet. |
-| `project/` | Projecten van anderen importeren en afspelen (Ableton Live Sets met Kaskobi-devices). |
+| `project/` | Projecten van anderen importeren en afspelen (Ableton Live Sets met Kaskobi-devices, Apollo, UniPack). |
 | `ui/` | Alle schermen. `pad_view.rs` tekent de virtuele Launchpad. |
 
 ## Projectpijplijn
 
 ```
 bestand / map / ZIP
-  → importer::detect          (ZIP, map, .als; .amxd, .approj en losse .mid worden met uitleg geweigerd)
+  → importer::detect          (ZIP, map, .als, UniPack, .approj; .amxd en losse .mid worden met uitleg geweigerd)
   → archive (veilig uitpakken) / xml (begrensde GZIP+XML-boom)
   → ableton::convert + kaskobi (devices herkennen) + resonator (lichtvormen)
   → model::Project            (eigen, geversioneerd formaat: format_version, report)

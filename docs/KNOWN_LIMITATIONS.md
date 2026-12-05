@@ -12,8 +12,10 @@
 - `.amxd` wordt nooit uitgevoerd; alleen bekende Kaskobi-devices in een Live Set worden nagebootst.
 
 ## Nabootsing
-- Ableton-audio-effecten (EQ, filters, compressie) worden niet toegepast; Limiter en Utility alleen
-  als versterking.
+- Limiter (spoor, groep, master) en EQ Eight worden nagebootst, maar niet tegen Ableton's uitvoer
+  vergeleken. Benaderd zijn de automatische release van de Limiter en de vorm van 48 dB-filters met
+  een Q anders dan 0,71. Utility: alleen volume. Andere audio-effecten (Auto Filter, compressie,
+  galm) worden niet toegepast. Alleen het audiospoor met de pads gaat door deze keten.
 - Tempowijzigingen: PadPlay speelt op een vast tempo.
 - Automatisering: alleen paginawissels van de ketenkiezer worden gevolgd.
 - Niet nagebootst: Resonator v3.0.1, Iris, Grid Filter, Project Control, Chord, Scale, Pitch met

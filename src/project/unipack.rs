@@ -363,6 +363,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
                         fade_out_ms: if looped { 10.0 } else { 0.0 },
                         gate: looped,
                         looped,
+                        eq: Vec::new(),
                     });
                     project.samples.len() - 1
                 });

@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand 2026-12-05: 194 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
+Stand 2026-12-05: 200 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
 nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
@@ -18,6 +18,12 @@ nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 - `unipack::tests::*` en `importer::tests::unipack_imports_from_zip` – coördinaten en ronde
   knoppen, kleuren, tekstcodering, een testpack met wisselende klanken en lichten, wormhole, lussen,
   autoPlay, ontbrekende klank, en import uit een ZIP.
+- `mastering::tests::*`:
+  - EQ-banden (bell, shelf, 48 dB low cut, de Bilewater-EQ);
+  - de limiter komt nooit boven het plafond, laat zachte audio ongemoeid en herstelt na een piek;
+  - de keten zet de versterking vóór de limiter.
+- `engine::tests::project_chain_limits_only_the_project_bus` en
+  `ableton::tests::limiters_eq_and_utility_follow_ableton_order`.
 - `runtime::tests::stop_light_on_release_and_looped_sample` – eindeloos licht en lus-klank stoppen
   bij loslaten.
 - Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
