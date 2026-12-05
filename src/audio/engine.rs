@@ -30,15 +30,19 @@ pub const GROUP_DRUM: u8 = 2;
 pub const GROUP_CLICK: u8 = 3;
 /// Drumgroepen per soort (hi-hats stoppen elkaar, kicks niet), 10 + soort.
 pub const GROUP_DRUM_KIND: u8 = 10;
-/// Beat maken: 40 + spoor (zodat een spoor zichzelf kan afkappen).
+/// Beat maken: 40 + spoor (zodat een spoor zichzelf kan afkappen). Gebruikt door het archief.
+#[allow(dead_code)]
 pub const GROUP_BEAT: u8 = 40;
-/// Beat maken: hi-hats van alle sporen kappen elkaar af.
+/// Beat maken: hi-hats van alle sporen kappen elkaar af. Gebruikt door het archief.
+#[allow(dead_code)]
 pub const GROUP_BEAT_HATS: u8 = 60;
-/// Live gespeelde noten (toetsenbord op het raster): 128 + toets.
+/// Live gespeelde noten (toetsenbord op het raster): 128 + toets. Gebruikt door het archief.
+#[allow(dead_code)]
 pub const GROUP_KEYS: u8 = 128;
 
 /// Van wie geplande stemmen zijn (zodat de piano de beat niet stopt en andersom).
 pub const OWNER_BEAT: u8 = 0;
+#[allow(dead_code)]
 pub const OWNER_PIANO: u8 = 1;
 pub const OWNER_PROJECT: u8 = 2;
 /// Groepen 70..=127 zijn voor geïmporteerde projecten (choke per pagina, opnieuw starten per pad);
@@ -51,6 +55,7 @@ pub type LiveSynth = Box<rustysynth::Synthesizer>;
 
 /// Iets dat op een vast frame moet gebeuren.
 #[derive(Clone)]
+#[allow(dead_code)] // `Midi` gebruikt de piano uit het archief
 pub enum Due {
     Play(PlayOpts, Option<SongBuffer>),
     Release(u8, f32),
@@ -96,6 +101,7 @@ impl PlayOpts {
     }
 }
 
+#[allow(dead_code)] // effecten en live synthesizer: gebruikt door het archief (Beat maken, piano)
 enum Cmd {
     SetBuffer(u8, Option<SongBuffer>),
     Play(PlayOpts),
@@ -650,7 +656,12 @@ impl AudioEngine {
     pub fn play_buffer(&self, buf: SongBuffer, o: PlayOpts) {
         let _ = self.cmd.send(Cmd::PlayBuf(buf, o));
     }
+}
 
+/// Sequencer, mixereffecten en live synthesizer: gebruikt door "Beat maken" en de piano, die nu in
+/// `archief/beat-en-piano` staan. Bewaard zodat die onderdelen later terug kunnen.
+#[allow(dead_code)]
+impl AudioEngine {
     /// Een stem op een vast moment laten beginnen (sample-precies, voor de sequencer).
     /// Momenten in het verleden beginnen meteen.
     pub fn play_at(&self, when: Instant, o: PlayOpts, buf: Option<SongBuffer>) {
@@ -700,7 +711,9 @@ impl AudioEngine {
     pub fn live_off(&self) {
         let _ = self.cmd.send(Cmd::LiveOff);
     }
+}
 
+impl AudioEngine {
     pub fn play_seconds(&self, start: f64, end: f64, choke: bool) {
         let (a, b) = self.frames(start, end);
         self.play(a, b, choke);

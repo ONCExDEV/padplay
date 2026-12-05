@@ -349,10 +349,19 @@ pub enum Palette {
     Random,
     /// The next colour on every press.
     Cycle,
+    /// Eigen kleurenlijst, als verloop over de vorm.
+    Multi,
+    /// Eigen kleurenlijst die over de vorm stroomt.
+    MultiFlow,
+    /// De hele vorm loopt in de tijd van kleur naar kleur uit je lijst.
+    MultiFade,
+    /// Elke druk de volgende kleur uit je lijst.
+    MultiCycle,
 }
 
 impl Palette {
-    pub const ALL: [Palette; 6] = [Palette::Solid, Palette::Gradient, Palette::Rainbow, Palette::RainbowFlow, Palette::Random, Palette::Cycle];
+    pub const ALL: [Palette; 10] =
+        [Palette::Solid, Palette::Gradient, Palette::Rainbow, Palette::RainbowFlow, Palette::Random, Palette::Cycle, Palette::Multi, Palette::MultiFlow, Palette::MultiFade, Palette::MultiCycle];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -362,11 +371,115 @@ impl Palette {
             Palette::RainbowFlow => "Regenboog (stromend)",
             Palette::Random => "Willekeurig per druk",
             Palette::Cycle => "Volgende kleur per druk",
+            Palette::Multi => "Eigen kleuren: verloop",
+            Palette::MultiFlow => "Eigen kleuren: stromend",
+            Palette::MultiFade => "Eigen kleuren: overlopen in de tijd",
+            Palette::MultiCycle => "Eigen kleuren: volgende per druk",
         }
     }
 
     pub fn uses_second_color(self) -> bool {
         self == Palette::Gradient
+    }
+
+    /// Gebruikt de eigen kleurenlijst (`LightFx::stops`).
+    pub fn uses_stops(self) -> bool {
+        matches!(self, Palette::Multi | Palette::MultiFlow | Palette::MultiFade | Palette::MultiCycle)
+    }
+}
+
+/// Hoeveel kleuren een eigen kleurenlijst mag hebben.
+pub const MAX_STOPS: usize = 16;
+
+/// Eigen kleurenlijst van een effect (vast aantal plekken, zodat een effect `Copy` blijft).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stops {
+    pub n: u8,
+    pub colors: [Rgb; MAX_STOPS],
+}
+
+impl Default for Stops {
+    fn default() -> Self {
+        Self { n: 0, colors: [Rgb::BLACK; MAX_STOPS] }
+    }
+}
+
+impl Stops {
+    pub fn from_slice(c: &[Rgb]) -> Self {
+        let mut s = Self::default();
+        for (i, col) in c.iter().take(MAX_STOPS).enumerate() {
+            s.colors[i] = *col;
+        }
+        s.n = c.len().min(MAX_STOPS) as u8;
+        s
+    }
+
+    pub fn as_slice(&self) -> &[Rgb] {
+        &self.colors[..(self.n as usize).min(MAX_STOPS)]
+    }
+
+    pub fn push(&mut self, c: Rgb) -> bool {
+        let n = self.n as usize;
+        if n >= MAX_STOPS {
+            return false;
+        }
+        self.colors[n] = c;
+        self.n += 1;
+        true
+    }
+
+    pub fn remove(&mut self, i: usize) {
+        let n = self.n as usize;
+        if i >= n {
+            return;
+        }
+        for k in i..n - 1 {
+            self.colors[k] = self.colors[k + 1];
+        }
+        self.colors[n - 1] = Rgb::BLACK;
+        self.n -= 1;
+    }
+
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let n = self.n as usize;
+        if a < n && b < n {
+            self.colors.swap(a, b);
+        }
+    }
+
+    /// Kleur op plek `u` (0..1) langs de lijst; `hard` = geen overloop, maar vlakken.
+    pub fn sample(&self, u: f32, hard: bool) -> Rgb {
+        let c = self.as_slice();
+        match c.len() {
+            0 => Rgb::WHITE,
+            1 => c[0],
+            n => {
+                let x = u.clamp(0.0, 1.0) * (n - 1) as f32;
+                if hard {
+                    return c[((u.clamp(0.0, 0.9999)) * n as f32) as usize];
+                }
+                let i = (x.floor() as usize).min(n - 2);
+                c[i].lerp(c[i + 1], x - i as f32)
+            }
+        }
+    }
+
+    /// Kleur op plek `u` als de lijst rondloopt (laatste kleur loopt over in de eerste).
+    pub fn sample_loop(&self, u: f32, hard: bool) -> Rgb {
+        let c = self.as_slice();
+        match c.len() {
+            0 => Rgb::WHITE,
+            1 => c[0],
+            n => {
+                let x = u.rem_euclid(1.0) * n as f32;
+                let i = (x.floor() as usize).min(n - 1);
+                if hard {
+                    return c[i];
+                }
+                c[i].lerp(c[(i + 1) % n], x - i as f32)
+            }
+        }
     }
 }
 
@@ -485,16 +598,63 @@ pub struct LightFx {
     pub length: f32,
     /// Neon: felle, verzadigde kleur met een witte kern en een bredere gloed.
     pub neon: bool,
+    // ---- Licht-ontwerper (alle standaardwaarden doen niets) ----
+    /// Eigen kleurenlijst voor de "Eigen kleuren"-paletten.
+    pub stops: Stops,
+    /// Harde overgangen tussen de kleuren (vlakken) in plaats van zacht overlopen.
+    pub hard: bool,
+    /// Hoe snel de kleuren stromen of overlopen (1 = normaal).
+    pub color_speed: f32,
+    /// Wachten voor het licht begint (s).
+    pub delay: f32,
+    /// Rustig opkomen (s).
+    pub fade_in: f32,
+    /// Rustig uitdoven aan het eind (s).
+    pub fade_out: f32,
+    /// Helderheid laten kloppen: keer per seconde (0 = uit).
+    pub pulse_rate: f32,
+    /// Hoe diep het kloppen gaat (0..1).
+    pub pulse_depth: f32,
+    /// Flikkeren (0..1).
+    pub flicker: f32,
+    /// Verzadiging (0 = grijs, 1 = volle kleur).
+    pub saturation: f32,
+    /// Kleur laten verschuiven: graden van de kleurencirkel per seconde.
+    pub hue_drift: f32,
 }
 
 impl Default for LightFx {
     fn default() -> Self {
-        Self { shape: Shape::Glow, palette: Palette::Solid, color: Rgb::CYAN, color2: Rgb::WHITE, direction: Direction::Auto, speed: 1.0, size: 1.0, brightness: 1.0, length: 0.0, neon: false }
+        Self {
+            shape: Shape::Glow,
+            palette: Palette::Solid,
+            color: Rgb::CYAN,
+            color2: Rgb::WHITE,
+            direction: Direction::Auto,
+            speed: 1.0,
+            size: 1.0,
+            brightness: 1.0,
+            length: 0.0,
+            neon: false,
+            stops: Stops::default(),
+            hard: false,
+            color_speed: 1.0,
+            delay: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            pulse_rate: 0.0,
+            pulse_depth: 0.6,
+            flicker: 0.0,
+            saturation: 1.0,
+            hue_drift: 0.0,
+        }
     }
 }
 
 /// Langste instelbare duur (s).
-pub const MAX_LENGTH: f32 = 30.0;
+pub const MAX_LENGTH: f32 = 60.0;
+/// Langste wachttijd en in-/uitfaden (s).
+pub const MAX_TIMING: f32 = 10.0;
 
 impl LightFx {
     pub fn new(shape: Shape, color: Rgb) -> Self {
@@ -511,18 +671,30 @@ impl LightFx {
         self.length as f64 > self.cycle() + 1e-3
     }
 
-    /// Totale duur (s).
+    /// Totale duur (s), zonder de wachttijd vooraf. Lang genoeg voor het in- en uitfaden.
     pub fn duration(&self) -> f64 {
         let cycle = self.cycle();
+        let fades = (self.fade_in.clamp(0.0, MAX_TIMING) + self.fade_out.clamp(0.0, MAX_TIMING)) as f64;
         if !self.is_long() {
-            return cycle;
+            return cycle.max(fades);
         }
         let len = self.length.min(MAX_LENGTH) as f64;
-        match self.shape.sustain() {
+        let d = match self.shape.sustain() {
             // Hele herhalingen, zodat het netjes eindigt.
             Sustain::Repeat => (len / cycle).round().max(1.0) * cycle,
             Sustain::Hold(_) => len,
-        }
+        };
+        d.max(fades)
+    }
+
+    /// Wachttijd voor het licht begint (s).
+    pub fn wait(&self) -> f64 {
+        self.delay.clamp(0.0, MAX_TIMING) as f64
+    }
+
+    /// Kleurenlijst voor de "Eigen kleuren"-paletten: je eigen lijst, of kleur 1 en 2.
+    pub fn color_list(&self) -> Stops {
+        if self.stops.n >= 2 { self.stops } else { Stops::from_slice(&[self.color, self.color2]) }
     }
 
     /// Short description, e.g. "Sweep · Regenboog · ↙".
@@ -537,6 +709,12 @@ impl LightFx {
         }
         if self.neon {
             s.push_str(" · neon");
+        }
+        if self.palette.uses_stops() {
+            s.push_str(&format!(" · {} kleuren", self.color_list().n));
+        }
+        if self.delay > 0.0 {
+            s.push_str(&format!(" · na {:.1} s", self.delay).replace('.', ","));
         }
         s
     }
@@ -673,7 +851,57 @@ impl Instance {
                 prange.1 = prange.1.max(p);
             }
         }
+        // Met een wachttijd begint het effect later (tot dan is het er wel, maar nog donker).
+        let start = start + fx.wait();
         Self { fx, origin, dir, mirror, prange, start, duration: fx.duration(), cycle: fx.cycle(), intensity: intensity.clamp(0.0, 1.5), seed, n, random_hue: Rng::new(seed ^ 0xC0FFEE).float() }
+    }
+
+    /// Extra helderheid uit de licht-ontwerper: opkomen, uitdoven, kloppen en flikkeren.
+    fn timing_gain(&self, e: f64, col: f32, row: f32) -> f32 {
+        let fx = &self.fx;
+        let mut g = 1.0f32;
+        let fin = fx.fade_in.clamp(0.0, MAX_TIMING) as f64;
+        if fin > 0.0 {
+            g *= smooth((e / fin) as f32);
+        }
+        let fout = fx.fade_out.clamp(0.0, MAX_TIMING) as f64;
+        if fout > 0.0 {
+            g *= smooth(((self.duration - e) / fout) as f32);
+        }
+        if fx.pulse_rate > 0.0 {
+            let depth = fx.pulse_depth.clamp(0.0, 1.0);
+            let w = 0.5 - 0.5 * ((e as f32) * fx.pulse_rate.min(30.0) * TAU).cos();
+            g *= 1.0 - depth * w;
+        }
+        if fx.flicker > 0.0 {
+            // 30 keer per seconde een nieuwe willekeurige waarde per pad.
+            let frame = (e * 30.0).floor() as i32;
+            let r = hash(self.seed ^ 0xF11C, frame.wrapping_mul(64) + col as i32, row as i32);
+            g *= 1.0 - fx.flicker.clamp(0.0, 1.0) * r;
+        }
+        g
+    }
+
+    /// Verzadiging en verschuiven over de kleurencirkel.
+    fn grade(&self, c: Rgb, e: f64) -> Rgb {
+        let fx = &self.fx;
+        let sat = fx.saturation.clamp(0.0, 1.0);
+        if sat >= 0.999 && fx.hue_drift == 0.0 {
+            return c;
+        }
+        let [r, g, b] = c.to_f32();
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let s = if max > 1e-4 { (max - min) / max } else { 0.0 };
+        let h = hue_of(c) + fx.hue_drift * e as f32 / 360.0;
+        Rgb::hsv(h, s * sat, max)
+    }
+
+    /// Een lopend effect meteen aanpassen (licht-ontwerper: schuifjes werken live).
+    pub fn retune(&mut self, fx: LightFx) {
+        self.fx = fx;
+        self.duration = fx.duration();
+        self.cycle = fx.cycle();
     }
 
     pub fn alive(&self, now: f64) -> bool {
@@ -733,11 +961,12 @@ impl Instance {
     pub fn sample(&self, col: f32, row: f32, now: f64) -> Rgb {
         let Some(ph) = self.phase(now) else { return Rgb::BLACK };
         let (v, u) = self.shape_value(col, row, &ph);
-        let v = v * ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0);
+        let e = now - self.start;
+        let v = v * ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
         if v <= 0.004 {
             return Rgb::BLACK;
         }
-        let c = self.color_at(u, ph.t, ph.n);
+        let c = self.grade(self.color_at(u, ph.t, ph.n, e), e);
         if self.fx.neon {
             let (c, v) = neon(c, v.min(1.0));
             return c.scale(v);
@@ -745,15 +974,29 @@ impl Instance {
         c.scale(v.min(1.0))
     }
 
-    fn color_at(&self, u: f32, t: f32, n: u32) -> Rgb {
+    fn color_at(&self, u: f32, t: f32, n: u32, e: f64) -> Rgb {
         let fx = &self.fx;
+        let cs = fx.color_speed.clamp(0.0, 20.0);
         match fx.palette {
             Palette::Solid => fx.color,
             Palette::Gradient => fx.color.lerp(fx.color2, u),
             Palette::Rainbow => Rgb::hsv(hue_of(fx.color) + u, 1.0, 1.0),
-            Palette::RainbowFlow => Rgb::hsv(hue_of(fx.color) + u - t * 1.2, 1.0, 1.0),
+            Palette::RainbowFlow => Rgb::hsv(hue_of(fx.color) + u - t * 1.2 * cs, 1.0, 1.0),
             Palette::Random => Rgb::hsv(self.random_hue + u * 0.15, 0.95, 1.0),
             Palette::Cycle => Rgb::hsv(hue_of(fx.color) + n as f32 * 0.137, 0.95, 1.0),
+            Palette::Multi => fx.color_list().sample(u, fx.hard),
+            Palette::MultiFlow => fx.color_list().sample_loop(u - t * 0.8 * cs, fx.hard),
+            Palette::MultiFade => {
+                // Eén kleur per seconde (bij snelheid 1), zacht overlopend naar de volgende.
+                let list = fx.color_list();
+                let k = list.n.max(1) as f32;
+                list.sample_loop((e as f32 * cs) / k, fx.hard)
+            }
+            Palette::MultiCycle => {
+                let list = fx.color_list();
+                let k = list.n.max(1) as u32;
+                list.colors[(n % k) as usize]
+            }
         }
     }
 
@@ -1454,5 +1697,65 @@ mod tests {
         for h in [0.0, 0.2, 0.5, 0.8] {
             assert!((hue_of(Rgb::hsv(h, 1.0, 1.0)) - h).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn old_effects_load_with_designer_fields_off() {
+        let old = r#"{"shape":"Ripple","palette":"Solid","color":{"r":255,"g":0,"b":0},"color2":{"r":255,"g":255,"b":255},"direction":"Auto","speed":1.0,"size":1.0,"brightness":1.0,"length":0.0,"neon":false}"#;
+        let fx: LightFx = serde_json::from_str(old).unwrap();
+        assert_eq!(fx.delay, 0.0);
+        assert_eq!(fx.saturation, 1.0);
+        assert_eq!(fx.color_speed, 1.0);
+        assert_eq!(fx.stops.n, 0);
+        // Zonder ontwerper-instellingen ziet het effect er precies hetzelfde uit.
+        let plain = LightFx::new(Shape::Ripple, Rgb::RED);
+        let a = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 7, 0);
+        let b = Instance::new(plain, (3.0, 3.0), 0.0, 1.0, 7, 0);
+        assert_eq!(a.sample(4.0, 3.0, 0.2), b.sample(4.0, 3.0, 0.2));
+    }
+
+    #[test]
+    fn delay_waits_and_fade_in_starts_dark() {
+        let fx = LightFx { delay: 1.0, ..LightFx::new(Shape::Glow, Rgb::WHITE) };
+        let i = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0);
+        assert!(i.alive(0.5), "tijdens het wachten is het effect er al");
+        assert!(i.sample(3.0, 3.0, 0.5).is_off(), "maar nog donker");
+        assert!(!i.sample(3.0, 3.0, 1.05).is_off(), "daarna gaat het aan");
+        let fx = LightFx { fade_in: 2.0, length: 4.0, ..LightFx::new(Shape::Hold, Rgb::WHITE) };
+        let i = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0);
+        let early = i.sample(3.0, 3.0, 0.1).r;
+        let later = i.sample(3.0, 3.0, 1.9).r;
+        assert!(early < later, "opkomen: {early} < {later}");
+        assert!(fx.duration() >= 2.0);
+    }
+
+    #[test]
+    fn own_color_list_blends_and_cycles() {
+        let s = Stops::from_slice(&[Rgb::RED, Rgb::GREEN, Rgb::BLUE]);
+        assert_eq!(s.sample(0.0, false), Rgb::RED);
+        assert_eq!(s.sample(0.5, false), Rgb::GREEN);
+        assert_eq!(s.sample(1.0, false), Rgb::BLUE);
+        assert_eq!(s.sample(0.2, true), Rgb::RED, "hard = vlakken");
+        let mid = s.sample(0.25, false);
+        assert!(mid.r > 100 && mid.g > 100, "zacht overlopen: {mid:?}");
+        // Elke druk de volgende kleur.
+        let fx = LightFx { palette: Palette::MultiCycle, stops: s, ..LightFx::new(Shape::Hold, Rgb::WHITE) };
+        let cols: Vec<Rgb> = (0..4).map(|n| Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, n).sample(3.0, 3.0, 0.1)).collect();
+        assert!(cols[0].r > cols[0].g && cols[1].g > cols[1].r && cols[2].b > cols[2].r, "{cols:?}");
+        assert_eq!(cols[3], cols[0]);
+        let mut s = Stops::from_slice(&[Rgb::RED, Rgb::GREEN, Rgb::BLUE]);
+        s.remove(0);
+        assert_eq!(s.as_slice(), &[Rgb::GREEN, Rgb::BLUE]);
+        for _ in 0..40 {
+            s.push(Rgb::WHITE);
+        }
+        assert_eq!(s.n as usize, MAX_STOPS);
+    }
+
+    #[test]
+    fn saturation_zero_is_grey() {
+        let fx = LightFx { saturation: 0.0, ..LightFx::new(Shape::Hold, Rgb::new(255, 0, 0)) };
+        let c = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0).sample(3.0, 3.0, 0.1);
+        assert!(c.r == c.g && c.g == c.b && c.r > 0, "{c:?}");
     }
 }

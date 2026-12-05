@@ -4,16 +4,13 @@
 
 mod analysis;
 mod audio;
-mod beat;
 mod config;
 mod device;
 mod game;
 mod lights;
 #[allow(dead_code)] // `ico` gebruikt alleen build.rs
 mod logo;
-mod piano;
 mod project;
-mod smf;
 mod song;
 mod ui;
 mod util;

@@ -37,13 +37,13 @@ struct Palette {
 }
 
 const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(238, 240, 243),
-    panel: Color32::from_rgb(255, 255, 255),
-    raised: Color32::from_rgb(245, 246, 248),
-    hover: Color32::from_rgb(236, 238, 241),
-    pressed: Color32::from_rgb(226, 229, 233),
-    border: Color32::from_rgb(230, 232, 236),
-    border_strong: Color32::from_rgb(205, 209, 215),
+    bg: Color32::from_rgb(226, 229, 233),
+    panel: Color32::from_rgb(246, 247, 249),
+    raised: Color32::from_rgb(236, 238, 241),
+    hover: Color32::from_rgb(227, 230, 234),
+    pressed: Color32::from_rgb(216, 220, 225),
+    border: Color32::from_rgb(220, 223, 228),
+    border_strong: Color32::from_rgb(195, 200, 207),
     text: Color32::from_rgb(22, 24, 29),
     muted: Color32::from_rgb(104, 110, 120),
     faint: Color32::from_rgb(158, 163, 172),
@@ -53,19 +53,19 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(10, 11, 13),
-    panel: Color32::from_rgb(21, 22, 26),
-    raised: Color32::from_rgb(30, 32, 37),
-    hover: Color32::from_rgb(38, 40, 46),
-    pressed: Color32::from_rgb(50, 53, 60),
-    border: Color32::from_rgb(42, 44, 50),
-    border_strong: Color32::from_rgb(64, 67, 75),
-    text: Color32::from_rgb(238, 240, 244),
-    muted: Color32::from_rgb(152, 157, 167),
-    faint: Color32::from_rgb(102, 107, 117),
-    accent: Color32::from_rgb(34, 208, 145),
-    accent_dim: Color32::from_rgb(20, 56, 44),
-    device: Color32::from_rgb(8, 8, 10),
+    bg: Color32::from_rgb(5, 5, 7),
+    panel: Color32::from_rgb(13, 14, 17),
+    raised: Color32::from_rgb(20, 21, 25),
+    hover: Color32::from_rgb(27, 29, 34),
+    pressed: Color32::from_rgb(37, 39, 45),
+    border: Color32::from_rgb(31, 33, 38),
+    border_strong: Color32::from_rgb(52, 55, 62),
+    text: Color32::from_rgb(232, 234, 238),
+    muted: Color32::from_rgb(142, 147, 157),
+    faint: Color32::from_rgb(92, 97, 107),
+    accent: Color32::from_rgb(30, 196, 137),
+    accent_dim: Color32::from_rgb(14, 44, 35),
+    device: Color32::from_rgb(4, 4, 6),
 };
 
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
@@ -203,6 +203,10 @@ pub mod icon {
     pub const PASTE: &str = "\u{E77F}";
     pub const METRONOME: &str = "\u{E916}";
     pub const PALETTE: &str = "\u{E790}";
+    pub const CHEVRON_DOWN: &str = "\u{E70D}";
+    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
+    pub const UP: &str = "\u{E74A}";
+    pub const DOWN: &str = "\u{E74B}";
 }
 
 /// Lettertypen: Segoe UI (+ semibold) en Segoe Fluent Icons uit Windows zelf.
@@ -257,11 +261,11 @@ pub fn semibold() -> FontFamily {
 pub fn apply(ctx: &egui::Context, dark: bool) {
     install_fonts(ctx);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        s.spacing.button_padding = Vec2::new(14.0, 6.0);
-        s.spacing.interact_size.y = 26.0;
+        s.spacing.item_spacing = Vec2::new(10.0, 8.0);
+        s.spacing.button_padding = Vec2::new(16.0, 7.0);
+        s.spacing.interact_size.y = 28.0;
         s.spacing.slider_rail_height = 4.0;
-        s.spacing.menu_margin = Margin::same(8);
+        s.spacing.menu_margin = Margin::same(14);
         s.spacing.combo_width = 170.0;
         s.spacing.scroll = egui::style::ScrollStyle::floating();
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
@@ -375,7 +379,73 @@ pub fn panel<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::U
 
 /// Kaart: iets lichter, rond vlak.
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(16)).show(ui, add).inner
+    egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(18)).show(ui, add).inner
+}
+
+/// Uitklapbare categorie: een rond vlak met een kop (pijltje, titel, optioneel een korte
+/// samenvatting rechts) en daaronder de inhoud. Onthoudt open/dicht per `id`.
+pub fn fold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, heading: &str, summary: &str, default_open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    let id = ui.make_persistent_id(id);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let mut out = None;
+    egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::symmetric(16, 4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let open = state.is_open();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+        if resp.clicked() {
+            state.toggle(ui);
+        }
+        let p = ui.painter();
+        let col = if resp.hovered() { TEXT() } else { MUTED() };
+        p.text(rect.left_center() + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, FontId::proportional(11.0), col);
+        p.text(rect.left_center() + Vec2::new(22.0, 0.0), egui::Align2::LEFT_CENTER, heading, FontId::new(14.0, semibold()), TEXT());
+        if !summary.is_empty() {
+            let max_w = rect.width() * 0.5;
+            let galley = p.layout(summary.to_string(), FontId::proportional(12.0), FAINT(), max_w);
+            let pos = egui::pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0);
+            p.galley(pos, galley, FAINT());
+        }
+        state.show_body_unindented(ui, |ui| {
+            ui.add_space(4.0);
+            out = Some(add(ui));
+            ui.add_space(12.0);
+        });
+    });
+    out
+}
+
+/// Getalveld waarin je zelf een waarde typt; komma en punt mogen allebei ("2,5" of "2.5").
+/// Ook slepen werkt. Geeft true als de waarde veranderd is.
+pub fn number(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize, suffix: &str) -> bool {
+    let suffix = suffix.to_string();
+    let lo = *range.start();
+    let hi = *range.end();
+    let speed = ((hi - lo) / 300.0).max(0.01);
+    let dv = egui::DragValue::new(value)
+        .range(range)
+        .speed(speed)
+        .max_decimals(decimals)
+        .min_decimals(0)
+        .custom_formatter(move |v, _| {
+            let s = format!("{v:.decimals$}");
+            let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+            format!("{}{suffix}", s.replace('.', ","))
+        })
+        .custom_parser(|t| {
+            let clean: String = t.trim().replace(',', ".").chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+            clean.parse::<f64>().ok()
+        });
+    let resp = egui::Frame::new().fill(HOVER()).corner_radius(CornerRadius::same(PILL)).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| ui.add_sized(Vec2::new(64.0, 26.0), dv)).inner;
+    resp.on_hover_text("Klik om zelf een waarde te typen (komma of punt), of sleep").changed()
+}
+
+/// Een rij met een label links en de bediening rechts (rustige opties-lijst).
+pub fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.label(RichText::new(label).size(13.0).color(MUTED()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    });
 }
 
 /// Kaart met een kopje.
@@ -406,7 +476,7 @@ pub fn button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
 /// Pil die aan of uit staat (filters, opties).
 pub fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
     let txt = if on { RichText::new(text).color(ON_ACCENT).family(semibold()) } else { RichText::new(text).color(TEXT()) };
-    ui.add(egui::Button::new(txt).fill(if on { ACCENT() } else { HOVER() }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 30.0)))
+    ui.add(egui::Button::new(txt).fill(if on { ACCENT() } else { PRESSED() }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 32.0)))
 }
 
 /// Opneemknop: rode pil, knippert tijdens opnemen.

@@ -168,18 +168,38 @@ impl Group {
     }
 }
 
-/// Knipmomenten op de tellen tussen `start` en `end`, met `per_beat` tikken per tel.
-pub fn beat_cuts(a: &Analysis, start: f64, end: f64, per_beat: usize) -> Vec<f64> {
-    let per_beat = per_beat.max(1);
-    let period = a.beat_period();
-    let mut out = Vec::new();
-    let mut t = a.beats.iter().copied().rfind(|&b| b <= start).unwrap_or(start);
-    while t < end {
-        let next = a.beats.iter().copied().find(|&b| b > t + 1e-6).unwrap_or(t + period);
-        for k in 0..per_beat {
-            out.push(t + (next - t) * k as f64 / per_beat as f64);
+/// Knipmomenten tussen `start` en `end`, elke `step` tellen: 1 = per tel, 0,5 = per halve tel,
+/// 1/3 = triolen, 2 = om de twee tellen. Volgt de gevonden tellen (ook als het tempo wat schuift);
+/// na de laatste tel gaat het verder met de gewone tellengte.
+pub fn beat_cuts(a: &Analysis, start: f64, end: f64, step: f64) -> Vec<f64> {
+    let step = if step.is_finite() { step.clamp(1.0 / 16.0, 64.0) } else { 1.0 };
+    let period = a.beat_period().max(1e-3);
+    let i0 = a.beats.iter().rposition(|&b| b <= start);
+    // Tijd van tel j, geteld vanaf de tel waar `start` in valt.
+    let at = |j: usize| -> f64 {
+        match i0 {
+            Some(i) => {
+                let k = i + j;
+                match a.beats.get(k) {
+                    Some(&t) => t,
+                    None => {
+                        let last = a.beats.len() - 1;
+                        a.beats[last] + (k - last) as f64 * period
+                    }
+                }
+            }
+            None => start + j as f64 * period,
         }
-        t = next;
+    };
+    let mut out = Vec::new();
+    for n in 0..100_000usize {
+        let pos = n as f64 * step;
+        let j = pos.floor() as usize;
+        let t = at(j) + (at(j + 1) - at(j)) * (pos - j as f64);
+        if t >= end {
+            break;
+        }
+        out.push(t);
     }
     out
 }
@@ -396,13 +416,14 @@ impl SongMap {
 
     /// Alle stukjes van groep `g` in tikken op dezelfde pad hakken, `per_beat` tikken per tel.
     /// Geeft het aantal extra stukjes terug.
-    pub fn chop_group(&mut self, g: usize, a: &Analysis, per_beat: usize) -> usize {
+    /// Elk stukje van groep `g` in tikken van `step` tellen hakken (zie [`beat_cuts`]).
+    pub fn chop_group(&mut self, g: usize, a: &Analysis, step: f64) -> usize {
         let mut extra = 0;
         let mut i = 0;
         while i < self.slices.len() {
             if self.slices[i].group == g {
                 let (s, e) = (self.slices[i].start, self.slices[i].end);
-                let n = self.chop_slice(i, &beat_cuts(a, s, e, per_beat));
+                let n = self.chop_slice(i, &beat_cuts(a, s, e, step));
                 extra += n;
                 i += n + 1;
             } else {
@@ -1461,9 +1482,24 @@ mod tests {
         let mut m = generate(&a, Difficulty::Easy);
         let g = m.slices[0].group;
         let before = m.slices.iter().filter(|s| s.group == g).count();
-        let extra = m.chop_group(g, &a, 1);
+        let extra = m.chop_group(g, &a, 1.0);
         assert!(extra >= before, "elk stukje van een maat wordt minstens 2 tikken: {extra}");
         assert_eq!(m.slices.iter().filter(|s| s.group == g).count(), before + extra);
+    }
+
+    #[test]
+    fn beat_cuts_follow_any_step_in_beats() {
+        let a = song();
+        let p = a.beat_period();
+        let s = a.beats[4];
+        let e = s + 4.0 * p - 1e-6;
+        assert_eq!(beat_cuts(&a, s, e, 1.0).len(), 4, "per tel");
+        assert_eq!(beat_cuts(&a, s, e, 0.5).len(), 8, "per halve tel");
+        assert_eq!(beat_cuts(&a, s, e, 2.0).len(), 2, "om de twee tellen");
+        assert_eq!(beat_cuts(&a, s, e, 1.0 / 3.0).len(), 12, "triolen");
+        let c = beat_cuts(&a, s, e, 0.25);
+        assert!(c.windows(2).all(|w| w[1] > w[0]), "oplopend");
+        assert!((c[1] - c[0] - p / 4.0).abs() < 0.02 * p);
     }
 
     #[test]

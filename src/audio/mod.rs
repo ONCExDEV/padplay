@@ -4,7 +4,6 @@ pub mod decode;
 pub mod drums;
 pub mod engine;
 pub mod fx;
-pub mod instruments;
 pub mod resample;
 
 pub use decode::{AudioData, decode_file, is_audio_file};

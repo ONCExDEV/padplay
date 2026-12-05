@@ -17,15 +17,6 @@ impl App {
         self.profiles = None;
     }
 
-    /// Naam van wat er nu gespeeld wordt.
-    pub(super) fn version_name(&self) -> String {
-        match self.versions.active.and_then(|i| self.versions.list.get(i)) {
-            Some(v) => v.name.clone(),
-            None if self.game.song.as_ref().is_some_and(|s| s.map.edited) => "Eigen indeling".into(),
-            None => "Automatisch".into(),
-        }
-    }
-
     /// Eigen aanpassingen die nog geen versie zijn eerst bewaren, zodat er nooit iets verloren gaat.
     pub(super) fn protect_unsaved(&mut self) {
         let Some(s) = &self.game.song else { return };

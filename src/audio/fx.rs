@@ -37,7 +37,8 @@ impl Default for TrackFx {
 }
 
 impl TrackFx {
-    /// Kant-en-klare instellingen: (naam, effecten).
+    /// Kant-en-klare instellingen: (naam, effecten). Gebruikt door het archief (Beat maken, piano).
+    #[allow(dead_code)]
     pub fn presets() -> [(&'static str, TrackFx); 6] {
         let d = TrackFx::default();
         [
@@ -70,6 +71,8 @@ impl Default for MasterFx {
 }
 
 impl MasterFx {
+    /// Gebruikt door het archief (Beat maken, piano).
+    #[allow(dead_code)]
     pub const DELAY_CHOICES: [(f32, &'static str); 5] = [(0.25, "1/16"), (0.5, "1/8"), (0.75, "1/8 ."), (1.0, "1/4"), (1.5, "1/4 .")];
 
     pub fn params(&self, bpm: f32) -> MasterParams {

@@ -2,7 +2,6 @@
 
 pub mod color;
 pub mod grid;
-pub mod keys;
 pub mod manager;
 pub mod model;
 pub mod palette;

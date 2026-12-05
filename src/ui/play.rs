@@ -216,6 +216,8 @@ impl App {
                 }
                 ui.add_space(12.0);
                 self.versions_bar(ui);
+                ui.add_space(12.0);
+                self.transport(ui, now);
             }
             None => {
                 ui.horizontal(|ui| {
@@ -224,6 +226,51 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Starten, pauzeren en stoppen, met de voortgang (klik = beginnen bij dat deel).
+    fn transport(&mut self, ui: &mut egui::Ui, now: f64) {
+        let Some(dur) = self.game.song.as_ref().map(|s| s.analysis.duration.max(0.1)) else { return };
+        let t = self.game.song_time(now).max(0.0);
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let playing = self.game.running && !self.game.paused;
+                if theme::round_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { "Pauze (spatie)" } else { "Start (spatie)" }, 38.0).clicked() {
+                    self.game.toggle_pause(now);
+                }
+                if theme::icon_button(ui, icon::RESTART, "Opnieuw (R)").clicked() {
+                    self.game.start(now);
+                }
+                if theme::icon_button(ui, icon::STOP, "Stop (Esc)").clicked() {
+                    self.game.stop();
+                }
+                if let Some(p) = self.current_path.clone() {
+                    let fav = self.cfg.is_favorite(&p);
+                    if theme::icon_button_sized(ui, if fav { icon::HEART_FILL } else { icon::HEART }, if fav { "Uit favorieten" } else { "Aan favorieten toevoegen" }, 32.0, fav).clicked() {
+                        self.cfg.toggle_favorite(&p);
+                        self.filter_dirty = true;
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(fmt_time(t)).size(11.5).color(theme::FAINT()));
+                let bar_w = (ui.available_width() - 52.0).max(60.0);
+                let frac = (t / dur) as f32;
+                let r = theme::progress_bar(ui, bar_w, frac, theme::TEXT());
+                if r.clicked()
+                    && self.game.mode != Mode::Free
+                    && let Some(pos) = r.interact_pointer_pos()
+                {
+                    let tt = ((pos.x - r.rect.left()) / r.rect.width()) as f64 * dur;
+                    let sec = self.game.song.as_ref().and_then(|s| s.analysis.section_at_bar(s.analysis.bar_at(tt)));
+                    if let Some(sec) = sec {
+                        self.game.start_from(sec, now);
+                    }
+                }
+                ui.label(RichText::new(fmt_time(dur)).size(11.5).color(theme::FAINT()));
+            });
+        });
     }
 
     fn mode_picker(&mut self, ui: &mut egui::Ui, now: f64) {

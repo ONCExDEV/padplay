@@ -223,7 +223,7 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
       (a rainbow sweep goes left and right at once), a pad on the edge goes to the opposite side, a corner goes diagonally.
     - Fixed directions: up, down, left, right, the 4 diagonals, **both sides horizontal**, **both sides vertical** and **all sides**.
   - **Snelheid** (*speed*), **grootte** (*size*) and **helderheid** (*brightness*).
-  - **Duur** (*duration*): Normaal (one animation) up to 30 seconds. A long effect keeps going cleanly
+  - **Duur** (*duration*): Normaal (one animation) up to 60 seconds. A long effect keeps going cleanly
     while the song plays.
     - Equalizer, plasma, fire, radar, waves and the like keep moving.
     - Ripples, sweeps, rain and the like repeat.
@@ -239,20 +239,36 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
   Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
   **drag it onto any pad**.
 - **Right-click a pad** for a quick menu. If the pad is part of the selection, the menu works on all selected
-  pads.
+  pads. The menu has categories you can fold open and closed.
   - **Kleur** (*colour*): 16 colours plus 8 neon colours. A neon colour also switches neon on. Pad and light
     effect take the colour together.
   - **Elke pad een andere kleur** (*every pad a different colour*): a rainbow across the selection, or across
     the whole page if you picked one pad. **Verrassing** (*surprise*) gives random colours.
-  - **Lichteffect** (*light effect*): neon on/off, and one click for glow, ripple, explosion, sweep, equalizer,
-    plasma, flames, sparkle, rain or tunnel.
-  - **Hoe lang het licht doorgaat** (*how long the light lasts*): Normaal, 2, 4, 8, 10 or 16 seconds.
+  - **Lichteffect** (*light effect*): neon on/off, one click for glow, ripple, explosion, sweep, equalizer,
+    plasma, flames, sparkle, rain or tunnel, your own presets, and a button for the light designer.
+  - **Hoe lang het licht doorgaat** (*how long the light lasts*): Normaal, 2, 4, 8, 10 or 16 seconds, or type
+    your own value (a comma or a dot both work, e.g. `2,5`).
   - **Vaker op deze pad drukken** (*press this pad more often*):
-    - *Doorgaan* (*continue*) +1, +2, +4 or "to the end of the section" puts the next pieces of the song on
-      this pad too. Press it a few times and the song simply continues, without repeating the same piece.
-    - *Tikken* (*taps*) chops every piece of the pad into taps per beat or per half beat.
+    - *Doorgaan* (*continue*) +1, +2, +4, your own number, or "to the end of the section" puts the next pieces
+      of the song on this pad too. Press it a few times and the song simply continues, without repeating the
+      same piece.
+    - *Tikken* (*taps*) chops every piece of the pad into taps: per beat, per ½ beat, per ¼ beat, every 2
+      beats, or every number of beats you type (`0,333` gives triplets).
   - Preview, copy, paste and remove effect.
   - Everything can be undone with Ctrl+Z.
+- **Licht-ontwerper** (*light designer*, button above the presets, in the quick menu or under *Eigen preset*):
+  build your own effect and save it as a preset. A large live preview (click a pad in it to start the effect
+  there; also shown on the real Launchpad), and every setting in its own category:
+  - **Vorm** and **Beweging**: all shapes, direction, speed and size.
+  - **Kleuren**: every colour mode, plus your own colour list with up to 16 colours. Use it as a gradient across
+    the shape, flowing, fading from colour to colour over time, or the next colour on every press. Soft or hard
+    transitions, colour speed, reorder, reverse, and quick sets (sunset, ocean, fire, ice, neon, forest, candy,
+    rainbow).
+  - **Timing**: duration, wait before starting, fade in and fade out.
+  - **Helderheid** (*brightness*): brightness, pulsing (rate and depth), flicker and neon.
+  - **Kleurtoon** (*tone*): saturation and hue drift (degrees per second).
+  - Saved presets show up under **Mijn presets** and in the quick menu. You can also put the effect straight on
+    the pads you had selected.
 - **Copy a style**: drag one pad onto another to copy its **colour and light effect** together, or use the copy/paste
   buttons (Ctrl+C / Ctrl+V). The style also goes onto the Windows clipboard, so you can paste it into another song.
 - **Eigen preset** (*own preset*) puts your current effect under **Mijn presets** (*My presets*).
@@ -302,58 +318,13 @@ See *Drumkit* above.
 
 Everything is saved automatically, per song and per version.
 
-## Beat maken (*Make beats*)
+## Beat maken and Piano (archived)
 
-A small step sequencer in the style of FL Studio, playable on the Launchpad.
+*Beat maken* (step sequencer) and *Piano* were taken out of the app on 2026-12-05. Their code (including
+the SoundFont download for GeneralUser GS, MIDI export and MIDI-keyboard support) is kept in
+[`archief/beat-en-piano`](archief/beat-en-piano/LEESMIJ.md), with steps to put them back.
 
-- **8 tracks × 16 steps, 8 patterns (A–H).** Click or drag over the grid to place steps.
-  Right-click a step to give it an accent. *Rij* (*chain*) plays patterns one after another.
-  Undo and redo work with Ctrl+Z and Ctrl+Y.
-- **Sounds per track:**
-  - **Drum:** the built-in drum sounds, each with its own tuning and length.
-  - **Instrument:** 11 built-in synths (piano, e-piano, organ, bells, pluck, synth bass, 808,
-    lead, pad, strings, trumpet). They need no download.
-  - **SoundFont:** the 287 instruments and drum kits from GeneralUser GS (32 MB, a one-time
-    download inside the app). You can also pick any other `.sf2` file.
-- **Pianorol (*piano roll*)** for melody tracks. Choose a scale and a root note so that
-  in-scale notes stand out, and pick the length of new notes.
-- **Recording:** press record and play. Your notes land in the pattern, rounded to the
-  nearest step.
-- **Tempo, swing and metronome.** *Tik* (*tap tempo*) sets the BPM from your taps.
-- **Effecten** (*effects*) per track: open the *Effecten* button in the track editor.
-  - Presets: Droog (*dry*), Ruimte (*room*), Grote zaal (*big hall*), Echo, Lo-fi and Vervormd (*distorted*).
-  - Sliders: Galm (*reverb*), Echo, Helderheid (*brightness*, a low-pass filter), Lage tonen weg (*low cut*),
-    Vervorming (*drive*) and Links/rechts (*pan*).
-  - Shared by all tracks: Echotijd (*echo time*, 1/16 to dotted 1/4, in time with the BPM), Herhalingen
-    (*repeats*) and Ruimte (*room size*). The echo is stereo ping-pong.
-  - Effects are heard live and are included in the WAV export, with an extra tail so the echo and reverb fade out.
-- **WAV:** exports the beat as an audio file.
-- **MIDI:** exports the beat as a `.mid` file (type 1, one MIDI track per sequencer track) for FL Studio,
-  Ableton, MuseScore and others. Drums go on channel 10 with General MIDI drum notes; instruments get their
-  program, volume, pan and reverb send. Without a chain the pattern repeats 4 times; with a chain the chain
-  plays once.
-- **MIDI keyboard:** a connected keyboard plays the selected track and records into the pattern. On a drum
-  track every key plays that track's drum.
-- **Computer keyboard:**
-  - Space plays and stops.
-  - A W S E D F T G Y H U J K O L P play notes as piano keys.
-  - Z and X change the octave.
-
-On the Launchpad:
-
-- **Top row:**
-  - play, record;
-  - steps 1–8 or 9–16 (press the current half again to follow the playhead);
-  - three views;
-  - metronome.
-- **Right column:** mute per track.
-- **Views:**
-  - *Stappen* (*steps*): two rows per track.
-  - *Drumpads:* eight large pads to play and record. Patterns are on the bottom row.
-  - *Toetsen* (*keys*): the selected track as a keyboard in the chosen scale.
-
-GeneralUser GS is by S. Christian Collins and can be used freely in music
-([license](https://github.com/mrbumpy409/GeneralUser-GS)).
+<!-- Old description of the piano, kept for when it comes back (the Beat maken text is in git history):
 
 ## Piano
 
@@ -382,6 +353,8 @@ A virtual piano you play with the computer keyboard, the mouse, a USB MIDI keybo
 - **On the Launchpad:**
   - the grid is a keyboard in fourths, like the Launchpad's own note mode;
   - the top row has octave down, octave up, sustain, record and play.
+
+-->
 
 ## Projecten (*Launchpad projects*)
 

@@ -73,6 +73,13 @@ impl LightEngine {
         self.last_section = None;
     }
 
+    /// Alle lopende effecten dit nieuwe effect geven (live bijwerken in de licht-ontwerper).
+    pub fn retune_all(&mut self, fx: &LightFx) {
+        for e in &mut self.effects {
+            e.retune(*fx);
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_count(&self) -> usize {
         self.effects.len()

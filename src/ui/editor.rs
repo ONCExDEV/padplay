@@ -197,7 +197,7 @@ const ONE_COLORS: [Rgb; 17] = {
 };
 
 /// Kleurkiezer: snelle kleuren, recente kleuren en een eigen kleur.
-fn color_row(ui: &mut egui::Ui, value: &mut Rgb, recent: &[Rgb]) -> bool {
+pub(super) fn color_row(ui: &mut egui::Ui, value: &mut Rgb, recent: &[Rgb]) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
@@ -254,6 +254,11 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
     if before.neon != after.neon {
         target.neon = after.neon;
     }
+    // Velden uit de licht-ontwerper.
+    macro_rules! same {
+        ($($f:ident),*) => {$( if before.$f != after.$f { target.$f = after.$f; } )*};
+    }
+    same!(stops, hard, color_speed, delay, fade_in, fade_out, pulse_rate, pulse_depth, flicker, saturation, hue_drift);
 }
 
 /// Felle neonkleuren voor het snelmenu.
@@ -283,8 +288,12 @@ enum PadAction {
     ClearFx,
     /// De volgende stukjes ook op deze pad (None = tot het eind van het deel).
     Continue(Option<usize>),
-    /// Elk stukje van deze pad in tikken per tel hakken.
-    Chop(usize),
+    /// Elk stukje van deze pad in tikken hakken: elke zoveel tellen (1 = per tel, 0,5 = per ½ tel).
+    Chop(f32),
+    /// Een eigen preset (uit de licht-ontwerper) op de pad zetten.
+    Preset(LightFx),
+    /// De licht-ontwerper openen met het effect van deze pad.
+    Designer,
 }
 
 /// Wat het menu moet weten over de pad(s) waarop rechts geklikt is.
@@ -296,115 +305,205 @@ struct PadMenuInfo {
     length: f32,
     shape: Option<Shape>,
     can_paste: bool,
+    /// Eigen presets: (naam, effect).
+    mine: Vec<(String, LightFx)>,
+}
+
+/// Getallen die je in het snelmenu zelf invult (blijven staan zolang de app open is).
+#[derive(Clone, Copy)]
+struct MenuNumbers {
+    length: f32,
+    more: f32,
+    step: f32,
+}
+
+impl Default for MenuNumbers {
+    fn default() -> Self {
+        Self { length: 6.0, more: 3.0, step: 1.0 }
+    }
 }
 
 fn pad_menu(ui: &mut egui::Ui, info: &PadMenuInfo, act: &mut Option<PadAction>) {
-    ui.set_width(318.0);
-    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+    ui.set_width(372.0);
+    ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+    let num_id = egui::Id::unique("pad_menu_numbers");
+    let mut nums: MenuNumbers = ui.data(|d| d.get_temp(num_id)).unwrap_or_default();
     let mut pick = |a: PadAction, ui: &mut egui::Ui, close: bool| {
         *act = Some(a);
         if close {
             ui.close();
         }
     };
+    // ---- Kop ----
     ui.horizontal(|ui| {
-        ui.label(theme::strong(&info.title));
+        ui.add_space(4.0);
+        ui.label(theme::strong(&info.title).size(15.0));
         ui.label(theme::small_label(&info.sub));
     });
     ui.add_space(2.0);
+
     // ---- Kleur ----
-    ui.label(theme::overline("Kleur"));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
-        for c in QUICK_COLORS {
-            if theme::swatch(ui, theme::led(c), false, 16.0).on_hover_text(c.to_hex()).clicked() {
-                pick(PadAction::Color(c), ui, false);
+    theme::fold(ui, "pm_color", "Kleur", "", true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for c in QUICK_COLORS {
+                if theme::swatch(ui, theme::led(c), false, 22.0).on_hover_text(c.to_hex()).clicked() {
+                    pick(PadAction::Color(c), ui, false);
+                }
             }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        });
+        ui.add_space(4.0);
         ui.label(theme::small_label("Neon"));
-        for c in NEON_COLORS {
-            if theme::swatch(ui, theme::led(c), false, 16.0).on_hover_text("Neonkleur: zet ook neon aan").clicked() {
-                pick(PadAction::NeonColor(c), ui, false);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for c in NEON_COLORS {
+                if theme::swatch(ui, theme::led(c), false, 22.0).on_hover_text("Neonkleur: zet ook neon aan").clicked() {
+                    pick(PadAction::NeonColor(c), ui, false);
+                }
             }
-        }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let tip = if info.multi { "De gekozen pads krijgen elk een andere kleur" } else { "Alle pads op deze pagina krijgen elk een andere kleur" };
+            if theme::pill(ui, "Elke pad een andere kleur", false).on_hover_text(tip).clicked() {
+                pick(PadAction::Spread, ui, false);
+            }
+            if theme::pill(ui, "Verrassing", false).on_hover_text("Willekeurige kleuren").clicked() {
+                pick(PadAction::Shuffle, ui, false);
+            }
+        });
     });
-    ui.horizontal(|ui| {
-        let tip = if info.multi { "De gekozen pads krijgen elk een andere kleur" } else { "Alle pads op deze pagina krijgen elk een andere kleur" };
-        if theme::pill(ui, "Elke pad een andere kleur", false).on_hover_text(tip).clicked() {
-            pick(PadAction::Spread, ui, false);
-        }
-        if theme::pill(ui, "Verrassing", false).on_hover_text("Willekeurige kleuren").clicked() {
-            pick(PadAction::Shuffle, ui, false);
-        }
-    });
-    ui.separator();
-    // ---- Licht ----
-    ui.horizontal(|ui| {
-        ui.label(theme::overline("Lichteffect"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.add_space(4.0);
+
+    // ---- Lichteffect ----
+    let shape_name = info.shape.map(|s| s.name()).unwrap_or("geen");
+    theme::fold(ui, "pm_light", "Lichteffect", shape_name, true, |ui| {
+        theme::row(ui, "Neon", |ui| {
             let mut neon = info.neon;
             if theme::toggle(ui, &mut neon).on_hover_text("Felle kleur, witte kern, bredere gloed").changed() {
                 pick(PadAction::Neon(neon), ui, false);
             }
-            ui.label(theme::small_label("Neon"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for s in QUICK_SHAPES {
+                if theme::pill(ui, s.name(), info.shape == Some(s)).clicked() {
+                    pick(PadAction::Shape(s), ui, false);
+                }
+            }
+        });
+        if !info.mine.is_empty() {
+            ui.add_space(6.0);
+            ui.label(theme::small_label("Mijn presets"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for (name, fx) in &info.mine {
+                    if theme::pill(ui, name, false).on_hover_text(fx.summary()).clicked() {
+                        pick(PadAction::Preset(*fx), ui, false);
+                    }
+                }
+            });
+        }
+        ui.add_space(6.0);
+        if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Eigen effect maken: kleuren, timing, helderheid en meer").clicked() {
+            pick(PadAction::Designer, ui, true);
+        }
+    });
+    ui.add_space(4.0);
+
+    // ---- Duur ----
+    let dur_sum = if info.length == 0.0 { "normaal".to_string() } else { format!("{} s", fmt_num(info.length)) };
+    theme::fold(ui, "pm_length", "Hoe lang het licht doorgaat", &dur_sum, true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (len, label) in LENGTHS {
+                let on = if len == 0.0 { info.length == 0.0 } else { (info.length - len).abs() < 0.01 };
+                if theme::pill(ui, label, on).clicked() {
+                    pick(PadAction::Length(len), ui, false);
+                }
+            }
+        });
+        theme::row(ui, "Eigen duur", |ui| {
+            if theme::pill(ui, "Toepassen", false).clicked() {
+                pick(PadAction::Length(nums.length), ui, false);
+            }
+            if theme::number(ui, &mut nums.length, 0.1..=lights::fx::MAX_LENGTH, 2, " s") {
+                pick(PadAction::Length(nums.length), ui, false);
+            }
         });
     });
-    ui.horizontal_wrapped(|ui| {
-        for s in QUICK_SHAPES {
-            if theme::pill(ui, s.name(), info.shape == Some(s)).clicked() {
-                pick(PadAction::Shape(s), ui, false);
+    ui.add_space(4.0);
+
+    // ---- Vaker drukken ----
+    theme::fold(ui, "pm_more", "Vaker op deze pad drukken", "", false, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(theme::overline("Doorgaan"));
+            theme::info(ui, "De volgende stukjes van het liedje komen ook op deze pad.\nDruk er een paar keer op en het liedje gaat gewoon verder.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (n, label) in [(Some(1), "+1"), (Some(2), "+2"), (Some(4), "+4"), (None, "tot eind van het deel")] {
+                if theme::pill(ui, label, false).on_hover_text("Volgende stukjes ook op deze pad").clicked() {
+                    pick(PadAction::Continue(n), ui, true);
+                }
             }
-        }
-    });
-    ui.label(theme::small_label("Hoe lang het licht doorgaat"));
-    ui.horizontal_wrapped(|ui| {
-        for (len, label) in LENGTHS {
-            let on = if len == 0.0 { info.length == 0.0 } else { (info.length - len).abs() < 0.01 };
-            if theme::pill(ui, label, on).clicked() {
-                pick(PadAction::Length(len), ui, false);
+        });
+        theme::row(ui, "Eigen aantal stukjes", |ui| {
+            if theme::pill(ui, "Toepassen", false).clicked() {
+                pick(PadAction::Continue(Some(nums.more.round().max(1.0) as usize)), ui, true);
             }
-        }
+            theme::number(ui, &mut nums.more, 1.0..=64.0, 0, "");
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(theme::overline("Tikken"));
+            theme::info(ui, "Elk stukje van deze pad wordt in tikken gehakt.\nEigen waarde in tellen: 1 = per tel, 0,5 = per halve tel, 0,25 = per kwart tel, 2 = om de twee tellen.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (step, label) in [(1.0, "per tel"), (0.5, "per ½ tel"), (0.25, "per ¼ tel"), (2.0, "per 2 tellen")] {
+                if theme::pill(ui, label, false).clicked() {
+                    pick(PadAction::Chop(step), ui, true);
+                }
+            }
+        });
+        theme::row(ui, "Elke zoveel tellen", |ui| {
+            if theme::pill(ui, "Toepassen", false).clicked() {
+                pick(PadAction::Chop(nums.step), ui, true);
+            }
+            theme::number(ui, &mut nums.step, 0.0625..=16.0, 3, " tel");
+        });
     });
-    ui.separator();
-    // ---- Meerdere keren tikken ----
+    ui.data_mut(|d| d.insert_temp(num_id, nums));
+
+    // ---- Acties ----
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(theme::overline("Vaker op deze pad drukken"));
-        theme::info(ui, "Doorgaan: de volgende stukjes van het liedje komen ook op deze pad.\nDruk er een paar keer op en het liedje gaat gewoon verder.\n\nTikken: elk stukje van deze pad wordt in tellen gehakt.");
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(theme::small_label("Doorgaan"));
-        for (n, label) in [(Some(1), "+1"), (Some(2), "+2"), (Some(4), "+4"), (None, "tot eind van het deel")] {
-            if theme::pill(ui, label, false).on_hover_text("Volgende stukjes ook op deze pad").clicked() {
-                pick(PadAction::Continue(n), ui, true);
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(theme::small_label("Tikken"));
-        for (n, label) in [(1usize, "per tel"), (2, "per ½ tel")] {
-            if theme::pill(ui, label, false).clicked() {
-                pick(PadAction::Chop(n), ui, true);
-            }
-        }
-    });
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui.add(egui::Button::new(theme::icon_text(icon::PLAY, "Voorbeeld")).frame(false)).clicked() {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if theme::button(ui, icon::PLAY, "Voorbeeld").clicked() {
             pick(PadAction::Preview, ui, false);
         }
-        if ui.add(egui::Button::new(theme::icon_text(icon::COPY, "Kopiëren")).frame(false)).clicked() {
+        if theme::icon_button(ui, icon::COPY, "Kleur en effect kopiëren").clicked() {
             pick(PadAction::Copy, ui, true);
         }
-        if ui.add_enabled(info.can_paste, egui::Button::new(theme::icon_text(icon::PASTE, "Plakken")).frame(false)).clicked() {
-            pick(PadAction::Paste, ui, true);
-        }
-        if ui.add(egui::Button::new(theme::icon_text(icon::DELETE, "Effect weg")).frame(false)).clicked() {
-            pick(PadAction::ClearFx, ui, true);
-        }
+        ui.add_enabled_ui(info.can_paste, |ui| {
+            if theme::icon_button(ui, icon::PASTE, "Plakken").clicked() {
+                pick(PadAction::Paste, ui, true);
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::button(ui, icon::DELETE, "Effect weg").clicked() {
+                pick(PadAction::ClearFx, ui, true);
+            }
+        });
     });
+}
+
+/// Getal zonder overbodige nullen, met een komma ("2,5", "4").
+pub(super) fn fmt_num(v: f32) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.replace('.', ",")
 }
 
 /// Snelle keuzes voor de duur van het licht (0 = automatisch).
@@ -435,8 +534,8 @@ fn length_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
 }
 
 /// Klein 8×8-voorbeeld van een effect dat steeds opnieuw afspeelt.
-fn paint_preview(painter: &egui::Painter, rect: Rect, fx: &LightFx, origin: (f32, f32), now: f64, seed: u64) {
-    let period = fx.duration() + 0.35;
+pub(super) fn paint_preview(painter: &egui::Painter, rect: Rect, fx: &LightFx, origin: (f32, f32), now: f64, seed: u64) {
+    let period = fx.wait() + fx.duration() + 0.35;
     let loop_n = (now / period).floor() as u32;
     let t = now.rem_euclid(period);
     let inst = Instance::new(*fx, origin, 0.0, 1.0, seed ^ loop_n as u64, loop_n);
@@ -960,6 +1059,7 @@ impl App {
             length: fx.filter(|f| f.is_long()).map(|f| f.length).unwrap_or(0.0),
             shape: fx.map(|f| f.shape),
             can_paste: self.editor.clip.is_some(),
+            mine: self.cfg.user_presets.iter().map(|u| (u.name.clone(), u.fx)).collect(),
         })
     }
 
@@ -986,6 +1086,10 @@ impl App {
             }
             PadAction::ClearFx => {
                 self.studio_clear_fx();
+                return;
+            }
+            PadAction::Designer => {
+                self.open_designer_for_selection();
                 return;
             }
             _ => {}
@@ -1080,11 +1184,21 @@ impl App {
                 structure = true;
                 self.toast_good(format!("{moved} {} nu ook op deze pad: druk er een paar keer op en het liedje gaat verder", if moved == 1 { "stukje staat" } else { "stukjes staan" }));
             }
-            PadAction::Chop(per_beat) => {
+            PadAction::Preset(fx) => {
+                for &g in &groups {
+                    let lights = &mut m.groups[g].lights;
+                    if layer < lights.len() {
+                        lights[layer] = fx;
+                    } else {
+                        lights.push(fx);
+                    }
+                }
+            }
+            PadAction::Chop(step) => {
                 let mut extra = 0;
                 // Hakken maakt geen nieuwe groepen, dus de nummers blijven kloppen.
                 for &g in &groups {
-                    extra += m.chop_group(g, &song.analysis, per_beat);
+                    extra += m.chop_group(g, &song.analysis, step as f64);
                 }
                 if extra == 0 {
                     self.toast_info("Deze stukjes zijn al zo kort als een tel");
@@ -1093,7 +1207,7 @@ impl App {
                 structure = true;
                 self.toast_good(format!("{extra} extra tikken op dezelfde pad"));
             }
-            PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx => {}
+            PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx | PadAction::Designer => {}
         }
         self.save_map();
         if structure {
@@ -1199,6 +1313,7 @@ impl App {
         let mut remember_color: Option<Rgb> = None;
         let mut preview = false;
         let mut save_preset: Option<UserPreset> = None;
+        let mut open_designer = false;
         let (mut copy, mut paste) = (false, false);
         let has_clip = self.editor.clip.is_some();
         {
@@ -1232,96 +1347,103 @@ impl App {
                     }
                 });
             });
-            ui.add_space(12.0);
-
-            // ---- Padkleur ----
-            ui.label(theme::overline("Padkleur"));
-            ui.add_space(2.0);
-            let mut c = grp.color;
-            if color_row(ui, &mut c, &recent) {
-                for &g in &groups {
-                    m.set_group_color(g, c);
-                }
-                remember_color = Some(c);
-                edit = true;
-            }
             ui.add_space(14.0);
 
+            // ---- Padkleur ----
+            theme::fold(ui, "insp_color", "Padkleur", &grp.color.to_hex(), true, |ui| {
+                let mut c = grp.color;
+                if color_row(ui, &mut c, &recent) {
+                    for &g in &groups {
+                        m.set_group_color(g, c);
+                    }
+                    remember_color = Some(c);
+                    edit = true;
+                }
+            });
+            ui.add_space(8.0);
+
             // ---- Lagen ----
-            ui.horizontal(|ui| {
-                ui.label(theme::overline("Lichteffect"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_add = m.groups[primary].lights.len() < 4;
-                    ui.add_enabled_ui(can_add, |ui| {
-                        if theme::icon_button_sized(ui, icon::ADD, "Laag toevoegen: meerdere effecten tegelijk", 24.0, false).clicked() {
-                            for &g in &groups {
-                                let col = m.groups[g].color;
-                                if m.groups[g].lights.len() < 4 {
-                                    m.groups[g].lights.push(LightFx::new(Shape::Glow, col));
+            let n_layers_now = m.groups[primary].lights.len();
+            let layers_sum = match n_layers_now {
+                0 => "geen".to_string(),
+                1 => "1 laag".to_string(),
+                n => format!("{n} lagen"),
+            };
+            theme::fold(ui, "insp_layers", "Lichteffect", &layers_sum, true, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::small_label("Lagen spelen tegelijk"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_add = m.groups[primary].lights.len() < 4;
+                        ui.add_enabled_ui(can_add, |ui| {
+                            if theme::icon_button_sized(ui, icon::ADD, "Laag toevoegen: meerdere effecten tegelijk", 24.0, false).clicked() {
+                                for &g in &groups {
+                                    let col = m.groups[g].color;
+                                    if m.groups[g].lights.len() < 4 {
+                                        m.groups[g].lights.push(LightFx::new(Shape::Glow, col));
+                                    }
                                 }
+                                self.editor.layer = m.groups[primary].lights.len().saturating_sub(1);
+                                edit = true;
                             }
-                            self.editor.layer = m.groups[primary].lights.len().saturating_sub(1);
-                            edit = true;
-                        }
+                        });
                     });
                 });
-            });
-            let n_layers = m.groups[primary].lights.len();
-            if n_layers == 0 {
-                ui.label(theme::small_label("Geen effect"));
-            }
-            self.editor.layer = self.editor.layer.min(n_layers.saturating_sub(1));
-            let mut remove: Option<usize> = None;
-            for (i, fx) in m.groups[primary].lights.iter().enumerate() {
-                let sel = i == self.editor.layer;
-                let name = presets::matching(fx).map(|p| p.name.to_string()).unwrap_or_else(|| fx.summary());
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-                let p = ui.painter();
-                let fill = if sel {
-                    theme::PRESSED()
-                } else if resp.hovered() {
-                    theme::HOVER()
-                } else {
-                    Color32::TRANSPARENT
-                };
-                p.rect_filled(rect, CornerRadius::same(8), fill);
-                let sw = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(12.0));
-                p.rect_filled(sw, CornerRadius::same(3), theme::led(fx.color));
-                if fx.palette == Palette::Gradient {
-                    let sw2 = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(12.0));
-                    p.rect_filled(sw2, CornerRadius::same(3), theme::led(fx.color2));
+                let n_layers = m.groups[primary].lights.len();
+                if n_layers == 0 {
+                    ui.label(theme::small_label("Geen effect"));
                 }
-                p.text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, format!("{}  {}", i + 1, name), FontId::proportional(13.0), theme::TEXT());
-                let del = Rect::from_center_size(rect.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(22.0));
-                let over_del = resp.hover_pos().is_some_and(|pp| del.contains(pp));
-                if resp.hovered() {
-                    p.text(del.center(), Align2::CENTER_CENTER, icon::DELETE, FontId::proportional(12.0), if over_del { theme::BAD } else { theme::MUTED() });
-                }
-                if resp.clicked() {
-                    if over_del {
-                        remove = Some(i);
+                self.editor.layer = self.editor.layer.min(n_layers.saturating_sub(1));
+                let mut remove: Option<usize> = None;
+                for (i, fx) in m.groups[primary].lights.iter().enumerate() {
+                    let sel = i == self.editor.layer;
+                    let name = presets::matching(fx).map(|p| p.name.to_string()).unwrap_or_else(|| fx.summary());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+                    let p = ui.painter();
+                    let fill = if sel {
+                        theme::PRESSED()
+                    } else if resp.hovered() {
+                        theme::HOVER()
                     } else {
-                        self.editor.layer = i;
+                        Color32::TRANSPARENT
+                    };
+                    p.rect_filled(rect, CornerRadius::same(8), fill);
+                    let sw = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(12.0));
+                    p.rect_filled(sw, CornerRadius::same(3), theme::led(fx.color));
+                    if fx.palette == Palette::Gradient {
+                        let sw2 = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(12.0));
+                        p.rect_filled(sw2, CornerRadius::same(3), theme::led(fx.color2));
+                    }
+                    p.text(rect.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, format!("{}  {}", i + 1, name), FontId::proportional(13.0), theme::TEXT());
+                    let del = Rect::from_center_size(rect.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(22.0));
+                    let over_del = resp.hover_pos().is_some_and(|pp| del.contains(pp));
+                    if resp.hovered() {
+                        p.text(del.center(), Align2::CENTER_CENTER, icon::DELETE, FontId::proportional(12.0), if over_del { theme::BAD } else { theme::MUTED() });
+                    }
+                    if resp.clicked() {
+                        if over_del {
+                            remove = Some(i);
+                        } else {
+                            self.editor.layer = i;
+                        }
                     }
                 }
-            }
-            if let Some(i) = remove {
-                for &g in &groups {
-                    if i < m.groups[g].lights.len() {
-                        m.groups[g].lights.remove(i);
+                if let Some(i) = remove {
+                    for &g in &groups {
+                        if i < m.groups[g].lights.len() {
+                            m.groups[g].lights.remove(i);
+                        }
                     }
+                    self.editor.layer = self.editor.layer.saturating_sub(1);
+                    edit = true;
                 }
-                self.editor.layer = self.editor.layer.saturating_sub(1);
-                edit = true;
-            }
+            });
 
             // ---- Laag bewerken ----
             let layer = self.editor.layer;
             if let Some(before) = m.groups[primary].lights.get(layer).copied() {
                 let mut fx = before;
-                ui.add_space(12.0);
-                theme::card(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                ui.add_space(8.0);
+                theme::fold(ui, "insp_fx", &format!("Laag {}", layer + 1), fx.shape.name(), true, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     // Vorm.
                     ui.label(theme::overline("Vorm"));
@@ -1359,6 +1481,17 @@ impl App {
                             remember_color = Some(fx.color2);
                         }
                     }
+                    if fx.palette.uses_stops() {
+                        let list = fx.color_list();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            for c in list.as_slice() {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                ui.painter().rect_filled(r, CornerRadius::same(4), theme::led(*c));
+                            }
+                        });
+                        ui.label(theme::small_label("Je eigen kleurenlijst stel je in met de licht-ontwerper"));
+                    }
                     // Richting.
                     ui.add_enabled_ui(fx.shape.uses_direction(), |ui| {
                         ui.label(theme::overline("Richting"));
@@ -1381,6 +1514,10 @@ impl App {
                             });
                         });
                     });
+                });
+                ui.add_space(8.0);
+                theme::fold(ui, "insp_timing", "Timing en helderheid", "", false, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     // Schuifjes.
                     ui.label(theme::overline("Snelheid"));
                     ui.add(egui::Slider::new(&mut fx.speed, 0.25..=4.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.2}×")));
@@ -1401,21 +1538,21 @@ impl App {
                             }
                         });
                     });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if theme::button(ui, icon::PLAY, "Voorbeeld").clicked() {
-                            preview = true;
-                        }
-                        if theme::button(ui, icon::DICE, "Verras me").on_hover_text("Willekeurige vorm, kleur en richting").clicked() {
-                            let rng = &mut self.editor.rng;
-                            fx.shape = Shape::ALL[rng.below(Shape::ALL.len())];
-                            fx.palette = [Palette::Solid, Palette::Gradient, Palette::Rainbow, Palette::RainbowFlow][rng.below(4)];
-                            fx.direction = Direction::ALL[rng.below(Direction::ALL.len())];
-                            fx.color2 = QUICK_COLORS[rng.below(QUICK_COLORS.len())];
-                            fx.speed = 0.7 + rng.float() * 0.8;
-                            fx.size = 0.8 + rng.float() * 1.5;
-                        }
-                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::button(ui, icon::PLAY, "Voorbeeld").clicked() {
+                        preview = true;
+                    }
+                    if theme::button(ui, icon::DICE, "Verras me").on_hover_text("Willekeurige vorm, kleur en richting").clicked() {
+                        let rng = &mut self.editor.rng;
+                        fx.shape = Shape::ALL[rng.below(Shape::ALL.len())];
+                        fx.palette = [Palette::Solid, Palette::Gradient, Palette::Rainbow, Palette::RainbowFlow][rng.below(4)];
+                        fx.direction = Direction::ALL[rng.below(Direction::ALL.len())];
+                        fx.color2 = QUICK_COLORS[rng.below(QUICK_COLORS.len())];
+                        fx.speed = 0.7 + rng.float() * 0.8;
+                        fx.size = 0.8 + rng.float() * 1.5;
+                    }
                 });
                 if fx != before {
                     for &g in &groups {
@@ -1432,57 +1569,71 @@ impl App {
                         preview = true;
                     }
                 }
-                // Als preset bewaren.
-                ui.add_space(14.0);
-                ui.label(theme::overline("Eigen preset"));
-                ui.horizontal(|ui| {
-                    let te = egui::TextEdit::singleline(&mut self.editor.new_preset_name).hint_text("Naam").desired_width(ui.available_width() - 44.0);
-                    ui.add(te);
-                    let ok = !self.editor.new_preset_name.trim().is_empty();
-                    ui.add_enabled_ui(ok, |ui| {
-                        if theme::icon_button(ui, icon::SAVE, "Bewaar dit effect bij 'Mijn presets'").clicked() {
-                            save_preset = Some(UserPreset { name: self.editor.new_preset_name.trim().to_string(), fx });
-                        }
+                // Als preset bewaren, of verder in de licht-ontwerper.
+                ui.add_space(10.0);
+                theme::fold(ui, "insp_preset", "Eigen preset", "", false, |ui| {
+                    ui.horizontal(|ui| {
+                        let te = egui::TextEdit::singleline(&mut self.editor.new_preset_name).hint_text("Naam").desired_width(ui.available_width() - 44.0);
+                        ui.add(te);
+                        let ok = !self.editor.new_preset_name.trim().is_empty();
+                        ui.add_enabled_ui(ok, |ui| {
+                            if theme::icon_button(ui, icon::SAVE, "Bewaar dit effect bij 'Mijn presets'").clicked() {
+                                save_preset = Some(UserPreset { name: self.editor.new_preset_name.trim().to_string(), fx });
+                            }
+                        });
                     });
+                    ui.add_space(4.0);
+                    if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Meerdere kleuren, timing, kloppen, flikkeren en meer").clicked() {
+                        open_designer = true;
+                    }
                 });
+            } else {
+                ui.add_space(10.0);
+                if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Eigen effect maken en als preset bewaren").clicked() {
+                    open_designer = true;
+                }
             }
 
             // ---- Kopiëren ----
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.label(theme::overline("Ook gebruiken op"));
-                theme::info(ui, "Effect = alleen het lichteffect\nKleur + effect = de hele stijl");
-            });
-            ui.add_space(2.0);
-            let id = ui.scope_id().with("copy_with_color");
-            let mut with_color = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-            if let Some(i) = theme::segmented(ui, &["Effect", "Kleur + effect"], with_color as usize, &[]) {
-                with_color = i == 1;
-            }
-            ui.data_mut(|d| d.insert_temp(id, with_color));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                let page = self.editor.page;
-                let label = grp.label;
-                let mut targets: Option<Vec<usize>> = None;
-                if theme::pill(ui, "Pagina", false).clicked() {
-                    targets = Some(m.groups_on_page(page).map(|(g, _)| g).collect());
+            ui.add_space(8.0);
+            theme::fold(ui, "insp_copy", "Ook gebruiken op", "", false, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::small_label("Wat kopiëren"));
+                    theme::info(ui, "Effect = alleen het lichteffect\nKleur + effect = de hele stijl");
+                });
+                let id = ui.scope_id().with("copy_with_color");
+                let mut with_color = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+                if let Some(i) = theme::segmented(ui, &["Effect", "Kleur + effect"], with_color as usize, &[]) {
+                    with_color = i == 1;
                 }
-                if theme::pill(ui, &section_name, false).on_hover_text("Alle pads van dit deel").clicked() {
-                    targets = Some(m.groups.iter().enumerate().filter(|(_, g)| g.label == label).map(|(i, _)| i).collect());
-                }
-                if theme::pill(ui, "Alle pads", false).clicked() {
-                    targets = Some((0..m.groups.len()).collect());
-                }
-                if let Some(t) = targets {
-                    if with_color {
-                        m.copy_style(primary, &t);
-                    } else {
-                        m.copy_lights(primary, &t);
+                ui.data_mut(|d| d.insert_temp(id, with_color));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    let page = self.editor.page;
+                    let label = grp.label;
+                    let mut targets: Option<Vec<usize>> = None;
+                    if theme::pill(ui, "Pagina", false).clicked() {
+                        targets = Some(m.groups_on_page(page).map(|(g, _)| g).collect());
                     }
-                    edit = true;
-                }
+                    if theme::pill(ui, &section_name, false).on_hover_text("Alle pads van dit deel").clicked() {
+                        targets = Some(m.groups.iter().enumerate().filter(|(_, g)| g.label == label).map(|(i, _)| i).collect());
+                    }
+                    if theme::pill(ui, "Alle pads", false).clicked() {
+                        targets = Some((0..m.groups.len()).collect());
+                    }
+                    if let Some(t) = targets {
+                        if with_color {
+                            m.copy_style(primary, &t);
+                        } else {
+                            m.copy_lights(primary, &t);
+                        }
+                        edit = true;
+                    }
+                });
             });
+        }
+        if open_designer {
+            self.open_designer_for_selection();
         }
         if let Some(c) = remember_color {
             self.cfg.recent_colors.retain(|x| *x != c);
@@ -1511,6 +1662,28 @@ impl App {
         }
     }
 
+    /// De licht-ontwerper openen met het effect (en de plek) van de gekozen pad.
+    pub(super) fn open_designer_for_selection(&mut self) {
+        let groups = self.selected_groups();
+        let layer = self.editor.layer;
+        let (fx, origin) = match (groups.first(), &self.game.song) {
+            (Some(&g), Some(s)) => {
+                let grp = &s.map.groups[g];
+                let fx = grp.lights.get(layer.min(grp.lights.len().saturating_sub(1))).copied().unwrap_or_else(|| LightFx::new(Shape::Ripple, grp.color));
+                (fx, lights::pos(grp.pad))
+            }
+            _ => (LightFx::new(Shape::Ripple, Rgb::new(0, 200, 255)), (3.0, 4.0)),
+        };
+        let layer = groups.first().and_then(|&g| self.game.song.as_ref().map(|s| layer.min(s.map.groups[g].lights.len()))).unwrap_or(0);
+        let mut d = super::designer::Designer::new(fx, origin, groups, layer);
+        if let Some(p) = self.cfg.user_presets.iter().find(|u| u.fx == fx) {
+            d.name = p.name.clone();
+        }
+        self.designer = Some(d);
+        // Een open snelmenu hoort niet boven de ontwerper te blijven staan.
+        egui::Popup::close_all(&self.ctx);
+    }
+
     /// Laat de effecten van de gekozen pads zien (zonder geluid).
     fn preview_selection(&mut self, now: f64) {
         let Some(s) = &self.game.song else { return };
@@ -1524,16 +1697,27 @@ impl App {
     }
 
     fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
-        // Zoeken + filters.
-        egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-                ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoeken").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
-                if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
-                    self.editor.preset_search.clear();
-                }
+        // Zoeken + filters, met de licht-ontwerper ernaast.
+        let mut open_designer = false;
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 170.0;
+            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
+                ui.set_width(w.max(120.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
+                    ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoeken").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
+                    if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
+                        self.editor.preset_search.clear();
+                    }
+                });
             });
+            if theme::button(ui, icon::PALETTE, "Licht-ontwerper").on_hover_text("Eigen preset maken: meerdere kleuren, timing, helderheid en meer").clicked() {
+                open_designer = true;
+            }
         });
+        if open_designer {
+            self.open_designer_for_selection();
+        }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
