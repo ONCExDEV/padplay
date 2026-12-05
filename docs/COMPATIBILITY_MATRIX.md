@@ -1,0 +1,44 @@
+# Compatibiliteitsmatrix
+
+Gemeten op 2026-12-05 met `padplay --compat-report` op 5 lokale projecten (Bilewater, Carol of the
+BASS, Dash, Senorita, xenogenesis). **Alles gesimuleerd, niet op hardware.** De projecten zelf worden
+niet meegeleverd.
+
+## Resultaat per project
+
+| Project | Status | Pagina's | Knoppen ingedrukt | Stil | Lampjes na Stop | Automatisch: noten zonder knop |
+|---|---|---|---|---|---|---|
+| Bilewater | Speelbaar | 7 | 226 | 0 | 0 | 0 |
+| Carol of the BASS | Speelbaar | 6 | 318 | 0 | 0 | 0 |
+| Dash | Speelbaar | 5 | 219 | 0 | 0 | 0 |
+| Senorita | Speelbaar | 5 | 186 | 0 | 0 | 1 (pagina 3, noot 38) |
+| xenogenesis | Speelbaar | 3 | 144 | 0 | 0 | 1 (pagina 2, noot 49) |
+
+"Stil" = knoppen die bij indrukken geen geluid en geen licht geven. "Speelbaar" betekent dat er geen
+blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Ableton.
+
+## Gedeelde oorzaken (meest geraakte eerst)
+
+| Oorzaak | Projecten | Gevolg |
+|---|---|---|
+| Audio-effecten werken deels | 5 | EQ, filters e.d. worden niet toegepast. |
+| Limiter benaderd | 5 | Alleen de versterking; begrenzing door PadPlay zelf. |
+| Project Control niet nagebootst | 5 | Kaskobi-bediening; geen invloed op klank of licht gevonden. |
+| RGB-lichteffecten deels | 4 | Een deel van de RGB-lichten speelt met paletkleuren. |
+| Depths Mixer / Selector benaderd | 3 | Lagen van Depths worden vereenvoudigd. |
+| Automatisering deels | 2 | Alleen paginawissels uit automatisering worden gevolgd. |
+| Multi Effect benaderd | 2 | Round-robin nagebootst, overige opties niet. |
+| Resonator v3.0 (kruis/lijn/puls) benaderd | 1–2 | Vormen nagebootst uit metingen in Ableton. |
+| Resonator v3.0.1, Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert), EQ Eight | 1 elk | Niet nagebootst. |
+| MidiVelocity (xenogenesis, lichtspoor) | 1 | Niet nagebootst; bereik 1–127 is bijna neutraal, maar dat is niet bewezen. |
+
+## Opgelost in deze ronde
+
+- **MidiVelocity met vaste uitkomst op het tutorialspoor** (Dash: Out Low = Out Hi = 57). Dat is de
+  gidskleur van de tutorial; PadPlay gebruikte daar eerst de standaardkleur. Nu: gidskleur 57,
+  device "Nagebootst". Regressietest: `fixed_velocity_on_tutorial_sets_guide_color`.
+- Kopieën als "Project Control-1" vallen nu onder dezelfde oorzaak als "Project Control".
+
+## Formaten
+
+Zie [PROJECT_FORMATS.md](PROJECT_FORMATS.md).

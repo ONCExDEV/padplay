@@ -24,6 +24,11 @@ fn main() {
         cli_analyze(&args[2..]);
         return;
     }
+    if args.len() > 2 && args[1] == "--compat-report" {
+        attach_console();
+        let code = cli_compat(&args[2..]);
+        std::process::exit(code);
+    }
     // Maar één PadPlay tegelijk: twee vensters zouden elkaars bibliotheek en instellingen overschrijven.
     let lock_path = util::data_dir().join("padplay.lock");
     let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {
@@ -100,6 +105,69 @@ fn attach_console() {}
 fn app_icon() -> egui::IconData {
     let n = 128;
     egui::IconData { rgba: logo::rgba(n), width: n, height: n }
+}
+
+/// `padplay --compat-report <map of project…> [--out <map>] [--baseline <json>] [--no-decode]`
+///
+/// Lichtte alle projecten door (import, samples, virtuele Launchpad, Automatisch) en schrijft
+/// `compat-report.json` en `compat-report.md`. Met `--baseline` wordt vergeleken met een eerdere
+/// meting; bij een regressie is de exitcode 2.
+fn cli_compat(args: &[String]) -> i32 {
+    let mut inputs = Vec::new();
+    let mut out = std::path::PathBuf::from("compat-report");
+    let mut baseline: Option<std::path::PathBuf> = None;
+    let mut decode = true;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" if i + 1 < args.len() => {
+                out = args[i + 1].clone().into();
+                i += 1;
+            }
+            "--baseline" if i + 1 < args.len() => {
+                baseline = Some(args[i + 1].clone().into());
+                i += 1;
+            }
+            "--no-decode" => decode = false,
+            a => inputs.push(std::path::PathBuf::from(a)),
+        }
+        i += 1;
+    }
+    let mut paths = Vec::new();
+    for p in &inputs {
+        paths.extend(project::diagnose::find_projects(p));
+    }
+    if paths.is_empty() {
+        println!("Geen projecten gevonden.");
+        return 1;
+    }
+    println!("{} project(en) doorlichten (gesimuleerd, zonder hardware)…", paths.len());
+    let mut report = project::diagnose::run_batch(&paths, decode, &mut |i, n, name| println!("[{}/{n}] {name}", i + 1));
+    if let Some(b) = &baseline {
+        match util::load_json::<project::diagnose::BatchReport>(b) {
+            Some(old) => report.regressions = project::diagnose::regressions(&old, &report),
+            None => println!("Vorige meting {} niet leesbaar; geen vergelijking.", b.display()),
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        println!("Kan {} niet maken: {e}", out.display());
+        return 1;
+    }
+    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+    let _ = std::fs::write(out.join("compat-report.json"), json);
+    let _ = std::fs::write(out.join("compat-report.md"), project::diagnose::to_markdown(&report));
+    for p in &report.projects {
+        println!("  {:45} {}", if p.title.is_empty() { &p.source } else { &p.title }, p.status);
+    }
+    println!("{} oorzaak/oorzaken. Rapport: {}", report.root_causes.len(), out.display());
+    if !report.regressions.is_empty() {
+        println!("REGRESSIES:");
+        for r in &report.regressions {
+            println!("  {r}");
+        }
+        return 2;
+    }
+    0
 }
 
 /// `padplay --analyze bestand…` : analyse in de terminal (handig om te testen).

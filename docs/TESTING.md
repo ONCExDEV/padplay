@@ -1,0 +1,37 @@
+# Testen
+
+## Unit- en regressietests
+
+```powershell
+cargo test
+```
+
+Stand 2026-12-05: 178 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
+nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
+
+- `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
+- `ableton::tests::fixed_velocity_on_tutorial_sets_guide_color` – regressie voor Dash.
+- `diagnose::tests::*` – groeperen van oorzaken, regressies, simulatie van een klein project.
+- Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
+
+## Batch-diagnose van projecten
+
+```powershell
+padplay --compat-report "Launchpad Projects" --out compat-report --baseline vorige\compat-report.json
+```
+
+Schrijft `compat-report.json` (machineleesbaar) en `compat-report.md` (leesbaar). Per project:
+import, samples, elke knop indrukken op een virtuele Launchpad, lampjes na Stop, en de
+Automatisch-tijdlijn in gesimuleerde tijd. Oorzaken worden gegroepeerd en gesorteerd op het aantal
+geraakte projecten. Met `--baseline` worden regressies gemeld en is de exitcode 2.
+
+**Elk rapport zegt `verification: "simulated"`.** Er is geen hardware-test in deze pijplijn.
+
+Zet bij testen `PADPLAY_DATA_DIR` op een kopie van de gegevens, zodat de echte bibliotheek niet
+wordt aangeraakt.
+
+## Niet geautomatiseerd
+
+- Hardware-uitvoer (lampjes op een echte Launchpad).
+- Klankvergelijking met Ableton (geen golden audio-bestanden).
+- Vertragingsmeting.

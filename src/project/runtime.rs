@@ -226,7 +226,7 @@ pub struct Sound {
 }
 
 /// Alle samples decoderen en omzetten naar de samplefrequentie van de geluidskaart.
-fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &Mutex<View>, waker: &Arc<dyn Fn() + Send + Sync>) -> Vec<Option<Sound>> {
+pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &Mutex<View>, waker: &Arc<dyn Fn() + Send + Sync>) -> Vec<Option<Sound>> {
     let t0 = Instant::now();
     let limits = super::limits::Limits::default();
     let mut files: HashMap<(String, u32), Option<SongBuffer>> = HashMap::new();
@@ -401,6 +401,9 @@ pub struct Rt {
     sounds_started: u64,
     light_events: u64,
     last_view: Instant,
+    /// Drukken op een noot zonder knop op de huidige pagina: (pagina, noot) → aantal.
+    /// In Automatisch wijst dit op een fout in de pagina- of notenindeling.
+    unbound: HashMap<(usize, u8), u32>,
 }
 
 impl Rt {
@@ -431,7 +434,43 @@ impl Rt {
             sounds_started: 0,
             light_events: 0,
             last_view: Instant::now(),
+            unbound: HashMap::new(),
         }
+    }
+
+    /// Huidige pagina.
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    /// Direct naar een pagina (diagnose: elke pagina aflopen).
+    pub(super) fn jump_page(&mut self, page: usize) {
+        self.set_page(page);
+    }
+
+    /// (gestarte klanken, lichtgebeurtenissen).
+    pub(super) fn counters(&self) -> (u64, u64) {
+        (self.sounds_started, self.light_events)
+    }
+
+    /// Drukken zonder knop, per (pagina, noot).
+    pub(super) fn unbound(&self) -> &HashMap<(usize, u8), u32> {
+        &self.unbound
+    }
+
+    /// Niets meer gepland en geen lichteffect meer bezig.
+    pub(super) fn idle(&self) -> bool {
+        self.queue.is_empty() && self.plays.is_empty()
+    }
+
+    /// Wanneer er weer iets te doen is.
+    pub(super) fn wake_at(&self, now: Instant) -> Option<Instant> {
+        self.next_wake(now)
+    }
+
+    /// Wat elk lampje (per noot) nu toont: paletkleur, 0 = uit.
+    pub(super) fn led_state(&self) -> &[u8; 128] {
+        &self.leds
     }
 
     fn spb(&self) -> f64 {
@@ -487,7 +526,10 @@ impl Rt {
             return;
         }
         let page = self.page;
-        let Some(b) = self.project.binding(page, note).cloned() else { return };
+        let Some(b) = self.project.binding(page, note).cloned() else {
+            *self.unbound.entry((page, note)).or_insert(0) += 1;
+            return;
+        };
         self.held.insert(note, page);
         for (i, a) in b.press.iter().enumerate() {
             match a {
@@ -796,6 +838,31 @@ impl Rt {
     #[cfg(test)]
     fn leds(&self) -> &[u8; 128] {
         &self.leds
+    }
+}
+
+/// Telt wat er naar de geluidskaart gaat, zonder geluid (diagnose en tests).
+#[derive(Default)]
+pub(super) struct CountingOut {
+    pub plays: std::sync::atomic::AtomicU64,
+    pub releases: std::sync::atomic::AtomicU64,
+}
+
+pub(super) struct SharedCounter(pub Arc<CountingOut>);
+
+impl AudioOut for SharedCounter {
+    fn play(&self, _at: Instant, _opts: PlayOpts, _buf: SongBuffer) {
+        self.0.plays.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn release(&self, _at: Instant, _group: u8, _secs: f32) {
+        self.0.releases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn cancel(&self) {}
+    fn rate(&self) -> u32 {
+        48_000
+    }
+    fn latency(&self) -> f64 {
+        0.0
     }
 }
 

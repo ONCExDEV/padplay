@@ -1,0 +1,32 @@
+# Voortgang (masterplan "Universal Launchpad Studio")
+
+Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders vermeld.
+
+| Onderdeel | Stand |
+|---|---|
+| Ableton `.als`, map, ZIP | Klaar |
+| Kaskobi-devices (register met niveaus) | Klaar, met open punten (zie compatibiliteitsmatrix) |
+| Veilig importeren (ZIP, XML, paden) | Klaar |
+| Geen stil weglaten: rapport per device en onderdeel | Klaar |
+| Batch-diagnose met oorzaken, JSON + Markdown, regressies | Klaar (deze ronde) |
+| Virtuele Launchpad (Mini MK3-uiterlijk) met randlicht | Klaar, alleen op scherm gecontroleerd |
+| Launchpad-protocollen alle generaties | Code aanwezig; alleen Mini MK3 aangesloten geweest |
+| Audio-engine met lage vertraging | Aanwezig; vertraging niet gemeten |
+| Lichteffecten voor eigen liedjes, editor | Klaar |
+| Muziekbibliotheek en projectbibliotheek gescheiden | Klaar |
+| Apollo `.approj` | Onderzocht, niet gebouwd |
+| UniPack | Niet gebouwd |
+| Spotify / YouTube Music, previews | Niet gebouwd |
+| MP3-conversie 192 kbps | Niet gebouwd |
+| Reactieve lichtshow op willekeurige audio | Deels (lichteffecten op eigen liedjes volgen de analyse) |
+| Hardware-verificatie in de testpijplijn | Niet gebouwd |
+| Golden audio-tests tegen Ableton | Niet gebouwd |
+| Depths-lagen, Resonator v3.0.1, Iris | Niet gebouwd |
+
+## Deze ronde
+
+1. Repositories onderzocht ([REPOSITORY_RESEARCH.md](REPOSITORY_RESEARCH.md)).
+2. `padplay --compat-report` gebouwd en op 5 projecten gedraaid.
+3. Grootste oplosbare oorzaak: Velocity met vaste uitkomst op het tutorialspoor → gidskleur (Dash).
+4. Devicekopieën ("-1") in één oorzaak.
+5. Deze documentatie.

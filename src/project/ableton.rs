@@ -118,6 +118,27 @@ fn pitcher_passes_through(d: Node<'_>) -> bool {
     d.val_f64("Pitch/Manual").unwrap_or(0.0) == 0.0 && d.val_f64("Lowest/Manual").unwrap_or(0.0) <= 0.0 && d.val_f64("Range/Manual").unwrap_or(127.0) >= 127.0
 }
 
+/// Een Ableton Velocity-effect dat elke noot dezelfde aanslag geeft, of `None`.
+///
+/// - Mode 2 (Fixed): altijd Out Hi.
+/// - Mode 0 (Clip) met Out Low == Out Hi: elke noot (ook buiten het bereik, die wordt geknipt)
+///   komt op die ene waarde uit.
+///
+/// Random moet 0 zijn; anders varieert de uitkomst. Gate (Mode 1) laat noten weg en telt niet.
+fn velocity_fixed(d: Node<'_>) -> Option<u8> {
+    if !is_on(d) || d.val_f64("Random/Manual").unwrap_or(0.0) != 0.0 {
+        return None;
+    }
+    let hi = d.val_f64("MaxOut/Manual")?;
+    let lo = d.val_f64("MinOut/Manual")?;
+    let v = match d.val_f64("Mode/Manual").unwrap_or(0.0) as i32 {
+        2 => hi,
+        0 if lo == hi => hi,
+        _ => return None,
+    };
+    (1.0..=127.0).contains(&v).then_some(v as u8)
+}
+
 /// Een bestandsverwijzing uit een Live Set: (relatief pad, absoluut pad).
 ///
 /// Twee vormen:
@@ -907,6 +928,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut manager: Option<String> = None;
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
+        let on_tutorial = name_of(*t).to_ascii_lowercase().contains("tutorial");
         walk(devs, &mut |d| {
             let name = device_name(d);
             if d.tag().starts_with("MxDevice") {
@@ -948,6 +970,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     // alleen om (via het toetsbereik) te kiezen welke pads naar het volgende effect gaan.
                     "MidiPitcher" if pitcher_passes_through(d) => (Support::NotNeeded, "toonhoogte 0: alleen een notenfilter voor het volgende effect"),
                     "MidiPitcher" => (Support::Unsupported, "transponeert noten; wordt niet nagebootst"),
+                    // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
+                    "MidiVelocity" if on_tutorial && velocity_fixed(d).is_some() => {
+                        b.flags.guide_velocity = velocity_fixed(d);
+                        (Support::Native, "vaste aanslag op het tutorialspoor: gebruikt als gidskleur")
+                    }
                     "MidiVelocity" => (Support::Unsupported, "past de aanslag (de lichtkleur) aan; wordt niet nagebootst"),
                     _ => (Support::Unsupported, "Ableton-effect wordt niet nagebootst"),
                 };
@@ -1389,6 +1416,34 @@ pub(crate) mod tests {
         assert!(p.validate().is_ok(), "{:?}", p.validate());
         assert_eq!(c.assets.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regressie (Dash): een Velocity-effect met Out Low = Out Hi = 57 op het tutorialspoor
+    /// bepaalt de gidskleur. Met Random of een open bereik blijft het niet ondersteund.
+    #[test]
+    fn fixed_velocity_on_tutorial_sets_guide_color() {
+        let velocity = |lo: u8, hi: u8, mode: u8, random: u8| {
+            format!(
+                r#"<MidiVelocity><On><Manual Value="true"/></On><Random><Manual Value="{random}"/></Random><Mode><Manual Value="{mode}"/></Mode><Operation><Manual Value="2"/></Operation><MaxOut><Manual Value="{hi}"/></MaxOut><MinOut><Manual Value="{lo}"/></MinOut><Range><Manual Value="127"/></Range><Lowest><Manual Value="1"/></Lowest></MidiVelocity>"#
+            )
+        };
+        let with = |dev: &str| {
+            let s = sample_set();
+            // Achter Set Notes, als laatste device op het tutorialspoor.
+            let at = s[..s.find("Value=\"Setup\"").unwrap()].rfind("</Devices>").unwrap();
+            format!("{}{dev}{}", &s[..at], &s[at..])
+        };
+        let guide = |xml: String| {
+            let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            let dir = std::env::temp_dir();
+            let c = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Song.als").unwrap();
+            let v = c.project.report.devices.iter().find(|d| d.name.contains("Velocity")).map(|d| d.support);
+            (c.project.timeline(TimelineKind::Tutorial).unwrap().guide_color, v)
+        };
+        assert_eq!(guide(with(&velocity(57, 57, 0, 0))), (Some(57), Some(Support::Native)));
+        assert_eq!(guide(with(&velocity(1, 90, 2, 0))), (Some(90), Some(Support::Native)), "Fixed: altijd Out Hi");
+        assert_eq!(guide(with(&velocity(57, 57, 0, 10))), (Some(86), Some(Support::Unsupported)), "Random: niet vast");
+        assert_eq!(guide(with(&velocity(1, 127, 0, 0))), (Some(86), Some(Support::Unsupported)), "open bereik");
     }
 
     /// Zet de bestandsverwijzingen van een testset om naar de vorm van Live 10: mappen als
