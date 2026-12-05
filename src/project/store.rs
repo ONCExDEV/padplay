@@ -27,7 +27,7 @@ impl Summary {
             meta: p.meta.clone(),
             bpm: p.bpm,
             pages: p.pages.len(),
-            pads: p.bindings.iter().filter(|b| b.press.iter().any(|a| matches!(a, Action::PlaySample { .. }))).count(),
+            pads: p.bindings.iter().filter(|b| b.press_actions().any(|a| matches!(a, Action::PlaySample { .. }))).count(),
             lights: p.lights.len(),
             status: p.report.status,
             has_tutorial: p.timeline(TimelineKind::Tutorial).is_some(),

@@ -35,6 +35,10 @@ pub enum Kind {
     PracticeMode,
     /// Eigen kleurtabel voor video; niet gebruikt.
     VideoPalette,
+    /// Meerdere lichtbestanden op één pad (`dropfile1`, `dropfile2` …), per druk het volgende.
+    MultiMidi,
+    /// Vóór een Instrument Rack: per druk de volgende keten (round-robin over samples).
+    MultiEffect,
     Unknown,
 }
 
@@ -56,6 +60,14 @@ pub fn identify(patch: &str) -> Adapter {
         // Zelfde opgeslagen instellingen als Auto-Page (pagina, notenwaarde, ms, sync); in xenogenesis
         // valt elke paginawissel in het arrangement 1/16 na een druk op de pad met dit device.
         (Kind::AutoPage, Support::Native, "na een druk naar een vaste pagina (zelfde instellingen als Auto-Page)")
+    } else if has("multimidi") || has("multi midi") {
+        // Afgeleid uit Carol of the BASS: pads met twee lichtbestanden worden twee keer gedrukt en
+        // het eerste bestand eindigt waar het tweede begint.
+        (Kind::MultiMidi, Support::Approximated, "wisselt per druk naar het volgende lichtbestand (volgorde afgeleid uit het project)")
+    } else if has("multi effect") || has("multi-effect") {
+        // Afgeleid uit Carol of the BASS: de tweede keten speelt het stuk audio dat precies het
+        // drukinterval later in hetzelfde bestand ligt.
+        (Kind::MultiEffect, Support::Approximated, "wisselt per druk naar de volgende keten van het Instrument Rack (afgeleid uit het project)")
     } else if has("midi launcher") {
         (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
     } else if has("midiext") {
@@ -94,7 +106,24 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.support = Support::NotNeeded;
         a.note = "staat uit in het project en doet dan niets";
     }
+    let b = blob(device);
+    let releases = blob_num(&b, "Release Trigger").is_some_and(|v| v >= 0.5);
+    if (a.kind == Kind::MultiMidi && releases) || (a.kind == Kind::MultiEffect && !multi_effect_cycles(device)) {
+        a.support = Support::Unknown;
+        a.note = "afwijkende instellingen (loslaten of geen multi-sample-modus); gedrag onbekend";
+    }
     a
+}
+
+/// Multi Effect in de vorm die PadPlay kent: multi-sample-modus aan, niet op loslaten.
+pub fn multi_effect_cycles(device: Node<'_>) -> bool {
+    let b = blob(device);
+    blob_num(&b, "Multi Sample Mode").is_some_and(|v| v >= 0.5) && blob_num(&b, "Release Trigger").unwrap_or(0.0) < 0.5
+}
+
+/// MultiMIDI: wisselt alleen bij indrukken (niet bij loslaten).
+pub fn multi_midi_cycles(device: Node<'_>) -> bool {
+    blob_num(&blob(device), "Release Trigger").unwrap_or(0.0) < 0.5
 }
 
 /// De opgeslagen toestand van een Max-device (`MxDBlob`, hex-gecodeerde JSON).
@@ -253,6 +282,8 @@ mod tests {
         assert_eq!(identify("Wormhole Lite").kind, Kind::AutoPage);
         assert_eq!(identify("MIDIext3.0-1").kind, Kind::MidiLauncher);
         assert_eq!(identify("Iris").kind, Kind::Iris);
+        assert_eq!(identify("MultiMIDI4.0").kind, Kind::MultiMidi);
+        assert_eq!(identify("Multi Effect").kind, Kind::MultiEffect);
         assert_eq!(identify("Irish Lights").kind, Kind::Unknown);
         assert_eq!(identify("Input Manager v8.2").kind, Kind::Routing);
         assert_eq!(identify("Resonator v3.0.1").support, Support::Unsupported);

@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 6;
+pub const CONVERTER_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -139,9 +139,39 @@ pub struct Binding {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Action {
-    PlaySample { sample: usize },
-    StartLight { clip: usize },
-    SetPage { page: usize, delay: Delay },
+    PlaySample {
+        sample: usize,
+    },
+    StartLight {
+        clip: usize,
+    },
+    SetPage {
+        page: usize,
+        delay: Delay,
+    },
+    /// Per druk de volgende variant, rondgaand: de eerste druk speelt `variants[0]`, de tweede
+    /// `variants[1]`, enzovoort (Kaskobi's Multi Effect en MultiMIDI). Varianten bevatten zelf
+    /// geen `Cycle`. De teller begint opnieuw bij het (her)starten van de speler.
+    Cycle {
+        variants: Vec<Vec<Action>>,
+    },
+}
+
+impl Action {
+    /// Deze actie en, bij `Cycle`, alle acties in alle varianten.
+    pub fn flat(&self) -> Vec<&Action> {
+        match self {
+            Action::Cycle { variants } => variants.iter().flatten().collect(),
+            a => vec![a],
+        }
+    }
+}
+
+impl Binding {
+    /// Alle acties bij indrukken, varianten van `Cycle` inbegrepen.
+    pub fn press_actions(&self) -> impl Iterator<Item = &Action> {
+        self.press.iter().flat_map(Action::flat)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -421,6 +451,16 @@ impl Project {
                 return Err(format!("knop op pagina {} die niet bestaat", b.page + 1));
             }
             for a in b.press.iter().chain(&b.release) {
+                if let Action::Cycle { variants } = a {
+                    if variants.is_empty() || variants.len() > 64 {
+                        return Err("ongeldig aantal varianten".into());
+                    }
+                    if variants.iter().flatten().any(|v| matches!(v, Action::Cycle { .. })) {
+                        return Err("geneste varianten".into());
+                    }
+                }
+            }
+            for a in b.press.iter().chain(&b.release).flat_map(Action::flat) {
                 match *a {
                     Action::PlaySample { sample } if sample >= self.samples.len() => return Err("verwijzing naar een klank die niet bestaat".into()),
                     Action::StartLight { clip } if clip >= self.lights.len() => return Err("verwijzing naar een lichteffect dat niet bestaat".into()),
@@ -489,6 +529,16 @@ mod tests {
         assert!(p.validate().is_ok());
         p.bindings[0].press.push(Action::StartLight { clip: 3 });
         assert!(p.validate().is_err());
+        // Varianten: verwijzingen worden ook daarbinnen gecontroleerd; nesten mag niet.
+        let mut p = tiny();
+        p.bindings[0].press = vec![Action::Cycle { variants: vec![vec![Action::PlaySample { sample: 0 }], vec![Action::PlaySample { sample: 7 }]] }];
+        assert!(p.validate().is_err());
+        p.bindings[0].press = vec![Action::Cycle { variants: vec![vec![Action::Cycle { variants: vec![] }]] }];
+        assert!(p.validate().is_err());
+        p.bindings[0].press = vec![Action::Cycle { variants: vec![] }];
+        assert!(p.validate().is_err());
+        p.bindings[0].press = vec![Action::Cycle { variants: vec![vec![Action::PlaySample { sample: 0 }], vec![]] }];
+        assert!(p.validate().is_ok());
         let mut p = tiny();
         p.samples[0].file = "../../windows/x.wav".into();
         assert!(p.validate().is_err());

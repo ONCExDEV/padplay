@@ -420,6 +420,8 @@ impl Builder<'_> {
                 util = 0.0;
             }
         }
+        // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
+        let mut cycle_next_rack = false;
         for d in devs.children().filter(|d| is_on(*d)) {
             match d.tag() {
                 "OriginalSimpler" => {
@@ -428,31 +430,69 @@ impl Builder<'_> {
                     }
                 }
                 "InstrumentGroupDevice" => {
-                    let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
-                    for b in branches(d) {
-                        let (lo, hi) = key_range(b);
-                        let vel_hi = b.val_i64("ZoneSettings/VelocityRange/Max").unwrap_or(127);
-                        let in_selector = selector(b).is_none_or(|(s0, s1)| (s0..=s1).contains(&chooser));
-                        if !branch_audible(b) || !(lo..=hi).contains(&note) || vel_hi < 127 || !in_selector {
-                            continue;
-                        }
-                        if let Some(inner) = branch_devices(b) {
-                            self.pad_chain(inner, gain * util * branch_volume(b), note, depth + 1, press);
-                        }
+                    let cycled = std::mem::take(&mut cycle_next_rack) && self.rack_cycle(d, gain * util, note, depth, press);
+                    if !cycled {
+                        let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
+                        self.rack_chains(d, gain * util, note, depth, chooser, press);
                     }
                 }
                 "Eq8" => self.flags.eq = true,
                 t if t.starts_with("MxDevice") => {
                     let name = device_name(d);
-                    if kaskobi::identify(&name).kind == Kind::AutoPage
-                        && let Some((to, delay)) = kaskobi::auto_page(d)
-                    {
-                        press.push(Action::SetPage { page: to, delay });
+                    match kaskobi::identify(&name).kind {
+                        Kind::AutoPage => {
+                            if let Some((to, delay)) = kaskobi::auto_page(d) {
+                                press.push(Action::SetPage { page: to, delay });
+                            }
+                        }
+                        Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
+                        _ => {}
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// De ketens van een Instrument Rack die klinken bij ketenkiezer `chooser`.
+    fn rack_chains(&mut self, rack: Node<'_>, gain: f32, note: u8, depth: usize, chooser: i64, press: &mut Vec<Action>) {
+        for b in branches(rack) {
+            let (lo, hi) = key_range(b);
+            let vel_hi = b.val_i64("ZoneSettings/VelocityRange/Max").unwrap_or(127);
+            let in_selector = selector(b).is_none_or(|(s0, s1)| (s0..=s1).contains(&chooser));
+            if !branch_audible(b) || !(lo..=hi).contains(&note) || vel_hi < 127 || !in_selector {
+                continue;
+            }
+            if let Some(inner) = branch_devices(b) {
+                self.pad_chain(inner, gain * branch_volume(b), note, depth + 1, press);
+            }
+        }
+    }
+
+    /// Multi Effect: elke druk zet de ketenkiezer op de volgende keten (in volgorde van hun
+    /// kiezerbereik) en speelt die. Geeft `false` als het rack daar niet op ingericht is
+    /// (minder dan twee ketens met een eigen kiezerwaarde); dan klinkt het rack zoals opgeslagen.
+    fn rack_cycle(&mut self, rack: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) -> bool {
+        let mut values: Vec<i64> = branches(rack).filter_map(|b| selector(b).map(|s| s.0)).filter(|v| (0..=127).contains(v)).collect();
+        values.sort_unstable();
+        values.dedup();
+        if values.len() < 2 || values.len() > 64 {
+            return false;
+        }
+        let mut variants = Vec::with_capacity(values.len());
+        for v in values {
+            let mut actions = Vec::new();
+            self.rack_chains(rack, gain, note, depth, v, &mut actions);
+            if actions.iter().any(|a| matches!(a, Action::Cycle { .. })) {
+                return false;
+            }
+            variants.push(actions);
+        }
+        if variants.iter().filter(|v| !v.is_empty()).count() < 2 {
+            return false;
+        }
+        press.push(Action::Cycle { variants });
+        true
     }
 
     /// Eén Drum Rack (één pagina): elke keten = één noot.
@@ -486,7 +526,29 @@ impl Builder<'_> {
     }
 
     fn light_clip(&mut self, d: Node<'_>) -> Option<usize> {
-        let (rel, abs) = file_ref(d.find("MxDFullFileDrop")?);
+        let name = device_name(d);
+        let skip_silence = kaskobi::skips_silence(d, &name);
+        self.light_file(d, d.find("MxDFullFileDrop")?, skip_silence)
+    }
+
+    /// MultiMIDI: de gevulde bestandsvakken (`dropfile1`, `dropfile2` …) op volgorde van hun nummer.
+    fn multi_light_clips(&mut self, d: Node<'_>) -> Vec<usize> {
+        let mut drops: Vec<(u32, Node<'_>)> = d
+            .subtree()
+            .filter(|n| n.tag() == "MxDFullFileDrop")
+            .filter_map(|n| {
+                let num = n.val("Name")?.strip_prefix("dropfile")?.parse().ok()?;
+                Some((num, n))
+            })
+            .collect();
+        drops.sort_by_key(|(num, _)| *num);
+        drops.dedup_by_key(|(num, _)| *num);
+        // Geen "stilte overslaan": het volgende bestand gaat verder waar het vorige ophield.
+        drops.into_iter().take(64).filter_map(|(_, drop)| self.light_file(d, drop, false)).collect()
+    }
+
+    fn light_file(&mut self, d: Node<'_>, drop: Node<'_>, skip_silence: bool) -> Option<usize> {
+        let (rel, abs) = file_ref(drop);
         let (rel, abs) = (rel.as_deref(), abs.as_deref());
         if rel.is_none_or(|r| r.is_empty()) && abs.is_none_or(|a| a.is_empty()) {
             return None;
@@ -497,7 +559,6 @@ impl Builder<'_> {
             return None;
         };
         let name = device_name(d);
-        let skip_silence = kaskobi::skips_silence(d, &name);
         if name.to_ascii_lowercase().contains("midiext") {
             let (shift, other) = kaskobi::midiext_settings(d);
             if shift != 0 {
@@ -557,6 +618,53 @@ impl Builder<'_> {
         Some(i)
     }
 
+    /// Multi Effect vóór een MIDI Effect Rack in de lichtketen: per druk de volgende keten (op
+    /// volgorde van kiezerwaarde), net als bij het geluid. Elke pad krijgt één `Cycle` met per
+    /// kiezerwaarde de lichtacties van die keten. `false` als het rack er niet op ingericht is.
+    fn light_rack_cycle(&mut self, page: usize, rack: Node<'_>, keys: u128) -> bool {
+        let mut values: Vec<i64> = branches(rack).filter_map(|b| selector(b).map(|s| s.0)).filter(|v| (0..=127).contains(v)).collect();
+        values.sort_unstable();
+        values.dedup();
+        if values.len() < 2 || values.len() > 64 {
+            return false;
+        }
+        let notes: Vec<u8> = (0..=127u8).filter(|n| (keys >> n) & 1 == 1).collect();
+        let mut per_note: HashMap<u8, Vec<Vec<Action>>> = HashMap::new();
+        for &v in &values {
+            let before: HashMap<u8, usize> = notes.iter().map(|&n| (n, self.bindings.get(&(page, n)).map_or(0, |b| b.press.len()))).collect();
+            for b in branches(rack) {
+                if !selector(b).is_none_or(|(s0, s1)| (s0..=s1).contains(&v)) {
+                    continue;
+                }
+                let k = keys & range_mask(key_range(b));
+                if k != 0
+                    && let Some(inner) = branch_devices(b)
+                {
+                    self.lights(page, inner, k);
+                }
+            }
+            for &n in &notes {
+                let added = match self.bindings.get_mut(&(page, n)) {
+                    Some(b) => b.press.split_off(before[&n].min(b.press.len())),
+                    None => Vec::new(),
+                };
+                per_note.entry(n).or_default().push(added);
+            }
+        }
+        for (n, variants) in per_note {
+            if variants.iter().all(|v| v.is_empty()) {
+                continue;
+            }
+            // Geneste wisselingen (Multi Effect in Multi Effect) worden niet ondersteund: dan alles tegelijk, zoals eerder.
+            if variants.iter().flatten().any(|a| matches!(a, Action::Cycle { .. })) {
+                self.binding(page, n).press.extend(variants.into_iter().flatten());
+                continue;
+            }
+            self.binding(page, n).press.push(Action::Cycle { variants });
+        }
+        true
+    }
+
     /// Gegenereerde Resonator-clip voor één pad (één keer per vorm en noot).
     fn resonator_clip(&mut self, shape: resonator::Shape, note: u8) -> Option<usize> {
         if let Some(&i) = self.resonator_clips.get(&(shape, note)) {
@@ -577,11 +685,15 @@ impl Builder<'_> {
     /// erna komt: alleen noten binnen het toetsbereik van een van zijn ketens gaan door.
     fn lights(&mut self, page: usize, devices: Node<'_>, keys: u128) {
         let mut keys = keys;
+        let mut cycle_next_rack = false;
         for d in devices.children().filter(|d| is_on(*d)) {
             match d.tag() {
                 "MidiEffectGroupDevice" => {
                     if let Some(pass) = note_filter(d) {
                         keys &= pass;
+                        continue;
+                    }
+                    if std::mem::take(&mut cycle_next_rack) && self.light_rack_cycle(page, d, keys) {
                         continue;
                     }
                     for b in branches(d) {
@@ -605,6 +717,19 @@ impl Builder<'_> {
                                 }
                             }
                         }
+                        Kind::MultiMidi if kaskobi::multi_midi_cycles(d) => {
+                            let clips = self.multi_light_clips(d);
+                            let action = match clips.as_slice() {
+                                [] => None,
+                                [clip] => Some(Action::StartLight { clip: *clip }),
+                                _ => Some(Action::Cycle { variants: clips.iter().map(|&clip| vec![Action::StartLight { clip }]).collect() }),
+                            };
+                            if let Some(action) = action {
+                                for note in (0..=127u8).filter(|&n| playable(n)) {
+                                    self.binding(page, note).press.push(action.clone());
+                                }
+                            }
+                        }
                         Kind::Resonator => match resonator::shape(&name, &kaskobi::blob(d)) {
                             Ok(shape) => {
                                 for note in (0..=127u8).filter(|&n| playable(n)) {
@@ -616,6 +741,7 @@ impl Builder<'_> {
                             }
                             Err(_) => self.flags.resonator = true,
                         },
+                        Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
                         Kind::GridFilter => self.flags.resonator = true,
                         Kind::Iris => self.flags.iris = true,
                         Kind::Depths => self.flags.depths = true,
@@ -993,7 +1119,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
 fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followed_pages: usize) {
     let mut report = std::mem::take(&mut b.project.report);
     let p = &b.project;
-    let sound_pads = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::PlaySample { .. }))).count();
+    let sound_pads = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::PlaySample { .. }))).count();
     let missing = report.missing_files.len();
     let r = &mut report;
     // Audio
@@ -1013,7 +1139,7 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         r.area(AREA_PADS, Level::Full, format!("{sound_pads} pads met geluid over {} pagina's", p.pages.len()));
     }
     // Pagina's
-    let auto = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::SetPage { .. }))).count();
+    let auto = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::SetPage { .. }))).count();
     if p.pages.len() <= 1 {
         r.area(AREA_PAGES, Level::Full, "Eén pagina");
     } else if p.page_buttons.is_empty() {
@@ -1044,7 +1170,7 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
             notes.push("knipperen/pulseren getoond als vaste kleur".into());
         }
         let is_generated = |c: usize| b.resonator_clips.values().any(|&g| g == c);
-        let lit = p.bindings.iter().filter(|x| x.press.iter().any(|a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)))).count();
+        let lit = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)))).count();
         let detail = format!("{originals} originele lichtbestanden op {lit} pads{}{}", if notes.is_empty() { "" } else { "; " }, notes.join("; "));
         r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
     }
@@ -1360,6 +1486,90 @@ pub(crate) mod tests {
         assert_eq!(p10["lights"].as_array().unwrap().len(), 2);
         assert!(p10["report"]["devices"].as_array().unwrap().iter().any(|d| d["name"] == "MIDI Launcher"));
         assert!(!p10["report"]["devices"].as_array().unwrap().iter().any(|d| d["name"] == "Max-device"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoals in Carol of the BASS: een Multi Effect vóór een Instrument Rack met twee ketens
+    /// (kiezer 0 en 1) en een MultiMIDI met twee gevulde lichtvakken.
+    #[test]
+    fn multi_effect_and_multimidi_cycle_per_press() {
+        let dir = std::env::temp_dir().join(format!("padplay-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Samples/b.wav", b"RIFF");
+        write(&dir, "Lights/a.mid", &midifile::tests::build(&[(0, 0x90, 36, 5)]));
+        write(&dir, "Lights/b.mid", &midifile::tests::build(&[(0, 0x90, 36, 9)]));
+        let chain = |sel: u8, file: &str| {
+            format!(
+                r#"<InstrumentBranch><BranchSelectorRange><Min Value="{sel}"/><Max Value="{sel}"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="0"/><Max Value="127"/></KeyRange></ZoneSettings><DeviceChain><MidiToAudioDeviceChain><Devices>{}</Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch>"#,
+                simpler(file, 99)
+            )
+        };
+        let set = |blob: &str| {
+            let rack = format!(
+                r#"{}<InstrumentGroupDevice><ChainSelector><Manual Value="0"/></ChainSelector><Branches>{}{}</Branches></InstrumentGroupDevice>"#,
+                mx("Multi Effect", "", blob),
+                chain(1, "Samples/b.wav"),
+                chain(0, "Samples/a.wav")
+            );
+            let drop = |n: u8, file: &str| format!(r#"<MxDFullFileDrop><Name Value="dropfile{n}"/><FileRef><RelativePath Value="{file}"/></FileRef></MxDFullFileDrop>"#);
+            mini_set("Samples/a.wav", "Lights/a.mid").replace(&simpler("Samples/a.wav", 959), &rack).replace("Presets/MIDI Launcher.amxd", "Presets/MultiMIDI4.0.amxd").replace(
+                r#"<MxDFullFileDrop><FileRef><RelativePath Value="Lights/a.mid"/></FileRef></MxDFullFileDrop>"#,
+                &format!(r#"{}<MxDEmptyFileDrop><Name Value="dropfile3"/></MxDEmptyFileDrop>{}"#, drop(2, "Lights/b.mid"), drop(1, "Lights/a.mid")),
+            )
+        };
+        let conv = |xml: &str| {
+            let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            convert(&doc, &Resolver::new(&dir), &Limits::default(), "Multi.als").unwrap().project
+        };
+        let p = conv(&set(r#"{"Multi Sample Mode":[1],"Release Trigger":[0]}"#));
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let b = p.binding(0, 36).unwrap();
+        let cycles: Vec<&Vec<Vec<Action>>> = b.press.iter().filter_map(|a| if let Action::Cycle { variants } = a { Some(variants) } else { None }).collect();
+        assert_eq!(cycles.len(), 2, "{:?}", b.press);
+        // Geluid: keten 0 (a.wav) eerst, dan keten 1 (b.wav), ongeacht de volgorde in het bestand.
+        let file = |v: &Vec<Action>| match v.as_slice() {
+            [Action::PlaySample { sample }] => p.samples[*sample].file.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cycles[0].iter().map(file).collect::<Vec<_>>(), ["assets/Samples/a.wav", "assets/Samples/b.wav"]);
+        // Licht: dropfile1 (a) dan dropfile2 (b); het lege vak telt niet mee.
+        let light = |v: &Vec<Action>| match v.as_slice() {
+            [Action::StartLight { clip }] => p.lights[*clip].name.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cycles[1].iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(p.report.devices.iter().any(|d| d.name.starts_with("Multi Effect") && d.support == Support::Approximated));
+        assert!(p.report.devices.iter().any(|d| d.name.starts_with("MultiMIDI") && d.support == Support::Approximated));
+        assert!(p.report.devices.iter().all(|d| d.support != Support::Unknown));
+        // Andere instellingen: geen wisselen; het rack klinkt zoals opgeslagen (keten 0) en het device is onbekend.
+        let p = conv(&set(r#"{"Multi Sample Mode":[0],"Release Trigger":[0]}"#));
+        let b = p.binding(0, 36).unwrap();
+        let sounds: Vec<&str> = b.press_actions().filter_map(|a| if let Action::PlaySample { sample } = a { Some(p.samples[*sample].file.as_str()) } else { None }).collect();
+        assert_eq!(sounds, ["assets/Samples/a.wav"]);
+        assert!(p.report.devices.iter().any(|d| d.name.starts_with("Multi Effect") && d.support == Support::Unknown));
+        // Zoals in Dash: Multi Effect vóór een MIDI Effect Rack met per keten één lichtbestand.
+        let launcher = |file: &str| {
+            mx("MIDI Launcher", r#"<MxDIntParameter><Name Value="Skip Silence"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>"#, r#"{"Load MIDI":[0]}"#)
+                .replace("<ParameterList>", &format!(r#"<MxDFullFileDrop><FileRef><RelativePath Value="{file}"/></FileRef></MxDFullFileDrop><ParameterList>"#))
+        };
+        let light_chain = |sel: u8, file: &str| {
+            format!(
+                r#"<MidiEffectBranch><BranchSelectorRange><Min Value="{sel}"/><Max Value="{sel}"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="0"/><Max Value="127"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                launcher(file)
+            )
+        };
+        let lights = format!(
+            r#"{}<MidiEffectGroupDevice><ChainSelector><Manual Value="0"/></ChainSelector><Branches>{}{}</Branches></MidiEffectGroupDevice>"#,
+            mx("Multi Effect", "", r#"{"Multi Sample Mode":[1],"Release Trigger":[0]}"#),
+            light_chain(1, "Lights/b.mid"),
+            light_chain(0, "Lights/a.mid")
+        );
+        let p = conv(&mini_set("Samples/a.wav", "Lights/a.mid").replace(&launcher("Lights/a.mid"), &lights));
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let b = p.binding(0, 36).unwrap();
+        let [Action::PlaySample { .. }, Action::Cycle { variants }] = b.press.as_slice() else { panic!("{:?}", b.press) };
+        assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

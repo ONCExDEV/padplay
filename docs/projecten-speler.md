@@ -154,6 +154,15 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
   - Live 10: mappen als `RelativePathElement Dir="…"` met de bestandsnaam los in `Name`; een lege `Dir` is de bovenliggende map. Lichtbestanden staan in een geneste `FileRef/FileRef`.
   - De zoekhint (`SearchHint/PathHint`, de map op de computer van de maker) en de Mac-alias in `Data` worden niet gebruikt. Daarna gelden dezelfde zoekvolgorde en dezelfde melding bij dubbele bestandsnamen als voor Live 11.
   - Getest met synthetische sets in beide vormen, uit een map en uit een ZIP. Carol of the BASS (Live 10.1.30) importeert nu met 6 pagina's, 318 pads met geluid, 317 klanken en 210 lichtclips. Daarvoor was dat nul.
+- **Multi Effect en MultiMIDI: per druk de volgende variant** (sinds omzetversie 7). Nieuwe actie `Cycle { variants }`: elke druk op de pad voert de volgende variant uit, daarna weer de eerste. De teller per pad gaat terug naar het begin bij Stop/Opnieuw met reset.
+  - **Multi Effect** (opgeslagen als `Multi Sample Mode` = 1, `Release Trigger` = 0) vóór een Instrument Rack of MIDI Effect Rack: één variant per kiezerwaarde van de ketens, oplopend. De opgeslagen ketenkiezer wordt dan niet gebruikt. Met andere instellingen blijft het device "onbekend" en klinkt het rack zoals opgeslagen.
+  - **MultiMIDI** (`Release Trigger` = 0): de gevulde lichtvakken `dropfile1`, `dropfile2` … op volgorde van hun nummer; lege vakken tellen niet mee. Stilte aan het begin wordt niet overgeslagen.
+  - Aangetoond uit de projecten:
+    - Dash, pad 71 (pagina 1): zes ketens met aansluitende stukken van één audiobestand. De lengtes (0,5 en 0,75 tel bij 128 BPM) zijn precies de tussenpozen tussen de zes drukken in het arrangement, dat twee rondes van zes speelt. Het MIDI Effect Rack met lichtbestanden a7–a12 erachter hangt aan een tweede Multi Effect, dus licht en geluid wisselen gelijk op. Vroeger startte PadPlay alle zes lichten tegelijk.
+    - Carol of the BASS, pads 40, 41, 42 en 49 (pagina 6): de tweede keten speelt het stuk audio dat 317.520 samples (24 tellen bij 200 BPM) verder ligt, en het arrangement drukt elke pad twee keer, 24 tellen uit elkaar.
+    - Carol of the BASS, pads 86 en 87 (pagina 2): lichtbestand b4a eindigt waar b4b begint (en b5a/b5b), en het arrangement drukt elke pad twee keer, 3 tellen uit elkaar.
+  - Afgeleid, niet gemeten: de volgorde bij meer dan twee lichtvakken, en dat de teller bij een reset teruggaat. Een geneste wisseling (Multi Effect binnen een Multi Effect) wordt niet nagebootst; dan speelt alles tegelijk, zoals voorheen.
+  - Resultaat: Carol of the BASS en Dash staan nu op **Speelbaar** in plaats van "Niet-ondersteunde devices". Bilewater, Senorita en xenogenesis importeren gelijk (alleen het omzetnummer verandert).
 - **Opnieuw omzetten**: elk project onthoudt met welke versie van de omzetting het gemaakt is (`CONVERTER_VERSION`). Importeer je een ouder omgezet project opnieuw, dan wordt het opnieuw omgezet in plaats van "staat er al".
 - **Tutorial**: noten uit de arrangement-clip van het tutorialspoor (ook herhalende clips), met de gidskleur uit Set Notes.
 - **Automatisch spelen**:

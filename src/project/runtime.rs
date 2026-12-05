@@ -391,6 +391,8 @@ pub struct Rt {
     guide: [u8; 128],
     dirty: bool,
     held: HashMap<u8, usize>,
+    /// Aantal drukken per `Cycle`-actie: (pagina, noot, index in `press`).
+    cycles: HashMap<(usize, u8, usize), usize>,
     groups: Groups,
     run_start: Option<Instant>,
     run_len: f64,
@@ -420,6 +422,7 @@ impl Rt {
             guide: [0; 128],
             dirty: true,
             held: HashMap::new(),
+            cycles: HashMap::new(),
             groups: Groups::new(),
             run_start: None,
             run_len: 0.0,
@@ -486,23 +489,54 @@ impl Rt {
         let page = self.page;
         let Some(b) = self.project.binding(page, note).cloned() else { return };
         self.held.insert(note, page);
-        for a in &b.press {
-            match *a {
-                Action::PlaySample { sample } => self.play_sample(&b, sample, velocity, at),
-                Action::StartLight { clip } => self.start_light((page, note, clip), clip, at),
-                Action::SetPage { page: to, delay } => {
-                    let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
-                    self.push(when, What::Page(to));
+        for (i, a) in b.press.iter().enumerate() {
+            match a {
+                Action::Cycle { variants } if !variants.is_empty() => {
+                    let n = self.cycles.entry((page, note, i)).or_insert(0);
+                    let pick = *n % variants.len();
+                    *n += 1;
+                    for v in &variants[pick] {
+                        self.act(&b, v, note, velocity, at);
+                    }
                 }
+                a => self.act(&b, a, note, velocity, at),
             }
         }
+    }
+
+    /// Eén eenvoudige actie uitvoeren (geen `Cycle`).
+    fn act(&mut self, b: &Binding, a: &Action, note: u8, velocity: u8, at: Instant) {
+        match *a {
+            Action::PlaySample { sample } => self.play_sample(b, sample, velocity, at),
+            Action::StartLight { clip } => self.start_light((b.page, note, clip), clip, at),
+            Action::SetPage { page: to, delay } => {
+                let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
+                self.push(when, What::Page(to));
+            }
+            Action::Cycle { .. } => {}
+        }
+    }
+
+    /// De acties die bij de laatste druk echt gespeeld zijn (bij `Cycle` de gekozen variant).
+    fn last_pressed<'b>(&self, b: &'b Binding) -> Vec<&'b Action> {
+        let mut out = Vec::new();
+        for (i, a) in b.press.iter().enumerate() {
+            match a {
+                Action::Cycle { variants } if !variants.is_empty() => {
+                    let n = self.cycles.get(&(b.page, b.note, i)).copied().unwrap_or(1).max(1);
+                    out.extend(variants[(n - 1) % variants.len()].iter());
+                }
+                a => out.push(a),
+            }
+        }
+        out
     }
 
     pub fn release(&mut self, note: u8, at: Instant) {
         let Some(page) = self.held.remove(&note) else { return };
         let Some(b) = self.project.binding(page, note).cloned() else { return };
         let project = self.project.clone();
-        for a in &b.press {
+        for a in self.last_pressed(&b) {
             if let Action::PlaySample { sample } = *a
                 && let Some(s) = project.samples.get(sample)
                 && s.gate
@@ -513,15 +547,8 @@ impl Rt {
                 }
             }
         }
-        for a in &b.release {
-            match *a {
-                Action::PlaySample { sample } => self.play_sample(&b, sample, 100, at),
-                Action::StartLight { clip } => self.start_light((page, note, clip), clip, at),
-                Action::SetPage { page: to, delay } => {
-                    let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
-                    self.push(when, What::Page(to));
-                }
-            }
+        for a in b.release.iter().flat_map(Action::flat) {
+            self.act(&b, a, note, 100, at);
         }
     }
 
@@ -616,6 +643,9 @@ impl Rt {
         self.leds = [0; 128];
         self.guide = [0; 128];
         self.held.clear();
+        if reset {
+            self.cycles.clear();
+        }
         self.run_start = None;
         self.mode = Mode::Play;
         if reset {
@@ -874,6 +904,36 @@ mod tests {
         // Paginaknop terug.
         rt.press(100, 127, t + Duration::from_millis(800));
         assert_eq!(rt.page, 0);
+    }
+
+    /// Multi Effect / MultiMIDI: per druk de volgende variant; een reset begint weer bij de eerste.
+    #[test]
+    fn cycle_takes_the_next_variant_per_press_and_resets() {
+        let mut p = project();
+        p.bindings.push(Binding {
+            page: 0,
+            note: 38,
+            choke: 0,
+            press: vec![Action::Cycle { variants: vec![vec![Action::PlaySample { sample: 0 }], vec![Action::PlaySample { sample: 1 }, Action::StartLight { clip: 0 }]] }],
+            release: vec![],
+        });
+        let rec = Arc::new(Rec::default());
+        let sounds = vec![Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 0, end: 100 }), Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 200, end: 300 })];
+        let mut rt = Rt::new(Arc::new(p), sounds, Some(Box::new(Out(rec.clone()))), None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        for i in 0..3 {
+            rt.press(38, 127, t + Duration::from_millis(i * 100));
+            rt.release(38, t + Duration::from_millis(i * 100 + 50));
+        }
+        let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
+        assert_eq!(starts, vec![0, 200, 0]);
+        // Alleen de tweede variant heeft gate (sample 1): alleen die geeft een release.
+        assert_eq!(rec.releases.lock().unwrap().len(), 1);
+        rt.press(38, 127, t + Duration::from_millis(400));
+        rt.stop(t + Duration::from_millis(450), true);
+        rt.press(38, 127, t + Duration::from_millis(500));
+        let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
+        assert_eq!(starts, vec![0, 200, 0, 200, 0]);
     }
 
     #[test]
