@@ -149,6 +149,11 @@ Het rapport staat in het spelerscherm onder **Diagnose**.
 
   - Niet nagebootst: herhaling bij lang vasthouden (de cyaan lijn liep in de meting twee keer, 108 tick uit elkaar), een enkele richting (8 of 9 alleen, xenogenesis pagina 3), andere combinaties van richtingen, afwijkende tabellen en Resonator v3.0.1 (Bilewater).
   - De Depths-lagen veranderen de kleur niet. Ze bepalen alleen welke laag zichtbaar is, en PadPlay benadert dat nog met "laatste wint".
+- **Bestandsverwijzingen uit Live 10 en Live 11/12** (sinds omzetversie 6): één lezer (`ableton::file_ref`) voor samples, lichtbestanden en Max-devices.
+  - Live 11/12: `RelativePath Value="Lights/a1.mid"` plus `Path`.
+  - Live 10: mappen als `RelativePathElement Dir="…"` met de bestandsnaam los in `Name`; een lege `Dir` is de bovenliggende map. Lichtbestanden staan in een geneste `FileRef/FileRef`.
+  - De zoekhint (`SearchHint/PathHint`, de map op de computer van de maker) en de Mac-alias in `Data` worden niet gebruikt. Daarna gelden dezelfde zoekvolgorde en dezelfde melding bij dubbele bestandsnamen als voor Live 11.
+  - Getest met synthetische sets in beide vormen, uit een map en uit een ZIP. Carol of the BASS (Live 10.1.30) importeert nu met 6 pagina's, 318 pads met geluid, 317 klanken en 210 lichtclips. Daarvoor was dat nul.
 - **Opnieuw omzetten**: elk project onthoudt met welke versie van de omzetting het gemaakt is (`CONVERTER_VERSION`). Importeer je een ouder omgezet project opnieuw, dan wordt het opnieuw omgezet in plaats van "staat er al".
 - **Tutorial**: noten uit de arrangement-clip van het tutorialspoor (ook herhalende clips), met de gidskleur uit Set Notes.
 - **Automatisch spelen**:

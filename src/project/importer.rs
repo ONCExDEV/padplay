@@ -380,6 +380,42 @@ mod tests {
         dir.join("Song.als")
     }
 
+    /// Live 10-Set (oude bestandsverwijzingen) uit een map en uit een ZIP: pad, klank en licht.
+    #[test]
+    fn live10_set_imports_from_folder_and_zip() {
+        let w = Work::new("live10");
+        let lib = w.lib();
+        let dir = w.0.join("Old Project");
+        gen_project(&dir, true, true);
+        let als = dir.join("Song.als");
+        std::fs::write(&als, crate::project::ableton::tests::live10(&crate::project::ableton::tests::mini_set(WAV, MID))).unwrap();
+        let check = |o: &Outcome| {
+            let p = project(&lib, &o.id);
+            assert_eq!((p.bindings.len(), p.samples.len(), p.lights.len()), (1, 1, 1), "{:?}", p.report.missing_files);
+            assert!(p.report.missing_files.is_empty(), "{:?}", p.report.missing_files);
+            assert!(p.report.devices.iter().any(|d| d.name == "MIDI Launcher"));
+            assert!(library_file(&lib, &o.id, "pulse.wav").is_some());
+            assert_eq!(p.lights[0].name, "pad");
+        };
+        let from_dir = import(&als, &lib);
+        check(&from_dir);
+        // Zelfde project als ZIP (met een __MACOSX-kopie die genegeerd moet worden).
+        let zip = w.0.join("Old Project.zip");
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+            for (rel, file) in [("Song.als", als.clone()), (WAV, dir.join(WAV)), (MID, dir.join(MID))] {
+                z.start_file(format!("Old Project/{rel}"), zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(&std::fs::read(file).unwrap()).unwrap();
+            }
+            z.start_file("__MACOSX/Old Project/._Song.als", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"junk").unwrap();
+            z.finish().unwrap();
+        }
+        let from_zip = import(&zip, &lib);
+        check(&from_zip);
+    }
+
     fn import(src: &Path, lib: &Path) -> Outcome {
         let (tx, _rx) = unbounded();
         run(src, lib, &Limits::default(), &AtomicBool::new(false), &tx).expect("import")

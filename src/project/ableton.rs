@@ -118,12 +118,37 @@ fn pitcher_passes_through(d: Node<'_>) -> bool {
     d.val_f64("Pitch/Manual").unwrap_or(0.0) == 0.0 && d.val_f64("Lowest/Manual").unwrap_or(0.0) <= 0.0 && d.val_f64("Range/Manual").unwrap_or(127.0) >= 127.0
 }
 
+/// Een bestandsverwijzing uit een Live Set: (relatief pad, absoluut pad).
+///
+/// Twee vormen:
+/// - Live 11/12: `<RelativePath Value="Lights/a1.mid"/>` en `<Path Value="C:/…/a1.mid"/>`.
+/// - Live 10 (en ouder): `<RelativePath>` met per map een `<RelativePathElement Dir="Lights"/>`
+///   en de bestandsnaam los in `<Name Value="a1.mid"/>`; een lege `Dir` is de bovenliggende map.
+///   Een absoluut pad staat daar alleen als Mac-alias in `Data`; dat wordt niet gebruikt.
+///
+/// `node` mag de `FileRef` zelf zijn of iets erboven (lichtbestanden hebben een geneste
+/// `FileRef/FileRef`); gebruikt wordt de eerste `FileRef` met een `RelativePath`, `Path` of `Name`.
+pub fn file_ref(node: Node<'_>) -> (Option<String>, Option<String>) {
+    let is_ref = |n: &Node<'_>| n.tag() == "FileRef" && (n.child("RelativePath").is_some() || n.child("Path").is_some() || n.child("Name").is_some());
+    let Some(fref) = std::iter::once(node).chain(node.subtree()).find(is_ref) else { return (None, None) };
+    let abs = fref.val("Path").map(str::to_string);
+    let rp = fref.child("RelativePath");
+    if let Some(v) = rp.and_then(|r| r.value()) {
+        return (Some(v.to_string()), abs);
+    }
+    let name = fref.val("Name").filter(|n| !n.is_empty());
+    let Some(name) = name else { return (None, abs) };
+    let mut parts: Vec<&str> = rp.map(|r| r.children().filter(|c| c.tag() == "RelativePathElement").map(|c| c.attr("Dir").filter(|d| !d.is_empty()).unwrap_or("..")).collect()).unwrap_or_default();
+    parts.push(name);
+    (Some(parts.join("/")), abs)
+}
+
 /// Nette naam van een device (Max-devices: naam van de patch).
 pub fn device_name(d: Node<'_>) -> String {
     if d.tag().starts_with("MxDevice") {
-        let slot = d.child("PatchSlot");
-        let path = slot.and_then(|s| s.find("RelativePath")).and_then(|n| n.value()).filter(|s| !s.is_empty()).or_else(|| slot.and_then(|s| s.find("Path")).and_then(|n| n.value()));
-        let name = path.and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("Max-device");
+        let (rel, abs) = d.child("PatchSlot").map(file_ref).unwrap_or_default();
+        let path = rel.filter(|s| !s.is_empty()).or(abs);
+        let name = path.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).unwrap_or("Max-device");
         return name.trim_end_matches(".amxd").to_string();
     }
     match d.tag() {
@@ -323,9 +348,8 @@ impl Builder<'_> {
         if it.next().is_some() {
             self.flags.multisample = true;
         }
-        let fref = part.path("SampleRef/FileRef")?;
-        let rel = fref.val("RelativePath");
-        let abs = fref.val("Path");
+        let (rel, abs) = file_ref(part.path("SampleRef/FileRef")?);
+        let (rel, abs) = (rel.as_deref(), abs.as_deref());
         let Some(src) = self.resolver.resolve(rel, abs) else {
             let shown = rel.filter(|r| !r.is_empty()).or(abs).unwrap_or("?");
             self.missing(shown);
@@ -462,9 +486,8 @@ impl Builder<'_> {
     }
 
     fn light_clip(&mut self, d: Node<'_>) -> Option<usize> {
-        let drop = d.find("MxDFullFileDrop")?;
-        let rel = drop.find("RelativePath").and_then(|n| n.value());
-        let abs = drop.find("Path").and_then(|n| n.value());
+        let (rel, abs) = file_ref(d.find("MxDFullFileDrop")?);
+        let (rel, abs) = (rel.as_deref(), abs.as_deref());
         if rel.is_none_or(|r| r.is_empty()) && abs.is_none_or(|a| a.is_empty()) {
             return None;
         }
@@ -1239,6 +1262,104 @@ pub(crate) mod tests {
         assert!(p.timeline(TimelineKind::Performance).is_some());
         assert!(p.validate().is_ok(), "{:?}", p.validate());
         assert_eq!(c.assets.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zet de bestandsverwijzingen van een testset om naar de vorm van Live 10: mappen als
+    /// `RelativePathElement`, bestandsnaam los in `Name`, geen `Path`, een misleidende
+    /// zoekhint (oude Mac-map) en lichtbestanden in een geneste `FileRef/FileRef`.
+    pub(crate) fn live10(xml: &str) -> String {
+        let xml = xml
+            .replace("<MxDFullFileDrop><FileRef>", r#"<MxDFullFileDrop><Name Value="live.drop[1]"/><FileRef><FileRef>"#)
+            .replace("</FileRef></MxDFullFileDrop>", "</FileRef></FileRef></MxDFullFileDrop>")
+            .replace("Creator=\"Ableton Live 11.3.43\"", "Creator=\"Ableton Live 10.1.30\"");
+        let mut out = String::new();
+        let mut rest = xml.as_str();
+        while let Some(i) = rest.find("<RelativePath Value=\"") {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + "<RelativePath Value=\"".len()..];
+            let end = after.find("\"/>").unwrap();
+            let path = &after[..end];
+            let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let elems: String = dirs.split('/').filter(|d| !d.is_empty()).enumerate().map(|(i, d)| format!(r#"<RelativePathElement Id="{i}" Dir="{d}"/>"#)).collect();
+            out.push_str(&format!(
+                r#"<HasRelativePath Value="true"/><RelativePathType Value="3"/><RelativePath>{elems}</RelativePath><Name Value="{name}"/><Type Value="2"/><Data>00</Data><SearchHint><PathHint><RelativePathElement Id="0" Dir="Users"/><RelativePathElement Id="1" Dir="maker"/></PathHint></SearchHint>"#
+            ));
+            rest = &after[end + 3..];
+        }
+        out.push_str(rest);
+        // Live 10 bewaart geen leesbaar absoluut pad.
+        while let Some(i) = out.find("<Path Value=\"") {
+            let end = i + out[i..].find("\"/>").unwrap() + 3;
+            out.replace_range(i..end, "");
+        }
+        out
+    }
+
+    #[test]
+    fn file_ref_reads_live11_and_live10_forms() {
+        let parse = |x: &str| Doc::parse(x.as_bytes(), &Limits::default()).unwrap();
+        // Live 11/12.
+        let d = parse(r#"<FileRef><RelativePath Value="Samples/Kick.wav"/><Path Value="C:/Users/x/Samples/Kick.wav"/></FileRef>"#);
+        assert_eq!(file_ref(d.root()), (Some("Samples/Kick.wav".into()), Some("C:/Users/x/Samples/Kick.wav".into())));
+        // Live 10: mappen plus naam; de zoekhint (oude Mac-map) telt niet mee.
+        let d = parse(
+            r#"<FileRef><RelativePath><RelativePathElement Id="1" Dir="Presets"/><RelativePathElement Id="2" Dir="MIDI Effects"/></RelativePath><Name Value="Input Manager v6.0.amxd"/><SearchHint><PathHint><RelativePathElement Id="0" Dir="Users"/></PathHint></SearchHint></FileRef>"#,
+        );
+        assert_eq!(file_ref(d.root()), (Some("Presets/MIDI Effects/Input Manager v6.0.amxd".into()), None));
+        // Live 10, bestand in de projectmap zelf.
+        let d = parse(r#"<FileRef><RelativePath /><Name Value="COTB Drums.wav"/></FileRef>"#);
+        assert_eq!(file_ref(d.root()).0.as_deref(), Some("COTB Drums.wav"));
+        // Live 10, geneste verwijzing van een lichtbestand; de naam van de drop zelf telt niet.
+        let d = parse(
+            r#"<MxDFullFileDrop><Name Value="live.drop[1]"/><FileRef><FileRef><RelativePath><RelativePathElement Id="22" Dir="Lights"/></RelativePath><Name Value="a1.mid"/></FileRef></FileRef></MxDFullFileDrop>"#,
+        );
+        assert_eq!(file_ref(d.root()).0.as_deref(), Some("Lights/a1.mid"));
+        // Lege map = bovenliggende map; de zoeker blijft binnen de projectmap.
+        let d = parse(r#"<FileRef><RelativePath><RelativePathElement Id="1" Dir=""/><RelativePathElement Id="2" Dir="Samples"/></RelativePath><Name Value="x.wav"/></FileRef>"#);
+        assert_eq!(file_ref(d.root()).0.as_deref(), Some("../Samples/x.wav"));
+        // Leeg lichtvak: geen verwijzing.
+        let d = parse(r#"<MxDFullFileDrop><Name Value="live.drop"/><FileRef/></MxDFullFileDrop>"#);
+        assert_eq!(file_ref(d.root()), (None, None));
+        // Max-device: naam uit beide vormen.
+        let mx11 = mx("Resonator v3.0", "", "{}");
+        let mx10 = live10(&mx11);
+        assert!(mx10.contains("RelativePathElement") && !mx10.contains("<RelativePath Value"));
+        assert_eq!(device_name(parse(&mx11).root()), "Resonator v3.0");
+        assert_eq!(device_name(parse(&mx10).root()), "Resonator v3.0");
+    }
+
+    /// Dezelfde set in Live 10- en Live 11-vorm geeft exact hetzelfde project, ook met een
+    /// dubbele bestandsnaam (a.wav in twee mappen) en een bestand dat op naam gevonden wordt.
+    #[test]
+    fn live10_set_converts_like_live11() {
+        let dir = std::env::temp_dir().join(format!("padplay-als10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Backup/Samples/a.wav", b"RIFF-oud");
+        write(&dir, "Samples/Elders/b.wav", b"RIFF");
+        write(&dir, "Lights/a1.mid", &midifile::tests::build(&[(0, 0x90, 36, 5), (96, 0x80, 36, 0)]));
+        write(&dir, "Lights/all.mid", &midifile::tests::build(&[(10, 0x90, 99, 45)]));
+        let new = sample_set();
+        let old = live10(&new);
+        assert!(!old.contains("<RelativePath Value=") && old.contains("<RelativePathElement"));
+        let conv = |xml: &str| {
+            let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            let resolver = Resolver::new(&dir);
+            let c = convert(&doc, &resolver, &Limits::default(), "Song.als").unwrap();
+            let mut j = serde_json::to_value(&c.project).unwrap();
+            j["meta"]["source"] = serde_json::Value::Null;
+            (j, c.assets.iter().map(|a| (a.source.clone(), a.dest.clone())).collect::<Vec<_>>())
+        };
+        let (p11, a11) = conv(&new);
+        let (p10, a10) = conv(&old);
+        assert_eq!(p10, p11);
+        assert_eq!(a10, a11);
+        // De juiste a.wav (niet die uit Backup) en de lichtbestanden zijn gevonden.
+        assert!(a10.iter().any(|(s, _)| s == &dir.join("Samples").join("a.wav")));
+        assert_eq!(p10["lights"].as_array().unwrap().len(), 2);
+        assert!(p10["report"]["devices"].as_array().unwrap().iter().any(|d| d["name"] == "MIDI Launcher"));
+        assert!(!p10["report"]["devices"].as_array().unwrap().iter().any(|d| d["name"] == "Max-device"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
