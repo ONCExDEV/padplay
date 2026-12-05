@@ -1,7 +1,10 @@
 # Bekende beperkingen
 
 ## Formaten
-- UniPack wordt niet ingelezen.
+- UniPack: alleen getest met zelfgemaakte testpacks. Alleen het 8×8-deel (geen grotere rasters).
+  `loop` > 1 bij een klank speelt één keer. Eindeloos licht (`loop 0`) stopt uiterlijk na 30 s.
+  Koreaanse CP949-tekst wordt niet omgezet, dus zulke bestandsnamen worden niet gevonden.
+  Ketenopdrachten binnen lichtbestanden en het logo worden genegeerd.
 - Apollo: alleen licht (Apollo heeft geen geluid). Alleen getest met zelfgemaakte testbestanden,
   niet met echte projecten. Macro's wisselen (Switch), Clear en Choke tussen knoppen worden niet
   gevolgd; lussen stoppen uiterlijk na 30 s; meerdere Launchpads in één project: alleen de meest

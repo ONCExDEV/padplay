@@ -10,7 +10,7 @@ Er is **geen code gekopieerd**. GPL-code is alleen als naslag bekeken; PadPlay n
 | DawVert | Python | GPL-3.0 | Omzetten tussen DAW-formaten, inclusief Ableton lezen/schrijven. Geen Launchpad-code. | Naslag voor het `.als`-formaat. |
 | jake-g/ableton-parser | Python | geen licentie | Scripts die een `.als` uitlezen en rapporten maken. | Alleen ideeën; zonder licentie niet hergebruiken. |
 | maranedah/pyableton | Python | geen licentie | Objectmodel voor `.als` met tests. | Alleen ideeën. |
-| MineEric64/UniConverter-Project | VB.NET | Apache-2.0 | Ableton → UniPack (`keyLED`, `keySound`). Laatst bijgewerkt 2023. | Beschrijving van het UniPack-formaat; een UniPack-lezer is nog niet gebouwd. |
+| MineEric64/UniConverter-Project | VB.NET | Apache-2.0 | Ableton → UniPack (`keyLED`, `keySound`). Laatst bijgewerkt 2023. | Beschrijving van het UniPack-formaat; als naslag gebruikt voor PadPlay's eigen UniPack-lezer. |
 | live-daw-tools/als-parser | JavaScript | MIT | `.als` inlezen, met tests. | Naslag. |
 | suhina-daw | Rust | GPL-3.0 | Clip-launching DAW met een eigen `als`-crate. | Naslag (GPL). |
 | tcrigdon1/Tessera_DAW | Rust | MIT | DAW; bevat een mp3-encoder-crate. | Mogelijk bruikbaar voor de 192 kbps-conversie; nog niet beoordeeld op kwaliteit of licenties van afhankelijkheden. |

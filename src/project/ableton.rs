@@ -421,6 +421,7 @@ impl Builder<'_> {
             fade_in_ms: fade_in.clamp(0.0, 10_000.0) as f32,
             fade_out_ms: fade_out.clamp(0.0, 60_000.0) as f32,
             gate,
+            looped: false,
         };
         Some(self.add_sample(s))
     }

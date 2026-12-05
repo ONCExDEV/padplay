@@ -10,7 +10,7 @@
 | Audio in projecten | WAV, AIFF, FLAC, MP3, OGG, M4A/AAC via symphonia | Warp, transpositie, slices en multisample worden gemeld. |
 | Max for Live-device `.amxd` | Geweigerd met uitleg | PadPlay voert nooit Max-devices of scripts uit. Bekende devices in een `.als` worden herkend aan hun opgeslagen parameters. |
 | Apollo `.approj` / `.aptrk` | Ondersteund (alleen licht) | Los, in een map of in een ZIP. Formaatversies 0 t/m 32. Zie hieronder. |
-| UniPack (`keyLED`/`keySound`) | **Nog niet ondersteund** | Geen lezer. |
+| UniPack (UniPad): map, `.zip` of `.uni` | Ondersteund | Herkend aan een map met `info` en `keySound`. Zie hieronder. |
 
 ## Apollo Studio
 
@@ -30,6 +30,27 @@ geschreven naar de formaatbeschrijving in Apollo Studio (BSD-3-Clause); niets ov
 
 **Niet getest met echte Apollo-projecten**: alleen met zelfgemaakte testbestanden. Of echte
 projecten van makers goed binnenkomen, moet nog blijken.
+
+## UniPack (UniPad)
+
+Code: `src/project/unipack.rs`. Eigen code, geschreven naar de formaatbeschrijving zoals UniPad
+(LGPL-2.1) en UniConverter (Apache-2.0) die gebruiken; niets overgenomen.
+
+- `info`: titel, maker, raster (`buttonX`/`buttonY`), aantal ketens. Alleen 8×8 wordt gespeeld.
+- Ketens (chains) worden pagina's. Keten n kies je met ronde knop `mc 8+n` (rechterkolom voor 1–8,
+  dan onder en links).
+- `keySound`: klank per knop. Meerdere regels voor dezelfde knop wisselen per druk. `loop 0`
+  herhaalt tot loslaten. Wormhole wisselt 100 ms na de druk van keten.
+- `keyLED/`: lichtbestanden met RGB (`RRGGBB`) of paletkleur (`a 5`). Meerdere bestanden per knop
+  wisselen per druk, op naam gesorteerd. Herhalingen worden uitgeschreven. `loop 0` loopt tot
+  loslaten, maar uiterlijk 30 s.
+- `autoPlay`: wordt de tijdlijn voor Automatisch spelen (en Leren). Ketenwissels worden drukken op
+  de ketenknop.
+- Tijd: 1 tik = 1 ms (60 BPM, 1000 tikken per tel); UniPack kent geen tempo.
+- Tekst als UTF-8 of UTF-16 met BOM. Koreaanse CP949-tekst wordt niet omgezet en staat als
+  waarschuwing in het rapport.
+
+**Niet getest met echte UniPacks**: alleen met zelfgemaakte testpacks.
 
 ## Eigen formaat
 

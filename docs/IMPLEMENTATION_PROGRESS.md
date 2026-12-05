@@ -15,7 +15,7 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 | Lichteffecten voor eigen liedjes, editor | Klaar |
 | Muziekbibliotheek en projectbibliotheek gescheiden | Klaar |
 | Apollo `.approj` / `.aptrk` | Gebouwd (lezer, omzetting naar RGB-lichtclips, import); alleen met zelfgemaakte testbestanden getest |
-| UniPack | Niet gebouwd |
+| UniPack (UniPad) | Gebouwd (keySound, keyLED, autoPlay, ketens, wormhole); alleen met zelfgemaakte testpacks getest |
 | Spotify / YouTube Music, previews | Niet gebouwd |
 | MP3-conversie 192 kbps | Niet gebouwd |
 | Reactieve lichtshow op willekeurige audio | Deels (lichteffecten op eigen liedjes volgen de analyse) |
@@ -30,3 +30,6 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 3. Grootste oplosbare oorzaak: Velocity met vaste uitkomst op het tutorialspoor → gidskleur (Dash).
 4. Devicekopieën ("-1") in één oorzaak.
 5. Deze documentatie.
+6. Apollo-import (alleen licht).
+7. Lege pads in Senorita en xenogenesis onderzocht: in Ableton ook stil; apart geteld.
+8. UniPack-import.

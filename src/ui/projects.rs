@@ -232,7 +232,7 @@ impl App {
                 hw = true;
             }
         });
-        if pick_file && let Some(p) = rfd::FileDialog::new().set_title("Launchpad-project importeren").add_filter("Project", &["zip", "als", "approj", "aptrk"]).pick_file() {
+        if pick_file && let Some(p) = rfd::FileDialog::new().set_title("Launchpad-project importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_file() {
             self.import_project(p);
         }
         if pick_dir && let Some(p) = rfd::FileDialog::new().set_title("Projectmap kiezen").pick_folder() {
@@ -312,7 +312,7 @@ impl App {
         }
 
         if list.is_empty() && !busy {
-            theme::empty_state(ui, icon::IMPORT, "Nog geen projecten", "Sleep een ZIP, map, .als (Ableton) of .approj (Apollo) van een Launchpad-project in dit venster.");
+            theme::empty_state(ui, icon::IMPORT, "Nog geen projecten", "Sleep een ZIP, map, .als (Ableton), UniPack (UniPad) of .approj (Apollo) van een Launchpad-project in dit venster.");
             return;
         }
         let mut open: Option<String> = None;

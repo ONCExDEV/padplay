@@ -57,13 +57,13 @@ pub enum Detected {
 
 pub fn detect(path: &Path) -> Detected {
     if path.is_dir() {
-        return if find_als(path).is_some() || find_apollo(path).is_some() { Detected::Folder } else { Detected::Other };
+        return if find_als(path).is_some() || super::unipack::find(path).is_some() || find_apollo(path).is_some() { Detected::Folder } else { Detected::Other };
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let mut magic = [0u8; 4];
     let head = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut magic)).unwrap_or(0);
     match ext.as_str() {
-        "zip" => Detected::Zip,
+        "zip" | "uni" => Detected::Zip,
         "als" => Detected::Als,
         "mid" | "midi" => Detected::MidiFile,
         "amxd" => Detected::MaxDevice,
@@ -169,6 +169,68 @@ fn run_apollo(file: &Path, source: &Path, library: &Path, limits: &Limits, cance
     Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
 }
 
+/// De gebruikte bestanden naar `stage` kopiëren, binnen de grenzen. Geeft het aantal bytes terug.
+fn copy_assets(assets: &[ableton::Asset], stage: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<u64> {
+    let total = assets.len().max(1);
+    let mut bytes_copied = 0u64;
+    for (i, a) in assets.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("geannuleerd");
+        }
+        step(tx, &format!("Samples kopiëren ({}/{})…", i + 1, assets.len()), 0.6 + 0.35 * i as f32 / total as f32);
+        let len = std::fs::metadata(&a.source).map(|m| m.len()).unwrap_or(0);
+        if len > limits.max_file_bytes {
+            bail!("{} is te groot", a.source.display());
+        }
+        bytes_copied += len;
+        if bytes_copied > limits.max_unpacked_bytes {
+            bail!("de samples zijn samen te groot");
+        }
+        let dest = super::archive::resolve_inside(stage, &a.dest).context("ongeldig doelpad")?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&a.source, &dest).with_context(|| format!("kan {} niet kopiëren", a.source.display()))?;
+    }
+    Ok(bytes_copied)
+}
+
+/// Een UniPack (map `dir` met info en keySound) importeren.
+fn run_unipack(dir: &Path, source: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+    step(tx, "UniPack lezen…", 0.42);
+    let uni = super::unipack::convert(dir, limits)?;
+    let id = format!("{:016x}", uni.identity);
+    std::fs::create_dir_all(library)?;
+    let existing = library.join(&id);
+    if existing.join("project.json").is_file()
+        && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
+        && s.meta.converter >= CONVERTER_VERSION
+    {
+        return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        bail!("geannuleerd");
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = TempDir(library.join(format!(".import-{}-{nanos}", std::process::id())));
+    let stage = tmp.0.join("project");
+    std::fs::create_dir_all(&stage)?;
+    let bytes_copied = copy_assets(&uni.conv.assets, &stage, limits, cancel, tx)?;
+    step(tx, "Opslaan…", 0.97);
+    let mut project = uni.conv.project;
+    project.id = id.clone();
+    project.meta.source_file = source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    project.meta.asset_bytes = bytes_copied;
+    project.meta.converter = CONVERTER_VERSION;
+    project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
+    store::write(&stage, &project)?;
+    let backup = library.join(format!(".backup-{id}-{nanos}"));
+    publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
+    step(tx, "Klaar", 1.0);
+    Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
+}
+
 /// Tijdelijke map die zichzelf opruimt (ook bij een fout of annuleren).
 struct TempDir(PathBuf);
 
@@ -201,7 +263,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
         Detected::MidiFile => bail!("Een los MIDI-bestand is een lichtbestand zonder geluid. Sleep het hele project (ZIP, map of .als) erin."),
         Detected::MaxDevice => bail!("Dit is een Max for Live-device, geen project. PadPlay voert geen devices uit; sleep het project zelf erin."),
         Detected::Apollo => return run_apollo(path, path, library, limits, cancel, tx),
-        Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, map, .als of .approj)."),
+        Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, UniPack, map, .als of .approj)."),
         _ => {}
     }
     std::fs::create_dir_all(library)?;
@@ -235,10 +297,15 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     } else {
         match find_als(&search_base) {
             Some(a) => a,
-            None => match find_apollo(&search_base) {
-                Some(ap) => return run_apollo(&ap, path, library, limits, cancel, tx),
-                None => bail!("geen Ableton Live Set (.als) of Apollo-project (.approj) gevonden in het project"),
-            },
+            None => {
+                if let Some(uni) = super::unipack::find(&search_base) {
+                    return run_unipack(&uni, path, library, limits, cancel, tx);
+                }
+                match find_apollo(&search_base) {
+                    Some(ap) => return run_apollo(&ap, path, library, limits, cancel, tx),
+                    None => bail!("geen Ableton Live Set (.als), UniPack (info + keySound) of Apollo-project (.approj) gevonden in het project"),
+                }
+            }
         }
     };
     let project_dir = als.parent().context("ongeldig pad")?.to_path_buf();
@@ -300,25 +367,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     // 4. Gebruikte samples kopiëren.
     let stage = tmp.0.join("project");
     std::fs::create_dir_all(&stage)?;
-    let total = conv.assets.len().max(1);
-    let mut bytes_copied = 0u64;
-    for (i, a) in conv.assets.iter().enumerate() {
-        check()?;
-        step(tx, &format!("Samples kopiëren ({}/{})…", i + 1, conv.assets.len()), 0.6 + 0.35 * i as f32 / total as f32);
-        let len = std::fs::metadata(&a.source).map(|m| m.len()).unwrap_or(0);
-        if len > limits.max_file_bytes {
-            bail!("{} is te groot", a.source.display());
-        }
-        bytes_copied += len;
-        if bytes_copied > limits.max_unpacked_bytes {
-            bail!("de samples zijn samen te groot");
-        }
-        let dest = super::archive::resolve_inside(&stage, &a.dest).context("ongeldig doelpad")?;
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&a.source, &dest).with_context(|| format!("kan {} niet kopiëren", a.source.display()))?;
-    }
+    let bytes_copied = copy_assets(&conv.assets, &stage, limits, cancel, tx)?;
 
     // 5. Opslaan.
     step(tx, "Opslaan…", 0.97);
@@ -476,6 +525,40 @@ mod tests {
         let o2 = run(&w.0.join("Folder"), &lib, &Limits::default(), &cancel, &tx).unwrap();
         assert_eq!(o2.id, o.id);
         assert!(o2.already);
+    }
+
+    /// UniPack als ZIP: klanken gekopieerd, tweede import hergebruikt het resultaat.
+    #[test]
+    fn unipack_imports_from_zip() {
+        let w = Work::new("unipack");
+        let lib = w.lib();
+        let dir = w.0.join("src/My Pack");
+        crate::project::unipack::tests::sample_pack(&dir);
+        std::fs::write(dir.join("sounds/a.wav"), pulse_wav()).unwrap();
+        assert_eq!(detect(&w.0.join("src")), Detected::Folder);
+        let zip = w.0.join("My Pack.zip");
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+            for e in walkdir::WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+                let rel = e.path().strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+                z.start_file(format!("My Pack/{rel}"), zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(&std::fs::read(e.path()).unwrap()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let o = import(&zip, &lib);
+        assert!(!o.already);
+        assert_eq!(o.status, Compat::MissingAssets, "missing.wav ontbreekt in de testpack");
+        let p = project(&lib, &o.id);
+        assert_eq!(p.meta.source_format, crate::project::model::SourceFormat::UniPack);
+        assert_eq!(p.meta.title, "Test Pack");
+        assert_eq!(library_file(&lib, &o.id, "a.wav"), Some(pulse_wav()));
+        assert!(library_file(&lib, &o.id, "b.wav").is_some());
+        let again = import(&zip, &lib);
+        assert!(again.already);
+        assert_eq!(again.id, o.id);
+        assert!(leftovers(&lib).is_empty(), "{:?}", leftovers(&lib));
     }
 
     /// Live 10-Set (oude bestandsverwijzingen) uit een map en uit een ZIP: pad, klank en licht.

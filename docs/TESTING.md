@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand 2026-12-05: 188 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
+Stand 2026-12-05: 194 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
 nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
@@ -15,6 +15,11 @@ nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
 - `apollo::tests::*` en `apollo_play::tests::*` – Apollo-lezer (ook oude versies en afgekapte
   bestanden) en omzetting (Pattern, Multi-varianten, Group+Delay, Hold bij loslaten).
 - `importer::tests::apollo_project_imports` – Apollo los en in een map.
+- `unipack::tests::*` en `importer::tests::unipack_imports_from_zip` – coördinaten en ronde
+  knoppen, kleuren, tekstcodering, een testpack met wisselende klanken en lichten, wormhole, lussen,
+  autoPlay, ontbrekende klank, en import uit een ZIP.
+- `runtime::tests::stop_light_on_release_and_looped_sample` – eindeloos licht en lus-klank stoppen
+  bij loslaten.
 - Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
 
 ## Batch-diagnose van projecten

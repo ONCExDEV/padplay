@@ -28,3 +28,5 @@ of `cargo deny`; dat is nog niet gedaan.
 ## Externe repositories
 
 Er is geen code overgenomen uit de repositories in [REPOSITORY_RESEARCH.md](REPOSITORY_RESEARCH.md).
+De formaatbeschrijvingen van Apollo Studio (BSD-3-Clause), UniPad (LGPL-2.1) en UniConverter
+(Apache-2.0) zijn alleen als naslag gebruikt voor eigen lezers.

@@ -374,7 +374,7 @@ A virtual piano you play with the computer keyboard, the mouse, a USB MIDI keybo
 
 Play existing Launchpad projects without Ableton or Max for Live: **download, import, connect, play.**
 
-- **Import**: drag a project ZIP or a `.als` Live Set into the window, or use **Project importeren** (*Import project*). Apollo Studio projects (`.approj`, `.aptrk`) are imported too; they contain light only (no audio), converted per button into RGB light clips.
+- **Import**: drag a project ZIP or a `.als` Live Set into the window, or use **Project importeren** (*Import project*). Apollo Studio projects (`.approj`, `.aptrk`) are imported too; they contain light only (no audio), converted per button into RGB light clips. UniPacks (UniPad: a folder, `.zip` or `.uni` with `info` and `keySound`) are imported with sounds, `keyLED` light files, chains as pages and `autoPlay` as the Autoplay timeline.
   - PadPlay unpacks it safely and converts it to its own format.
   - The samples are copied into its own library (`%APPDATA%\PadPlay\projects`).
   - After that, the original download is no longer needed.

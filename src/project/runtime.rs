@@ -557,6 +557,7 @@ impl Rt {
         match *a {
             Action::PlaySample { sample } => self.play_sample(b, sample, velocity, at),
             Action::StartLight { clip } => self.start_light((b.page, note, clip), clip, at),
+            Action::StopLight { clip } => self.stop_light((b.page, note, clip)),
             Action::SetPage { page: to, delay } => {
                 let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
                 self.push(when, What::Page(to));
@@ -609,17 +610,18 @@ impl Rt {
         let (Some(s), Some(Some(sound))) = (self.project.samples.get(sample), self.sounds.get(sample)) else { return };
         let vel = 1.0 - s.vel_to_vol * (1.0 - velocity as f32 / 127.0);
         let gain = (s.gain * vel).clamp(0.0, 4.0);
+        let looped = s.looped;
         let sound = sound.clone();
         let g = self.group(b);
-        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped: false, main: false, bus: 0 };
+        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: 0 };
         if let Some(out) = &self.out {
             out.play(at, opts, sound.buf);
         }
         self.sounds_started += 1;
     }
 
-    fn start_light(&mut self, key: (usize, u8, usize), clip: usize, at: Instant) {
-        // Opnieuw starten: eerst de lampjes van de vorige keer uit (zoals een MIDI-flush).
+    /// Een lopend lichteffect stoppen en zijn lampjes uit (zoals een MIDI-flush).
+    fn stop_light(&mut self, key: (usize, u8, usize)) {
         if let Some(i) = self.plays.iter().position(|p| p.key == key) {
             let old = self.plays.remove(i);
             for n in old.held {
@@ -627,6 +629,11 @@ impl Rt {
             }
             self.dirty = true;
         }
+    }
+
+    fn start_light(&mut self, key: (usize, u8, usize), clip: usize, at: Instant) {
+        // Opnieuw starten: eerst de lampjes van de vorige keer uit.
+        self.stop_light(key);
         let Some(c) = self.project.lights.get(clip) else { return };
         let origin = if c.skip_silence { c.first_tick() } else { 0 };
         self.plays.push(LightPlay { key, clip, start: at, origin, next: 0, held: Vec::new() });
@@ -924,7 +931,7 @@ mod tests {
     }
 
     fn sample(gate: bool) -> Sample {
-        Sample { file: "assets/a.wav".into(), start: 0, end: 100, source_rate: 1000, gain: 1.0, pan: 0.0, transpose: 0.0, vel_to_vol: 0.5, fade_in_ms: 0.0, fade_out_ms: 10.0, gate }
+        Sample { file: "assets/a.wav".into(), start: 0, end: 100, source_rate: 1000, gain: 1.0, pan: 0.0, transpose: 0.0, vel_to_vol: 0.5, fade_in_ms: 0.0, fade_out_ms: 10.0, gate, looped: false }
     }
 
     /// 2 pagina's. Pagina 0: pad 36 (choke 1) speelt + licht, pad 37 (choke 1) speelt + na 1 tel naar pagina 1.
@@ -1035,6 +1042,28 @@ mod tests {
         rt.press(38, 127, t + Duration::from_millis(500));
         let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
         assert_eq!(starts, vec![0, 200, 0, 200, 0]);
+    }
+
+    /// UniPack: eindeloos licht stopt bij loslaten (lampjes uit); een lus-klank speelt herhalend.
+    #[test]
+    fn stop_light_on_release_and_looped_sample() {
+        let mut p = project();
+        p.samples[1].looped = true;
+        p.bindings.push(Binding { page: 0, note: 38, choke: 0, press: vec![Action::PlaySample { sample: 1 }, Action::StartLight { clip: 0 }], release: vec![Action::StopLight { clip: 0 }] });
+        let rec = Arc::new(Rec::default());
+        let sounds = vec![Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 0, end: 100 }); 2];
+        let mut rt = Rt::new(Arc::new(p), sounds, Some(Box::new(Out(rec.clone()))), None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.press(38, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds()[36], 5);
+        assert!(rec.plays.lock().unwrap()[0].1.looped);
+        rt.release(38, t + Duration::from_millis(100));
+        assert_eq!(rt.leds()[36], 0, "lampje uit bij loslaten");
+        assert_eq!(rec.releases.lock().unwrap().len(), 1, "lus-klank stopt bij loslaten");
+        // Daarna komt er van dit effect niets meer.
+        rt.process(t + Duration::from_millis(2000));
+        assert_eq!(rt.leds()[99], 0);
     }
 
     #[test]

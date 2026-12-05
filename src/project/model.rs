@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 9;
+pub const CONVERTER_VERSION: u32 = 10;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -66,6 +66,7 @@ pub enum SourceFormat {
     AbletonLive,
     MidiFile,
     Apollo,
+    UniPack,
 }
 
 impl SourceFormat {
@@ -74,6 +75,7 @@ impl SourceFormat {
             SourceFormat::AbletonLive => "Ableton Live Set",
             SourceFormat::MidiFile => "MIDI-bestand",
             SourceFormat::Apollo => "Apollo Studio-project",
+            SourceFormat::UniPack => "UniPack (UniPad)",
         }
     }
 }
@@ -110,6 +112,9 @@ pub struct Sample {
     pub fade_out_ms: f32,
     /// Stopt bij loslaten ("gate") in plaats van uit te spelen ("trigger").
     pub gate: bool,
+    /// Herhaalt tot hij gestopt wordt (UniPack `loop 0`; samen met `gate`).
+    #[serde(default)]
+    pub looped: bool,
 }
 
 /// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
@@ -158,6 +163,11 @@ pub enum Action {
         sample: usize,
     },
     StartLight {
+        clip: usize,
+    },
+    /// Een lichteffect van deze knop stoppen en zijn lampjes uit (UniPack: eindeloos licht stopt
+    /// bij loslaten).
+    StopLight {
         clip: usize,
     },
     SetPage {
@@ -478,7 +488,7 @@ impl Project {
             for a in b.press.iter().chain(&b.release).flat_map(Action::flat) {
                 match *a {
                     Action::PlaySample { sample } if sample >= self.samples.len() => return Err("verwijzing naar een klank die niet bestaat".into()),
-                    Action::StartLight { clip } if clip >= self.lights.len() => return Err("verwijzing naar een lichteffect dat niet bestaat".into()),
+                    Action::StartLight { clip } | Action::StopLight { clip } if clip >= self.lights.len() => return Err("verwijzing naar een lichteffect dat niet bestaat".into()),
                     Action::SetPage { page, .. } if page >= self.pages.len() => return Err("verwijzing naar een pagina die niet bestaat".into()),
                     _ => {}
                 }
@@ -532,6 +542,7 @@ mod tests {
                 fade_in_ms: 0.0,
                 fade_out_ms: 0.0,
                 gate: false,
+                looped: false,
             }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()
