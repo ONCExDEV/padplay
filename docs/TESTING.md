@@ -6,8 +6,9 @@
 cargo test
 ```
 
-Stand 2026-12-05: 204 geslaagd, 0 mislukt, 3 genegeerd (twee hebben de lokale projecten
-nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
+Stand bij overdracht op 2026-12-05: 204 geslaagd, 0 mislukt, 3 genegeerd.
+Na omzetversie 17: 214 geslaagd, 0 mislukt, 3 genegeerd. Twee genegeerde tests hebben de lokale
+projecten nodig, één is een hulpje voor Resonator-tabellen. Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
 - `ableton::tests::fixed_velocity_on_tutorial_sets_guide_color` – regressie voor Dash.
@@ -34,6 +35,26 @@ nodig, één is een hulpje voor Resonator-tabellen). Onder meer:
   op de tel van de druk, wissel op dezelfde tel, vrij spelen, loslaten volgens de gekozen variant;
   met een Multi Effect ervoor blijft het wisselen per druk en telt de lijn als gevolgd.
 - Tests voor ZIP-beveiliging, XML-grenzen, MIDI-bestanden, Resonator-vormen, randlicht.
+- `ableton::tests::grid_filter_routes_only_selected_notes_to_resonator_301` controleert de
+  importroute, kleuren, tijden en de melding over benaderde ondersteuning.
+- `apollo_play::tests::flip_and_rotate_preserve_one_logo_event_in_bypass` controleert gespiegeld
+  en gedraaid licht naast het oorspronkelijke signaal.
+- `replay::tests::replay_records_rgb_palette_page_and_stop` vergelijkt een virtuele trace met
+  verwachte kleuren, tijden, paginawissels en reset.
+- `ableton::tests::iris_compiles_only_on_a_direct_light_route` controleert de tabelstappen en
+  behoud van de waarschuwing bij een onbekende voorliggende MIDI-bewerking.
+- `runtime::tests::light_executor_repeats_until_release_even_after_a_page_change` controleert
+  een aangehouden reeks met een paginawissel vóór loslaten.
+- `capture::tests::only_pad_input_is_normalized_to_replay_notes` controleert opname-invoer
+  uit Mini MK3 Programmer Mode tegen de interne Replay-noten.
+- `ableton::tests::maker_named_light_tracks_share_routing_and_supply_pages` controleert
+  onafhankelijke spoornamen, gedeelde invoer en uitvoer, paginakeuze en toetszones.
+- `kaskobi::tests::midi_fire_requires_the_known_single_file_profile` controleert het
+  MIDIFire-hoofdslot en houdt afwijkende instellingen gemeld.
+- `ableton::tests::lightweight_reuses_a_midi_file_only_with_the_same_settings` controleert
+  het Lightweight-bestand, verschillende lichtgroepen, hergebruik en afwijzing van een onbekende groep.
+- `runtime::tests::grouped_light_clips_clear_their_predecessor_across_pages` controleert
+  zichtbare kleuren en het annuleren van geplande events binnen dezelfde groep.
 
 ## Batch-diagnose van projecten
 
@@ -50,6 +71,55 @@ geraakte projecten. Met `--baseline` worden regressies gemeld en is de exitcode 
 
 Zet bij testen `PADPLAY_DATA_DIR` op een kopie van de gegevens, zodat de echte bibliotheek niet
 wordt aangeraakt.
+
+## Tijdgestempelde replay
+
+`padplay --replay-project <project-id> <opname.json>` gebruikt het geïmporteerde project uit
+`PADPLAY_DATA_DIR/projects/<project-id>/project.json` of de normale projectbibliotheek.
+De uitvoer is JSON. `expected` is optioneel. Bij een vergelijking is de exitcode 2 voor een
+verschil, 1 voor een fout bij het inlezen of afspelen, en 0 voor een match. De uitvoer bevat
+alle gemeten zichtbare veranderingen en de eerste afwijking met beide waarden.
+
+```json
+{
+  "duration_us": 250000,
+  "inputs": [
+    {"at_us": 1000, "action": "press", "note": 36, "velocity": 100},
+    {"at_us": 90000, "action": "release", "note": 36},
+    {"at_us": 210000, "action": "stop"}
+  ]
+}
+```
+
+Invoernoten gebruiken de interne Launchpad-indeling van PadPlay. De uitvoer is een genormaliseerde
+trace van het zichtbare bord. Voorbeelden van veranderingen zijn
+`{"at_us":1000,"event":"led","pad":11,"color":{"palette":3}}` en
+`{"at_us":12000,"event":"page","page":1}`. Pagina's beginnen bij 0. De padindex is
+`10*y+x` vanaf linksonder, palette 0 is uit en RGB-waarden lopen van 0 tot 255.
+Replay vergelijkt het eindbeeld per tijdstip, met pagina eerst en leds in volgorde van index.
+De simulator gebruikt dezelfde projectruntime als de speler en geen fysieke MIDI-poort.
+Een onafhankelijke referentie moet in hetzelfde formaat worden aangeleverd. Gebruik uitvoer
+van PadPlay zelf alleen voor een regressie van bestaand gedrag.
+
+## MIDI Capture
+
+`padplay --capture-midi --list` geeft de namen van de beschikbare MIDI-invoerpoorten.
+Spiegel Mini MK3-padinvoer en de MIDI-uitvoer van de referentieomgeving naar twee afzonderlijke
+poorten. Leg ze samen vast met
+`padplay --capture-midi "<padpoort>" "<referentiepoort>" 30 opname.json`.
+De opname gebruikt aankomsttijden op één monotone klok. De JSON bevat raw MIDI-pakketten
+van beide poorten en genormaliseerde padinvoer voor Replay.
+
+`padplay --replay-project <project-id> opname.json` kan dit bestand direct afspelen.
+Voor een vergelijking met de MIDI-uitvoer in de opname gebruik je
+`padplay --replay-project <project-id> opname.json --verify-midi 5000`. De laatste waarde
+is de tijdmarge in microseconden. Het rapport bevat bij een afwijking het lampje en de
+verwachte en waargenomen gebeurtenis. Uitgangscode 0 betekent overeenkomst, 2 een verschil
+en 1 een ongeldige of onvolledige opname. Deze vergelijking ondersteunt statische kleuren
+in Mini MK3 Programmer-modus. Flash, pulse en onbekende MIDI-commando's geven een fout.
+De exacte vergelijking met een optionele `expected`-lijst van led- en paginaveranderingen
+blijft beschikbaar.
+Bij een opname met gemiste pakketten geven Capture en Replay een foutmelding.
 
 ## Niet geautomatiseerd
 

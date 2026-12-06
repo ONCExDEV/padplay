@@ -4,8 +4,11 @@
 //! instellingen in de Live Set en uit wat de devices aantoonbaar doen; elk device krijgt een
 //! eerlijke status (nagebootst, benaderd, niet nodig, niet ondersteund of onbekend).
 
+use super::executor::PaletteSequence;
+use super::layout::pad_to_note;
 use super::model::{Delay, Depth, Support};
 use super::xml::Node;
+use crate::device::Pad;
 use serde_json::Value;
 
 /// Wat PadPlay met een device doet.
@@ -17,6 +20,10 @@ pub enum Kind {
     AutoPage,
     /// Speelt een lichtbestand af bij een druk.
     MidiLauncher,
+    /// MIDIFire leest een vast MIDI-lichtbestand uit zijn hoofdslot.
+    MidiFire,
+    /// Mat1jaczyyy's Lightweight: MIDI-bestand en optionele gedeelde choke-groep.
+    Lightweight,
     /// Lagen van lichteffecten (benaderd: laatste kleur wint).
     Depths,
     /// Gegenereerde rimpel-/golfeffecten; alleen bekende v3.0-vormen worden benaderd (zie `resonator`).
@@ -48,6 +55,12 @@ pub struct Adapter {
     pub note: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct LightFileSettings {
+    pub skip_silence: bool,
+    pub choke_group: Option<u8>,
+}
+
 /// Herken een Max-device aan de bestandsnaam van de patch (zonder versie-eisen).
 pub fn identify(patch: &str) -> Adapter {
     let p = patch.to_ascii_lowercase();
@@ -74,6 +87,10 @@ pub fn identify(patch: &str) -> Adapter {
         // Zelfde rol als MIDI Launcher: per pad een .mid-lichtbestand (MxDFullFileDrop) in hetzelfde
         // formaat (96 ticks per tel, aanslag = paletkleur); gezien in Senorita (Robbie Mendez Remix).
         (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
+    } else if has("midifire") {
+        (Kind::MidiFire, Support::Unsupported, "deze versie of instellingen van MIDIFire worden nog niet gelezen")
+    } else if p == "lightweight" || p.starts_with("lightweight-") {
+        (Kind::Lightweight, Support::Unsupported, "onbekend MIDI-slot of onbekende choke-instelling")
     } else if has("depths") {
         // Gedrag afgeleid uit de opbouw van de patch (niet gemeten in Ableton): Selector stuurt de
         // noten naar een laag van een kanaal, Mixer toont per noot de bovenste laag die aan staat.
@@ -109,6 +126,18 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.note = "staat uit in het project en doet dan niets";
     }
     let b = blob(device);
+    if a.kind == Kind::GridFilter && grid_filter(device).is_some() {
+        a.support = Support::Native;
+        a.note = "opgeslagen matrix bepaalt welke noten verdergaan; Filter-stand";
+    }
+    if a.kind == Kind::MidiFire && midi_fire_file(device, patch).is_some() {
+        a.support = Support::Approximated;
+        a.note = "origineel MIDI-lichtbestand bij pad-aanslag; aparte timing, stopgedrag en remix nog niet volledig nagebootst";
+    }
+    if a.kind == Kind::Lightweight && lightweight_file(device).is_some() {
+        a.support = Support::Approximated;
+        a.note = "originele MIDI-lichtclip en gedeelde choke-groep; aanslagfilters en timing nog niet vergeleken met Ableton";
+    }
     let releases = blob_num(&b, "Release Trigger").is_some_and(|v| v >= 0.5);
     if (a.kind == Kind::MultiMidi && releases) || (a.kind == Kind::MultiEffect && !multi_effect_cycles(device)) {
         a.support = Support::Unknown;
@@ -117,6 +146,114 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
     a
 }
 
+pub(super) fn midi_fire_file<'a>(device: Node<'a>, patch: &str) -> Option<Node<'a>> {
+    if !patch.eq_ignore_ascii_case("LaunchpadLights_MIDIFire_1.0b")
+        || param(device, "remix_active") != Some(0.0)
+        || ["colors_in_value", "colors_out_value"].iter().any(|name| param(device, name) != Some(1.0))
+    {
+        return None;
+    }
+    single_light_slot(device)
+}
+
+fn lightweight_file(device: Node<'_>) -> Option<(Node<'_>, LightFileSettings)> {
+    let b = blob(device);
+    let choke = blob_num(&b, "umenu")?;
+    if choke.fract() != 0.0 || !(0.0..=5.0).contains(&choke) {
+        return None;
+    }
+    let settings = LightFileSettings { choke_group: (choke != 0.0).then_some(choke as u8), ..LightFileSettings::default() };
+    Some((single_light_slot(device)?, settings))
+}
+
+fn single_light_slot(device: Node<'_>) -> Option<Node<'_>> {
+    let mut files = device.descendants("MxDFullFileDrop");
+    let file = files.next()?;
+    (file.val("Name") == Some("live.drop[23]") && files.next().is_none()).then_some(file)
+}
+
+/// De verschillende bestandsdevices leveren dezelfde clipinstellingen aan de speler.
+pub(super) fn midi_light_file<'a>(device: Node<'a>, name: &str, kind: Kind) -> Option<(Node<'a>, LightFileSettings)> {
+    match kind {
+        Kind::MidiLauncher => Some((device.find("MxDFullFileDrop")?, LightFileSettings { skip_silence: skips_silence(device, name), ..LightFileSettings::default() })),
+        Kind::MidiFire => Some((midi_fire_file(device, name)?, LightFileSettings::default())),
+        Kind::Lightweight => lightweight_file(device),
+        _ => None,
+    }
+}
+
+/// De matrix gebruikt kolommen van links en rijen van boven, allebei vanaf 0.
+/// De Toggle-stand verandert de selectie tijdens het spelen en vereist eigen runtimegedrag.
+pub fn grid_filter(device: Node<'_>) -> Option<u128> {
+    let b = blob(device);
+    if blob_num(&b, "Multi Sample Mode[3]") != Some(0.0) {
+        return None;
+    }
+    let cells = b.get("matrixctrl")?.as_array()?;
+    let (triples, remainder) = cells.as_chunks::<3>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let coordinate = |value: &Value| {
+        let n = value.as_f64()?;
+        ((0.0..=9.0).contains(&n) && n.fract() == 0.0).then_some(n as u8)
+    };
+    let mut keys = 0;
+    for cell in triples {
+        let x = coordinate(&cell[0])?;
+        let y = coordinate(&cell[1])?;
+        let note = match (x, y) {
+            (9, 0) => Some(27),
+            (0, 9) => Some(126),
+            (9, 9) => Some(127),
+            _ => pad_to_note(Pad::new(x, 9 - y)),
+        }?;
+        match cell[2].as_f64()? {
+            1.0 => keys |= 1u128 << note,
+            0.0 => keys &= !(1u128 << note),
+            _ => return None,
+        }
+    }
+    Some(keys)
+}
+
+/// Iris gebruikt een nul als afsluiting van de actieve tabel.
+pub(super) fn iris(device: Node<'_>) -> Option<PaletteSequence> {
+    let b = blob(device);
+    let table = b.get("table")?.as_array()?;
+    if table.len() > 128 || table.first()?.as_u64() != Some(0) {
+        return None;
+    }
+    let mut colors = Vec::new();
+    let mut ended = false;
+    for cell in &table[1..] {
+        match cell.as_u64()? {
+            0 => ended = true,
+            n @ 1..=127 if !ended => colors.push(n as u8),
+            _ => return None,
+        }
+    }
+    if colors.is_empty() || b.as_object()?.iter().any(|(key, value)| key.starts_with("table[") && Some(value) != b.get("table")) {
+        return None;
+    }
+    let interval = match blob_num(&b, "live.text[1]")? {
+        0.0 => {
+            let rate = blob_num(&b, "Rate")?;
+            if rate.fract() != 0.0 || !(0.0..=8.0).contains(&rate) {
+                return None;
+            }
+            Delay::Beats(4.0 / [128.0, 64.0, 48.0, 32.0, 24.0, 16.0, 12.0, 8.0, 4.0][rate as usize])
+        }
+        1.0 => Delay::Ms(blob_num(&b, "Rate[2]").filter(|v| (1.0..=60_000.0).contains(v))?),
+        _ => return None,
+    };
+    let repeat_while_held = match blob_num(&b, "live.text")? {
+        0.0 => false,
+        1.0 => true,
+        _ => return None,
+    };
+    Some(PaletteSequence { colors, interval, repeat_while_held })
+}
 /// Depths Selector: kanaal (`live.numbox`, 1..=8) en laag (`live.numbox[1]`, -3..=3).
 /// `Ok(None)` bij bypass (`pictctrl` aan: noten gaan gewoon door), `Err` als de instellingen
 /// ontbreken of buiten bereik liggen.
@@ -269,6 +406,26 @@ mod tests {
         assert_eq!(auto_page(d.root()), Some((1, Delay::Beats(0.25))));
         let d = device(r#"{"Enabler_1":[0],"live.numbox":[2],"live.numbox[43]":[7],"live.text[39]":[1]}"#, "");
         assert_eq!(auto_page(d.root()), None);
+    }
+
+    #[test]
+    fn midi_fire_requires_the_known_single_file_profile() {
+        let parameters = |remix| {
+            format!(
+                r#"<MxDIntParameter><Name Value="remix_active"/><Timeable><Manual Value="{remix}"/></Timeable></MxDIntParameter>
+                   <MxDIntParameter><Name Value="colors_in_value"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>
+                   <MxDIntParameter><Name Value="colors_out_value"/><Timeable><Manual Value="1"/></Timeable></MxDIntParameter>
+                   <MxDFullFileDrop><Name Value="live.drop[23]"/></MxDFullFileDrop>"#
+            )
+        };
+        let name = "LaunchpadLights_MIDIFire_1.0b";
+        let d = device("{}", &parameters(0));
+        assert_eq!(midi_fire_file(d.root(), name).unwrap().val("Name"), Some("live.drop[23]"));
+        assert_eq!(adapter(d.root(), name).support, Support::Approximated);
+        assert!(midi_fire_file(d.root(), "MIDIFire v2").is_none());
+        let remix = device("{}", &parameters(1));
+        assert!(midi_fire_file(remix.root(), name).is_none());
+        assert_eq!(adapter(remix.root(), name).support, Support::Unsupported);
     }
 
     #[test]

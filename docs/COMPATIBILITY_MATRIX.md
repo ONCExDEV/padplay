@@ -36,11 +36,12 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
 | Project Control niet nagebootst | 5 | Kaskobi-bediening; geen invloed op klank of licht gevonden. |
 | RGB-lichteffecten deels | 4 | Een deel van de RGB-lichten speelt met paletkleuren. |
 | Depths Mixer / Selector benaderd | 3 | Lagen nagebootst (per kanaal en noot de bovenste laag); gedrag afgeleid uit de patch, niet gemeten in Ableton. |
-| Automatisering deels | 1 | xenogenesis: één lijn op Project Control (niet nagebootst). Paginawissels en geautomatiseerde ketenkiezers worden gevolgd. |
+| Automatisering deels | 1 | xenogenesis: één lijn op Project Control (niet nagebootst). Paginawissels en geautomatiseerde ketenkiezers worden gevolgd; sinds omzetversie 23 per spoor (lichtspoor met een eigen lijn volgt die in Automatisch, niet in Ableton nagemeten). Zie [masterplan](MASTERPLAN_STATUS.md#paginastand-per-spoor-omzetversie-23). |
 | Multi Effect benaderd | 2 | Round-robin nagebootst, overige opties niet. |
 | Resonator v3.0 (kruis/lijn/puls) benaderd | 1–2 | Vormen nagebootst uit metingen in Ableton. |
-| Resonator v3.0.1, Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert) | 1 elk | Niet nagebootst. |
-| MidiVelocity (xenogenesis, lichtspoor) | 1 | Niet nagebootst; bereik 1–127 is bijna neutraal, maar dat is niet bewezen. |
+| Resonator v3.0.1 benaderd | 1 (Bilewater, 45 van 45) | Vormen, richting, lus en tijden statisch uit de patch afgeleid (omzetversie 25); niet gemeten in Ableton. |
+| Iris, Grid Filter, MidiChord, MidiScale, MidiPitcher (transponeert) | 1 elk | Niet nagebootst. |
+| MidiVelocity (xenogenesis, lichtspoor) | 1 | Sinds omzetversie 22 benaderd: pad 69 op pagina 3 krijgt aanslag 126 (kleur 126) zolang hij vastgehouden wordt. Bereikomrekening niet gemeten in Ableton. Zie [masterplan](MASTERPLAN_STATUS.md#velocity-en-note-length-in-lichtketens-omzetversie-22). |
 
 ## Opgelost in deze ronde
 
@@ -61,8 +62,9 @@ blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Abl
   dat rechtstreeks een Depths Mixer binnenkomt laag 0 van diens kanaal. De speler houdt per kanaal en
   noot zeven lagen bij en toont de bovenste die aan staat. Gaat een hogere laag uit, dan komt de
   lagere terug. Gemeten (gesimuleerd): Carol 64 van 214 lichtclips in een laag, xenogenesis 79 van
-  125, Bilewater 22 van 99. In Bilewater zitten de meeste Selectors achter Resonator v3.0.1, die niet
-  wordt nagebootst; daar verandert dus weinig. Het gedrag is afgeleid uit de opbouw van de patches
+  125, Bilewater 22 van 99. In Bilewater zitten de meeste Selectors achter Resonator v3.0.1, die toen nog
+  niet werd nagebootst; daar veranderde dus weinig (sinds omzetversie 25 wel nagebootst, zie
+  MASTERPLAN_STATUS). Het gedrag is afgeleid uit de opbouw van de patches
   (alleen gelezen, niet uitgevoerd) en niet tegen Ableton of een echte Launchpad vergeleken. Niet
   nagebootst: het wissen van alle lagen als een Selector-instelling verandert.
 

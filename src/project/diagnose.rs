@@ -42,6 +42,8 @@ pub struct Simulation {
     pub led_notes_without_pad: usize,
     /// Automatisch: noten in het arrangement, gestart, en drukken zonder knop op de huidige pagina.
     pub autoplay_notes: usize,
+    #[serde(default)]
+    pub autoplay_audio_clips: usize,
     pub autoplay_sounds: u64,
     pub autoplay_unbound: u32,
     /// Voorbeelden van drukken zonder knop: "pagina 2, noot 51 (3×)".
@@ -50,6 +52,10 @@ pub struct Simulation {
     #[serde(default)]
     pub autoplay_on_empty_pads: u32,
     pub autoplay_page_changes: usize,
+    /// Drukken waarbij een spoor met eigen pagina-automatisering op een andere pagina stond dan
+    /// de gedeelde (zie `PageGroup`).
+    #[serde(default)]
+    pub autoplay_own_page_presses: u32,
     pub samples_loaded: usize,
     pub samples_failed: Vec<String>,
     pub sample_memory_mb: f64,
@@ -160,7 +166,8 @@ pub fn check_project(path: &Path, library: &Path, decode: bool) -> ProjectResult
     r.status_code = Some(project.report.status);
     r.bpm = project.bpm;
     r.pages = project.pages.len();
-    r.buttons = project.bindings.len();
+    // Knoppen = pads (pagina, noot) met een actie, ook als een paginagroep er ook een heeft.
+    r.buttons = project.all_bindings().map(|b| (b.page, b.note)).collect::<std::collections::HashSet<_>>().len();
     r.samples = project.samples.len();
     r.light_clips = project.lights.len();
     r.missing_files = project.report.missing_files.clone();
@@ -205,7 +212,7 @@ pub fn simulate(project: &Project, dir: &Path, decode: bool) -> Simulation {
     let mut now = Instant::now();
 
     // ---- Elke knop van elke pagina ----
-    let mut keys: Vec<(usize, u8)> = project.bindings.iter().map(|b| (b.page, b.note)).collect();
+    let mut keys: Vec<(usize, u8)> = project.all_bindings().map(|b| (b.page, b.note)).collect();
     keys.sort();
     keys.dedup();
     for (page, note) in keys {
@@ -233,12 +240,15 @@ pub fn simulate(project: &Project, dir: &Path, decode: bool) -> Simulation {
     // ---- Automatisch: het originele arrangement ----
     if let Some(t) = project.timeline(TimelineKind::Performance).or(project.timeline(TimelineKind::Tutorial)) {
         sim.autoplay_notes = t.notes.len();
-        sim.autoplay_page_changes = t.page_changes.len();
+        sim.autoplay_audio_clips = t.audio.len();
+        sim.autoplay_page_changes = t.page_changes.len() + project.page_groups.iter().map(|g| g.page_changes.len()).sum::<usize>();
         let plays0 = counter.plays.load(Ordering::Relaxed);
+        let own0 = rt.own_page_presses();
         rt.start(Mode::Autoplay, now);
         let end = now + Duration::from_secs_f64((t.length_beats() + 8.0) * 60.0 / project.bpm.max(20.0) + 3.0);
         now = run_until(&mut rt, now, end.min(now + Duration::from_secs(3600)));
         sim.autoplay_sounds = counter.plays.load(Ordering::Relaxed) - plays0;
+        sim.autoplay_own_page_presses = rt.own_page_presses() - own0;
         let mut unbound: Vec<((usize, u8), u32)> = rt.unbound().iter().map(|(k, v)| (*k, *v)).collect();
         unbound.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         // Drukken op een pad die in het origineel leeg is: daar ook stil, dus geen fout.
@@ -331,6 +341,9 @@ pub fn group_causes(projects: &[ProjectResult]) -> Vec<RootCause> {
     let mut map: BTreeMap<String, RootCause> = BTreeMap::new();
     let mut add = |key: String, impact: &str, desc: String, project: &str, detail: String| {
         let c = map.entry(key.clone()).or_insert_with(|| RootCause { key, impact: impact.into(), description: desc, projects: Vec::new() });
+        if impact == "blocker" && c.impact != impact {
+            c.impact = impact.into();
+        }
         if !c.projects.iter().any(|(p, _)| p == project) {
             c.projects.push((project.to_string(), detail));
         }
@@ -344,7 +357,7 @@ pub fn group_causes(projects: &[ProjectResult]) -> Vec<RootCause> {
         }
         for d in &p.devices {
             let (impact, what) = match d.support.as_str() {
-                s if s == Support::Unknown.label() => ("blocker", "Onbekend device"),
+                s if s == Support::Unknown.label() => (if p.status_code.is_some_and(Compat::can_play) { "fidelity" } else { "blocker" }, "Onbekend device"),
                 s if s == Support::Unsupported.label() => ("fidelity", "Device herkend maar niet nagebootst"),
                 s if s == Support::Approximated.label() => ("fidelity", "Device benaderd"),
                 _ => continue,
@@ -431,6 +444,10 @@ pub fn regressions(old: &BatchReport, new: &BatchReport) -> Vec<String> {
             lower("gestarte klanken (knoppen)", a.sounds_started as usize, b.sounds_started as usize, &mut out);
             lower("lichtgebeurtenissen (knoppen)", a.light_events as usize, b.light_events as usize, &mut out);
             lower("klanken in Automatisch", a.autoplay_sounds as usize, b.autoplay_sounds as usize, &mut out);
+            lower("audioclips op de tijdlijn", a.autoplay_audio_clips, b.autoplay_audio_clips, &mut out);
+            for failure in b.samples_failed.iter().filter(|failure| !a.samples_failed.contains(failure)) {
+                out.push(format!("{}: nieuwe fout bij laden van audio ({failure})", o.source));
+            }
             if b.silent_buttons > a.silent_buttons {
                 out.push(format!("{}: stille knoppen {} → {}", o.source, a.silent_buttons, b.silent_buttons));
             }
@@ -530,13 +547,19 @@ pub fn to_markdown(r: &BatchReport) -> String {
                 m.sample_memory_mb,
                 m.sample_load_ms
             );
-            let _ =
-                writeln!(s, "- Automatisch: {} noten, {} klanken gestart, {} drukken zonder knop, {} paginawissels", m.autoplay_notes, m.autoplay_sounds, m.autoplay_unbound, m.autoplay_page_changes);
+            let _ = writeln!(
+                s,
+                "- Automatisch: {} noten en {} audioclips op de tijdlijn, {} klanken gestart, {} drukken zonder knop, {} paginawissels",
+                m.autoplay_notes, m.autoplay_audio_clips, m.autoplay_sounds, m.autoplay_unbound, m.autoplay_page_changes
+            );
             if !m.autoplay_unbound_examples.is_empty() {
                 let _ = writeln!(s, "  - Zonder knop: {}", m.autoplay_unbound_examples.join(", "));
             }
             if m.autoplay_on_empty_pads > 0 {
                 let _ = writeln!(s, "  - {} druk(ken) op pads die in het origineel leeg zijn (daar ook stil)", m.autoplay_on_empty_pads);
+            }
+            if m.autoplay_own_page_presses > 0 {
+                let _ = writeln!(s, "  - {} druk(ken) terwijl een lichtspoor volgens zijn eigen automatisering op een andere pagina stond", m.autoplay_own_page_presses);
             }
             if let Some(c) = &m.crashed {
                 let _ = writeln!(s, "- **Vastgelopen:** {c}");
@@ -576,7 +599,7 @@ mod tests {
 
     #[test]
     fn shared_device_is_one_cause_ranked_first() {
-        let ps = vec![
+        let mut ps = vec![
             result("A", &[("Resonator", Support::Unsupported), ("EQ Eight", Support::Unsupported)]),
             result("B", &[("Resonator", Support::Unsupported)]),
             result("C", &[("Resonator", Support::Unsupported), ("Mystery", Support::Unknown)]),
@@ -584,7 +607,11 @@ mod tests {
         let c = group_causes(&ps);
         assert_eq!(c[0].key, "device:Resonator");
         assert_eq!(c[0].projects.len(), 3);
-        assert!(c.iter().any(|x| x.key == "device:Mystery" && x.impact == "blocker"));
+        assert!(c.iter().any(|x| x.key == "device:Mystery" && x.impact == "fidelity"));
+        let mut blocked = result("D", &[("Mystery", Support::Unknown)]);
+        blocked.status_code = Some(Compat::UnsupportedProject);
+        ps.push(blocked);
+        assert!(group_causes(&ps).iter().any(|x| x.key == "device:Mystery" && x.impact == "blocker"));
     }
 
     #[test]
@@ -619,9 +646,12 @@ mod tests {
         assert!(regressions(&old, &new).is_empty());
         new.projects[0].pages = 5;
         new.projects[0].status_code = Some(Compat::UnsupportedDevices);
-        new.projects[0].simulation.as_mut().unwrap().sounds_started = 10;
+        let simulation = new.projects[0].simulation.as_mut().unwrap();
+        simulation.sounds_started = 10;
+        simulation.samples_failed.push("test.wav".into());
         let r = regressions(&old, &new);
-        assert_eq!(r.len(), 3, "{r:?}");
+        assert_eq!(r.len(), 4, "{r:?}");
+        assert!(r.iter().any(|message| message.contains("test.wav")));
     }
 
     /// Een klein project door de hele simulatie: knoppen, automatisch, en alles uit na Stop.
@@ -654,7 +684,9 @@ mod tests {
                 ticks_per_beat: 96,
                 skip_silence: false,
                 depth: None,
-                events: vec![LightEvent { tick: 0, note: 36, color: 5, rgb: None }, LightEvent { tick: 1000, note: 37, color: 9, rgb: None }],
+                repeat_ticks: None,
+                choke_group: None,
+                events: vec![LightEvent { tick: 0, note: 36, color: 5, rgb: None, ..Default::default() }, LightEvent { tick: 1000, note: 37, color: 9, rgb: None, ..Default::default() }],
             }],
             bindings: vec![
                 Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }], release: vec![] },
@@ -667,6 +699,7 @@ mod tests {
                 origin: Origin::Original,
                 start_page: 0,
                 notes: vec![TimelineNote { beat: 0.0, len: 0.5, note: 36, velocity: 100 }, TimelineNote { beat: 1.0, len: 0.5, note: 51, velocity: 100 }],
+                audio: Vec::new(),
                 guide_color: None,
                 page_changes: vec![],
             }],

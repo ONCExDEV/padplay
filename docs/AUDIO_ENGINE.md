@@ -6,22 +6,29 @@ Code: `src/audio/engine.rs` (mixer), `decode.rs` (symphonia), `resample.rs`, `fx
 - De mixer werkt met **slots** (liedje, melodie, drums, metronoom, eigen samples) en **groepen** voor
   choke: een nieuwe stem kan eerst zijn groep stoppen. Groepen 70–127 zijn voor geïmporteerde
   projecten (choke per pagina, opnieuw starten per pad).
+- Arrangementclips krijgen een eigen groep voor Stop. Hun audio kan overlappen en de clips
+  lopen op dezelfde transportklok als geplande padacties en paginawissels.
 - Geplande stemmen en gebeurtenissen zijn sample-precies (`schedule` op een frame).
 - De audio-callback gebruikt geen locks; gedeelde toestand (positie, luidheid, vertraging) via atomics.
 - `output_latency()` geeft de geschatte vertraging tussen callback en hoorbaar geluid; die schatting
   komt van de host en is niet onafhankelijk gemeten.
 - Samples van een project worden bij laden volledig gedecodeerd naar f32 in het geheugen, met een
   grens van 20 minuten per sample en 3 GB in totaal (`limits.rs`).
+- Vaste grove en fijne Simpler-transpositie wordt vooraf geresampled. Start- en eindposities
+  schalen mee. Clips op de arrangementtijdlijn gebruiken hun eigen bronpositie en lengte.
 - Offline mengen (`render_offline`) voor WAV-export gebruikt dezelfde mixer.
 
 ## Ableton-effecten van geïmporteerde projecten (`src/audio/mastering.rs`)
 
-Projectklanken spelen op een eigen mixerkanaal (`BUS_PROJECT`). Daarop zit de keten die Ableton na het
-optellen toepast, in dezelfde volgorde:
+Projectklanken en arrangement-audio spelen op een gedeeld mixerkanaal (`BUS_PROJECT`).
+De keten bevat voor het padspoor de volgende stappen:
 
 1. devices van het audiospoor (Limiter, Utility), dan de fader;
 2. de groepen waar het spoor in zit;
 3. de master (devices, dan fader).
+
+Arrangementclips nemen het opgeslagen clipvolume, spoorvolume en panorama over. Eigen
+apparaten en effecten per arrangementspoor ontbreken.
 
 Lineaire versterking tussen twee Limiters wordt samengevoegd. Gemeten in de vijf projecten: overal
 Limiter +3/+4 dB met plafond −0,3 dB, 3 ms vooruitkijken, release 300 ms (auto), plus een Limiter op

@@ -175,6 +175,10 @@ impl PartialEq for Node<'_> {
 }
 
 impl<'a> Node<'a> {
+    pub(super) fn document_index(self) -> u32 {
+        self.id
+    }
+
     fn raw(&self) -> &'a Raw {
         &self.doc.nodes[self.id as usize]
     }

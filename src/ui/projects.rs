@@ -11,7 +11,7 @@ use crate::device::palette::palette_rgb;
 use crate::device::{Frame, LinkState, Pad, PadEvent, PaletteLayer};
 use crate::project::importer::{self, ImportJob, Msg};
 use crate::project::model::{Compat, Level, Origin, Project, Severity, Support, TimelineKind};
-use crate::project::runtime::{Mode, Player, View};
+use crate::project::runtime::{LearnOptions, Mode, Player, View};
 use crate::project::store::{self, Summary};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashSet;
@@ -25,6 +25,11 @@ type PlayerAction = Box<dyn FnOnce(&Player)>;
 pub struct ProjectsState {
     list: Option<Vec<Summary>>,
     import: Option<ImportJob>,
+    /// Nog te importeren bronnen. Eén import tegelijk: twee imports van hetzelfde project
+    /// zouden in dezelfde projectmap schrijven.
+    queue: std::collections::VecDeque<PathBuf>,
+    /// Lopende reeks van meer dan één import (voor één samenvatting aan het eind).
+    batch: Option<Batch>,
     import_error: Option<String>,
     /// Herimport miste bestanden: titel en ontbrekende bestanden (vorige versie behouden).
     import_kept: Option<(String, Vec<String>)>,
@@ -35,6 +40,36 @@ pub struct ProjectsState {
     hw: Option<HwTest>,
     /// Krijgt de speler de knoppen nu rechtstreeks?
     tapped: bool,
+    /// Laatst naar de speler gestuurde instellingen voor Leren en Automatisch.
+    sent_learn: Option<LearnOptions>,
+    /// Kaart met instellingen voor Leren en Automatisch uitgeklapt.
+    show_learn: bool,
+}
+
+/// Een reeks imports: hoeveel er in totaal zijn, wat lukte en wat niet.
+#[derive(Default)]
+struct Batch {
+    total: usize,
+    imported: usize,
+    already: usize,
+    cancelled: usize,
+    failed: Vec<String>,
+    kept: Vec<String>,
+}
+
+/// Bronnen zonder dubbele en zonder bronnen die al wachten of lopen.
+fn new_sources(paths: Vec<PathBuf>, queued: &std::collections::VecDeque<PathBuf>, running: Option<&PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        if !out.contains(&p) && !queued.contains(&p) && running != Some(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
 /// Hardwaretest: welke knoppen de gebruiker heeft ingedrukt, en de paletkleuren.
@@ -87,8 +122,12 @@ impl App {
             }
         }
         if let Some(r) = done {
-            self.projects.import = None;
+            let source = self.projects.import.take().map(|j| j.source).unwrap_or_default();
             self.projects.list = None;
+            if self.projects.batch.is_some() {
+                self.batch_result(&source, r);
+                return;
+            }
             match r {
                 Ok(o) => {
                     self.projects.import_error = None;
@@ -152,15 +191,77 @@ impl App {
         true
     }
 
-    pub(super) fn import_project(&mut self, path: PathBuf) {
-        if self.projects.import.is_some() {
-            self.toast_info("Er loopt al een import");
+    /// Eén of meer projecten importeren, na elkaar. Komt er tijdens een import iets bij, dan
+    /// sluit het achter in de rij aan.
+    pub(super) fn import_projects(&mut self, paths: Vec<PathBuf>) {
+        let st = &mut self.projects;
+        let new = new_sources(paths, &st.queue, st.import.as_ref().map(|j| &j.source));
+        if new.is_empty() {
             return;
         }
-        self.projects.import_error = None;
-        self.projects.import_kept = None;
-        self.projects.import = Some(importer::start(path));
         self.tab = Tab::Projects;
+        let running = st.import.is_some();
+        if running || new.len() > 1 {
+            // Een reeks: per bron geen eigen melding, aan het eind één samenvatting.
+            let batch = st.batch.get_or_insert_with(|| Batch { total: usize::from(running), ..Batch::default() });
+            batch.total += new.len();
+        }
+        st.queue.extend(new);
+        if !running {
+            st.import_error = None;
+            st.import_kept = None;
+            self.start_next_import();
+        }
+    }
+
+    fn start_next_import(&mut self) {
+        if let Some(next) = self.projects.queue.pop_front() {
+            self.projects.import = Some(importer::start(next));
+        }
+    }
+
+    /// Uitkomst van één import in een reeks; daarna de volgende, of de samenvatting.
+    fn batch_result(&mut self, source: &std::path::Path, r: Result<importer::Outcome, String>) {
+        let Some(batch) = self.projects.batch.as_mut() else { return };
+        match r {
+            Ok(o) if !o.kept_previous.is_empty() => batch.kept.push(o.title),
+            Ok(o) if o.already => batch.already += 1,
+            Ok(_) => batch.imported += 1,
+            Err(e) if e == "geannuleerd" => batch.cancelled += 1,
+            Err(e) => batch.failed.push(format!("{}: {e}", file_name(source))),
+        }
+        if !self.projects.queue.is_empty() {
+            self.start_next_import();
+            return;
+        }
+        let Some(b) = self.projects.batch.take() else { return };
+        let mut parts = vec![format!("{} van {} geïmporteerd", b.imported, b.total)];
+        if b.already > 0 {
+            parts.push(format!("{} al aanwezig", b.already));
+        }
+        if !b.kept.is_empty() {
+            parts.push(format!("{} met vorige versie behouden", b.kept.len()));
+        }
+        if b.cancelled > 0 {
+            parts.push(format!("{} geannuleerd", b.cancelled));
+        }
+        if !b.failed.is_empty() {
+            parts.push(format!("{} mislukt", b.failed.len()));
+        }
+        let summary = parts.join(" · ");
+        if b.failed.is_empty() {
+            self.toast_good(summary);
+        } else {
+            self.toast_bad(summary);
+            self.projects.import_error = Some(b.failed.join("\n"));
+        }
+        if !b.kept.is_empty() {
+            self.toast_info(format!("Bestanden ontbraken bij: {}. De vorige versie is behouden; importeer ze los voor de details", b.kept.join(", ")));
+        }
+    }
+
+    pub(super) fn import_project(&mut self, path: PathBuf) {
+        self.import_projects(vec![path]);
     }
 
     fn open_project(&mut self, id: &str) {
@@ -178,6 +279,8 @@ impl App {
         let ctx = self.ctx.clone();
         let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         self.projects.player = Some(Player::start(project, dir, engine, Some(self.device.link()), waker));
+        // De instellingen voor Leren en Automatisch gaan bij de eerste frame naar de nieuwe speler.
+        self.projects.sent_learn = None;
         self.projects.show_diag = false;
         self.tab = Tab::Projects;
     }
@@ -221,7 +324,7 @@ impl App {
         let mut hw = false;
         theme::page_header(ui, "Projecten", &subtitle, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                if theme::primary_button(ui, icon::IMPORT, "Project importeren").on_hover_text("ZIP of .als van een Launchpad-project").clicked() {
+                if theme::primary_button(ui, icon::IMPORT, "Project importeren").on_hover_text("ZIP of .als van een Launchpad-project; meerdere tegelijk kiezen kan").clicked() {
                     pick_file = true;
                 }
                 if theme::button(ui, icon::FOLDER, "Map").on_hover_text("Een uitgepakte projectmap").clicked() {
@@ -232,8 +335,8 @@ impl App {
                 hw = true;
             }
         });
-        if pick_file && let Some(p) = rfd::FileDialog::new().set_title("Launchpad-project importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_file() {
-            self.import_project(p);
+        if pick_file && let Some(files) = rfd::FileDialog::new().set_title("Launchpad-projecten importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_files() {
+            self.import_projects(files);
         }
         if pick_dir && let Some(p) = rfd::FileDialog::new().set_title("Projectmap kiezen").pick_folder() {
             self.import_project(p);
@@ -246,12 +349,14 @@ impl App {
 
         if let Some(job) = &self.projects.import {
             let mut cancel = false;
+            // In een reeks: welke van hoeveel.
+            let position = self.projects.batch.as_ref().map(|b| format!(" ({} van {})", b.total - self.projects.queue.len(), b.total)).unwrap_or_default();
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
-                    let name = job.source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.label(theme::strong(format!("Importeren: {name}")));
+                    let name = file_name(&job.source);
+                    ui.label(theme::strong(format!("Importeren{position}: {name}")));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::button(ui, icon::CLOSE, "Annuleren").clicked() {
                             cancel = true;
@@ -264,6 +369,12 @@ impl App {
             });
             if cancel {
                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Annuleren stopt ook de rest van de rij.
+                let waiting = self.projects.queue.len();
+                self.projects.queue.clear();
+                if let Some(b) = self.projects.batch.as_mut() {
+                    b.cancelled += waiting;
+                }
             }
             ui.add_space(10.0);
         }
@@ -403,7 +514,7 @@ impl App {
         ui.add_space(12.0);
 
         let has_auto = project.timeline(TimelineKind::Performance).or(project.timeline(TimelineKind::Tutorial)).is_some();
-        let has_learn = project.timeline(TimelineKind::Tutorial).or(project.timeline(TimelineKind::Performance)).is_some();
+        let has_learn = project.timeline(TimelineKind::Tutorial).or(project.timeline(TimelineKind::Performance)).is_some_and(|t| !t.notes.is_empty());
         let ready = view.ready;
         ui.horizontal(|ui| {
             let sel = match view.mode {
@@ -446,9 +557,18 @@ impl App {
                 if theme::pill(ui, "Diagnose", self.projects.show_diag).clicked() {
                     self.projects.show_diag = !self.projects.show_diag;
                 }
+                if theme::pill(ui, "Instellingen", self.projects.show_learn).on_hover_text("Leren en Automatisch instellen").clicked() {
+                    self.projects.show_learn = !self.projects.show_learn;
+                }
             });
         });
         ui.add_space(12.0);
+        if self.projects.show_learn {
+            if learn_settings(ui, &mut self.cfg.learn) {
+                self.cfg.save();
+            }
+            ui.add_space(12.0);
+        }
 
         let avail = ui.available_size();
         let side_w = (avail.x * 0.42).clamp(300.0, 520.0);
@@ -479,6 +599,10 @@ impl App {
         });
 
         if let Some(p) = &self.projects.player {
+            if self.projects.sent_learn != Some(self.cfg.learn) {
+                p.set_learn(self.cfg.learn);
+                self.projects.sent_learn = Some(self.cfg.learn);
+            }
             for ev in pad_events {
                 p.pad(ev);
             }
@@ -509,7 +633,11 @@ impl App {
             ui.add_space(8.0);
             ui.label(theme::overline("Modus"));
             ui.label(theme::strong(view.mode.label()));
-            if view.running && view.length_beats > 0.0 {
+            if let Some((step, total)) = view.learn_step {
+                let frac = if total > 0 { step as f32 / total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).desired_height(4.0).fill(theme::ACCENT()));
+                ui.label(theme::small_label(format!("Stap {} / {total} · wacht op de juiste pads", (step + 1).min(total))));
+            } else if view.running && view.length_beats > 0.0 {
                 let frac = (view.beat / view.length_beats).clamp(0.0, 1.0) as f32;
                 let spb = 60.0 / project.bpm.max(1.0);
                 ui.add(egui::ProgressBar::new(frac).desired_height(4.0).fill(theme::ACCENT()));
@@ -658,6 +786,76 @@ fn hw_frame(hw: &HwTest) -> (Frame, PaletteLayer) {
     (frame, pal)
 }
 
+/// Paletkleuren om uit te kiezen voor de stippen.
+const DOT_COLORS: [u8; 10] = [3, 5, 9, 13, 21, 37, 45, 53, 57, 49];
+
+/// Kleurkeuze voor een stip: eerst een eigen knop (`none_label`, waarde `None`), dan het palet.
+fn dot_color_row(ui: &mut egui::Ui, value: &mut Option<u8>, none_label: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        if theme::pill(ui, none_label, value.is_none()).clicked() && value.is_some() {
+            *value = None;
+            changed = true;
+        }
+        for c in DOT_COLORS {
+            let p = palette_rgb(c);
+            if theme::swatch(ui, Color32::from_rgb(p.r, p.g, p.b), *value == Some(c), 22.0).clicked() && *value != Some(c) {
+                *value = Some(c);
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// Eén regel met een schakelaar en uitleg.
+fn toggle_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) -> bool {
+    ui.horizontal(|ui| {
+        let changed = theme::toggle(ui, on).on_hover_text(tip).changed();
+        ui.label(theme::small_label(label)).on_hover_text(tip);
+        changed
+    })
+    .inner
+}
+
+/// Instellingen voor Leren en Automatisch. Geeft `true` als er iets veranderde.
+fn learn_settings(ui: &mut egui::Ui, o: &mut LearnOptions) -> bool {
+    let mut changed = false;
+    theme::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.columns(3, |cols| {
+            let ui = &mut cols[0];
+            ui.label(theme::overline("Leren"));
+            let tips = ["De stippen lopen mee op het tempo van het project", "Gaat pas verder als je de juiste pads drukt; bij twee tegelijk moeten beide"];
+            if let Some(i) = theme::segmented(ui, &["Op tempo", "Wacht op mij"], usize::from(o.wait), &tips) {
+                let wait = i == 1;
+                changed |= wait != o.wait;
+                o.wait = wait;
+            }
+            ui.add_space(6.0);
+            changed |= toggle_row(ui, &mut o.lights_learn, "Lichteffecten", "Uit: alleen de stippen branden, zodat je de volgende goed ziet");
+            changed |= toggle_row(ui, &mut o.wrong_flash, "Rood knipperen bij fout", "In de wachtstand knippert een verkeerde pad kort rood");
+            if o.wait {
+                ui.label(theme::small_label("Wachtstand geldt vanaf de volgende start"));
+            }
+
+            let ui = &mut cols[1];
+            ui.label(theme::overline("Stip"));
+            ui.label(theme::small_label("Kleur van de stip"));
+            changed |= dot_color_row(ui, &mut o.guide_color, "Project");
+            ui.add_space(6.0);
+            ui.label(theme::small_label("Volgende stip"));
+            changed |= dot_color_row(ui, &mut o.next_color, "Uit");
+
+            let ui = &mut cols[2];
+            ui.label(theme::overline("Automatisch"));
+            changed |= toggle_row(ui, &mut o.guide_auto, "Stip tonen", "Laat zien welke pad het project nu en straks drukt");
+            changed |= toggle_row(ui, &mut o.lights_auto, "Lichteffecten", "Uit: alleen de stip (als die aan staat)");
+        });
+    });
+    changed
+}
+
 fn diagnostics(ui: &mut egui::Ui, project: &Project, view: &View) {
     theme::section(ui, "Compatibiliteit", |ui| {
         for a in &project.report.areas {
@@ -718,4 +916,19 @@ fn diagnostics(ui: &mut egui::Ui, project: &Project, view: &View) {
             "Gemeten in PadPlay: van het binnenkomen van de knop tot de verwerking, en de buffer van de geluidskaart. Een fysieke meting (knop tot hoorbaar geluid) is niet gedaan.",
         ));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Meerdere bronnen tegelijk: dubbele, al wachtende en de lopende import vallen weg.
+    #[test]
+    fn new_sources_skip_duplicates_and_running_imports() {
+        let p = |s: &str| PathBuf::from(s);
+        let queued: std::collections::VecDeque<PathBuf> = [p("b.zip")].into();
+        let running = p("a.zip");
+        let new = new_sources(vec![p("a.zip"), p("b.zip"), p("c.als"), p("c.als"), p("d.zip")], &queued, Some(&running));
+        assert_eq!(new, [p("c.als"), p("d.zip")]);
+    }
 }

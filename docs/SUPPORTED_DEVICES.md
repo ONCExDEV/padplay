@@ -18,10 +18,12 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Drum Rack, Instrument/MIDI/Audio Effect Rack | Nagebootst | Pagina's en pads, ketenkiezer. |
 | Utility (StereoGain) | Benaderd | Alleen volume. |
 | Limiter | Benaderd | Versterking; begrenzing door PadPlay. |
-| EQ Eight | Niet nagebootst | |
-| Pitch (MidiPitcher) | Niet nodig / Niet nagebootst | Pitch 0 over het hele bereik is alleen een notenfilter; anders niet nagebootst. |
+| EQ Eight | Benaderd | Bekende filtertypes in stereo; L/R- en M/S-stand ontbreken. |
+| Pitch (MidiPitcher) | Benaderd | Vaste positieve en negatieve transpositie en notenbereik in ondersteunde lichtketens. De oorspronkelijke noot bepaalt of Pitch hem doorlaat. |
+| Random (MidiRandom) | Benaderd / Niet nagebootst | Oplopende Alternate-stand, Chance 100%, Scale 1, 2–24 keuzes vóór ondersteunde racks. Andere modi, parameterautomatisering en geneste varianten blijven open. |
 | Velocity (MidiVelocity) | Nagebootst / Niet nagebootst | Nagebootst als vaste uitkomst (Fixed, of Clip met Out Low = Out Hi, Random 0) op het tutorialspoor: die waarde wordt de gidskleur. Elke andere instelling: niet nagebootst. |
-| Chord, Scale, overige | Niet nagebootst | |
+| Chord, Scale | Benaderd | Chord met ongewijzigde aanslag per interval en Scale met vaste opgeslagen matrix, zonder Fold of projecttoonladder. In ondersteunde lichtketens. |
+| Note Length en overige | Niet nagebootst | |
 
 ## Kaskobi / Max for Live (selectie)
 
@@ -29,11 +31,15 @@ Elk device komt in het projectrapport met een van deze niveaus:
 |---|---|
 | MIDI Manager | Herkend (bron van het project) |
 | MIDI Launcher (Lite) | Nagebootst (lichtclips) |
+| Lightweight | Benaderd voor het opgeslagen MIDI-bestand en gedeelde lichtgroepen. Aanslagfilter en exacte timing staan open. |
+| LaunchpadLights MIDIFire 1.0b | Benaderd voor het bekende profiel met één lichtbestand, neutrale kleuren en remix uit |
 | Page Switcher, Auto-Page | Nagebootst |
 | Set Notes | Nagebootst (gidskleur) |
 | Multi Effect, MultiMIDI 4.0 | Benaderd (round-robin) |
 | Resonator v3.0 (puls, lijn, kruis) | Benaderd (vormen gemeten in Ableton) |
-| Resonator v3.0.1, Iris, Grid Filter | Niet nagebootst |
+| Resonator v3.0.1 | Benaderd voor eenmalige gesynchroniseerde pulsen, richtingen en ruiten |
+| Grid Filter | Vaste Filter-stand voor MIDI-noten in lichtketens, ook na een Iris-reeks. Toggle en overige routes ontbreken |
+| Iris | Benaderd voor eenmalige en aangehouden reeksen, ook in lichtketens met statische Pitch, Scale en Chord. Overige routes blijven gemeld |
 | Depths Mixer / Selector | Benaderd (lagen nagebootst, afgeleid uit de patch, niet gemeten) |
 | Project Control | Niet nagebootst |
 

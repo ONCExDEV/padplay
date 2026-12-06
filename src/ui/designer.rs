@@ -331,7 +331,7 @@ fn preview_grid(ui: &mut egui::Ui, d: &mut Designer, w: f32, now: f64) {
 fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     // ---- Vorm ----
     theme::fold(ui, "dz_shape", "Vorm", fx.shape.name(), true, |ui| {
-        for group in [ShapeGroup::Pad, ShapeGroup::Rings, ShapeGroup::Lines, ShapeGroup::Sweeps, ShapeGroup::Particles, ShapeGroup::Motion, ShapeGroup::Full] {
+        for group in ShapeGroup::ALL {
             ui.label(theme::overline(group.name()));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -413,8 +413,16 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     ui.add_space(8.0);
 
     // ---- Timing ----
-    let dur = if fx.is_long() { format!("{} s", fmt_num(fx.length)) } else { "normaal".into() };
+    let dur = if fx.latched() {
+        format!("blijft · groep {}", fx.latch)
+    } else if fx.is_long() {
+        format!("{} s", fmt_num(fx.length))
+    } else {
+        "normaal".into()
+    };
     theme::fold(ui, "dz_timing", "Timing", &dur, true, |ui| {
+        super::editor::latch_picker(ui, &mut fx.latch);
+        ui.add_space(4.0);
         let cycle = fx.cycle() as f32;
         param(ui, "Duur", &format!("Hoe lang het licht doorgaat. Korter dan {} s = één keer de animatie.", fmt_num(cycle)), &mut fx.length, 0.0..=fx::MAX_LENGTH, 2, " s", false);
         ui.horizontal_wrapped(|ui| {

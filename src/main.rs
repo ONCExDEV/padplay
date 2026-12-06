@@ -29,6 +29,14 @@ fn main() {
         let code = cli_compat(&args[2..]);
         std::process::exit(code);
     }
+    if args.get(1).is_some_and(|arg| arg == "--replay-project") {
+        attach_console();
+        std::process::exit(project::replay::cli(&args[2..]));
+    }
+    if args.get(1).is_some_and(|arg| arg == "--capture-midi") {
+        attach_console();
+        std::process::exit(project::capture::cli(&args[2..]));
+    }
     // Maar één PadPlay tegelijk: twee vensters zouden elkaars bibliotheek en instellingen overschrijven.
     let lock_path = util::data_dir().join("padplay.lock");
     let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {

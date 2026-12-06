@@ -16,9 +16,10 @@ use super::layout::note_to_pad;
 use super::limits::Limits;
 use super::midifile::{self, MidiFile};
 use super::model::*;
+use super::notefx::{self, Timed};
 use super::resonator;
 use super::xml::{Doc, Node};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Een bestand dat het project nodig heeft (wordt naar de projectmap gekopieerd).
@@ -116,6 +117,39 @@ impl Resolver {
 /// Ableton's Pitch-device dat niets verandert: toonhoogte 0 en het hele bereik 0–127 door.
 fn pitcher_passes_through(d: Node<'_>) -> bool {
     d.val_f64("Pitch/Manual").unwrap_or(0.0) == 0.0 && d.val_f64("Lowest/Manual").unwrap_or(0.0) <= 0.0 && d.val_f64("Range/Manual").unwrap_or(127.0) >= 127.0
+}
+
+fn parameter_changes(parameter: Node<'_>, automated: &HashSet<String>) -> bool {
+    parameter.child("KeyMidi").is_some()
+        || parameter.path("ArrangerAutomation/Events").is_some_and(|events| events.children().any(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t >= 0.0)))
+        || parameter.child("AutomationTarget").and_then(|n| n.attr("Id")).is_some_and(|id| automated.contains(id))
+}
+
+/// De deterministische oplopende instelling van het Live Random-effect.
+fn alternate_offsets(d: Node<'_>, automated: &HashSet<String>) -> Option<std::ops::Range<i16>> {
+    if d.val_bool("Alternate/Manual") != Some(true)
+        || d.val_f64("Chance/Manual") != Some(1.0)
+        || d.val_f64("Scale/Manual") != Some(1.0)
+        || d.val_i64("Sign/Manual") != Some(0)
+        || d.find("UseCurrentScale").is_some()
+        || ["Alternate", "Chance", "Choices", "Scale", "Sign"].iter().any(|name| d.child(name).is_some_and(|p| parameter_changes(p, automated)))
+    {
+        return None;
+    }
+    let choices = d.val_i64("Choices/Manual").filter(|n| (2..=24).contains(n))?;
+    Some(0..choices as i16)
+}
+
+fn append_variants(press: &mut Vec<Action>, variants: Vec<Vec<Action>>) -> bool {
+    if variants.iter().flatten().any(|a| matches!(a, Action::Cycle { .. } | Action::Select { .. })) {
+        return false;
+    }
+    if variants.iter().all(|v| *v == variants[0]) {
+        press.extend(variants.into_iter().next().unwrap_or_default());
+    } else {
+        press.push(Action::Cycle { variants });
+    }
+    true
 }
 
 /// Een Ableton Velocity-effect dat elke noot dezelfde aanslag geeft, of `None`.
@@ -313,6 +347,41 @@ fn name_of(n: Node<'_>) -> String {
     n.val("Name/EffectiveName").or_else(|| n.val("Name/UserName")).or_else(|| n.val("Name")).unwrap_or("").to_string()
 }
 
+fn is_tutorial(track: Node<'_>) -> bool {
+    name_of(track).to_ascii_lowercase().contains("tutorial")
+}
+
+fn has_light_source(devices: Node<'_>) -> bool {
+    devices.children().filter(|d| is_on(*d)).any(|d| {
+        let generates_light = d.tag().starts_with("MxDevice")
+            && matches!(kaskobi::identify(&device_name(d)).kind, Kind::MidiLauncher | Kind::MidiFire | Kind::Lightweight | Kind::MultiMidi | Kind::Resonator | Kind::Iris);
+        generates_light || branches(d).filter(|b| branch_audible(*b)).any(|b| branch_devices(b).is_some_and(has_light_source))
+    })
+}
+
+/// Alleen concrete poorten en interne trackbestemmingen kunnen een gedeelde route bewijzen.
+fn midi_route<'a>(track: Node<'a>, path: &str) -> Option<&'a str> {
+    track.val(path).filter(|route| !route.is_empty() && !route.ends_with("/None"))
+}
+
+fn light_tracks<'a>(tracks: &[Node<'a>], audio: Option<Node<'a>>) -> Vec<(Node<'a>, Node<'a>)> {
+    let candidates: Vec<_> = tracks
+        .iter()
+        .copied()
+        .filter(|&t| t.tag() == "MidiTrack" && Some(t) != audio && !is_tutorial(t) && t.val_bool("DeviceChain/Mixer/Speaker/Manual").unwrap_or(true))
+        .filter_map(|t| track_devices(t).map(|d| (t, d)))
+        .collect();
+    let primary = candidates.iter().copied().find(|&(t, _)| name_of(t).eq_ignore_ascii_case("Lights Channel")).or_else(|| candidates.iter().copied().find(|&(_, d)| has_light_source(d)));
+    let Some((track, devices)) = primary else { return Vec::new() };
+    let input = "DeviceChain/MidiInputRouting/Target";
+    let output = "DeviceChain/MidiOutputRouting/Target";
+    let mut selected = vec![(track, devices)];
+    if let (Some(source), Some(destination)) = (midi_route(track, input), midi_route(track, output)) {
+        selected.extend(candidates.into_iter().filter(|&(t, d)| t != track && midi_route(t, input) == Some(source) && midi_route(t, output) == Some(destination) && has_light_source(d)));
+    }
+    selected
+}
+
 /// Alle devices in een keten, ook binnen racks (voor het rapport).
 fn walk(devices: Node<'_>, f: &mut dyn FnMut(Node<'_>)) {
     for d in devices.children() {
@@ -340,6 +409,16 @@ fn page_branches<'a>(rack: Node<'a>, max_pages: usize) -> Vec<(usize, Node<'a>)>
 }
 
 /// Noten `lo..=hi` als bitmasker (bit n = noot n).
+fn is_top_lights(name: &str) -> bool {
+    name.to_ascii_lowercase().replace([' ', '_', '-'], "").starts_with("toplights")
+}
+
+fn velocity_range(branch: Node<'_>) -> (u8, u8) {
+    let lo = branch.val_i64("ZoneSettings/VelocityRange/Min").unwrap_or(1).clamp(0, 127) as u8;
+    let hi = branch.val_i64("ZoneSettings/VelocityRange/Max").unwrap_or(127).clamp(0, 127) as u8;
+    (lo, hi.max(lo))
+}
+
 fn range_mask((lo, hi): (u8, u8)) -> u128 {
     let hi = hi.min(127);
     if lo > hi {
@@ -349,24 +428,184 @@ fn range_mask((lo, hi): (u8, u8)) -> u128 {
     upto(hi) & !(if lo == 0 { 0 } else { upto(lo - 1) })
 }
 
-/// Een MIDI-rack dat alleen uit doorlatende Pitch-devices bestaat: welke noten hij doorlaat
-/// (de toetsbereiken van zijn hoorbare ketens samen). Anders `None`.
-fn note_filter(rack: Node<'_>) -> Option<u128> {
-    let mut pass = 0u128;
-    let mut any = false;
-    for b in branches(rack) {
-        let devs = branch_devices(b)?;
-        let mut list = devs.children().filter(|d| is_on(*d)).peekable();
-        list.peek()?;
-        if !list.all(|d| d.tag() == "MidiPitcher" && pitcher_passes_through(d)) {
-            return None;
+/// Fysieke triggernoten blijven de sleutels van de padbindings. Per knop staan de MIDI-noten
+/// die er nu door de keten gaan, met aanslag en timing: een effect kan de toonhoogte, de
+/// aanslag of de lengte hebben veranderd. De toonhoogte bepaalt welke toetszones en
+/// lichtdevices signaal krijgen.
+#[derive(Clone)]
+struct NoteRoute {
+    notes: Vec<Vec<Timed>>,
+}
+
+fn add_note(list: &mut Vec<Timed>, n: Timed) {
+    if list.len() < notefx::MAX_NOTES_PER_KEY && !list.contains(&n) {
+        list.push(n);
+    }
+}
+
+impl NoteRoute {
+    fn new(keys: u128) -> Self {
+        Self { notes: (0..=127u8).map(|key| if keys & (1 << key) != 0 { vec![Timed::held(key)] } else { Vec::new() }).collect() }
+    }
+
+    fn retain(&self, keep: impl Fn(&Timed) -> bool) -> Self {
+        Self { notes: self.notes.iter().map(|list| list.iter().copied().filter(&keep).collect()).collect() }
+    }
+
+    fn filter(&self, pitches: u128) -> Self {
+        self.retain(|n| pitch_bit(i16::from(n.pitch)) & pitches != 0)
+    }
+
+    /// Velocityzone van een rackketen.
+    fn filter_velocity(&self, (low, high): (u8, u8)) -> Self {
+        if (low, high) == (1, 127) || (low, high) == (0, 127) {
+            return self.clone();
         }
-        any = true;
-        if branch_audible(b) {
-            pass |= range_mask(key_range(b));
+        self.retain(|n| (low..=high).contains(&n.velocity))
+    }
+
+    fn keys(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..=127u8).filter(|&key| !self.notes[usize::from(key)].is_empty())
+    }
+
+    /// De toonhoogtes die knop `key` nu verstuurt.
+    fn mask(&self, key: u8) -> u128 {
+        self.notes[usize::from(key)].iter().fold(0, |mask, n| mask | pitch_bit(i16::from(n.pitch)))
+    }
+
+    fn transform(&mut self, map: impl Fn(u8) -> u128) {
+        let outputs: [u128; 128] = std::array::from_fn(|note| map(note as u8));
+        for list in &mut self.notes {
+            let mut next = Vec::new();
+            for n in list.iter() {
+                for pitch in notes_in(outputs[usize::from(n.pitch)]) {
+                    add_note(&mut next, Timed { pitch, ..*n });
+                }
+            }
+            *list = next;
         }
     }
-    any.then_some(pass)
+
+    /// Velocity of Note Length op elke noot; `None` laat de noot weg.
+    fn shape(&mut self, f: impl Fn(Timed) -> Option<Timed>) {
+        for list in &mut self.notes {
+            let mut next = Vec::new();
+            for n in list.iter() {
+                if let Some(out) = f(*n) {
+                    add_note(&mut next, Timed { shaped: true, ..out });
+                }
+            }
+            *list = next;
+        }
+    }
+
+    fn merge(&mut self, other: NoteRoute) {
+        for (list, more) in self.notes.iter_mut().zip(other.notes) {
+            for n in more {
+                add_note(list, n);
+            }
+        }
+    }
+
+    fn shaped(&self) -> NoteRoute {
+        self.retain(|n| n.shaped)
+    }
+
+    fn drop_shaped(&mut self) {
+        for list in &mut self.notes {
+            list.retain(|n| !n.shaped);
+        }
+    }
+
+    /// Alle noten beginnen bij het indrukken (geen vertraging door Note Length).
+    fn at_press(&self) -> bool {
+        self.notes.iter().flatten().all(Timed::at_press)
+    }
+}
+
+fn notes_in(mut mask: u128) -> impl Iterator<Item = u8> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let n = mask.trailing_zeros() as u8;
+        mask &= mask - 1;
+        Some(n)
+    })
+}
+
+fn pitch_bit(note: i16) -> u128 {
+    if (0..=127).contains(&note) { 1 << note } else { 0 }
+}
+
+enum NoteTransform {
+    Pitch { low: i16, high: i16, shift: i16 },
+    Scale { low: i16, high: i16, base: i16, shift: i16, map: [i16; 12] },
+    Chord(Vec<i16>),
+    Filter(u128),
+}
+
+impl NoteTransform {
+    fn outputs(&self, note: u8) -> u128 {
+        let pitch = i16::from(note);
+        match self {
+            Self::Pitch { low, high, shift } if (*low..=*high).contains(&pitch) => pitch_bit(pitch + shift),
+            Self::Pitch { .. } => 0,
+            Self::Scale { low, high, base, shift, map } if (*low..=*high).contains(&pitch) => {
+                let pitch_class = (pitch - base).rem_euclid(12);
+                let target = map[pitch_class as usize];
+                if target < 0 { 0 } else { pitch_bit(pitch - pitch_class + target + shift) }
+            }
+            Self::Scale { .. } => pitch_bit(pitch),
+            Self::Chord(shifts) => shifts.iter().fold(pitch_bit(pitch), |mask, shift| mask | pitch_bit(pitch + shift)),
+            Self::Filter(mask) => mask & pitch_bit(pitch),
+        }
+    }
+
+    fn read(d: Node<'_>, automated: &HashSet<String>) -> Option<Self> {
+        if d.children().any(|p| parameter_changes(p, automated)) {
+            return None;
+        }
+        let value = |name: &str, default, min, max| {
+            let v = match d.child(name) {
+                Some(p) => p.val_i64("Manual")?,
+                None => default,
+            };
+            (min..=max).contains(&v).then_some(v as i16)
+        };
+        let low = || value("Lowest", 0, 0, 127);
+        match d.tag() {
+            "MidiPitcher" if d.val_bool("UseCurrentScale/Manual") != Some(true) => {
+                let low = low()?;
+                Some(Self::Pitch { low, high: low + value("Range", 127, 0, 128)?, shift: value("Pitch", 0, -128, 128)? })
+            }
+            "MidiScale" if d.val_bool("Fold/Manual") != Some(true) && d.val_bool("UseCurrentScale/Manual") != Some(true) => {
+                let low = low()?;
+                let mut map = [0; 12];
+                for (i, slot) in map.iter_mut().enumerate() {
+                    *slot = d.child(&format!("Mapping.{i}"))?.val_i64("Manual").filter(|n| (-1..=12).contains(n))? as i16;
+                }
+                Some(Self::Scale { low, high: low + value("Range", 128, 0, 128)?, base: value("Base", 0, 0, 11)?, shift: value("Transpose", 0, -36, 36)?, map })
+            }
+            "MidiChord" if d.val_bool("UseCurrentScale/Manual") != Some(true) => {
+                let mut shifts = Vec::new();
+                for i in 1..=6 {
+                    let shift = value(&format!("Shift{i}"), 0, -36, 36)?;
+                    if shift != 0 {
+                        if let Some(velocity) = d.child(&format!("Velocity{i}"))
+                            && velocity.val_f64("Manual") != Some(1.0)
+                        {
+                            return None;
+                        }
+                        shifts.push(shift);
+                    }
+                }
+                Some(Self::Chord(shifts))
+            }
+            t if t.starts_with("MxDevice") && kaskobi::identify(&device_name(d)).kind == Kind::GridFilter => kaskobi::grid_filter(d).map(Self::Filter),
+            _ => None,
+        }
+    }
 }
 
 fn contains_tag(devices: Node<'_>, tag: &str) -> bool {
@@ -379,17 +618,24 @@ struct Builder<'r> {
     project: Project,
     assets: HashMap<PathBuf, String>,
     sample_keys: HashMap<String, usize>,
-    light_files: HashMap<PathBuf, Option<usize>>,
+    light_files: HashMap<(PathBuf, kaskobi::LightFileSettings), Option<usize>>,
     bindings: HashMap<(usize, u8), Binding>,
     missing: Vec<String>,
     lights_unplaced_notes: usize,
     lights_other_channels: usize,
+    /// Lichtnoten op kanaal 2 (knipperen) of 3 (pulseren).
+    lights_flash_pulse: usize,
     /// MIDIext-lichten met een "Shift" ≠ 0 of andere afwijkende instellingen (niet toegepast).
     midiext_shifted: usize,
     midiext_other: usize,
     /// Gegenereerde Resonator-clips per (vorm, noot) en het aantal pads dat er een start.
-    resonator_clips: HashMap<(resonator::Shape, u8), usize>,
+    resonator_clips: HashMap<(resonator::Resonator, u8), Vec<usize>>,
     resonator_pads: usize,
+    iris_clips: std::collections::BTreeSet<usize>,
+    iris_compiled: std::collections::BTreeSet<u32>,
+    alternate_compiled: HashSet<u32>,
+    note_transforms_compiled: HashSet<u32>,
+    automated_targets: HashSet<String>,
     /// Kopieën van lichtclips in een Depths-laag: (bronclip, laag) → kopie.
     layered: HashMap<(usize, Depth), usize>,
     flags: Flags,
@@ -404,6 +650,19 @@ struct Builder<'r> {
     select_failed: usize,
     /// Automatiseringslijnen op ketenkiezers die een Multi Effect zelf bedient.
     cycled_automations: std::collections::BTreeSet<String>,
+    /// Macrowaarden van de racks rond het device dat nu gelezen wordt (binnenste laatst);
+    /// `None` voor een macro die geautomatiseerd of onbekend is.
+    macro_stack: Vec<[Option<f64>; 8]>,
+    /// Velocity- en Note Length-devices die in een lichtketen zijn nagebootst.
+    shape_compiled: HashSet<u32>,
+    /// Lichtclips uit gevormde noten, met een cache op inhoud.
+    shaped_clips: std::collections::BTreeSet<usize>,
+    shaped_cache: HashMap<Vec<(u32, u8, u8)>, usize>,
+    shaped_pads: usize,
+    /// Kopieën van lichtclips met een Velocity erachter: (bronclip, device) → kopie.
+    recolored: HashMap<(usize, u32), usize>,
+    /// Devices in een lichtketen die uit staat of die een vaste ketenkiezer niet kiest.
+    inactive_devices: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -421,10 +680,12 @@ struct Flags {
     /// Limiters in de keten na het optellen (nagebootst).
     bus_limiters: usize,
     warped: bool,
-    transposed: bool,
+    transpose_out_of_range: bool,
     sliced: bool,
     multisample: bool,
     guide_velocity: Option<u8>,
+    /// Een lichtdevice krijgt zijn noot pas later (Note Length); PadPlay start het bij de druk.
+    shaped_timing: bool,
 }
 
 impl Builder<'_> {
@@ -466,6 +727,78 @@ impl Builder<'_> {
         }
     }
 
+    fn arrangement_audio(&mut self, tracks: &[Node<'_>]) -> (Vec<TimelineAudio>, usize, usize) {
+        let mut audio = Vec::new();
+        let mut skipped = 0;
+        let mut approximate = 0;
+        for &track in tracks.iter().filter(|t| t.tag() == "AudioTrack" && t.val_bool("DeviceChain/Mixer/Speaker/Manual") != Some(false)) {
+            let Some(events) = track.path("DeviceChain/MainSequencer/Sample/ArrangerAutomation/Events") else { continue };
+            for clip in events.children().filter(|c| c.tag() == "AudioClip" && c.val_bool("Disabled") != Some(true)) {
+                if audio.len() < 20_000
+                    && let Some(a) = self.arrangement_clip(track, clip)
+                {
+                    if clip.val_bool("Fade") == Some(true) || clip.path("Envelopes/Envelopes").is_some_and(|e| e.children().next().is_some()) {
+                        approximate += 1;
+                    }
+                    audio.push(a);
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+        audio.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        (audio, skipped, approximate)
+    }
+
+    fn arrangement_clip(&mut self, track: Node<'_>, clip: Node<'_>) -> Option<TimelineAudio> {
+        let beat = clip.attr("Time")?.parse::<f64>().ok()?;
+        let len = clip.val_f64("CurrentEnd")? - clip.val_f64("CurrentStart")?;
+        if !(-1_000_000.0..=1_000_000.0).contains(&beat)
+            || !(0.0..=1_000_000.0).contains(&len)
+            || len == 0.0
+            || clip.val_bool("Loop/LoopOn") == Some(true)
+            || clip.val_i64("PitchCoarse").unwrap_or(0) != 0
+            || clip.val_i64("PitchFine").unwrap_or(0) != 0
+        {
+            return None;
+        }
+        let spb = 60.0 / self.project.bpm;
+        let duration = len * spb;
+        let start = audio_clip_start(clip, len, spb)?;
+        let sample_ref = clip.child("SampleRef")?;
+        let rate = sample_ref.val_i64("DefaultSampleRate").filter(|r| (8_000..=384_000).contains(r))? as u32;
+        let frames = sample_ref.val_i64("DefaultDuration").filter(|n| *n > 0)? as u64;
+        let start_frame = (start * f64::from(rate)).round() as u64;
+        let end_frame = (((start + duration) * f64::from(rate)).round() as u64).min(frames);
+        if end_frame <= start_frame || start < -0.000_1 {
+            return None;
+        }
+        let (rel, abs) = file_ref(sample_ref);
+        let Some(src) = self.resolver.resolve(rel.as_deref(), abs.as_deref()) else {
+            self.missing(rel.as_deref().or(abs.as_deref()).unwrap_or("onbekende arrangement-audioclip"));
+            return None;
+        };
+        let file = self.asset(&src);
+        let gain = (clip.val_f64("SampleVolume").unwrap_or(1.0) * track.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0)).clamp(0.0, 4.0) as f32;
+        let pan = track.val_f64("DeviceChain/Mixer/Pan/Manual").unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
+        let sample = self.add_sample(Sample {
+            file,
+            start: start_frame,
+            end: end_frame,
+            source_rate: rate,
+            gain,
+            pan,
+            transpose: 0.0,
+            vel_to_vol: 0.0,
+            fade_in_ms: 0.0,
+            fade_out_ms: 0.0,
+            gate: false,
+            looped: false,
+            eq: Vec::new(),
+        });
+        Some(TimelineAudio { beat, len, sample })
+    }
+
     /// Een Simpler omzetten naar een klank.
     fn simpler(&mut self, d: Node<'_>, extra_gain: f32) -> Option<usize> {
         let parts = d.path("Player/MultiSampleMap/SampleParts")?;
@@ -496,8 +829,8 @@ impl Builder<'_> {
         let gain = (10f64.powf(vol_db / 20.0) * part_vol) as f32 * extra_gain;
         let pan = (d.val_f64("VolumeAndPan/Panorama/Manual").unwrap_or(0.0) + part.val_f64("Panorama").unwrap_or(0.0)).clamp(-1.0, 1.0) as f32;
         let transpose = (d.val_f64("Pitch/TransposeKey/Manual").unwrap_or(0.0) + d.val_f64("Pitch/TransposeFine/Manual").unwrap_or(0.0) / 100.0) as f32;
-        if transpose.abs() > 0.01 {
-            self.flags.transposed = true;
+        if transpose.abs() > 49.0 {
+            self.flags.transpose_out_of_range = true;
         }
         if part.val_bool("SampleWarpProperties/IsWarped") == Some(true) {
             self.flags.warped = true;
@@ -558,8 +891,19 @@ impl Builder<'_> {
     fn pad_chain_devices(&mut self, devs: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
         // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
         let mut cycle_next_rack = false;
-        for d in devs.children().filter(|d| is_on(*d)) {
+        let mut devices = devs.children().filter(|d| is_on(*d)).peekable();
+        while let Some(d) = devices.next() {
             match d.tag() {
+                "MidiRandom" if !cycle_next_rack => {
+                    if let Some(offsets) = alternate_offsets(d, &self.automated_targets)
+                        && let Some(&rack) = devices.peek().filter(|next| next.tag() == "InstrumentGroupDevice")
+                        && !selector_ids(rack).iter().any(|id| self.envelopes.contains_key(id))
+                        && self.audio_alternate(rack, gain, note, depth, offsets, press)
+                    {
+                        self.alternate_compiled.insert(d.document_index());
+                        devices.next();
+                    }
+                }
                 "OriginalSimpler" => {
                     if let Some(i) = self.simpler(d, gain) {
                         press.push(Action::PlaySample { sample: i });
@@ -593,6 +937,26 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+    }
+
+    fn audio_alternate(&mut self, rack: Node<'_>, gain: f32, note: u8, depth: usize, offsets: std::ops::Range<i16>, press: &mut Vec<Action>) -> bool {
+        let chooser = rack.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
+        if rack.subtree().any(|d| d.tag() == "MidiRandom") {
+            return false;
+        }
+        let variants: Vec<Vec<Action>> = offsets
+            .map(|offset| {
+                let mut actions = Vec::new();
+                if let Some(note) = note.checked_add_signed(offset as i8).filter(|n| *n <= 127) {
+                    self.rack_chains(rack, gain, note, depth, chooser, &mut actions);
+                }
+                actions
+            })
+            .collect();
+        if variants.iter().all(Vec::is_empty) {
+            return false;
+        }
+        append_variants(press, variants)
     }
 
     /// De ketens van een Instrument Rack die klinken bij ketenkiezer `chooser`.
@@ -721,12 +1085,6 @@ impl Builder<'_> {
         }
     }
 
-    fn light_clip(&mut self, d: Node<'_>) -> Option<usize> {
-        let name = device_name(d);
-        let skip_silence = kaskobi::skips_silence(d, &name);
-        self.light_file(d, d.find("MxDFullFileDrop")?, skip_silence)
-    }
-
     /// MultiMIDI: de gevulde bestandsvakken (`dropfile1`, `dropfile2` …) op volgorde van hun nummer.
     fn multi_light_clips(&mut self, d: Node<'_>) -> Vec<usize> {
         let mut drops: Vec<(u32, Node<'_>)> = d
@@ -740,10 +1098,10 @@ impl Builder<'_> {
         drops.sort_by_key(|(num, _)| *num);
         drops.dedup_by_key(|(num, _)| *num);
         // Geen "stilte overslaan": het volgende bestand gaat verder waar het vorige ophield.
-        drops.into_iter().take(64).filter_map(|(_, drop)| self.light_file(d, drop, false)).collect()
+        drops.into_iter().take(64).filter_map(|(_, drop)| self.light_file(d, drop, kaskobi::LightFileSettings::default())).collect()
     }
 
-    fn light_file(&mut self, d: Node<'_>, drop: Node<'_>, skip_silence: bool) -> Option<usize> {
+    fn light_file(&mut self, d: Node<'_>, drop: Node<'_>, settings: kaskobi::LightFileSettings) -> Option<usize> {
         let (rel, abs) = file_ref(drop);
         let (rel, abs) = (rel.as_deref(), abs.as_deref());
         if rel.is_none_or(|r| r.is_empty()) && abs.is_none_or(|a| a.is_empty()) {
@@ -764,13 +1122,9 @@ impl Builder<'_> {
                 self.midiext_other += 1;
             }
         }
-        if let Some(&known) = self.light_files.get(&src) {
-            // Zelfde bestand: hergebruiken (met dezelfde "stilte overslaan").
-            if let Some(i) = known
-                && self.project.lights[i].skip_silence == skip_silence
-            {
-                return Some(i);
-            }
+        let key = (src.clone(), settings);
+        if let Some(&known) = self.light_files.get(&key) {
+            return known;
         }
         let bytes = match std::fs::metadata(&src) {
             Ok(m) if m.len() <= self.limits.max_midi_bytes => std::fs::read(&src).ok()?,
@@ -784,7 +1138,7 @@ impl Builder<'_> {
             Err(e) => {
                 let name = src.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 self.project.report.issue(Severity::Warning, format!("Lichtbestand {name} is beschadigd: {e}"));
-                self.light_files.insert(src, None);
+                self.light_files.insert(key, None);
                 return None;
             }
         };
@@ -799,44 +1153,60 @@ impl Builder<'_> {
                 self.lights_unplaced_notes += 1;
                 continue;
             }
-            if e.channel != 0 && color != 0 {
-                self.lights_other_channels += 1;
+            // Kanaal 2 en 3 zijn op de Launchpad knipperen en pulseren; andere kanalen hebben daar
+            // geen bekende betekenis en blijven een vaste kleur.
+            let mode = LightMode::from_channel(e.channel).unwrap_or_else(|| {
+                if color != 0 {
+                    self.lights_other_channels += 1;
+                }
+                LightMode::Static
+            });
+            if color != 0 && !mode.is_static() {
+                self.lights_flash_pulse += 1;
             }
-            events.push(LightEvent { tick: e.tick.min(u32::MAX as u64) as u32, note: e.a, color, rgb: None });
+            events.push(LightEvent { tick: e.tick.min(u32::MAX as u64) as u32, note: e.a, color, rgb: None, mode });
         }
         if self.project.lights.len() >= self.limits.max_light_clips {
             return None;
         }
         let name = src.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        self.project.lights.push(LightClip { name, ticks_per_beat: midi.ticks_per_beat.max(1), events, skip_silence, depth: None });
+        self.project.lights.push(LightClip {
+            name,
+            ticks_per_beat: midi.ticks_per_beat.max(1),
+            events,
+            skip_silence: settings.skip_silence,
+            choke_group: settings.choke_group,
+            ..LightClip::default()
+        });
         let i = self.project.lights.len() - 1;
-        self.light_files.insert(src, Some(i));
+        self.light_files.insert(key, Some(i));
         Some(i)
     }
 
     /// Multi Effect vóór een MIDI Effect Rack in de lichtketen: per druk de volgende keten (op
     /// volgorde van kiezerwaarde), net als bij het geluid. Elke pad krijgt één `Cycle` met per
     /// kiezerwaarde de lichtacties van die keten. `false` als het rack er niet op ingericht is.
-    fn light_rack_cycle(&mut self, page: usize, rack: Node<'_>, keys: u128) -> bool {
+    fn light_rack_cycle(&mut self, page: usize, rack: Node<'_>, route: &NoteRoute, direct: bool) -> bool {
         let mut values: Vec<i64> = branches(rack).filter_map(|b| selector(b).map(|s| s.0)).filter(|v| (0..=127).contains(v)).collect();
         values.sort_unstable();
         values.dedup();
         if values.len() < 2 || values.len() > 64 {
             return false;
         }
-        let notes: Vec<u8> = (0..=127u8).filter(|n| (keys >> n) & 1 == 1).collect();
+        let notes: Vec<u8> = route.keys().collect();
         let mut per_note: HashMap<u8, Vec<Vec<Action>>> = HashMap::new();
+        self.enter_rack(rack);
         for &v in &values {
             let before: HashMap<u8, usize> = notes.iter().map(|&n| (n, self.bindings.get(&(page, n)).map_or(0, |b| b.press.len()))).collect();
             for b in branches(rack) {
                 if !selector(b).is_none_or(|(s0, s1)| (s0..=s1).contains(&v)) {
                     continue;
                 }
-                let k = keys & range_mask(key_range(b));
-                if k != 0
+                let branch_route = route.filter(range_mask(key_range(b)));
+                if branch_route.keys().next().is_some()
                     && let Some(inner) = branch_devices(b)
                 {
-                    self.lights(page, inner, k);
+                    self.lights(page, inner, branch_route, direct);
                 }
             }
             for &n in &notes {
@@ -847,6 +1217,7 @@ impl Builder<'_> {
                 per_note.entry(n).or_default().push(added);
             }
         }
+        self.leave_rack();
         for (n, variants) in per_note {
             if variants.iter().all(|v| v.is_empty()) {
                 continue;
@@ -859,6 +1230,41 @@ impl Builder<'_> {
             self.binding(page, n).press.push(Action::Cycle { variants });
         }
         true
+    }
+
+    fn light_alternate(&mut self, page: usize, rack: Node<'_>, route: &NoteRoute, direct: bool, offsets: std::ops::Range<i16>) -> bool {
+        if rack.subtree().any(|d| d.tag() == "MidiRandom" || d.tag().starts_with("MxDevice") && matches!(kaskobi::identify(&device_name(d)).kind, Kind::MultiMidi | Kind::MultiEffect | Kind::Depths))
+            || selector_ids(rack).iter().any(|id| self.automated_targets.contains(id))
+        {
+            return false;
+        }
+        let chooser = rack.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
+        let notes: Vec<_> = route.keys().map(|note| (note, self.bindings.get(&(page, note)).map_or(0, |b| b.press.len()))).collect();
+        let mut variants = vec![Vec::new(); notes.len()];
+        self.enter_rack(rack);
+        for offset in offsets {
+            let mut shifted = route.clone();
+            shifted.transform(|note| pitch_bit(i16::from(note) + offset));
+            for branch in branches(rack).filter(|b| branch_audible(*b) && selector(*b).is_none_or(|(lo, hi)| (lo..=hi).contains(&chooser))) {
+                let branch_route = shifted.filter(range_mask(key_range(branch)));
+                if branch_route.keys().next().is_some()
+                    && let Some(inner) = branch_devices(branch)
+                {
+                    self.lights(page, inner, branch_route, direct);
+                }
+            }
+            for (&(note, before), variants) in notes.iter().zip(&mut variants) {
+                variants.push(self.bindings.get_mut(&(page, note)).map_or_else(Vec::new, |b| b.press.split_off(before)));
+            }
+        }
+        self.leave_rack();
+        let mut compiled = false;
+        for ((note, _), variants) in notes.into_iter().zip(variants) {
+            if variants.iter().any(|v| !v.is_empty()) {
+                compiled |= append_variants(&mut self.binding(page, note).press, variants);
+            }
+        }
+        compiled
     }
 
     /// Depths Selector: de lichten die deze keten sinds `before` aan de noten gaf, in `depth` zetten.
@@ -908,62 +1314,338 @@ impl Builder<'_> {
         i
     }
 
-    /// Gegenereerde Resonator-clip voor één pad (één keer per vorm en noot).
-    fn resonator_clip(&mut self, shape: resonator::Shape, note: u8) -> Option<usize> {
-        if let Some(&i) = self.resonator_clips.get(&(shape, note)) {
+    /// Gegenereerde Resonator-clips voor één pad (één keer per vorm en noot).
+    fn resonator_clips(&mut self, config: resonator::Resonator, note: u8) -> Vec<usize> {
+        if let Some(clips) = self.resonator_clips.get(&(config, note)) {
+            return clips.clone();
+        }
+        let clips = config.make_clips(note, self.project.bpm);
+        if clips.is_empty() || self.project.lights.len() + clips.len() > self.limits.max_light_clips {
+            return Vec::new();
+        }
+        let first = self.project.lights.len();
+        self.project.lights.extend(clips);
+        let indices: Vec<usize> = (first..self.project.lights.len()).collect();
+        self.resonator_clips.insert((config, note), indices.clone());
+        indices
+    }
+
+    /// Waarde van een deviceparameter zoals die bij het spelen geldt. Een macrotoewijzing
+    /// (`KeyMidi` op kanaal 16, macro-index in `NoteOrController`) leest de macro van het
+    /// omringende rack, geschaald naar het opgeslagen bereik. `None` als de waarde tijdens het
+    /// spelen verandert (automatisering, MIDI-toewijzing of een macro die zelf verandert).
+    fn param_value(&self, p: Node<'_>) -> Option<f64> {
+        let number = |s: &str| match s {
+            "true" => Some(1.0),
+            "false" => Some(0.0),
+            s => s.parse::<f64>().ok().filter(|v| v.is_finite()),
+        };
+        if p.child("AutomationTarget").and_then(|n| n.attr("Id")).is_some_and(|id| self.automated_targets.contains(id))
+            || p.path("ArrangerAutomation/Events").is_some_and(|events| events.children().any(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t >= 0.0)))
+        {
+            return None;
+        }
+        if let Some(key) = p.child("KeyMidi") {
+            if key.val_i64("Channel") != Some(16) {
+                return None;
+            }
+            let index = usize::try_from(key.val_i64("NoteOrController")?).ok()?;
+            let value = (*self.macro_stack.last()?.get(index)?)?;
+            let low = p.val_f64("MidiControllerRange/Min")?;
+            let high = p.val_f64("MidiControllerRange/Max")?;
+            return Some(low + value.clamp(0.0, 127.0) / 127.0 * (high - low));
+        }
+        // Live 9: de beginwaarde staat in een gebeurtenis vóór het begin van het arrangement.
+        let initial = p.path("ArrangerAutomation/Events").and_then(|events| events.children().filter(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t < 0.0)).last());
+        match initial {
+            Some(e) => number(e.attr("Value")?),
+            None => number(p.val("Manual")?),
+        }
+    }
+
+    /// Parameter `name` van device `d`; `default` als het device hem niet opslaat.
+    fn device_value(&self, d: Node<'_>, name: &str, default: f64) -> Option<f64> {
+        match d.child(name) {
+            Some(p) => self.param_value(p),
+            None => Some(default),
+        }
+    }
+
+    /// Macro's van een rack in de huidige context (ook macro's die aan een buitenste macro hangen).
+    fn enter_rack(&mut self, rack: Node<'_>) {
+        let values = std::array::from_fn(|i| rack.child(&format!("MacroControls.{i}")).and_then(|p| self.param_value(p)));
+        self.macro_stack.push(values);
+    }
+
+    fn leave_rack(&mut self) {
+        self.macro_stack.pop();
+    }
+
+    /// Ableton's Velocity met vaste instellingen; Random, Drive en Compand worden niet nagebootst.
+    fn velocity_fx(&self, d: Node<'_>) -> Option<notefx::Velocity> {
+        let value = |name, default| self.device_value(d, name, default);
+        if [value("Random", 0.0)?, value("Drive", 0.0)?, value("Compand", 0.0)?].iter().any(|v| *v != 0.0) {
+            return None;
+        }
+        let mode = value("Mode", 0.0)?.round();
+        let operation = value("Operation", 0.0)?.round();
+        if !(0.0..=2.0).contains(&mode) || !(0.0..=2.0).contains(&operation) {
+            return None;
+        }
+        Some(notefx::Velocity {
+            mode: mode as u8,
+            notes: operation != 1.0,
+            lowest: value("Lowest", 0.0)?,
+            range: value("Range", 127.0)?,
+            out_low: value("MinOut", 0.0)?,
+            out_high: value("MaxOut", 127.0)?,
+        })
+    }
+
+    /// Ableton's Note Length met vaste instellingen. Key Scale (lengte per toonhoogte) wordt niet
+    /// nagebootst; een lengte in milliseconden telt op het projecttempo.
+    fn length_fx(&self, d: Node<'_>) -> Option<notefx::Length> {
+        let value = |name, default| self.device_value(d, name, default);
+        let on_release = value("Mode", 0.0)? >= 0.5;
+        if on_release && value("DecayKeyScale", 0.0)? != 0.0 {
+            return None;
+        }
+        let beats = if value("SyncState", 0.0)? >= 0.5 { notefx::synced_beats(value("SyncedLength", 4.0)?) } else { value("TimeLength", 100.0)? / 1000.0 * self.project.bpm.max(1.0) / 60.0 };
+        let gate = value("Gate", 100.0)? / 100.0;
+        (beats > 0.0 && gate > 0.0).then_some(notefx::Length { on_release, beats: beats * gate })
+    }
+
+    /// Velocity of Note Length op de noten van een lichtketen. `false` als het niet lukt.
+    fn shape_route(&self, d: Node<'_>, route: &mut NoteRoute) -> bool {
+        match d.tag() {
+            "MidiVelocity" => match self.velocity_fx(d) {
+                Some(v) => route.shape(|n| v.apply(n.velocity).map(|velocity| Timed { velocity, ..n })),
+                None => return false,
+            },
+            "MidiNoteLength" => match self.length_fx(d) {
+                Some(l) => route.shape(|n| Some(l.apply(n))),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Een lichtclip met een Velocity erachter: elke kleur (aanslag) door het effect.
+    fn recolored_clip(&mut self, clip: usize, v: notefx::Velocity, device: u32) -> usize {
+        if let Some(&i) = self.recolored.get(&(clip, device)) {
+            return i;
+        }
+        let Some(source) = self.project.lights.get(clip) else { return clip };
+        if self.project.lights.len() >= self.limits.max_light_clips {
+            return clip;
+        }
+        let mut copy = source.clone();
+        for e in copy.events.iter_mut().filter(|e| e.rgb.is_none() && e.color != 0) {
+            e.color = v.apply(e.color).unwrap_or(0);
+        }
+        self.project.lights.push(copy);
+        let i = self.project.lights.len() - 1;
+        self.recolored.insert((clip, device), i);
+        i
+    }
+
+    fn shaped_clip(&mut self, clip: LightClip) -> Option<usize> {
+        let key: Vec<_> = clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect();
+        if let Some(&i) = self.shaped_cache.get(&key) {
             return Some(i);
         }
         if self.project.lights.len() >= self.limits.max_light_clips {
             return None;
         }
-        let clip = resonator::clip(shape, note)?;
         self.project.lights.push(clip);
         let i = self.project.lights.len() - 1;
-        self.resonator_clips.insert((shape, note), i);
+        self.shaped_cache.insert(key, i);
+        self.shaped_clips.insert(i);
         Some(i)
     }
 
-    /// Lichteffecten in een keten voor de noten in `keys` (bit n = noot n): MIDI Launchers en
-    /// Resonators. Een rack met alleen doorlatende Pitch-devices werkt als notenfilter voor wat
-    /// erna komt: alleen noten binnen het toetsbereik van een van zijn ketens gaan door.
-    fn lights(&mut self, page: usize, devices: Node<'_>, keys: u128) {
+    /// Gevormde noten die het eind van de lichtketen halen, gaan als licht naar de Launchpad.
+    fn emit_shaped(&mut self, page: usize, route: &NoteRoute) {
+        for key in route.keys().filter(|&k| note_to_pad(k).is_some() && !(100..=107).contains(&k)).collect::<Vec<_>>() {
+            let notes: Vec<Timed> = route.notes[usize::from(key)].iter().copied().filter(|n| n.shaped).collect();
+            let clips = notefx::compile(&format!("Noten {key}"), &notes, |pitch| note_to_pad(pitch).is_some());
+            let press = clips.press.and_then(|c| self.shaped_clip(c));
+            let held = clips.held.and_then(|c| self.shaped_clip(c));
+            let release = clips.release.and_then(|c| self.shaped_clip(c));
+            if press.is_none() && held.is_none() && release.is_none() {
+                continue;
+            }
+            self.shaped_pads += 1;
+            let b = self.binding(page, key);
+            b.press.extend([press, held].into_iter().flatten().map(|clip| Action::StartLight { clip }));
+            b.release.extend(held.map(|clip| Action::StopLight { clip }).into_iter().chain(release.map(|clip| Action::StartLight { clip })));
+        }
+    }
+
+    /// Een rack met alleen notenbewerkingen (toonhoogte, Velocity, Note Length, geneste racks)
+    /// levert MIDI aan het volgende apparaat.
+    fn light_note_rack(&mut self, rack: Node<'_>, route: &NoteRoute) -> Option<NoteRoute> {
+        if selector_ids(rack).iter().any(|id| self.automated_targets.contains(id)) || !branches(rack).any(|b| branch_devices(b).is_some()) {
+            return None;
+        }
+        self.enter_rack(rack);
+        let output = self.note_rack_output(rack, route);
+        self.leave_rack();
+        output
+    }
+
+    fn note_rack_output(&mut self, rack: Node<'_>, route: &NoteRoute) -> Option<NoteRoute> {
+        let chooser = rack.val_i64("ChainSelector/Manual").unwrap_or(0);
+        let mut output = NoteRoute::new(0);
+        let mut compiled = Vec::new();
+        let mut shaped = Vec::new();
+        let active = |b: &Node<'_>| branch_audible(*b) && selector(*b).is_none_or(|(lo, hi)| (lo..=hi).contains(&chooser));
+        // Ketens die uit staan of die de vaste ketenkiezer niet kiest, doen in Ableton niets.
+        let inactive: Vec<u32> = branches(rack).filter(|b| !active(b)).flat_map(|b| b.subtree().map(|n| n.document_index()).collect::<Vec<_>>()).collect();
+        for branch in branches(rack).filter(active) {
+            let mut branch_route = route.filter(range_mask(key_range(branch))).filter_velocity(velocity_range(branch));
+            let devices = branch_devices(branch)?;
+            for d in devices.children().filter(|d| is_on(*d)) {
+                match d.tag() {
+                    "MidiVelocity" | "MidiNoteLength" => {
+                        if !self.shape_route(d, &mut branch_route) {
+                            return None;
+                        }
+                        shaped.push(d.document_index());
+                    }
+                    "MidiEffectGroupDevice" => branch_route = self.light_note_rack(d, &branch_route)?,
+                    _ => {
+                        let effect = NoteTransform::read(d, &self.automated_targets)?;
+                        branch_route.transform(|note| effect.outputs(note));
+                        compiled.push(d.document_index());
+                    }
+                }
+            }
+            output.merge(branch_route);
+        }
+        self.note_transforms_compiled.extend(compiled);
+        self.shape_compiled.extend(shaped);
+        self.inactive_devices.extend(inactive);
+        Some(output)
+    }
+
+    /// Lichtketens bewaren per fysieke pad de MIDI-noten die naar het volgende apparaat gaan.
+    /// Geeft de door Velocity of Note Length gevormde noten die uit de keten komen.
+    fn lights(&mut self, page: usize, devices: Node<'_>, mut route: NoteRoute, mut direct: bool) -> NoteRoute {
         // Hoeveel acties elke noot al had: wat er in deze keten bijkomt, kan een Depths Selector
         // verderop in een laag zetten.
-        let before: Vec<(u8, usize)> = (0..=127u8).filter(|n| (keys >> n) & 1 == 1).map(|n| (n, self.bindings.get(&(page, n)).map_or(0, |b| b.press.len()))).collect();
-        let mut keys = keys;
+        let before: Vec<(u8, usize)> = route.keys().map(|n| (n, self.bindings.get(&(page, n)).map_or(0, |b| b.press.len()))).collect();
         let mut cycle_next_rack = false;
-        for d in devices.children().filter(|d| is_on(*d)) {
+        let active: Vec<_> = devices.children().filter(|d| is_on(*d)).collect();
+        let last = active.last().copied();
+        let mut devices = active.iter().copied().peekable();
+        // Lichtclips die het vorige device net startte: (noot, actie-index). Een Velocity direct
+        // daarna kleurt ze om.
+        let mut generated: Vec<(u8, usize)> = Vec::new();
+        while let Some(d) = devices.next() {
+            let previous = std::mem::take(&mut generated);
             match d.tag() {
+                "MidiVelocity" if !previous.is_empty() => match self.velocity_fx(d) {
+                    Some(v) => {
+                        for &(note, index) in &previous {
+                            let clip = match self.bindings.get(&(page, note)).and_then(|b| b.press.get(index)) {
+                                Some(&Action::StartLight { clip }) => clip,
+                                _ => continue,
+                            };
+                            let copy = self.recolored_clip(clip, v, d.document_index());
+                            if let Some(b) = self.bindings.get_mut(&(page, note)) {
+                                b.press[index] = Action::StartLight { clip: copy };
+                            }
+                        }
+                        self.shape_compiled.insert(d.document_index());
+                        generated = previous;
+                    }
+                    None => direct = false,
+                },
+                "MidiVelocity" | "MidiNoteLength" if direct => {
+                    if self.shape_route(d, &mut route) {
+                        self.shape_compiled.insert(d.document_index());
+                    } else {
+                        direct = false;
+                        route.drop_shaped();
+                    }
+                }
+                "MidiRandom" if !cycle_next_rack => {
+                    if let Some(offsets) = alternate_offsets(d, &self.automated_targets)
+                        && let Some(&rack) = devices.peek().filter(|next| next.tag() == "MidiEffectGroupDevice")
+                        && Some(rack) == last
+                        && self.light_alternate(page, rack, &route, direct, offsets)
+                    {
+                        self.alternate_compiled.insert(d.document_index());
+                        route.drop_shaped();
+                        break;
+                    }
+                    direct = false;
+                    route.drop_shaped();
+                }
                 "MidiEffectGroupDevice" => {
-                    if let Some(pass) = note_filter(d) {
-                        keys &= pass;
+                    let compiled_before = (!direct).then(|| self.shape_compiled.clone());
+                    if !cycle_next_rack && let Some(output) = self.light_note_rack(d, &route) {
+                        route = output;
+                        // Zonder bekende route zijn aanslag en timing geen echte noten.
+                        if let Some(compiled) = compiled_before {
+                            route.drop_shaped();
+                            self.shape_compiled = compiled;
+                        }
                         continue;
                     }
-                    if std::mem::take(&mut cycle_next_rack) && self.light_rack_cycle(page, d, keys) {
+                    if std::mem::take(&mut cycle_next_rack) && self.light_rack_cycle(page, d, &route, direct) {
+                        direct = false;
+                        route.drop_shaped();
                         continue;
                     }
-                    for b in branches(d) {
-                        let k = keys & range_mask(key_range(b));
-                        if k == 0 {
+                    // Gevormde noten uit de ketens gaan na het rack verder; de knoppen blijven.
+                    let mut shaped = NoteRoute::new(0);
+                    self.enter_rack(d);
+                    for b in branches(d).filter(|b| !branch_audible(*b)) {
+                        self.inactive_devices.extend(b.subtree().map(|n| n.document_index()));
+                    }
+                    for b in branches(d).filter(|b| branch_audible(*b)) {
+                        let inner_route = route.filter(range_mask(key_range(b))).filter_velocity(velocity_range(b));
+                        if inner_route.keys().next().is_none() {
                             continue;
                         }
                         if let Some(inner) = branch_devices(b) {
-                            self.lights(page, inner, k);
+                            shaped.merge(self.lights(page, inner, inner_route, direct));
                         }
                     }
+                    self.leave_rack();
+                    route.drop_shaped();
+                    route.merge(shaped);
+                    direct = false;
                 }
                 t if t.starts_with("MxDevice") => {
                     let name = device_name(d);
-                    let playable = |note: u8| (keys >> note) & 1 == 1 && note_to_pad(note).is_some() && !(100..=107).contains(&note);
-                    match kaskobi::identify(&name).kind {
-                        Kind::MidiLauncher => {
-                            if let Some(clip) = self.light_clip(d) {
-                                for note in (0..=127u8).filter(|&n| playable(n)) {
-                                    self.binding(page, note).press.push(Action::StartLight { clip });
+                    let kind = kaskobi::identify(&name).kind;
+                    let playable = || route.keys().filter(|&note| note_to_pad(note).is_some() && !(100..=107).contains(&note));
+                    match kind {
+                        Kind::MidiLauncher | Kind::MidiFire | Kind::Lightweight => {
+                            // Lightweight start alleen op een noot-aan met aanslag 127 (`notein` →
+                            // `sel 127` in beide lokale patchversies). Met een bekende route telt
+                            // de aanslag die de keten ervoor maakte.
+                            let filter = kind == Kind::Lightweight && direct;
+                            let keys: Vec<u8> = playable().filter(|&note| !filter || route.notes[usize::from(note)].iter().any(|n| n.velocity == 127)).collect();
+                            if filter && keys.iter().any(|&note| route.notes[usize::from(note)].iter().any(|n| n.velocity == 127 && !n.at_press())) {
+                                self.flags.shaped_timing = true;
+                            }
+                            direct = false;
+                            let clip = kaskobi::midi_light_file(d, &name, kind).and_then(|(file, settings)| self.light_file(d, file, settings));
+                            if let Some(clip) = clip {
+                                for note in keys {
+                                    let b = self.binding(page, note);
+                                    b.press.push(Action::StartLight { clip });
+                                    generated.push((note, b.press.len() - 1));
                                 }
                             }
                         }
                         Kind::MultiMidi if kaskobi::multi_midi_cycles(d) => {
+                            direct = false;
                             let clips = self.multi_light_clips(d);
                             let action = match clips.as_slice() {
                                 [] => None,
@@ -971,30 +1653,74 @@ impl Builder<'_> {
                                 _ => Some(Action::Cycle { variants: clips.iter().map(|&clip| vec![Action::StartLight { clip }]).collect() }),
                             };
                             if let Some(action) = action {
-                                for note in (0..=127u8).filter(|&n| playable(n)) {
+                                for note in playable() {
                                     self.binding(page, note).press.push(action.clone());
                                 }
                             }
                         }
-                        Kind::Resonator => match resonator::shape(&name, &kaskobi::blob(d)) {
-                            Ok(shape) => {
-                                for note in (0..=127u8).filter(|&n| playable(n)) {
-                                    if let Some(clip) = self.resonator_clip(shape, note) {
-                                        self.binding(page, note).press.push(Action::StartLight { clip });
-                                        self.resonator_pads += 1;
+                        Kind::Resonator => match resonator::Resonator::from_device(&name, d) {
+                            Some(config) => {
+                                for note in playable() {
+                                    for pitch in notes_in(route.mask(note)) {
+                                        let clips = self.resonator_clips(config, pitch);
+                                        if !clips.is_empty() {
+                                            self.resonator_pads += 1;
+                                        }
+                                        for clip in clips {
+                                            self.binding(page, note).press.push(Action::StartLight { clip });
+                                        }
                                     }
                                 }
                             }
-                            Err(_) => self.flags.resonator = true,
+                            None => self.flags.resonator = true,
                         },
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
-                        Kind::GridFilter => self.flags.resonator = true,
-                        Kind::Iris => self.flags.iris = true,
+                        Kind::GridFilter => {
+                            if let Some(pass) = kaskobi::grid_filter(d) {
+                                route = route.filter(pass);
+                            } else {
+                                direct = false;
+                            }
+                        }
+                        Kind::Iris => {
+                            if direct
+                                && route.at_press()
+                                && let Some(program) = kaskobi::iris(d)
+                                && let Some(tail) = devices.clone().map(|d| Some((d.document_index(), NoteTransform::read(d, &self.automated_targets)?))).collect::<Option<Vec<_>>>()
+                            {
+                                let mut output = route.clone();
+                                for (_, transform) in &tail {
+                                    output.transform(|note| transform.outputs(note));
+                                }
+                                for note in playable() {
+                                    let targets = notes_in(output.mask(note)).filter(|&pitch| note_to_pad(pitch).is_some());
+                                    for pitch in targets {
+                                        if self.project.lights.len() >= self.limits.max_light_clips {
+                                            self.flags.iris = true;
+                                            break;
+                                        }
+                                        let clip = self.project.lights.len();
+                                        self.project.lights.push(program.compile(format!("Iris {pitch}"), pitch, self.project.bpm));
+                                        self.binding(page, note).press.push(Action::StartLight { clip });
+                                        self.iris_clips.insert(clip);
+                                        self.iris_compiled.insert(d.document_index());
+                                    }
+                                }
+                                if self.iris_compiled.contains(&d.document_index()) {
+                                    self.note_transforms_compiled.extend(tail.into_iter().map(|(index, _)| index));
+                                }
+                                route.drop_shaped();
+                                break;
+                            } else {
+                                self.flags.iris = true;
+                                direct = false;
+                            }
+                        }
                         Kind::Depths if name.to_ascii_lowercase().contains("selector") => match kaskobi::depths_selector(d) {
                             Ok(Some(depth)) => {
                                 self.layer_lights(page, &before, depth);
                                 // De Selector stuurt de noten naar de Mixer, niet verder de keten in.
-                                keys = 0;
+                                route = NoteRoute::new(0);
                             }
                             Ok(None) => {}
                             Err(()) => self.flags.depths = true,
@@ -1005,13 +1731,43 @@ impl Builder<'_> {
                             Some(depth) => self.layer_lights(page, &before, depth),
                             None => self.flags.depths = true,
                         },
-                        _ => {}
+                        _ => direct = false,
+                    }
+                    if kind == Kind::Resonator {
+                        direct = false;
+                    }
+                    // Lichtdevices nemen de binnenkomende noten op; ze komen niet verder. Top
+                    // Lights zet alleen de bovenste rij om (Kaskobi), padnoten gaan door: aanname.
+                    let passes = matches!(kind, Kind::GridFilter | Kind::Depths | Kind::MultiEffect) || is_top_lights(&name);
+                    if !passes {
+                        route.drop_shaped();
                     }
                 }
-                _ => {}
+                "MidiPitcher" | "MidiScale" | "MidiChord" if direct => {
+                    if let Some(effect) = NoteTransform::read(d, &self.automated_targets) {
+                        route.transform(|note| effect.outputs(note));
+                        self.note_transforms_compiled.insert(d.document_index());
+                    } else {
+                        direct = false;
+                        route.drop_shaped();
+                    }
+                }
+                _ => {
+                    direct = false;
+                    route.drop_shaped();
+                }
             }
         }
+        route.shaped()
     }
+}
+
+/// Een paginagroep in opbouw: sporen met dezelfde eigen pagina-automatisering.
+struct PageGroupBuild {
+    names: Vec<String>,
+    /// Startpagina en wissels (tellen nog niet verschoven naar de oorsprong van de tijdlijn).
+    schedule: (usize, Vec<PageChange>),
+    bindings: HashMap<(usize, u8), Binding>,
 }
 
 /// Automatisering van de ketenkiezer: doel-id, beginwaarde en de punten (tel, waarde).
@@ -1023,34 +1779,69 @@ struct ChainAutomation {
 
 /// Automatisering van de ketenkiezer van `rack` op `track`.
 fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> {
-    let envs = track.path("AutomationEnvelopes/Envelopes")?;
-    let (id, env) = selector_ids(rack).into_iter().find_map(|id| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id.as_str())).map(|e| (id, e)))?;
-    let (initial, points) = envelope_points(env)?;
-    Some(ChainAutomation { id, initial, points })
+    let parameters = [rack.child("ChainSelector"), selector_macro(rack)].into_iter().flatten();
+    let envs = track.path("AutomationEnvelopes/Envelopes");
+    parameters
+        .filter_map(|param| {
+            let id = param.path("AutomationTarget")?.attr("Id")?;
+            let (initial, points) = envs
+                .and_then(|envs| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id)))
+                .and_then(envelope_points)
+                .or_else(|| param.path("ArrangerAutomation/Events").map(read_envelope_events))?;
+            Some(ChainAutomation { id: id.into(), initial, points })
+        })
+        .find(|automation| !automation.points.is_empty())
 }
 
 /// Automatiseringsdoelen die de ketenkiezer van `rack` bepalen: de kiezer zelf en, als hij aan
 /// een macro gekoppeld is, die macro. Ableton bewaart zo'n koppeling als KeyMidi op kanaal 16 met
 /// het macronummer (Senorita: macro "Page", waarden = pagina).
 fn selector_ids(rack: Node<'_>) -> Vec<String> {
-    let direct = rack.path("ChainSelector/AutomationTarget").and_then(|n| n.attr("Id")).map(str::to_string);
-    let macro_id = (rack.val_i64("ChainSelector/KeyMidi/Channel") == Some(16))
+    [rack.child("ChainSelector"), selector_macro(rack)].into_iter().flatten().filter_map(|p| p.path("AutomationTarget").and_then(|n| n.attr("Id")).map(str::to_string)).collect()
+}
+
+fn selector_macro(rack: Node<'_>) -> Option<Node<'_>> {
+    (rack.val_i64("ChainSelector/KeyMidi/Channel") == Some(16))
         .then(|| rack.val_i64("ChainSelector/KeyMidi/NoteOrController"))
         .flatten()
         .filter(|m| (0..16).contains(m))
-        .and_then(|m| rack.path(&format!("MacroControls.{m}/AutomationTarget")))
-        .and_then(|n| n.attr("Id"))
-        .map(str::to_string);
-    [direct, macro_id].into_iter().flatten().collect()
+        .and_then(|m| rack.child(&format!("MacroControls.{m}")))
+}
+
+fn legacy_page_buttons(rack: Node<'_>, pages: usize) -> Option<Vec<PageButton>> {
+    let parameter = selector_macro(rack)?;
+    let first = parameter.val_i64("KeyMidi/LowerRangeNote")?;
+    let last = parameter.val_i64("KeyMidi/UpperRangeNote")?;
+    let min = parameter.val_i64("MidiControllerRange/Min")?;
+    let max = parameter.val_i64("MidiControllerRange/Max")?;
+    if parameter.val_bool("KeyMidi/IsNote") != Some(true)
+        || !(100..=107).contains(&first)
+        || !(first..=107).contains(&last)
+        || !(0..pages as i64).contains(&min)
+        || !(min..pages as i64).contains(&max)
+        || first == last
+        || last - first != max - min
+    {
+        return None;
+    }
+    let values = page_branches(rack, pages);
+    if !(min..=max).all(|page| values.iter().any(|(i, _)| *i == page as usize)) {
+        return None;
+    }
+    Some((first..=last).zip(min..=max).map(|(note, page)| PageButton { note: note as u8, page: page as usize }).collect())
 }
 
 /// Beginwaarde (punt vóór tel 0) en punten (tel, waarde) van een automatiseringslijn.
 type Envelope = (Option<f64>, Vec<(f64, f64)>);
 
 fn envelope_points(env: Node<'_>) -> Option<Envelope> {
+    Some(read_envelope_events(env.path("Automation/Events")?))
+}
+
+fn read_envelope_events(events: Node<'_>) -> Envelope {
     let mut initial = None;
     let mut points = Vec::new();
-    for e in env.path("Automation/Events")?.children() {
+    for e in events.children() {
         let (Some(t), Some(v)) = (e.attr("Time").and_then(|x| x.parse::<f64>().ok()), e.attr("Value").and_then(|x| x.parse::<f64>().ok())) else { continue };
         if !t.is_finite() || !v.is_finite() {
             continue;
@@ -1061,7 +1852,8 @@ fn envelope_points(env: Node<'_>) -> Option<Envelope> {
             points.push((t, v));
         }
     }
-    Some((initial, points))
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (initial, points)
 }
 
 /// Paginawissels uit ketenkiezer-automatisering (alleen echte wissels, in tijdsvolgorde).
@@ -1078,6 +1870,34 @@ fn page_changes(initial: Option<f64>, points: &[(f64, f64)], pages: usize) -> (u
         }
     }
     (start, out)
+}
+
+/// Bij ongewijzigd afspeeltempo is warping alleen een verschuiving in de bron. Accepteer
+/// die alleen als alle markers en de lengte van het fragment daarmee overeenkomen.
+fn audio_clip_start(clip: Node<'_>, len: f64, spb: f64) -> Option<f64> {
+    let position = clip.val_f64("Loop/LoopStart")? + clip.val_f64("Loop/StartRelative").unwrap_or(0.0);
+    if clip.val_bool("IsWarped") != Some(true) {
+        return position.is_finite().then_some(position);
+    }
+    let mut markers = clip.child("WarpMarkers")?.children().map(|m| {
+        let seconds = m.attr("SecTime")?.parse::<f64>().ok()?;
+        let beats = m.attr("BeatTime")?.parse::<f64>().ok()?;
+        (seconds.is_finite() && beats.is_finite()).then_some((seconds, beats))
+    });
+    let (s0, b0) = markers.next()??;
+    let (s1, b1) = markers.next()??;
+    let slope = (s1 - s0) / (b1 - b0);
+    if b1 <= b0 || slope <= 0.0 || ((slope - spb) * len).abs() > 0.005 {
+        return None;
+    }
+    for marker in markers {
+        let (seconds, beats) = marker?;
+        if (seconds - (s0 + (beats - b0) * spb)).abs() > 0.005 {
+            return None;
+        }
+    }
+    let start = s0 + (position - b0) * slope;
+    start.is_finite().then_some(start)
 }
 
 /// Noten uit de arrangement-clips van een spoor (in tellen, absoluut in het arrangement).
@@ -1160,10 +1980,16 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         missing: Vec::new(),
         lights_unplaced_notes: 0,
         lights_other_channels: 0,
+        lights_flash_pulse: 0,
         midiext_shifted: 0,
         midiext_other: 0,
         resonator_clips: HashMap::new(),
         resonator_pads: 0,
+        iris_clips: Default::default(),
+        iris_compiled: Default::default(),
+        alternate_compiled: Default::default(),
+        note_transforms_compiled: Default::default(),
+        automated_targets: Default::default(),
         layered: HashMap::new(),
         flags: Flags::default(),
         eq_stack: Vec::new(),
@@ -1172,6 +1998,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         select_pads: 0,
         select_failed: 0,
         cycled_automations: Default::default(),
+        macro_stack: Vec::new(),
+        shape_compiled: HashSet::new(),
+        shaped_clips: Default::default(),
+        shaped_cache: HashMap::new(),
+        shaped_pads: 0,
+        recolored: HashMap::new(),
+        inactive_devices: HashSet::new(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
     let tempo = master.and_then(|m| m.find("Tempo"));
@@ -1182,16 +2015,49 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         b.project.report.issue(Severity::Info, "Het project heeft tempowijzigingen; PadPlay speelt op een vast tempo");
     }
     let tracks: Vec<Node<'_>> = live.child("Tracks").map(|t| t.children().collect()).unwrap_or_default();
+    b.automated_targets = tracks
+        .iter()
+        .filter_map(|t| t.path("AutomationEnvelopes/Envelopes"))
+        .flat_map(|envelopes| envelopes.children())
+        .filter_map(|e| e.val("EnvelopeTarget/PointeeId"))
+        .map(str::to_string)
+        .collect();
 
     // ---- Devices in het hele project (rapport) ----
     let mut manager: Option<String> = None;
+    let mut iris_devices = Vec::new();
+    let mut random_devices = Vec::new();
+    let mut note_devices = Vec::new();
+    let mut shape_devices: Vec<(u32, String, bool)> = Vec::new();
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
-        let on_tutorial = name_of(*t).to_ascii_lowercase().contains("tutorial");
+        let on_tutorial = is_tutorial(*t);
         walk(devs, &mut |d| {
             let name = device_name(d);
+            if d.tag() == "MidiRandom" {
+                if is_on(d) {
+                    random_devices.push((d.document_index(), name));
+                }
+                return;
+            }
+            if matches!(d.tag(), "MidiPitcher" | "MidiScale" | "MidiChord") {
+                if is_on(d) {
+                    let neutral = d.tag() == "MidiPitcher"
+                        && pitcher_passes_through(d)
+                        && d.val_bool("UseCurrentScale/Manual") != Some(true)
+                        && !d.children().any(|p| parameter_changes(p, &b.automated_targets));
+                    note_devices.push((d.document_index(), name, neutral));
+                }
+                return;
+            }
             if d.tag().starts_with("MxDevice") {
                 let a = kaskobi::adapter(d, &name);
+                if a.kind == Kind::Iris {
+                    if is_on(d) {
+                        iris_devices.push((d.document_index(), name));
+                    }
+                    return;
+                }
                 if name.to_ascii_lowercase().contains("midi manager") {
                     manager = Some(name.clone());
                 }
@@ -1204,21 +2070,37 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 {
                     b.flags.guide_velocity = Some(v);
                 }
-                // Resonator v3.0 met een bekende vorm wordt nagebootst; per vorm een eigen regel,
+                // Resonator met bekende instellingen wordt nagebootst; per profiel een eigen regel,
                 // zodat niet-nagebootste exemplaren apart in het rapport blijven staan.
                 if a.kind == Kind::Resonator
-                    && let Ok(shape) = resonator::shape(&name, &kaskobi::blob(d))
+                    && let Some(config) = resonator::Resonator::from_device(&name, d)
                 {
-                    let (label, note) = match shape {
-                        resonator::Shape::Single => ("puls", "puls op de pad zelf; kleurreeks per helft gemeten in Ableton"),
-                        resonator::Shape::Lines => ("lijn", "lijn vanaf de pad naar links en rechts; kleurreeks per helft gemeten in Ableton"),
-                        resonator::Shape::Cross => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
+                    use resonator::{Resonator, Shape};
+                    let (label, note) = match config {
+                        Resonator::V30(Shape::Single) => ("puls", "puls op de pad zelf; kleurreeks per helft gemeten in Ableton"),
+                        Resonator::V30(Shape::Lines) => ("lijn", "lijn vanaf de pad naar links en rechts; kleurreeks per helft gemeten in Ableton"),
+                        Resonator::V30(Shape::Cross) => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
+                        Resonator::V301(g) if g.repeats() => (
+                            "herhalend",
+                            "richtingen, ruit en cirkel met opgeslagen palet en tijden; de kleurreeks van de pad zelf herhaalt zoals NoteOnLoop, maar stopt bij loslaten meteen (Max maakt de ronde af) en de uit-golf bij loslaten wordt niet nagebootst; niet gemeten in Ableton",
+                        ),
+                        Resonator::V301(_) => (
+                            "eenmalig",
+                            "richtingen, ruit en cirkel, naar buiten of naar binnen, met opgeslagen palet en tijden (statisch uit de patch afgeleid); de uit-golf na een noot-uit wordt niet nagebootst; niet gemeten in Ableton",
+                        ),
                     };
                     b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);
                     return;
                 }
                 b.project.report.device(&name, a.support, a.note);
             } else {
+                // Velocity en Note Length worden na de lichtketens gemeld: dan is bekend of ze daar
+                // zijn nagebootst. Velocity op het tutorialspoor is de gidskleur (hieronder).
+                let tutorial_velocity = on_tutorial && d.tag() == "MidiVelocity" && velocity_fixed(d).is_some();
+                if matches!(d.tag(), "MidiVelocity" | "MidiNoteLength") && !tutorial_velocity {
+                    shape_devices.push((d.document_index(), name, d.tag() == "MidiVelocity"));
+                    return;
+                }
                 let (support, note) = match d.tag() {
                     "OriginalSimpler" => (Support::Native, "klank per pad"),
                     "DrumGroupDevice" | "InstrumentGroupDevice" | "MidiEffectGroupDevice" | "AudioEffectGroupDevice" => (Support::Native, "pagina's en pads"),
@@ -1236,19 +2118,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         b.flags.eq_other = true;
                         (Support::Unsupported, "L/R- of M/S-stand wordt niet toegepast")
                     }
-                    // Pitch op 0 over het hele notenbereik laat alles ongewijzigd door: zo'n keten dient
-                    // alleen om (via het toetsbereik) te kiezen welke pads naar het volgende effect gaan.
-                    "MidiPitcher" if pitcher_passes_through(d) => (Support::NotNeeded, "toonhoogte 0: alleen een notenfilter voor het volgende effect"),
-                    "MidiPitcher" => (Support::Unsupported, "transponeert noten; wordt niet nagebootst"),
                     // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
                     "MidiVelocity" if on_tutorial && velocity_fixed(d).is_some() => {
                         b.flags.guide_velocity = velocity_fixed(d);
                         (Support::Native, "vaste aanslag op het tutorialspoor: gebruikt als gidskleur")
                     }
-                    "MidiVelocity" => (Support::Unsupported, "past de aanslag (de lichtkleur) aan; wordt niet nagebootst"),
                     _ => (Support::Unsupported, "Ableton-effect wordt niet nagebootst"),
                 };
-                let name = if d.tag() == "MidiPitcher" && support == Support::Unsupported { format!("{name} (transponeert)") } else { name };
                 if d.tag() == "Limiter" {
                     b.flags.limiter = true;
                 }
@@ -1306,7 +2182,29 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.drum_rack(0, drum, gain);
         }
     }
-    let n_pages = page_names.iter().map(|p| p.0 + 1).max().unwrap_or(1).max(1);
+    // Lichtsporen kunnen pagina's toevoegen, ook in een Live Set zonder sampletrack.
+    let light_tracks: Vec<_> = light_tracks(&tracks, audio_track)
+        .into_iter()
+        .map(|(track, devices)| {
+            let paged = devices.children().find(|d| {
+                if !is_on(*d) || d.tag() != "MidiEffectGroupDevice" {
+                    return false;
+                }
+                let pages = page_branches(*d, limits.max_pages);
+                // Een gewoon notenrack heeft vaak meerdere zones op dezelfde selectorwaarde.
+                pages.first().is_some_and(|(first, _)| pages.iter().any(|(page, _)| page != first))
+            });
+            if let Some(rack) = paged {
+                for (page, branch) in page_branches(rack, limits.max_pages) {
+                    if branch_audible(branch) && !page_names.iter().any(|(known, _)| *known == page) {
+                        page_names.push((page, name_of(branch)));
+                    }
+                }
+            }
+            (track, devices, paged)
+        })
+        .collect();
+    let n_pages = page_names.iter().map(|p| p.0 + 1).max().unwrap_or(1);
     b.project.pages = (0..n_pages)
         .map(|i| {
             let name = page_names.iter().find(|p| p.0 == i).map(|p| p.1.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Pagina {}", i + 1));
@@ -1315,23 +2213,91 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         .collect();
 
     // ---- Lichten ----
-    let has_launchers = |t: Node<'_>| track_devices(t).is_some_and(|d| d.descendants("MxDFullFileDrop").next().is_some());
-    let light_track = named("Lights Channel").or_else(|| tracks.iter().copied().find(|t| Some(*t) != audio_track && has_launchers(*t)));
-    if let Some(t) = light_track
-        && let Some(devs) = track_devices(t)
-    {
-        let paged = devs.children().find(|d| d.tag() == "MidiEffectGroupDevice" && page_branches(*d, limits.max_pages).len() > 1);
+    // Elk spoor heeft in Ableton zijn eigen ketenkiezer. De eerste met automatisering bepaalt de
+    // gedeelde paginakeuze; een lichtspoor met een andere automatisering krijgt een eigen
+    // paginagroep, zodat het in Automatisch zijn eigen wissels volgt.
+    let schedule = |t: Node<'_>, rack: Node<'_>| chain_automation(t, rack).map(|ca| page_changes(ca.initial, &ca.points, n_pages));
+    let mut shared_schedule = page_racks.iter().find_map(|(t, rack)| schedule(*t, *rack));
+    let mut groups: Vec<PageGroupBuild> = Vec::new();
+    for (t, devs, paged) in light_tracks {
         if let Some(rack) = paged {
             page_racks.push((t, rack));
+            let own = schedule(t, rack);
+            let group = match (&own, &shared_schedule) {
+                (Some(own), Some(shared)) if own != shared => Some(groups.iter().position(|g| g.schedule == *own).unwrap_or_else(|| {
+                    groups.push(PageGroupBuild { names: Vec::new(), schedule: own.clone(), bindings: HashMap::new() });
+                    groups.len() - 1
+                })),
+                (Some(own), None) => {
+                    shared_schedule = Some(own.clone());
+                    None
+                }
+                _ => None,
+            };
+            if let Some(g) = group {
+                groups[g].names.push(name_of(t));
+                std::mem::swap(&mut b.bindings, &mut groups[g].bindings);
+            }
+            b.enter_rack(rack);
             for (page, br) in page_branches(rack, limits.max_pages) {
                 if page < n_pages
+                    && branch_audible(br)
                     && let Some(inner) = branch_devices(br)
                 {
-                    b.lights(page, inner, u128::MAX);
+                    let output = b.lights(page, inner, NoteRoute::new(range_mask(key_range(br))), true);
+                    b.emit_shaped(page, &output);
                 }
             }
+            b.leave_rack();
+            if let Some(g) = group {
+                std::mem::swap(&mut b.bindings, &mut groups[g].bindings);
+            }
         } else {
-            b.lights(0, devs, u128::MAX);
+            for page in 0..n_pages {
+                let output = b.lights(page, devs, NoteRoute::new(u128::MAX), true);
+                b.emit_shaped(page, &output);
+            }
+        }
+    }
+    for (index, name) in random_devices {
+        if b.alternate_compiled.contains(&index) {
+            b.project.report.device(&format!("{name} (Alternate)"), Support::Approximated, "oplopende varianten per pad en toetszone; volgorde en fase niet gemeten in Ableton");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "de instellingen of volgende MIDI-keten worden niet nagebootst");
+        }
+    }
+    for (index, name) in iris_devices {
+        if b.iris_compiled.contains(&index) {
+            b.project.report.device(&format!("{name} (direct)"), Support::Approximated, "paletstappen op gerouteerde noten; timing en loslaten afgeleid uit de patch");
+        } else {
+            b.flags.iris = true;
+            b.project.report.device(&name, Support::Unsupported, "Iris vereist hier nog ontbrekende MIDI-routering, of gebruikt onbekende instellingen");
+        }
+    }
+    for (index, name, velocity) in shape_devices {
+        if b.shape_compiled.contains(&index) {
+            let note = if velocity {
+                "aanslag (lichtkleur) in een lichtketen, ook via rackmacro's; uitgaande noten worden licht. Invoer 127 aangenomen (Mini MK3); niet gemeten in Ableton"
+            } else {
+                "lengte en start bij indrukken of loslaten in een lichtketen, ook via rackmacro's; gesynchroniseerde lengtes afgeleid (alleen 1/16 bevestigd), niet gemeten in Ableton"
+            };
+            b.project.report.device(&format!("{name} (licht)"), Support::Approximated, note);
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
+        } else if velocity {
+            b.project.report.device(&name, Support::Unsupported, "past de aanslag (de lichtkleur) aan; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "verandert de nootlengte; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)");
+        }
+    }
+    for (index, name, neutral) in note_devices {
+        if neutral {
+            b.project.report.device(&name, Support::NotNeeded, "toonhoogte 0 over het hele notenbereik");
+        } else if b.note_transforms_compiled.contains(&index) {
+            b.project.report.device(&format!("{name} (statisch)"), Support::Approximated, "vaste notenmapping in een lichtketen; geen dynamische parameters of referentiemeting");
+        } else {
+            let label = if name == "MidiPitcher" { format!("{name} (transponeert)") } else { name };
+            b.project.report.device(&label, Support::Unsupported, "de instellingen of positie in de MIDI-keten worden niet nagebootst");
         }
     }
 
@@ -1341,13 +2307,25 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.page_buttons.push(PageButton { note: 100 + i as u8, page: i });
         }
     }
+    if b.project.page_buttons.is_empty() {
+        let mut routes = page_racks.iter().filter_map(|(_, rack)| legacy_page_buttons(*rack, n_pages));
+        if let Some(buttons) = routes.next()
+            && routes.all(|other| other == buttons)
+        {
+            b.project.page_buttons = buttons;
+        }
+    }
 
     // ---- Tijdlijnen ----
-    let tutorial_track = tracks.iter().copied().find(|t| name_of(*t).to_ascii_lowercase().contains("tutorial") && Some(*t) != audio_track);
+    let tutorial_track = tracks.iter().copied().find(|t| is_tutorial(*t) && Some(*t) != audio_track);
     let (perf, perf_first) = audio_track.map(arrangement_notes).unwrap_or_default();
     let (tut, tut_first) = tutorial_track.map(arrangement_notes).unwrap_or_default();
-    let origin = [perf_first, tut_first].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let (mut audio, arranged_skipped, arranged_approximate) = b.arrangement_audio(&tracks);
+    let origin = [perf_first, tut_first, audio.first().map(|a| a.beat)].into_iter().flatten().fold(f64::INFINITY, f64::min);
     let origin = if origin.is_finite() { origin } else { 0.0 };
+    for a in &mut audio {
+        a.beat -= origin;
+    }
     let shift = |v: Vec<TimelineNote>| -> Vec<TimelineNote> {
         v.into_iter()
             .map(|mut n| {
@@ -1365,19 +2343,44 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     // Paginawissels in het arrangement (automatisering van de ketenkiezer van het audiorack).
     let mut handled: Vec<String> = b.selected_automations.keys().chain(&b.cycled_automations).cloned().collect();
     let mut auto_pages: Option<(usize, Vec<PageChange>)> = None;
-    for (i, (t, rack)) in page_racks.iter().enumerate() {
+    for (t, rack) in &page_racks {
         if let Some(ca) = chain_automation(*t, *rack) {
             handled.push(ca.id);
-            if i == 0 {
-                let (start, mut changes) = page_changes(ca.initial, &ca.points, n_pages);
-                for c in &mut changes {
-                    c.beat = (c.beat - origin).max(0.0);
-                }
+            let (start, mut changes) = page_changes(ca.initial, &ca.points, n_pages);
+            for c in &mut changes {
+                c.beat = (c.beat - origin).max(0.0);
+            }
+            if auto_pages.is_none() {
                 auto_pages = Some((start, changes));
             }
         }
     }
-    if !perf.is_empty() {
+    let group_changes: usize = groups.iter().map(|g| g.schedule.1.len()).sum();
+    for g in groups {
+        let mut bindings: Vec<Binding> = g.bindings.into_values().filter(|v| v.page < n_pages).collect();
+        if bindings.is_empty() {
+            continue;
+        }
+        bindings.sort_by_key(|x| (x.page, x.note));
+        let (start_page, mut page_changes) = g.schedule;
+        for c in &mut page_changes {
+            c.beat = (c.beat - origin).max(0.0);
+        }
+        b.project.page_groups.push(PageGroup { name: g.names.join(", "), bindings, start_page, page_changes });
+    }
+    if !b.project.page_groups.is_empty() {
+        let names: Vec<&str> = b.project.page_groups.iter().map(|g| g.name.as_str()).collect();
+        // Een waarschuwing zolang niet in Ableton is nagemeten hoe een overschreven automatisering
+        // zich na het openen gedraagt (de Live Set bewaart daar geen vlag voor).
+        b.project.report.issue(
+            Severity::Warning,
+            format!(
+                "Eigen pagina-automatisering op {}: in Automatisch volgen die lichten hun eigen paginawissels, zoals de automatisering in de Live Set; niet in Ableton nagemeten. Paginaknoppen wisselen alle sporen samen",
+                names.join("; ")
+            ),
+        );
+    }
+    if !perf.is_empty() || !audio.is_empty() {
         let (start_page, page_changes) = auto_pages.clone().unwrap_or((0, Vec::new()));
         b.project.timelines.push(Timeline {
             name: "Uitvoering (arrangement)".into(),
@@ -1385,6 +2388,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             origin: Origin::Original,
             start_page,
             notes: shift(perf),
+            audio,
             guide_color: None,
             page_changes,
         });
@@ -1396,6 +2400,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             origin: Origin::Original,
             start_page: 0,
             notes: shift(tut),
+            audio: Vec::new(),
             guide_color: b.flags.guide_velocity,
             page_changes: Vec::new(),
         });
@@ -1414,18 +2419,18 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             }
         }
     }
-    let followed = auto_pages.as_ref().map(|a| a.1.len()).unwrap_or(0);
+    let followed = auto_pages.as_ref().map(|a| a.1.len()).unwrap_or(0) + group_changes;
 
     // ---- Afronden ----
     let mut bindings: Vec<Binding> = b.bindings.drain().map(|(_, v)| v).filter(|v| v.page < n_pages).collect();
     bindings.sort_by_key(|x| (x.page, x.note));
-    if bindings.len() > limits.max_bindings {
+    if bindings.len() + b.project.page_groups.iter().map(|g| g.bindings.len()).sum::<usize>() > limits.max_bindings {
         anyhow::bail!("het project heeft meer dan {} pads met acties", limits.max_bindings);
     }
     b.project.bindings = bindings;
     // Lege pads die toch iets doen (bijv. alleen licht) zijn niet leeg.
     let mut empty = std::mem::take(&mut b.project.empty_pads);
-    empty.retain(|e| e.page < n_pages && b.project.binding(e.page, e.note).is_none());
+    empty.retain(|e| e.page < n_pages && !b.project.has_binding(e.page, e.note));
     empty.sort_by_key(|e| (e.page, e.note));
     empty.dedup();
     b.project.empty_pads = empty;
@@ -1438,31 +2443,55 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     };
     b.project.meta = Meta { title, source, source_format: SourceFormat::AbletonLive, ..Default::default() };
     b.project.report.missing_files = b.missing.clone();
-    report(&mut b, audio_track.is_some(), automation, followed);
+    report(&mut b, audio_track.is_some(), arranged_skipped, arranged_approximate, automation, followed);
     // Lichtclips die alleen nog als laagkopie gebruikt worden, hoeven niet mee.
     b.project.drop_unused_lights();
     Ok(Converted { project: b.project, assets })
 }
 
-fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followed_pages: usize) {
+/// Aantal pads (pagina, noot) met een actie die aan `want` voldoet, over alle paginagroepen.
+fn distinct_pads(p: &Project, want: impl Fn(&Action) -> bool) -> usize {
+    p.all_bindings().filter(|x| x.press_actions().any(&want)).map(|x| (x.page, x.note)).collect::<HashSet<_>>().len()
+}
+
+fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, arranged_approximate: usize, automation: usize, followed_pages: usize) {
     let mut report = std::mem::take(&mut b.project.report);
     let p = &b.project;
     let sound_pads = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::PlaySample { .. }))).count();
     let missing = report.missing_files.len();
     let r = &mut report;
     // Audio
-    if !has_audio_track || (p.samples.is_empty() && missing == 0) {
+    let arranged = p.timeline(TimelineKind::Performance).map_or(0, |t| t.audio.len());
+    if arranged > 0 {
+        let partial = arranged_skipped > 0 || arranged_approximate > 0 || missing > 0;
+        r.area(AREA_AUDIO, if partial { Level::Partial } else { Level::Full }, format!("{sound_pads} pads met geluid en {arranged} afspeelbare audioclips op de tijdlijn"));
+    } else if p.samples.is_empty() && arranged_skipped > 0 {
+        r.area(AREA_AUDIO, Level::None, "Geen afspeelbare audioclips op de Ableton-tijdlijn");
+    } else if !has_audio_track || (p.samples.is_empty() && missing == 0) {
         r.area(AREA_AUDIO, Level::Absent, "Geen Drum Rack met samples gevonden");
     } else if p.samples.is_empty() {
         r.area(AREA_AUDIO, Level::None, format!("Alle {missing} samples ontbreken"));
     } else if missing > 0 {
         r.area(AREA_AUDIO, Level::Partial, format!("{} klanken, {missing} bestanden ontbreken", p.samples.len()));
+    } else if arranged_skipped > 0 {
+        r.area(AREA_AUDIO, Level::Partial, format!("{} klanken op pads. De audioclips op de tijdlijn worden niet afgespeeld", p.samples.len()));
     } else {
         r.area(AREA_AUDIO, Level::Full, format!("{} klanken", p.samples.len()));
     }
+    if arranged_skipped > 0 {
+        r.issue(Severity::Warning, format!("{arranged_skipped} arrangement-audioclips overgeslagen wegens ontbrekende bestanden, instellingen of warping"));
+    }
+    if arranged_approximate > 0 {
+        r.issue(Severity::Warning, format!("{arranged_approximate} arrangement-audioclips spelen zonder opgeslagen fades of clipautomatisering"));
+    }
     // Pads
     if sound_pads == 0 {
-        r.area(AREA_PADS, if has_audio_track { Level::None } else { Level::Absent }, "Geen pads met geluid");
+        let light_pads = distinct_pads(p, |a| matches!(a, Action::StartLight { .. }));
+        if light_pads > 0 {
+            r.area(AREA_PADS, Level::Full, format!("{light_pads} pads met licht"));
+        } else {
+            r.area(AREA_PADS, if has_audio_track { Level::None } else { Level::Absent }, "Geen afspeelbare pads gevonden");
+        }
     } else {
         r.area(AREA_PADS, Level::Full, format!("{sound_pads} pads met geluid over {} pagina's", p.pages.len()));
     }
@@ -1477,7 +2506,7 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
     }
     // Lichten
     // Kopieën in een Depths-laag tellen niet als eigen bestand.
-    let originals = p.lights.len() - b.resonator_clips.len() - b.layered.len();
+    let originals = p.lights.len() - b.resonator_clips.values().map(Vec::len).sum::<usize>() - b.iris_clips.len() - b.layered.len() - b.shaped_clips.len() - b.recolored.len();
     if p.lights.is_empty() {
         r.area(AREA_LIGHTS, Level::Absent, "Geen originele lichtbestanden");
     } else {
@@ -1488,8 +2517,20 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         if b.flags.resonator {
             notes.push(if b.resonator_pads > 0 { "overige Resonator-instellingen worden niet nagebootst" } else { "Resonator-rimpeleffecten worden niet nagebootst" }.into());
         }
+        if !b.iris_clips.is_empty() {
+            notes.push(format!("Iris-kleurreeksen benaderd in {} lichtclips", b.iris_clips.len()));
+        }
         if b.flags.iris {
-            notes.push("Iris-kleureffecten worden niet nagebootst".into());
+            notes.push("Iris-routes of instellingen ontbreken".into());
+        }
+        if b.shaped_pads > 0 {
+            notes.push(format!("noten uit Velocity/Note Length als licht op {} pads ({} clips, timing afgeleid)", b.shaped_pads, b.shaped_clips.len()));
+        }
+        if !b.recolored.is_empty() {
+            notes.push(format!("{} lichtclips omgekleurd door een Velocity erachter", b.recolored.len()));
+        }
+        if b.flags.shaped_timing {
+            notes.push("een lichtbestand dat Note Length pas later start, begint hier bij de druk".into());
         }
         if b.flags.depths {
             notes.push("niet alle Depths-lichtlagen gelezen; daar wint de laatste kleur".into());
@@ -1500,11 +2541,12 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
             notes.push(format!("Depths-lichtlagen nagebootst ({n} {}, afgeleid uit de patch)", if n == 1 { "laag" } else { "lagen" }));
         }
         if b.lights_other_channels > 0 {
-            notes.push("knipperen/pulseren getoond als vaste kleur".into());
+            notes.push(format!("{} lichtnoten op MIDI-kanaal 4–16 getoond als vaste kleur", b.lights_other_channels));
         }
-        let resonator = |c: usize| b.resonator_clips.values().any(|&g| g == c);
-        let is_generated = |c: usize| resonator(c) || b.layered.iter().any(|(&(src, _), &copy)| copy == c && resonator(src));
-        let lit = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)))).count();
+        let resonator = |c: usize| b.resonator_clips.values().any(|g| g.contains(&c));
+        let generated = |c: usize| resonator(c) || b.iris_clips.contains(&c) || b.shaped_clips.contains(&c);
+        let is_generated = |c: usize| generated(c) || b.layered.iter().any(|(&(src, _), &copy)| copy == c && generated(src));
+        let lit = distinct_pads(p, |a| matches!(a, Action::StartLight { clip } if !is_generated(*clip)));
         let detail = format!("{originals} originele lichtbestanden op {lit} pads{}{}", if notes.is_empty() { "" } else { "; " }, notes.join("; "));
         r.area(AREA_LIGHTS, if notes.is_empty() { Level::Full } else { Level::Partial }, detail);
     }
@@ -1513,6 +2555,15 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
     }
     if b.midiext_other > 0 {
         r.issue(Severity::Info, format!("{} MIDIext-lichten gebruiken een afspeelinstelling die PadPlay niet kent; ze spelen met de standaardinstelling", b.midiext_other));
+    }
+    if b.lights_flash_pulse > 0 {
+        r.issue(
+            Severity::Info,
+            format!(
+                "{} lichtnoten knipperen of pulseren (MIDI-kanaal 2 of 3, zoals de Launchpad in Programmer-modus). PadPlay bootst dat na op het projecttempo; de pulsvorm is benaderd en niet op hardware vergeleken",
+                b.lights_flash_pulse
+            ),
+        );
     }
     if b.lights_unplaced_notes > 0 {
         r.issue(Severity::Info, format!("{} lichtgebeurtenissen gebruiken knoppen die op deze Launchpad-indeling geen bekende plek hebben en worden niet getoond", b.lights_unplaced_notes));
@@ -1526,7 +2577,7 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
         None => r.area(AREA_TUTORIAL, Level::Absent, "Geen tutorial in het project"),
     }
     match p.timeline(TimelineKind::Performance).or(p.timeline(TimelineKind::Tutorial)) {
-        Some(t) => r.area(AREA_AUTOPLAY, Level::Full, format!("Originele arrangement-clip: {} drukken", t.notes.len())),
+        Some(t) => r.area(AREA_AUTOPLAY, Level::Full, format!("Origineel arrangement met {} drukken en {} audioclips", t.notes.len(), t.audio.len())),
         None => r.area(AREA_AUTOPLAY, Level::Absent, "Geen arrangement-clip om af te spelen"),
     }
     // Audio-effecten
@@ -1570,8 +2621,8 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, automation: usize, followe
     if b.select_failed > 0 {
         r.issue(Severity::Warning, format!("{} geautomatiseerde ketenkiezer(s) konden niet gevolgd worden; die racks klinken zoals opgeslagen", b.select_failed));
     }
-    if b.flags.transposed {
-        r.issue(Severity::Warning, "Sommige samples zijn getransponeerd; PadPlay speelt ze op de oorspronkelijke toonhoogte");
+    if b.flags.transpose_out_of_range {
+        r.issue(Severity::Warning, "Sommige samples hebben een toonhoogte-instelling buiten het ondersteunde bereik van ±49 halve tonen");
     }
     if b.flags.warped {
         r.issue(Severity::Info, "Sommige samples gebruiken warping; PadPlay speelt ze zonder warping");
@@ -1616,6 +2667,389 @@ pub(crate) mod tests {
 
     fn hex(s: &str) -> String {
         s.bytes().map(|b| format!("{b:02X}")).collect::<String>() + "00"
+    }
+
+    #[test]
+    fn arrangement_imports_trimmed_audio_and_only_tempo_aligned_warp_markers() {
+        let root = std::env::temp_dir().join(format!("padplay-arrangement-audio-{}", std::process::id()));
+        write(&root, "song.wav", b"RIFF");
+        let clip = |beat, flags: &str, position, markers: &str| {
+            format!(
+                r#"
+            <AudioClip Time="{beat}"><CurrentStart Value="{beat}"/><CurrentEnd Value="8"/>{flags}
+            <Loop><LoopStart Value="{position}"/><StartRelative Value="0"/></Loop>
+            <SampleRef><FileRef><RelativePath Value="song.wav"/></FileRef>
+            <DefaultSampleRate Value="48000"/><DefaultDuration Value="480000"/></SampleRef>{markers}</AudioClip>"#
+            )
+        };
+        let warped = r#"<IsWarped Value="true"/>"#;
+        let aligned = r#"<WarpMarkers><WarpMarker SecTime="0.5" BeatTime="2"/><WarpMarker SecTime="1.5" BeatTime="4"/></WarpMarkers>"#;
+        let changing = r#"<WarpMarkers><WarpMarker SecTime="0.5" BeatTime="2"/><WarpMarker SecTime="1.5" BeatTime="4"/><WarpMarker SecTime="3" BeatTime="6"/></WarpMarkers>"#;
+        let set = format!(
+            "<Ableton><LiveSet><Tracks><AudioTrack><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{}{}{}{}
+            </Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks></LiveSet></Ableton>",
+            clip(4, "", 1, ""),
+            clip(6, warped, 3, aligned),
+            clip(7, warped, 3, changing),
+            clip(2, r#"<Disabled Value="true"/>"#, 0, "")
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Fixture.als").unwrap().project;
+        assert!(p.report.status.can_play());
+        assert_eq!(p.report.area_level(AREA_AUDIO), Level::Partial);
+        let timeline = p.timeline(TimelineKind::Performance).unwrap();
+        assert_eq!(timeline.audio, [TimelineAudio { beat: 0.0, len: 4.0, sample: 0 }, TimelineAudio { beat: 2.0, len: 2.0, sample: 1 }]);
+        assert_eq!(p.samples.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), [(48_000, 144_000), (48_000, 96_000)]);
+        assert!(p.validate().is_ok());
+        assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn alternate_routes_audio_and_lights_without_moving_the_trigger_pad() {
+        let root = std::env::temp_dir().join(format!("padplay-alternate-{}", std::process::id()));
+        for file in ["a.wav", "b.wav"] {
+            write(&root, file, b"RIFF");
+        }
+        let random = |chance| {
+            format!(
+                r#"<MidiRandom><Chance><Manual Value="{chance}"/></Chance><Choices><Manual Value="2"/></Choices><Scale><Manual Value="1"/></Scale><Sign><Manual Value="0"/></Sign><Alternate><Manual Value="true"/></Alternate></MidiRandom>"#
+            )
+        };
+        let branch = |branch, chain, note, devices: &str| {
+            format!(
+                r#"<{branch}><ZoneSettings><KeyRange><Min Value="{note}"/><Max Value="{note}"/></KeyRange></ZoneSettings><DeviceChain><{chain}><Devices>{devices}</Devices></{chain}></DeviceChain></{branch}>"#
+            )
+        };
+        for chance in [1.0, 0.5] {
+            let set = mini_set("a.wav", "Lights/x.mid");
+            let sample_rack = format!(
+                "{0}<InstrumentGroupDevice><Branches>{1}{2}</Branches></InstrumentGroupDevice>",
+                random(chance),
+                branch("InstrumentBranch", "MidiToAudioDeviceChain", 60, &simpler("a.wav", 480)),
+                branch("InstrumentBranch", "MidiToAudioDeviceChain", 61, &simpler("b.wav", 480))
+            );
+            let mut set = set.replace(&simpler("a.wav", 959), &sample_rack);
+            let iris = mx("Iris", "", r#"{"table":[0,3,13,0,0],"Rate":[7],"Rate[2]":[1000],"live.text":[1],"live.text[1]":[0]}"#);
+            let light_rack = format!("{}<MidiEffectGroupDevice><Branches>{}</Branches></MidiEffectGroupDevice>", random(chance), branch("MidiEffectBranch", "MidiToMidiDeviceChain", 37, &iris));
+            let start = set.find("<MxDeviceMidiEffect>").unwrap();
+            let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+            set.replace_range(start..end, &light_rack);
+            let limits = Limits::default();
+            let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+            let project = convert(&doc, &Resolver::new(&root), &limits, "Fixture.als").unwrap().project;
+            let pad = project.binding(0, 36).unwrap();
+            if chance == 1.0 {
+                let [Action::Cycle { variants: audio }, Action::Cycle { variants: lights }] = pad.press.as_slice() else { panic!("{:?}", pad.press) };
+                assert_eq!(audio, &[vec![Action::PlaySample { sample: 0 }], vec![Action::PlaySample { sample: 1 }]]);
+                assert_eq!(lights, &[vec![], vec![Action::StartLight { clip: 0 }]]);
+                assert_eq!(project.lights[0].events[0].note, 37);
+                assert!(project.binding(0, 37).is_none());
+            } else {
+                assert_eq!(pad.press, [Action::PlaySample { sample: 0 }]);
+                assert!(project.lights.is_empty());
+                assert!(project.report.devices.iter().any(|d| d.name == "MidiRandom" && d.support == Support::Unsupported));
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lightweight_reuses_a_midi_file_only_with_the_same_settings() {
+        let root = std::env::temp_dir().join(format!("padplay-lightweight-{}", std::process::id()));
+        write(&root, "Lights/shared.mid", &midifile::tests::build(&[(0, 0x90, 28, 12), (96, 0x80, 28, 0)]));
+        let branch = |note, group| {
+            let device = mx("Lightweight", "", &format!(r#"{{"umenu":[{group}]}}"#))
+                .replace("<ParameterList>", r#"<MxDFullFileDrop><Name Value="live.drop[23]"/><FileRef><RelativePath Value="Lights/shared.mid"/></FileRef></MxDFullFileDrop><ParameterList>"#);
+            format!(
+                r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{note}"/><Max Value="{note}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{device}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let set = format!(
+            "<Ableton><LiveSet><Tracks><MidiTrack><DeviceChain><DeviceChain><Devices><MidiEffectGroupDevice><Branches>{}{}{}{}</Branches></MidiEffectGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>",
+            branch(36, 0),
+            branch(37, 1),
+            branch(38, 1),
+            branch(39, 9),
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Fixture.als").unwrap().project;
+        assert_eq!(p.lights.len(), 2);
+        assert_eq!(p.lights[0].choke_group, None);
+        assert_eq!(p.lights[1].choke_group, Some(1));
+        assert_eq!(p.lights[1].events[0].note, 28);
+        assert_ne!(p.binding(0, 36).unwrap().press, p.binding(0, 37).unwrap().press);
+        assert_eq!(p.binding(0, 37).unwrap().press, p.binding(0, 38).unwrap().press);
+        assert!(p.binding(0, 39).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// MIDI-kanaal 2 en 3 in een lichtbestand zijn knipperen en pulseren (Programmer-modus);
+    /// kanaal 4 heeft geen betekenis op de Launchpad en blijft een vaste kleur, met een melding.
+    #[test]
+    fn light_file_channels_become_flash_and_pulse() {
+        let root = std::env::temp_dir().join(format!("padplay-flash-{}", std::process::id()));
+        write(&root, "Lights/fx.mid", &midifile::tests::build(&[(0, 0x90, 28, 5), (0, 0x91, 28, 21), (0, 0x92, 29, 45), (0, 0x93, 30, 9), (96, 0x81, 28, 0)]));
+        let device = mx("Lightweight", "", r#"{"umenu":[0]}"#)
+            .replace("<ParameterList>", r#"<MxDFullFileDrop><Name Value="live.drop[23]"/><FileRef><RelativePath Value="Lights/fx.mid"/></FileRef></MxDFullFileDrop><ParameterList>"#);
+        let set = format!("<Ableton><LiveSet><Tracks><MidiTrack><DeviceChain><DeviceChain><Devices>{device}</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>");
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Flash.als").unwrap().project;
+        let modes: Vec<_> = p.lights[0].events.iter().map(|e| (e.note, e.color, e.mode)).collect();
+        assert_eq!(modes, [(28, 5, LightMode::Static), (28, 21, LightMode::Flash), (29, 45, LightMode::Pulse), (30, 9, LightMode::Static), (28, 0, LightMode::Flash)]);
+        assert!(p.report.issues.iter().any(|i| i.text.starts_with("2 lichtnoten knipperen of pulseren")));
+        assert!(p.report.areas.iter().any(|a| a.detail.contains("1 lichtnoten op MIDI-kanaal 4–16")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Velocity en Note Length zoals in Bring Me Joy ("Color Arp"): instellingen via rackmacro's,
+    /// ook via een macro die aan de macro van het buitenste rack hangt. Lightweight start alleen
+    /// bij aanslag 127; een Velocity erachter kleurt de clip om; een gedempte keten doet niets.
+    #[test]
+    fn velocity_and_note_length_become_lights_through_rack_macros() {
+        let root = std::env::temp_dir().join(format!("padplay-notefx-{}", std::process::id()));
+        write(&root, "Lights/shared.mid", &midifile::tests::build(&[(0, 0x90, 28, 12), (96, 0x80, 28, 0)]));
+        let on = r#"<On><Manual Value="true"/></On>"#;
+        let mapped = |name: &str, manual: u8, cc: u8, lo: u8, hi: u8| {
+            format!(
+                r#"<{name}><Manual Value="{manual}"/><KeyMidi><Channel Value="16"/><NoteOrController Value="{cc}"/></KeyMidi><MidiControllerRange><Min Value="{lo}"/><Max Value="{hi}"/></MidiControllerRange></{name}>"#
+            )
+        };
+        let length = |on_release: bool, cc: u8| {
+            format!(
+                r#"<MidiNoteLength>{on}<Mode><Manual Value="{on_release}"/></Mode><SyncState><Manual Value="true"/></SyncState>{}<Gate><Manual Value="100"/></Gate><DecayKeyScale><Manual Value="0"/></DecayKeyScale></MidiNoteLength>"#,
+                mapped("SyncedLength", 4, cc, 1, 9)
+            )
+        };
+        let velocity = |cc: u8| {
+            format!(
+                r#"<MidiVelocity>{on}<Mode><Manual Value="0"/></Mode><Operation><Manual Value="2"/></Operation>{}{}</MidiVelocity>"#,
+                mapped("MaxOut", 127, cc, 0, 127),
+                mapped("MinOut", 1, cc, 0, 127)
+            )
+        };
+        let fixed = |mode: u8, hi: u8, lo: u8| {
+            format!(
+                r#"<MidiVelocity>{on}<Random><Manual Value="0"/></Random><Mode><Manual Value="{mode}"/></Mode><Operation><Manual Value="2"/></Operation><MaxOut><Manual Value="{hi}"/></MaxOut><MinOut><Manual Value="{lo}"/></MinOut><Range><Manual Value="127"/></Range><Lowest><Manual Value="1"/></Lowest></MidiVelocity>"#
+            )
+        };
+        let branch = |(lo, hi): (u8, u8), speaker: bool, devices: &str| {
+            format!(
+                r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{lo}"/><Max Value="{hi}"/></KeyRange></ZoneSettings><MixerDevice><Speaker><Manual Value="{speaker}"/></Speaker></MixerDevice><DeviceChain><MidiToMidiDeviceChain><Devices>{devices}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let rack = |macros: &str, branches: &str| format!("<MidiEffectGroupDevice>{on}{macros}<Branches>{branches}</Branches></MidiEffectGroupDevice>");
+        let lightweight = mx("Lightweight", "", r#"{"umenu":[0]}"#)
+            .replace("<ParameterList>", r#"<MxDFullFileDrop><Name Value="live.drop[23]"/><FileRef><RelativePath Value="Lights/shared.mid"/></FileRef></MxDFullFileDrop><ParameterList>"#);
+        // Binnenste rack: macro 0 en 2 hangen aan dezelfde macro's van het buitenste rack.
+        let inner = rack(
+            &format!("{}{}", mapped("MacroControls.0", 0, 0, 0, 127), mapped("MacroControls.2", 0, 2, 0, 127)),
+            &format!("{}{}", branch((0, 127), true, ""), branch((0, 127), true, &format!("{}{}", length(true, 0), velocity(2)))),
+        );
+        let arp = rack(
+            r#"<MacroControls.0><Manual Value="30"/></MacroControls.0><MacroControls.1><Manual Value="5"/></MacroControls.1><MacroControls.2><Manual Value="9"/></MacroControls.2>"#,
+            &branch((0, 127), true, &format!("{}{}{inner}", length(false, 0), velocity(1))),
+        );
+        let top = rack(
+            "",
+            &[
+                branch((36, 36), true, &arp),
+                branch((37, 37), true, &format!("{}{lightweight}", fixed(2, 100, 1))),
+                branch((38, 38), true, &format!("{lightweight}{}", fixed(2, 13, 1))),
+                branch((39, 39), true, &fixed(0, 3, 1)),
+                branch((40, 40), false, &fixed(0, 3, 1)),
+            ]
+            .concat(),
+        );
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks><MidiTrack><Name><EffectiveName Value="Lights Channel"/></Name><DeviceChain><DeviceChain><Devices>{top}</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Arp.als").unwrap().project;
+        let events = |clip: usize| p.lights[clip].events.iter().map(|e| (e.tick, e.note, e.color)).collect::<Vec<_>>();
+        // Rate 30 → index 1 + 30/127·8 ≈ 2,9 → 3 → een tel; kleuren 5 en 9 uit de macro's.
+        let arp = p.binding(0, 36).unwrap();
+        let [Action::StartLight { clip }] = arp.press[..] else { panic!("{:?}", arp.press) };
+        assert_eq!(events(clip), [(0, 36, 5), (960, 36, 0), (960, 36, 9), (1920, 36, 0)]);
+        assert!(arp.release.is_empty());
+        // Aanslag 100 vóór Lightweight: de patch start alleen bij 127.
+        assert!(p.binding(0, 37).is_none());
+        // Velocity na Lightweight: kleur 12 wordt 13.
+        let [Action::StartLight { clip }] = p.binding(0, 38).unwrap().press[..] else { panic!() };
+        assert_eq!(events(clip), [(0, 28, 13), (96, 28, 0)]);
+        // Alleen Velocity: lampje in kleur 3 zolang de knop vast is.
+        let hold = p.binding(0, 39).unwrap();
+        let [Action::StartLight { clip }] = hold.press[..] else { panic!() };
+        assert_eq!(events(clip), [(0, 39, 3)]);
+        assert_eq!(hold.release, [Action::StopLight { clip }]);
+        // Gedempte keten: geen licht, en in het rapport niet nodig.
+        assert!(p.binding(0, 40).is_none());
+        let support = |name: &str| p.report.devices.iter().filter(|d| d.name == name).map(|d| d.support).collect::<Vec<_>>();
+        assert_eq!(support("MidiNoteLength (licht)"), [Support::Approximated]);
+        assert_eq!(support("MidiVelocity (licht)"), [Support::Approximated]);
+        assert_eq!(support("MidiVelocity"), [Support::NotNeeded]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn maker_named_light_tracks_share_routing_and_supply_pages() {
+        let iris = |color| mx("Iris", "", &format!(r#"{{"table":[0,{color},0],"Rate":[7],"live.text":[0],"live.text[1]":[0]}}"#));
+        let branch = |page, name, note, color| {
+            format!(
+                r#"<MidiEffectBranch><Name><EffectiveName Value="{name}"/></Name><BranchSelectorRange><Min Value="{page}"/><Max Value="{page}"/></BranchSelectorRange><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                mx("Grid Filter", "", &format!(r#"{{"Multi Sample Mode[3]":[0],"matrixctrl":[{note},8,1]}}"#)) + &iris(color)
+            )
+        };
+        let track = |name, output, devices| {
+            format!(
+                r#"<MidiTrack><Name><EffectiveName Value="{name}"/></Name><DeviceChain><MidiInputRouting><Target Value="MidiIn/Track.36/TrackOut"/></MidiInputRouting><MidiOutputRouting><Target Value="{output}"/></MidiOutputRouting><DeviceChain><Devices>{devices}</Devices></DeviceChain></DeviceChain></MidiTrack>"#
+            )
+        };
+        let shared_output = "MidiOut/Track.37/TrackIn";
+        let pages = format!("<MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice>", branch(0, "Intro", 1, 5), branch(1, "Drop", 2, 13));
+        let zone = |note, color| {
+            format!(
+                r#"<MidiEffectBranch><BranchSelectorRange><Min Value="0"/><Max Value="0"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="{note}"/><Max Value="{note}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                iris(color)
+            )
+        };
+        let global = format!("<MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice>", zone(38, 21), zone(39, 23));
+        let doc = format!(
+            "<Ableton><LiveSet><Tracks>{}{}{}{}{}</Tracks></LiveSet></Ableton>",
+            track("Setup", shared_output, "<MxDeviceMidiEffect><MxDFullFileDrop/></MxDeviceMidiEffect>".into()),
+            track("Pulse patterns", shared_output, pages),
+            track("Accent overlay", shared_output, global),
+            track("Other controller", "MidiOut/Track.38/TrackIn", iris(45)),
+            track("Tutorial guide", shared_output, iris(53)),
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(doc.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Original.als").unwrap().project;
+        assert!(p.report.status.can_play());
+        assert_eq!(p.pages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Intro", "Drop"]);
+        let color = |page, note| {
+            let b = p.binding(page, note)?;
+            let Action::StartLight { clip } = b.press[0] else { return None };
+            Some(p.lights[clip].events[0].color)
+        };
+        assert_eq!([color(0, 36), color(1, 37), color(0, 38), color(1, 38)], [Some(5), Some(13), Some(21), Some(21)]);
+        assert_eq!([color(0, 39), color(1, 39)], [Some(23), Some(23)]);
+        assert_eq!(p.bindings.len(), 6);
+    }
+
+    /// Twee lichtsporen met elk een eigen ketenkiezer en een andere automatisering: het eerste
+    /// bepaalt de gedeelde pagina, het tweede wordt een paginagroep met zijn eigen wissels.
+    /// Een spoor met dezelfde automatisering als het eerste blijft gedeeld.
+    #[test]
+    fn light_tracks_with_their_own_page_automation_become_page_groups() {
+        let branch = |page, color| {
+            format!(
+                r#"<MidiEffectBranch><BranchSelectorRange><Min Value="{page}"/><Max Value="{page}"/></BranchSelectorRange><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                mx("Iris", "", &format!(r#"{{"table":[0,{color},0],"Rate":[7],"live.text":[0],"live.text[1]":[0]}}"#))
+            )
+        };
+        let track = |name: &str, id: u32, colors: [u8; 2], events: &str| {
+            format!(
+                r#"<MidiTrack><Name><EffectiveName Value="{name}"/></Name><AutomationEnvelopes><Envelopes><AutomationEnvelope><EnvelopeTarget><PointeeId Value="{id}"/></EnvelopeTarget><Automation><Events>{events}</Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes><DeviceChain><MidiInputRouting><Target Value="MidiIn/Track.36/TrackOut"/></MidiInputRouting><MidiOutputRouting><Target Value="MidiOut/Track.37/TrackIn"/></MidiOutputRouting><DeviceChain><Devices><MidiEffectGroupDevice><ChainSelector><AutomationTarget Id="{id}"/></ChainSelector><Branches>{}{}</Branches></MidiEffectGroupDevice></Devices></DeviceChain></DeviceChain></MidiTrack>"#,
+                branch(0, colors[0]),
+                branch(1, colors[1])
+            )
+        };
+        let shared = r#"<FloatEvent Time="-63072000" Value="0"/><FloatEvent Time="4" Value="1"/>"#;
+        let own = r#"<FloatEvent Time="-63072000" Value="1"/><FloatEvent Time="8" Value="0"/>"#;
+        let doc = format!("<Ableton><LiveSet><Tracks>{}{}{}</Tracks></LiveSet></Ableton>", track("Basis", 10, [5, 13], shared), track("Accent", 20, [21, 45], own), track("Kopie", 30, [9, 9], shared));
+        let limits = Limits::default();
+        let doc = Doc::parse(doc.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Groups.als").unwrap().project;
+        assert!(p.validate().is_ok());
+        let colors = |bindings: &[Binding], page| -> Vec<u8> {
+            let b = bindings.iter().find(|b| b.page == page && b.note == 36).unwrap();
+            b.press.iter().filter_map(|a| if let Action::StartLight { clip } = a { Some(p.lights[*clip].events[0].color) } else { None }).collect()
+        };
+        assert_eq!([colors(&p.bindings, 0), colors(&p.bindings, 1)], [vec![5, 9], vec![13, 9]], "Basis en Kopie gedeeld");
+        let [group] = &p.page_groups[..] else { panic!("één paginagroep verwacht: {:?}", p.page_groups) };
+        assert_eq!(group.name, "Accent");
+        assert_eq!((group.start_page, group.page_changes.clone()), (1, vec![PageChange { beat: 8.0, page: 0 }]));
+        assert_eq!([colors(&group.bindings, 0), colors(&group.bindings, 1)], [vec![21], vec![45]]);
+        assert!(p.report.issues.iter().any(|i| i.text.starts_with("Eigen pagina-automatisering op Accent")));
+        assert!(!p.report.issues.iter().any(|i| i.text.contains("verschilt tussen sporen")));
+    }
+
+    #[test]
+    fn iris_compiles_only_on_a_direct_light_route() {
+        let iris = mx("Iris", "", r#"{"table":[0,3,13,0,0],"Rate":[7],"Rate[2]":[1000],"live.text":[1],"live.text[1]":[0]}"#);
+        let set = mini_set("Samples/a.wav", "Lights/x.mid");
+        let start = set.find("<MxDeviceMidiEffect>").unwrap();
+        let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+        let limits = Limits::default();
+        for preceding in ["", "<MidiScale/>"] {
+            let mut set = set.clone();
+            set.replace_range(start..end, &format!("{preceding}{iris}"));
+            let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+            let project = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Iris.als").unwrap().project;
+            if preceding.is_empty() {
+                assert_eq!(project.lights.len(), 1);
+                let clip = &project.lights[0];
+                assert_eq!(clip.repeat_ticks, Some(960));
+                assert_eq!(clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect::<Vec<_>>(), [(0, 36, 3), (480, 36, 13), (960, 36, 0)]);
+                assert!(project.report.devices.iter().any(|d| d.name == "Iris (direct)" && d.support == Support::Approximated));
+            } else {
+                assert!(project.lights.is_empty());
+                assert!(project.report.devices.iter().any(|d| d.name == "Iris" && d.support == Support::Unsupported));
+            }
+        }
+    }
+
+    #[test]
+    fn grid_filter_routes_only_selected_notes_to_resonator_301() {
+        let grid = mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[0],"matrixctrl":[1,8,1.0]}"#);
+        let mut params = String::new();
+        for (name, value) in [
+            ("AutoStep", 0),
+            ("InputMode", 0),
+            ("LPEdges", 0),
+            ("NoteOffStyle", 0),
+            ("NoteOnLoop", 0),
+            ("NoteOnStyle", 0),
+            ("TimeMode1", 0),
+            ("TriggerMode", 0),
+            ("live.text[40]", 1),
+            ("live.text[42]", 1),
+            ("ColourMode", 1),
+            ("ColourSteps", 2),
+            ("Steps", 2),
+            ("TimeMode3sync", 1),
+            ("TimeMode2sync", 2),
+            ("live.numbox[33]", 3),
+            ("live.numbox[21]", 13),
+        ] {
+            params.push_str(&format!(r#"<MxDIntParameter><Name Value="{name}"/><Timeable><Manual Value="{value}"/></Timeable></MxDIntParameter>"#));
+        }
+        let state = r#"{"Launchpad Position":[13],"Device":[0],"Left":[0],"Right":[1],"Up":[0],"Down":[0],"UpLeft":[0],"UpRight":[0],"DownLeft":[0],"DownRight":[0],"Square":[0],"Circle":[0],"SingleLED":[0],"pictctrl[16]":[0],"Diamond":[0]}"#;
+        let resonator = mx("Resonator v3.0.1", &params, state);
+        let limits = Limits::default();
+        let mut set = mini_set("Samples/a.wav", "Lights/x.mid").replace("<KeyRange><Min Value=\"36\"/><Max Value=\"36\"/></KeyRange>", "<KeyRange><Min Value=\"36\"/><Max Value=\"37\"/></KeyRange>");
+        let start = set.find("<MxDeviceMidiEffect>").unwrap();
+        let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+        set.replace_range(start..end, &format!("{grid}{resonator}"));
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let project = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Grid.als").unwrap().project;
+        assert_eq!(project.lights.len(), 1);
+        assert!(project.bindings.iter().find(|b| b.note == 36).unwrap().press.contains(&Action::StartLight { clip: 0 }));
+        assert!(project.bindings.iter().filter(|b| b.note == 37).all(|b| !b.press.iter().any(|a| matches!(a, Action::StartLight { .. }))));
+        assert!(project.report.devices.iter().any(|d| d.name == "Grid Filter" && d.support == Support::Native));
+        assert!(project.report.devices.iter().any(|d| d.name.starts_with("Resonator v3.0.1 ") && d.support == Support::Approximated));
+        let clip = &project.lights[0];
+        let events: Vec<_> = clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect();
+        assert_eq!(events, vec![(0, 36, 3), (12, 37, 3), (16, 36, 13), (28, 37, 13), (32, 36, 0), (44, 37, 0)]);
+        let toggle = Doc::parse(mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[1],"matrixctrl":[1,8,1.0]}"#).as_bytes(), &limits).unwrap();
+        assert_eq!(kaskobi::grid_filter(toggle.root()), None);
+        let malformed = Doc::parse(mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[0],"matrixctrl":[1,8]}"#).as_bytes(), &limits).unwrap();
+        assert_eq!(kaskobi::grid_filter(malformed.root()), None);
     }
 
     fn mx(patch: &str, extra: &str, blob: &str) -> String {
@@ -2173,6 +3607,27 @@ pub(crate) mod tests {
         assert_eq!(range_mask((60, 50)), 0);
     }
 
+    #[test]
+    fn legacy_live_macro_uses_inline_envelope_and_note_range_for_pages() {
+        let xml = r#"<MidiTrack><InstrumentGroupDevice>
+            <ChainSelector><KeyMidi><Channel Value="16"/><NoteOrController Value="0"/></KeyMidi>
+            <AutomationTarget Id="20"/><ArrangerAutomation><Events><FloatEvent Time="-63072000" Value="0"/></Events></ArrangerAutomation></ChainSelector>
+            <MacroControls.0><KeyMidi><IsNote Value="true"/><LowerRangeNote Value="100"/><UpperRangeNote Value="101"/></KeyMidi>
+            <MidiControllerRange><Min Value="0"/><Max Value="1"/></MidiControllerRange>
+            <AutomationTarget Id="10"/><ArrangerAutomation><Events>
+            <FloatEvent Time="-63072000" Value="0"/><FloatEvent Time="4" Value="0"/><FloatEvent Time="4" Value="1"/>
+            </Events></ArrangerAutomation></MacroControls.0>
+            <Branches><InstrumentBranch><BranchSelectorRange><Min Value="0"/><Max Value="0"/></BranchSelectorRange></InstrumentBranch>
+            <InstrumentBranch><BranchSelectorRange><Min Value="1"/><Max Value="1"/></BranchSelectorRange></InstrumentBranch></Branches>
+            </InstrumentGroupDevice></MidiTrack>"#;
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let rack = doc.root().child("InstrumentGroupDevice").unwrap();
+        let automation = chain_automation(doc.root(), rack).unwrap();
+        assert_eq!(automation.id, "10");
+        assert_eq!(page_changes(automation.initial, &automation.points, 2), (0, vec![PageChange { beat: 4.0, page: 1 }]));
+        assert_eq!(legacy_page_buttons(rack, 2).unwrap(), [PageButton { note: 100, page: 0 }, PageButton { note: 101, page: 1 }]);
+    }
+
     fn pitch_branch(lo: u8, hi: u8, pitch: i32) -> String {
         format!(
             r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{lo}"/><Max Value="{hi}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices><MidiPitcher><Pitch><Manual Value="{pitch}"/></Pitch></MidiPitcher></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
@@ -2180,18 +3635,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pass_through_pitch_rack_filters_notes() {
-        // Zoals in xenogenesis vóór de Resonator op 52–67: ketens 52–54 en 56–67, dus 55 valt weg.
-        let xml = format!("<MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice>", pitch_branch(52, 54, 0), pitch_branch(56, 67, 0));
-        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
-        let pass = note_filter(doc.root()).unwrap();
-        let keys = range_mask((52, 67)) & pass;
-        assert_eq!(keys.count_ones(), 15);
-        assert_eq!((keys >> 55) & 1, 0);
-        assert_eq!((keys >> 52) & 1, 1);
-        // Een Pitch-device dat transponeert is geen filter.
-        let xml = format!("<MidiEffectGroupDevice><Branches>{}</Branches></MidiEffectGroupDevice>", pitch_branch(0, 127, 12));
-        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
-        assert_eq!(note_filter(doc.root()), None);
+    fn static_light_chain_routes_signed_pitch_scale_and_chord_around_iris() {
+        let iris = mx("Iris", "", r#"{"table":[0,3,13,0],"Rate":[7],"live.text":[1],"live.text[1]":[0]}"#);
+        let rack = format!("<MidiEffectGroupDevice><Branches>{}{}</Branches></MidiEffectGroupDevice>", pitch_branch(36, 36, 4), pitch_branch(37, 37, 0));
+        let mapping: String = (0..12).map(|i| format!(r#"<Mapping.{i}><Manual Value="{}"/></Mapping.{i}>"#, if i == 4 { 2 } else { i })).collect();
+        let pitch = r#"<MidiPitcher><Lowest><Manual Value="38"/></Lowest><Range><Manual Value="0"/></Range><Pitch><Manual Value="-1"/></Pitch></MidiPitcher>"#;
+        let chord = r#"<MidiChord><Shift1><Manual Value="2"/></Shift1><Shift2><Manual Value="2"/></Shift2></MidiChord>"#;
+        let mut set = mini_set("Samples/a.wav", "Lights/x.mid").replace("<KeyRange><Min Value=\"36\"/><Max Value=\"36\"/></KeyRange>", "<KeyRange><Min Value=\"36\"/><Max Value=\"37\"/></KeyRange>");
+        let start = set.find("<MxDeviceMidiEffect>").unwrap();
+        let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+        set.replace_range(start..end, &format!("{rack}<MidiScale>{mapping}</MidiScale>{iris}{pitch}{chord}"));
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let project = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Routed.als").unwrap().project;
+        let notes: Vec<_> = project
+            .binding(0, 36)
+            .unwrap()
+            .press
+            .iter()
+            .filter_map(|a| {
+                let Action::StartLight { clip } = *a else { return None };
+                let clip = &project.lights[clip];
+                assert_eq!(clip.repeat_ticks, Some(960));
+                Some(clip.events[0].note)
+            })
+            .collect();
+        assert_eq!(notes, [37, 39]);
+        assert!(project.binding(0, 37).is_none_or(|b| !b.press.iter().any(|a| matches!(a, Action::StartLight { .. }))));
+        assert!(project.report.devices.iter().any(|d| d.name == "MidiChord (statisch)" && d.support == Support::Approximated));
     }
 }

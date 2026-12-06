@@ -20,11 +20,18 @@ pub enum Category {
     Mirror,
     Drums,
     Themes,
+    OneButton,
+    Icons,
+    Text,
+    Latch,
+    Together,
+    Sequence,
 }
 
 impl Category {
-    pub const ALL: [Category; 12] = [
+    pub const ALL: [Category; 18] = [
         Category::Basic,
+        Category::OneButton,
         Category::Rings,
         Category::Lines,
         Category::Sweeps,
@@ -33,8 +40,13 @@ impl Category {
         Category::Particles,
         Category::Motion,
         Category::Shapes,
+        Category::Icons,
+        Category::Text,
         Category::Drums,
         Category::Full,
+        Category::Latch,
+        Category::Together,
+        Category::Sequence,
         Category::Themes,
     ];
 
@@ -52,6 +64,12 @@ impl Category {
             Category::Mirror => "Beide kanten",
             Category::Drums => "Drums",
             Category::Themes => "Thema's",
+            Category::OneButton => "Eén knop",
+            Category::Icons => "Iconen",
+            Category::Text => "Cijfers en letters",
+            Category::Latch => "Blijven staan",
+            Category::Together => "Combinaties",
+            Category::Sequence => "Na elkaar",
         }
     }
 }
@@ -65,6 +83,8 @@ pub struct Preset {
     pub pad_color: bool,
     /// Colour 2 comes from the pad (e.g. "white → pad colour").
     pub pad_color2: bool,
+    /// Extra lagen die tegelijk (of met een wachttijd: na elkaar) meespelen.
+    pub extra: Vec<Preset>,
 }
 
 impl Preset {
@@ -79,7 +99,15 @@ impl Preset {
         }
         fx
     }
+
+    /// Alle lagen voor een pad met kleur `pad` (de eerste is `apply`).
+    pub fn apply_all(&self, pad: Rgb) -> Vec<LightFx> {
+        std::iter::once(self.apply(pad)).chain(self.extra.iter().map(|e| e.apply(pad))).collect()
+    }
 }
+
+/// Hoeveel lagen een pad mag hebben.
+pub const MAX_LAYERS: usize = 4;
 
 /// A preset saved by the user.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,10 +119,37 @@ pub struct UserPreset {
 struct B(Preset);
 
 fn p(name: impl Into<String>, category: Category, shape: Shape) -> B {
-    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false })
+    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false, extra: Vec::new() })
+}
+
+/// Een laag voor een combinatie (naam en categorie komen van de combinatie).
+fn l(shape: Shape) -> B {
+    p("", Category::Together, shape)
+}
+
+/// Meerdere lagen als één preset.
+fn combo(name: impl Into<String>, category: Category, layers: Vec<B>) -> B {
+    let mut it = layers.into_iter();
+    let mut first = it.next().expect("minstens één laag").0;
+    first.name = name.into();
+    first.category = category;
+    first.extra = it.map(|b| b.0).take(MAX_LAYERS - 1).collect();
+    B(first)
 }
 
 impl B {
+    fn neon(mut self) -> Self {
+        self.0.fx.neon = true;
+        self
+    }
+    fn latch(mut self, g: u8) -> Self {
+        self.0.fx.latch = g;
+        self
+    }
+    fn wait(mut self, s: f32) -> Self {
+        self.0.fx.delay = s;
+        self
+    }
     fn pal(mut self, p: Palette) -> Self {
         self.0.fx.palette = p;
         self
@@ -335,8 +390,134 @@ fn build() -> Vec<Preset> {
         p("Rimshot", C::Drums, Diamond).speed(1.8),
         p("Shaker", C::Drums, Sparkle).size(0.5).speed(2.0),
         p("808", C::Drums, Tunnel).speed(1.2),
+        // ---- Cijfers en letters ----
+        p("Aftellen", C::Text, Countdown),
+        p("Snel aftellen", C::Text, Countdown).speed(1.8),
+        p("Langzaam aftellen", C::Text, Countdown).speed(0.6),
+        p("Aftellen · wit", C::Text, Countdown).cols(w, w),
+        p("Aftellen · kleurwissel", C::Text, Countdown).pal(Cycle),
+        p("Aftellen · regenboog", C::Text, Countdown).pal(Rainbow),
+        p("Aftellen · neon", C::Text, Countdown).neon(),
+        p("Teller", C::Text, Counter),
+        p("Teller · wit", C::Text, Counter).cols(w, w),
+        p("Teller · kleurwissel", C::Text, Counter).pal(Cycle),
+        p("Teller · regenboog", C::Text, Counter).pal(Rainbow),
+        p("Teller · neon", C::Text, Counter).neon(),
+        p("Snelle teller", C::Text, Counter).speed(2.0),
+        p("Letters", C::Text, Letter),
+        p("Letters · wit", C::Text, Letter).cols(w, w),
+        p("Letters · kleurwissel", C::Text, Letter).pal(Cycle),
+        p("Letters · regenboog", C::Text, Letter).pal(Rainbow),
+        p("Letters · willekeurig", C::Text, Letter).pal(Random),
+        p("Letters · neon", C::Text, Letter).neon(),
+        p("Snelle letters", C::Text, Letter).speed(2.0),
+        // ---- Nieuwe bewegingen ----
+        p("Klok", C::Motion, Clock),
+        p("Snelle klok", C::Motion, Clock).speed(2.0),
+        p("Lange wijzer", C::Motion, Clock).size(2.0),
+        p("Klok · regenboog", C::Motion, Clock).pal(Rainbow),
+        p("Laden", C::Motion, Spinner),
+        p("Grote laadring", C::Motion, Spinner).size(2.0),
+        p("Snel laden", C::Motion, Spinner).speed(2.0),
+        p("Laden · regenboog", C::Motion, Spinner).pal(RainbowFlow),
+        p("Propeller", C::Motion, Propeller),
+        p("Dikke propeller", C::Motion, Propeller).size(1.8),
+        p("Snelle propeller", C::Motion, Propeller).speed(2.0),
+        p("Propeller · regenboog", C::Motion, Propeller).pal(Rainbow),
+        p("Spot", C::Motion, Spotlight),
+        p("Grote spot", C::Motion, Spotlight).size(1.8),
+        p("Snelle spot", C::Motion, Spotlight).speed(1.8),
+        p("Witte spot", C::Motion, Spotlight).pal(Gradient).fade_to_pad(w),
+        p("Typemachine", C::Motion, Typewriter),
+        p("Snelle typemachine", C::Motion, Typewriter).speed(2.0),
+        p("Typemachine · regenboog", C::Motion, Typewriter).pal(Rainbow),
+        p("Hartslag", C::Motion, Heartbeat),
+        p("Snelle hartslag", C::Motion, Heartbeat).speed(1.8),
+        p("Hartslag · groen", C::Motion, Heartbeat).cols(Rgb::new(0, 255, 60), w),
+        p("Hartslag · rood", C::Motion, Heartbeat).cols(Rgb::RED, w),
+        // ---- Nieuwe deeltjes ----
+        p("Sterrenveld", C::Particles, Starfield),
+        p("Warp", C::Particles, Starfield).speed(1.8).pal(Gradient).fade_to_pad(w),
+        p("Sterrenveld · wit", C::Particles, Starfield).cols(w, w),
+        p("Sterrenveld · regenboog", C::Particles, Starfield).pal(Rainbow),
+        p("Sneeuwvlokken", C::Particles, Snow).cols(w, w),
+        p("Sneeuwvlokken (kleur)", C::Particles, Snow),
+        p("Sneeuwstorm", C::Particles, Snow).cols(w, w).size(1.8).speed(1.6),
+        p("Zeepbellen", C::Particles, Bubbles),
+        p("Grote zeepbellen", C::Particles, Bubbles).size(2.0),
+        p("Zeepbellen · regenboog", C::Particles, Bubbles).pal(Random),
+        p("Ruis", C::Particles, Noise).cols(w, w),
+        p("Ruis (kleur)", C::Particles, Noise),
+        p("Gekleurde ruis", C::Particles, Noise).pal(Rainbow),
+        // ---- Nieuw op de grid ----
+        p("Gordijn dicht", C::Sweeps, Curtain),
+        p("Snel gordijn", C::Sweeps, Curtain).speed(1.8),
+        p("Gordijn · verloop", C::Sweeps, Curtain).pal(Gradient).to(w),
+        p("Strepen", C::Sweeps, Stripes),
+        p("Brede strepen", C::Sweeps, Stripes).size(2.0),
+        p("Strepen omhoog", C::Sweeps, Stripes).dir(Up),
+        p("Strepen naar rechts", C::Sweeps, Stripes).dir(Right),
+        p("Strepen · regenboog", C::Sweeps, Stripes).pal(Rainbow),
+        p("Snoepstok", C::Sweeps, Stripes).cols(Rgb::RED, w).pal(Gradient).dir(DownRight),
+        p("Stapelen", C::Full, Stack),
+        p("Hoge stapel", C::Full, Stack).size(2.0),
+        p("Lage stapel", C::Full, Stack).size(0.5),
+        p("Stapelen · regenboog", C::Full, Stack).pal(Rainbow),
+        p("Stapelen · verloop", C::Full, Stack).pal(Gradient).to(w),
     ];
     let mut out: Vec<Preset> = list.into_iter().map(|b| b.0).collect();
+
+    // ---- Eén knop: alleen (of rond) de pad zelf, in veel uitvoeringen ----
+    let one = [(Dot, ""), (Blink, ""), (Breathe, ""), (Crosshair, ""), (Frame, ""), (Hold, " (zacht)"), (Glow, " (kort)")];
+    for (s, extra) in one {
+        let base = format!("{}{extra}", s.name());
+        let variants: [(&str, B); 9] = [
+            ("", p("", C::OneButton, s)),
+            (" · wit", p("", C::OneButton, s).cols(w, w)),
+            (" · willekeurig", p("", C::OneButton, s).pal(Random)),
+            (" · kleurwissel", p("", C::OneButton, s).pal(Cycle)),
+            (" · neon", p("", C::OneButton, s).neon()),
+            (" · groot", p("", C::OneButton, s).size(2.0)),
+            (" · snel", p("", C::OneButton, s).speed(2.0)),
+            (" · langzaam", p("", C::OneButton, s).speed(0.5)),
+            (" · zacht", p("", C::OneButton, s).bright(0.45)),
+        ];
+        for (suffix, mut b) in variants {
+            b.0.name = format!("{base}{suffix}");
+            if !out.iter().any(|x| x.name == b.0.name) {
+                out.push(b.0);
+            }
+        }
+    }
+
+    // ---- Iconen: plaatjes op de hele grid ----
+    let icons: [(Shape, Rgb, Rgb); 7] = [
+        (Smiley, Rgb::new(255, 220, 0), Rgb::new(255, 140, 0)),
+        (MusicNote, Rgb::new(0, 200, 255), Rgb::new(170, 0, 255)),
+        (Check, Rgb::new(0, 255, 60), Rgb::new(0, 160, 40)),
+        (Crown, Rgb::new(255, 200, 0), Rgb::new(255, 120, 0)),
+        (Sun, Rgb::new(255, 220, 0), Rgb::new(255, 80, 0)),
+        (Moon, Rgb::new(200, 220, 255), Rgb::new(60, 80, 255)),
+        (Flower, Rgb::new(255, 60, 160), Rgb::new(40, 200, 40)),
+    ];
+    for (s, a, b) in icons {
+        let n = s.name();
+        out.push(p(n, C::Icons, s).cols(a, b).0);
+        out.push(p(format!("{n} · verloop"), C::Icons, s).pal(Gradient).cols(a, b).0);
+        out.push(p(format!("{n} · padkleur"), C::Icons, s).0);
+        out.push(p(format!("{n} · regenboog"), C::Icons, s).pal(Rainbow).0);
+        out.push(p(format!("{n} · kleurwissel"), C::Icons, s).pal(Cycle).0);
+        out.push(p(format!("{n} · neon"), C::Icons, s).cols(a, b).neon().0);
+        out.push(p(format!("{n} · wit"), C::Icons, s).cols(w, w).0);
+        out.push(p(format!("{n} · kort"), C::Icons, s).cols(a, b).speed(2.0).0);
+    }
+    for d in [Up, Down, Left, Right, UpLeft, UpRight, DownLeft, DownRight] {
+        let dn = d.name().to_lowercase();
+        out.push(p(format!("Pijl {dn}"), C::Icons, Arrow).dir(d).0);
+        out.push(p(format!("Pijl {dn} · regenboog"), C::Icons, Arrow).dir(d).pal(Rainbow).0);
+        out.push(p(format!("Dikke pijl {dn}"), C::Icons, Arrow).dir(d).size(2.0).0);
+    }
+    out.push(p("Pijl vanaf de pad", C::Icons, Arrow).0);
 
     // ---- Beide kanten: elke vorm met richting ook naar twee/alle kanten ----
     let mirror_shapes = [Sweep, Laser, Comet, Wipe, Split, Zigzag, Waves, Bounce, Rain, Meteors, Scanner, Fill];
@@ -373,7 +554,9 @@ fn build() -> Vec<Preset> {
     ];
     let theme_shapes = [
         Glow, Pulse, Ripple, Rings, Burst, Implode, Diamond, Plus, XCross, Star, Laser, Comet, Lightning, Sweep, Split, Wipe, Zigzag, Waves, Rain, Sparkle, Confetti, Fireworks, Meteors, Radar,
-        Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer, Orbit, Fountain, Helix, Echo, Shutter, Fire, Dissolve,
+        Spiral, Snake, Border, Pinwheel, Bounce, Corners, Heart, Tunnel, Fill, Plasma, Checker, Equalizer, Orbit, Fountain, Helix, Echo, Shutter, Fire, Dissolve, Dot, Blink, Breathe, Crosshair,
+        Frame, Smiley, MusicNote, Check, Crown, Sun, Moon, Flower, Arrow, Countdown, Counter, Letter, Clock, Spinner, Propeller, Spotlight, Typewriter, Heartbeat, Starfield, Snow, Bubbles, Noise,
+        Curtain, Stack, Stripes,
     ];
     for (theme, pal, a, b) in themes {
         for s in theme_shapes {
@@ -386,6 +569,81 @@ fn build() -> Vec<Preset> {
                 bp = bp.size(2.0);
             }
             out.push(bp.0);
+        }
+    }
+
+    // ---- Blijven staan: het licht blijft tot een pad in dezelfde groep het overneemt ----
+    let latch_shapes = [
+        Dot, Glow, Hold, Breathe, Blink, Pulse, Crosshair, Frame, Radar, Spinner, Clock, Propeller, Spotlight, Pinwheel, Orbit, Border, Tunnel, Plasma, Equalizer, Fire, Waves, Stripes, Noise,
+        Sparkle, Matrix, Rain, Snow, Starfield, Bubbles, Heart, Smiley, MusicNote, Check, Crown, Sun, Moon, Flower, Spiral, Scanner, Strobe, Checker, Glitch, Curtain, Shutter,
+    ];
+    for s in latch_shapes {
+        let n = s.name();
+        out.push(p(format!("{n} · blijft"), C::Latch, s).latch(1).0);
+        out.push(p(format!("{n} · blijft · regenboog"), C::Latch, s).pal(RainbowFlow).latch(1).0);
+        out.push(p(format!("{n} · blijft · neon"), C::Latch, s).neon().latch(1).0);
+        out.push(p(format!("{n} · blijft · zacht"), C::Latch, s).bright(0.4).latch(1).0);
+    }
+
+    // ---- Combinaties: meerdere effecten tegelijk ----
+    let together = vec![
+        combo("Kick + flits", C::Together, vec![l(Ripple).size(1.4), l(Flash).bright(0.45)]),
+        combo("Explosie + vonken", C::Together, vec![l(Burst), l(Sparkle).pal(Gradient).cols(FIRE_A, FIRE_B).size(2.0)]),
+        combo("Vuurwerkshow", C::Together, vec![l(Fireworks).pal(Rainbow), l(Confetti).pal(Rainbow).bright(0.6)]),
+        combo("Bliksem + flits", C::Together, vec![l(Lightning).pal(Gradient).fade_to_pad(w), l(Flash).cols(w, w).bright(0.5)]),
+        combo("Hart + ringen", C::Together, vec![l(Heart), l(Rings).bright(0.6)]),
+        combo("Kader + kruis", C::Together, vec![l(Frame), l(XCross)]),
+        combo("Radar + stip", C::Together, vec![l(Radar), l(Dot).cols(w, w)]),
+        combo("Smiley + confetti", C::Together, vec![l(Smiley).cols(Rgb::new(255, 220, 0), w), l(Confetti).pal(Rainbow).bright(0.5)]),
+        combo("Sterrenveld + flits", C::Together, vec![l(Starfield).pal(Gradient).fade_to_pad(w), l(Flash).bright(0.35)]),
+        combo("Laserkruis", C::Together, vec![l(Laser).dir(Horizontal), l(Laser).dir(Vertical)]),
+        combo("Vier lasers", C::Together, vec![l(Laser).dir(Up), l(Laser).dir(Down), l(Laser).dir(Left), l(Laser).dir(Right)]),
+        combo("Onweer", C::Together, vec![l(Rain).cols(Rgb::new(60, 120, 255), w), l(Lightning).cols(w, w)]),
+        combo("Spiraal + fonkelen", C::Together, vec![l(Spiral), l(Sparkle).cols(w, w).bright(0.6)]),
+        combo("Tunnel + strobe", C::Together, vec![l(Tunnel), l(Strobe).bright(0.35)]),
+        combo("Winternacht", C::Together, vec![l(Snow).cols(w, w), l(Moon).cols(Rgb::new(200, 220, 255), Rgb::new(60, 80, 255)).bright(0.6)]),
+        combo("Zonnestralen", C::Together, vec![l(Sun).cols(Rgb::new(255, 220, 0), Rgb::new(255, 80, 0)), l(Star).cols(Rgb::new(255, 160, 0), w)]),
+        combo("Bloemenwei", C::Together, vec![l(Flower).cols(Rgb::new(255, 60, 160), Rgb::new(40, 200, 40)), l(Bubbles).pal(Random).bright(0.5)]),
+        combo("Kroning", C::Together, vec![l(Crown).cols(Rgb::new(255, 200, 0), w), l(Sparkle).cols(Rgb::new(255, 230, 120), w)]),
+        combo("Goed zo", C::Together, vec![l(Check).cols(Rgb::new(0, 255, 60), w), l(Flash).cols(Rgb::new(0, 255, 60), w).bright(0.35)]),
+        combo("Echo + stip", C::Together, vec![l(Echo), l(Dot).cols(w, w)]),
+        combo("Hartslag + puls", C::Together, vec![l(Heartbeat).cols(Rgb::RED, w), l(Pulse).cols(Rgb::RED, w).bright(0.5)]),
+        combo("Vuur en vonken", C::Together, vec![l(Fire).pal(Gradient).cols(FIRE_A, FIRE_B), l(Sparkle).cols(FIRE_B, w).bright(0.6)]),
+        combo("Disco", C::Together, vec![l(Spotlight).pal(RainbowFlow), l(Checker).pal(Cycle).bright(0.35), l(Sparkle).cols(w, w).bright(0.5)]),
+        combo("Neon-explosie", C::Together, vec![l(Burst).neon(), l(Rings).neon().bright(0.7)]),
+        combo("Muziek", C::Together, vec![l(MusicNote), l(Equalizer).bright(0.35)]),
+    ];
+    out.extend(together.into_iter().map(|b| b.0));
+    // Elk paar uit deze vormen, tegelijk.
+    let pairs = [Ripple, Plus, XCross, Sparkle, Dot, Frame, Radar, Diamond, Square, Star];
+    for (i, a) in pairs.iter().enumerate() {
+        for b in &pairs[i + 1..] {
+            out.push(combo(format!("{} + {}", a.name(), b.name().to_lowercase()), C::Together, vec![l(*a), l(*b)]).0);
+        }
+    }
+
+    // ---- Na elkaar: het tweede effect begint als het eerste bijna klaar is ----
+    let sequence = vec![
+        combo("Golf na golf", C::Sequence, vec![l(Ripple), l(Ripple).wait(0.3), l(Ripple).wait(0.6)]),
+        combo("Drie flitsen", C::Sequence, vec![l(Flash), l(Flash).wait(0.25), l(Flash).wait(0.5)]),
+        combo("Aftellen + vuurwerk", C::Sequence, vec![l(Countdown).cols(w, w), l(Fireworks).pal(Rainbow).wait(2.4)]),
+        combo("Sweep heen en terug", C::Sequence, vec![l(Sweep).dir(Right).size(2.0), l(Sweep).dir(Left).size(2.0).wait(0.8)]),
+        combo("Rondje lasers", C::Sequence, vec![l(Laser).dir(Up), l(Laser).dir(Right).wait(0.15), l(Laser).dir(Down).wait(0.3), l(Laser).dir(Left).wait(0.45)]),
+        combo("Stapel en flits", C::Sequence, vec![l(Stack), l(Flash).cols(w, w).wait(2.2)]),
+        combo("Typen en wissen", C::Sequence, vec![l(Typewriter), l(Dissolve).wait(1.9)]),
+        combo("Vinkje na laden", C::Sequence, vec![l(Spinner), l(Check).cols(Rgb::new(0, 255, 60), w).wait(1.1)]),
+        combo("Echo-trap", C::Sequence, vec![l(Square), l(Diamond).wait(0.4), l(Ripple).wait(0.8)]),
+    ];
+    out.extend(sequence.into_iter().map(|b| b.0));
+    let openers = [Plus, XCross, Implode, Glow, Flash, Laser, Diamond, Square, Lightning, Dot];
+    let followers = [Ripple, Burst, Sparkle, Confetti, Rings, Star, Fireworks, Diamond];
+    for a in openers {
+        for b in followers {
+            if a == b {
+                continue;
+            }
+            let delay = (a.base_duration() * 0.6) as f32;
+            out.push(combo(format!("{}, dan {}", a.name(), b.name().to_lowercase()), C::Sequence, vec![l(a), l(b).wait(delay)]).0);
         }
     }
     out
@@ -430,16 +688,39 @@ mod tests {
         assert!(list.len() >= 600, "{} presets", list.len());
         for (i, a) in list.iter().enumerate() {
             assert!(list[i + 1..].iter().all(|b| b.name != a.name), "dubbele naam {}", a.name);
-            let fx = a.apply(Rgb::new(255, 0, 140));
-            let inst = Instance::new(fx, (7.0, 0.0), 0.0, 1.0, 9, 0);
-            let lit = (0..30).any(|s| {
-                let t = inst.duration * s as f64 / 30.0;
-                (0..64).any(|k| !inst.sample((k % 8) as f32, (k / 8) as f32, t).is_off())
-            });
-            assert!(lit, "preset {} geeft geen licht", a.name);
+            assert!(a.extra.len() < MAX_LAYERS, "{} heeft te veel lagen", a.name);
+            for fx in a.apply_all(Rgb::new(255, 0, 140)) {
+                let inst = Instance::new(fx, (7.0, 0.0), 0.0, 1.0, 9, 0);
+                // Een blijvend licht duurt een uur: kijk naar de eerste twee animaties.
+                let span = if fx.latched() { inst.cycle * 2.0 } else { inst.duration };
+                let lit = (0..30).any(|s| {
+                    let t = inst.start + span * s as f64 / 30.0;
+                    (0..64).any(|k| !inst.sample((k % 8) as f32, (k / 8) as f32, t).is_off())
+                });
+                assert!(lit, "preset {} geeft geen licht", a.name);
+            }
         }
         for c in Category::ALL {
             assert!(list.iter().filter(|p| p.category == c).count() >= 6, "{c:?} te klein");
+        }
+    }
+
+    #[test]
+    fn far_more_presets_with_latches_and_combinations() {
+        let list = all();
+        assert!(list.len() >= 1500, "{} presets", list.len());
+        eprintln!("{} presets, {} vormen", list.len(), Shape::ALL.len());
+        let latch = find("Stip · blijft").unwrap();
+        assert!(latch.fx.latched());
+        let seq = find("Plus, dan rimpeling").unwrap().apply_all(Rgb::RED);
+        assert_eq!(seq.len(), 2);
+        assert!(seq[1].delay > 0.0, "de rimpeling komt na de plus");
+        assert_eq!(seq[0].color, Rgb::RED, "neemt de padkleur aan");
+        let four = find("Vier lasers").unwrap().apply_all(Rgb::BLUE);
+        assert_eq!(four.len(), 4);
+        // Elke vorm komt in minstens één preset voor.
+        for s in Shape::ALL {
+            assert!(list.iter().any(|p| p.fx.shape == s || p.extra.iter().any(|e| e.fx.shape == s)), "{s:?} zit in geen enkele preset");
         }
     }
 

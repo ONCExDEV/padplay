@@ -135,6 +135,8 @@ pub struct Config {
     pub rec_style: crate::song::map::RecordStyle,
     /// Waar een nieuwe drumkit komt.
     pub kit_zone: Zone,
+    /// Projecten-tab: instellingen voor Leren en Automatisch.
+    pub learn: crate::project::learn::LearnOptions,
 }
 
 impl Default for Config {
@@ -169,6 +171,7 @@ impl Default for Config {
             rec_count_in: true,
             rec_style: Default::default(),
             kit_zone: Zone::default(),
+            learn: Default::default(),
         }
     }
 }

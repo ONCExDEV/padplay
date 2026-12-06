@@ -1,0 +1,809 @@
+# Masterplan "Universal Launchpad Studio": wat wel en niet gebouwd is
+
+Stand 2026-12-05 (commit 22d74a5). Gebouwd = in de code en met tests gedekt. Deels = een deel
+werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van in de code.
+"Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
+(`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
+
+## Overdracht aan Codex
+
+De gedeelde chat en het 26-delige masterplan zijn gelezen. Werkbasis: `main` op
+`22d74a5`, met bestaande lokale wijzigingen aan hardware- en onderzoeksdocumentatie.
+`cargo test --locked --offline` gaf aan het begin 204 geslaagd, 0 mislukt en 3 genegeerd.
+Het oorspronkelijke corpusrapport bevestigt dat alle vijf projecten importeren, hun samples
+decoderen en na Stop geen brandende leds hebben in de simulatie. De kolom “Gebouwd” in de
+historische telling zegt niets over getrouwheid in Ableton of op echte hardware.
+
+Broncontrole van de belangrijkste paden:
+
+| Pad | Bevinding bij de overdracht |
+|---|---|
+| `src/project/importer.rs`, `cache.rs`, `store.rs` | Invoerherkenning, omzetversie, bronvingerafdruk en behoud van eerdere import bij ontbrekende assets. |
+| `src/project/ableton.rs`, `kaskobi.rs` | Vertakt ondersteunde lichtsporen naar padacties. De conversie bevat nog geen algemene MIDI-effectketen waarmee iedere downstream-device de getransformeerde MIDI-stroom ontvangt. |
+| `src/project/runtime.rs`, `src/audio/engine.rs`, `mastering.rs` | Gedeelde scheduler, kleurstatus en samplemix. De importer bewaart sampletranspose, maar `load_sounds` past het veld nog niet toe. |
+| `src/project/apollo.rs`, `apollo_play.rs`, `unipack.rs` | Werkende importeurs met synthetische tests. Echte Apollo- en UniPack-referentieprojecten staan nog open. |
+| `src/device/protocol.rs`, `manager.rs` | Virtuele kleuren gaan naar hardware via een aparte controllerlaag. Import van originele MIDI-kanaalmodi voor flash en pulse ontbreekt. |
+| `src/project/diagnose.rs`, `replay.rs` | De corpuscheck telt gedrag en kan regressies vergelijken. Replay kan nu ook zichtbare kleur- en paginaveranderingen tijdstempelen. |
+| `src/song/library.rs`, `src/ui/library.rs`, `src/ui/projects.rs` | Lokale bibliotheken en bestaande afspeelinterface. De scripts in `tools/` voor servermetadata staan los van de app en vormen geen Spotify- of YouTube Music-provider. |
+
+Omzetversie 14 leest Grid Filter in vaste Filter-stand en speelt een beperkte, eenmalige
+Resonator v3.0.1-configuratie met de opgeslagen kleuren af. In Bilewater stijgt het aantal
+lichtclips van 99 naar 334, inclusief laagkopieën. Het rapport toont 27 benaderde en 18
+niet-nagebootste Resonator v3.0.1-instanties. De 211 samples en 674 autoplay-noten van
+Bilewater bleven gelijk. Alle vijf projecten bleven speelbaar in de simulatie en de vergelijking
+rapporteerde geen regressies. Een Ableton-uitvoermeting en een fysieke Mini MK3-test blijven open.
+
+De nieuwe `--replay-project`-opdracht neemt een tijdgestempelde JSON-invoerreeks en vergelijkt
+virtuele led- en paginaveranderingen met een optionele verwachting. Live MIDI-opname, vergelijking
+van raw MIDI-pakketten en automatische tijdtolerantie blijven open. Zie [Testen](TESTING.md)
+en [Brononderzoek](REPOSITORY_RESEARCH.md).
+
+Eindcontrole voor deze ronde: 207 tests geslaagd, 0 mislukt en 3 standaard genegeerd.
+De afzonderlijk uitgevoerde Bilewater-acceptatietest slaagde. Formatter en Clippy slaagden.
+Een CLI-proef met padnoot 39 op de eerste Bilewater-pagina gaf 36 zichtbare veranderingen.
+Herhaling met dezelfde verwachting gaf exitcode 0 en een opzettelijk afwijkende verwachting
+gaf exitcode 2. Dit verifieert de replay en vergelijking met eigen uitvoer.
+
+## Interne executor (omzetversie 15)
+
+`src/project/executor.rs` voert getypeerde lichtprogramma's uit met de monotone projectklok.
+Een lichtclip kan een herhaalperiode bewaren. De runtime speelt één cyclus telkens opnieuw,
+stopt bij het loslaten van de oorspronkelijke knop en wist de lampen van het effect bij Stop.
+De periode is optioneel zodat eerdere projectbestanden blijven laden. UniPack gebruikt deze
+route voor `keyLED loop 0` en bewaart één cyclus. Iris gebruikt deze route voor directe
+paletstappen, met gesynchroniseerde of vaste tijd en optioneel herhalen. Bestaande clips blijven
+hetzelfde cursorpad gebruiken. De importer leest device-instellingen uit de Live Set.
+Ingebouwde Rust-bewerkingen voeren die instellingen uit.
+
+Iris blijft benaderd. In Señorita gaf de corpustest 324 nieuwe Iris-clips en acht benaderde
+instanties, met vier nog niet ondersteunde instanties. Routes achter een MIDI-genererende
+keten of met een volgend bewerkend device behouden hun waarschuwing. Alle vijf projecten
+bleven speelbaar in simulatie. Er zijn 210 tests geslaagd, drie standaard genegeerd.
+
+`--capture-midi` legt gespiegelde padinvoer en referentie-uitvoer op twee aparte MIDI-poorten
+vast met één klok. Mini MK3-padinvoer kan direct naar `--replay-project`. De oorspronkelijke
+referentiepakketten worden bewaard. Automatische omzetting van die pakketten naar verwachte
+led- en pagina-uitvoer en een fysieke opnameproef staan nog open.
+
+Een algemene MIDI-keten, Project Control, de resterende Resonator-modi en de muziekdiensten
+blijven open.
+
+Release geverifieerd met `target/release/padplay-executor.exe`. Windows weigerde het oudere
+`target/release/padplay.exe` te vervangen. De vijf projecten zijn met de nieuwe release
+vergeleken met omzetversie 14 zonder gerapporteerde regressies. Een replay van een echte
+Señorita-binding gaf 52 zichtbare kleurveranderingen en de led ging bij loslaten uit.
+De release kon de aanwezige MIDI-poorten opsommen. De opname zelf is nog niet op hardware getest.
+
+## Compatibiliteit buiten het oorspronkelijke corpus (omzetversie 16)
+
+- De Ableton-importer herkent lichtbronnen aan de devices. Actieve extra lichtsporen worden
+  meegenomen als de opgeslagen MIDI-invoer én -uitvoer gelijk zijn aan die van het primaire
+  lichtspoor. Tutorialsporen en andere bestemmingen worden buiten deze groep gehouden.
+- Een lichtrack met meerdere verschillende selectorwaarden kan pagina's toevoegen. Een
+  rack met meerdere toetszones op dezelfde selectorwaarde behoudt de oorspronkelijke zones.
+- Lichtprojecten met afspeelbare pads kunnen worden geopend. Een onbekend device in een
+  afspeelbaar project blijft zichtbaar in de details en maakt de al ondersteunde pads niet
+  ontoegankelijk. Die wijziging geldt ook voor eerdere imports met de status
+  `UnsupportedDevices`.
+- `LaunchpadLights_MIDIFire_1.0b`: ondersteunt het bekende hoofdslot met één MIDI-lichtbestand
+  en neutrale kleurinstellingen zonder remix. De exacte uitvoerindeling, timing en
+  stopmodi blijven te controleren tegen een opname van het origineel.
+- Externe praktijkfixture: JY Launchpads *K/DA – The Baddest*, Ableton Live 11.0.2.
+  SHA-256 van het originele ZIP-bestand
+  `e8e185be28d30068957483e45caa4e6d8efa323e17036da6c68fad088a4c0625`.
+  De oude build kon het project niet openen. De huidige import speelt delen van het
+  licht af. De audio op de Ableton-tijdlijn en de overige lichtdevices missen nog.
+  De bronbestanden worden lokaal getest en staan buiten Git.
+  [Projectpagina van JY Launchpad](https://sites.google.com/view/jylaunchpad/project-files)
+- De release `target/release/padplay.exe` is gebouwd en getest. De vijf bestaande
+  Live Sets bleven speelbaar in de simulatie, zonder gerapporteerde regressies.
+  De JY-import bevat 91 lichtclips. De originele MIDIFire-toetszones bleven intact
+  (Kick op noot 36 en Snare op noot 48). 212 tests slaagden, drie zijn standaard genegeerd.
+
+### Uitgebreid lokaal corpus met negen projecten
+
+De release met omzetversie 16 is opnieuw op de volledige map `Launchpad Projects` getest.
+Alle negen projecten importeren en zijn afspeelbaar in simulatie. Geen sampledecodeerfouten
+en geen achterblijvende leds na Stop. Zes krijgen de status Speelbaar en drie Gedeeltelijk
+ondersteund. Rapport: `target/local-nine-report/compat-report.md`.
+
+- Bella Ciao en Bring Me Joy (Live 9.7) gebruiken respectievelijk 61 en 65
+  `Lightweight.amxd`-instanties met een gevuld MIDI-slot. Alle 36 respectievelijk 55 unieke
+  MIDI-bestandsnamen uit die slots zijn in hun projectmap aanwezig. De importer kent het
+  device nog niet en produceert voor beide projecten nul lichtclips. Top Lights, enkele
+  MIDI-effecten en fysieke paginabediening blijven ook open. Bella Ciao gebruikt aanvullend
+  audio op de Ableton-tijdlijn.
+- Squid Game heeft 167 lichtclips. Tempo Changer, twee afwijkende Multi Effect-instanties
+  en Project Control blijven gemeld.
+- Among Us heeft negen ingelezen lichtclips. Resonator v2.0, algemene Velocity, Project
+  Control en Reverb staan nog open.
+
+### Gedeelde MIDI-lichtspelers (omzetversie 17)
+
+De Ableton-importer gebruikt dezelfde bestandslezer en lichtengine voor MIDI Launcher,
+MIDIext, MIDIFire, Lightweight en MultiMIDI. Een hergebruikte clip deelt alleen cache met
+dezelfde afspeelinstellingen. De runtime kan effecten in een gedeelde lichtgroep stoppen
+en hun actieve leds wissen als de volgende clip uit die groep start.
+
+Lightweight leest het opgeslagen hoofdslot `live.drop[23]`. `umenu=0` betekent zonder groep,
+`1`–`5` zijn gedeelde groepen. Die opties zijn statisch gecontroleerd in twee verschillende
+lokale versies van de patch (SHA-256
+`f046de13e3bc32ad25fb9d8e95275d399af6fd83deabc87e045587f93f942c08` en
+`75f0ea8f2fd78fe5cf9072cf87cceacf5ed48f067353debd0569cead9097edcb`).
+De afspeler is benaderd. De aanslagfilter op 127 in de patch, voorliggende MIDI-bewerkingen
+en de timing in Ableton moeten nog apart worden vergeleken.
+
+Releaseproef: Bella Ciao heeft 39 clips uit 36 unieke bronbestanden en Bring Me Joy 53
+clips. Beide hadden met omzetversie 16 nul lichtclips. In Bring Me Joy staan de twee
+overige bestanden (`c10.mid`, `c14.mid`) achter `MidiRandom` in Alternate-stand.
+De binnenkomende toetszones 80/82 worden daar getransformeerd voordat de binnenste
+zones 81/83 aan bod komen. Dit vereist een algemene MIDI-transformatie vóór de volgende rack.
+Alle negen lokale projecten en de referentie van JY zijn met `target/release/padplay.exe`
+getest zonder gerapporteerde regressies. 214 tests slaagden, drie standaard genegeerd.
+Het lokale batchrapport staat in `target/shared-light-report/compat-report.md`.
+
+## MIDI-routering, arrangement-audio en oudere Live Sets (omzetversie 20)
+
+- Live Random in de oplopende Alternate-stand met Chance 100%, Scale 1 en 2–24 keuzes
+  gebruikt per pad de bestaande runtime voor opeenvolgende varianten. De verzonden noot
+  bepaalt de toetszone van het volgende Instrument Rack of afsluitende MIDI Effect Rack.
+  Een variant kan stil zijn. De fysieke knop blijft dezelfde en lichtdevices die hun positie
+  uit de ontvangen noot halen krijgen de verschoven noot. Andere instellingen,
+  parameterautomatisering en geneste dynamische routes blijven gemeld. De volgorde en fase
+  zijn nog niet met een Ableton-opname vergeleken.
+  [Ableton Live 11 MIDI Effect Reference](https://www.ableton.com/en/live-manual/11/live-midi-effect-reference/#random)
+- Autoplay speelt oorspronkelijke arrangement-audio op dezelfde klok als MIDI en pagina's.
+  De afgespeelde bronselectie volgt de startpositie en lengte van de clip. Clips met
+  tempo-gelijke warpmarkers werken ook. Afwijkende warping, lussen, cliptranspositie,
+  fades en clipautomatisering hebben nog beperkingen en blijven in de diagnose zichtbaar.
+  Automatische en handmatige padklanken kunnen tegelijk spelen. Stop beëindigt beide.
+  Eerste corpusmeting na deze wijziging: 405 clips in Bella Ciao en drie in JY Launchpads
+  project starten werkelijk in de audio-uitvoersimulatie, met nul mislukte sampledecodes.
+- Live 9 bewaart macro-automatisering ook direct bij de parameter. De importer leest
+  die vorm, kiest vóór de eerste padactie op hetzelfde tijdstip de juiste pagina en neemt
+  een opgeslagen rechtstreekse nootbereikkoppeling voor de rechterkolom over. Als audio
+  en licht verschillende paginalijnen hebben, meldt de app dat zij één paginakeuze deelt.
+- De runtime verwerkt grove en fijne Simpler-transpositie met de bestaande resampler.
+  Zowel toonhoogte als de duur schuiven mee. Alleen het bronfragment wordt getransponeerd,
+  met hergebruik van de decode. De warpingwaarschuwing blijft staan voor time-stretching.
+  De batchvergelijking meldt nieuw mislukte audiodecodes en verlies van arrangementclips.
+- `--replay-project <id> opname.json --verify-midi <microseconden>` vergelijkt normale
+  MIDI-ledberichten en statische RGB/kleuren uit Mini MK3 Programmer SysEx met de simulator.
+  Vergelijking volgt per led de volgorde en toegestane timingmarge. Knipperen, pulseren
+  en onbekende referentieberichten worden expliciet geweigerd. Fysieke MIDI Capture en
+  end-to-endvergelijking met echte Ableton/Apollo-opnamen staan open.
+
+Releasecontrole van `target/release/padplay.exe`: 221 tests geslaagd, 0 mislukt en 3 standaard
+genegeerd. Formatter en Clippy slaagden. Negen lokale projecten en JY Launchpads externe project
+vertonen in de batchvergelijking met omzetversie 17 nul regressies, nul audiolaadfouten en nul leds
+na Stop. Rapporten staan in `target/v20-final-local/compat-report.md` en
+`target/v20-final-jy/compat-report.md`. In Bring Me Joy daalt het aantal automatische drukken
+zonder binding van 290 naar 26. De 55 lichtclips bevatten nu ook `c10` en `c14`. De release
+is op noot 102 naar pagina 3 gewisseld en een replay van tweemaal pad 80 en tweemaal pad 82
+gaf vier verschillende afspeeltraces binnen de twee paren. Een synthetisch MIDI-referentiebestand
+gaf exitcode 0 bij overeenkomst, 2 bij kleur- of timingverschil, en 1 bij pakketverlies.
+
+## Vervolgonderzoek naar de openstaande enginefuncties (2026-12-06)
+
+Vijf extra GitHub-repositories zijn lokaal opgehaald. Hun broncode en licenties zijn
+gecontroleerd en vergeleken met eerdere bronnen en omzetversie 20. Versies, paden,
+gedragsgrenzen en voorgestelde verificatiegevallen staan in
+[Onderzoek externe repositories](REPOSITORY_RESEARCH.md#vervolgonderzoek-voor-de-openstaande-enginefuncties-2026-12-06).
+
+De algemene MIDI-keten heeft voorrang. Bella Ciao en Bring Me Joy delen 195 openstaande
+Velocity- en Note Length-instanties. De keten moet getransformeerde noten en releases
+doorgeven aan volgende racks en apparaten, met onafhankelijke status per spoor. Dit
+vormt ook de basis voor Iris achter MIDI-processors en Grid Filter achter lichtgenerators.
+De Flash/Pulse-protocolwaarden zijn vastgesteld voor Mini MK3 Programmer-uitvoer.
+Voor Resonator zijn aanvullende Ableton-referentietraces voor v3.0 en v3.0.1 nodig.
+Project Control vereist bewezen mappings per deviceversie. Voor Warp is de
+MIT-gelicentieerde Signalsmith-bron beoordeeld als kandidaat voor toonhoogtebehoud.
+Deze onderzoeksronde wijzigt de uitvoerbare versie en de geteste compatibiliteitsstatus niet.
+
+## Statische MIDI-routering voor lichteffecten (omzetversie 21)
+
+`ableton.rs::NoteRoute` bewaart de fysieke trigger en de vervolgens gerouteerde
+MIDI-noten afzonderlijk. Een statisch MIDI-rack kan noten verdergeven naar het volgende
+device. Ondersteund zijn vaste positieve en negatieve Pitch, een opgeslagen Scale-matrix
+zonder Fold of projecttoonladder en Chord met ongewijzigde aanslag per interval. Iris
+gebruikt de noten uit de hele ondersteunde keten, inclusief een vaste Grid Filter na
+Iris. De bestaande runtime stopt aangehouden reeksen op de fysieke loslaatnoot, ook
+na een paginawissel. Audio-MIDI-ketens, algemene Velocity, Note Length en dynamische
+parameters staan nog open. De gevonden Live 9-macrovelden staan in het
+[repositoryonderzoek](REPOSITORY_RESEARCH.md#aanvullende-lokale-formaatcontrole-bij-omzetversie-21).
+
+Senorita speelt nu alle 12 Iris-instanties benaderd af (eerder 8). De import bevat
+1.408 lichtclips (eerder 368). Het verschil bevat meerdere uitvoernoten per pad.
+Release-replay op pagina 1 liet 33 virtuele pads oplichten. Na een wissel naar pagina 2
+gingen alle 33 bij het loslaten van de oorspronkelijke knop uit. De gebeurtenissen zijn
+gecontroleerd in `target/v21-replay-data/routed-iris-trace.json`. Er is geen
+Ableton- of fysieke Launchpad-referentie gebruikt.
+
+Release gebouwd als `target/release/padplay.exe`. 221 tests geslaagd, 0 mislukt en
+3 genegeerd. Formatter en Clippy slaagden. De simulaties met negen lokale projecten
+en het externe JY-project tonen nul regressies ten opzichte van v20. Aantallen gestarte
+klanken, autoplay-klanken, ongebonden autoplay-drukken en arrangement-audioclips zijn
+gelijk gebleven. Nul audiodecodefouten en nul leds na Stop. De rapporten staan in
+`target/v21-local/compat-report.md` en `target/v21-jy/compat-report.md`.
+
+## Velocity en Note Length in lichtketens (omzetversie 22)
+
+`NoteRoute` bewaart per fysieke knop nu de uitgaande noten met toonhoogte, aanslag, start
+en einde. Start en einde liggen op het indrukken of het loslaten plus een aantal tellen.
+Nieuwe module: `src/project/notefx.rs`. Wat er gebouwd is:
+
+- **Velocity** in Clip-, Gate- en Fixed-stand, met Lowest/Range en Out Low/Out Hi. Bij
+  Operation "Rel. Vel." blijft de noot-aan gelijk. Een uitkomst 0 geldt als noot-uit. Random,
+  Drive en Compand ongelijk aan 0 worden niet nagebootst; het device blijft dan gemeld.
+- **Note Length** bij noot-aan of noot-uit, gesynchroniseerd of in ms (op projecttempo), met
+  Gate. Key Scale in noot-uit-stand wordt niet nagebootst.
+- **Parameterwaarden in de werkelijke rackcontext.**
+  - `KeyMidi` op kanaal 16 leest de macro van het omringende rack, geschaald naar
+    `MidiControllerRange`. Ook een macro die zelf aan een buitenste macro hangt, wordt zo
+    gelezen.
+  - De Live 9-beginwaarde (gebeurtenis vóór het arrangement) gaat voor `Manual`.
+  - Automatisering of een gewone MIDI-toewijzing maakt de waarde dynamisch. Het device wordt
+    dan niet nagebootst en blijft gemeld.
+- **Racks.** Ketens filteren nu ook op hun velocityzone. Racks met alleen notenbewerkingen
+  (Pitch, Scale, Chord, Velocity, Note Length, geneste racks, lege doorgeefketens) leveren
+  hun noten aan het volgende device.
+- **Licht uit gevormde noten.** Noten die door Velocity of Note Length gevormd zijn en het
+  eind van de lichtketen halen, worden lichtclips op die pad.
+  - Een clip bij indrukken voor noten met een vaste lengte.
+  - Een clip die bij loslaten stopt voor noten die zo lang duren als de knop.
+  - Een clip bij loslaten voor noten die Note Length pas bij noot-uit start.
+  - Lichtdevices nemen hun invoernoten op.
+  - Top Lights laat padnoten door. Dat is een aanname; het device blijft gemeld.
+- **Lightweight start alleen bij aanslag 127.** Statisch gecontroleerd in beide lokale
+  patchversies: `notein` → `sel 127` → start, en de invoernoot gaat niet door. Een vaste
+  Velocity vóór Lightweight met een andere waarde blokkeert hem dus. Een Velocity direct
+  ná een lichtbestand-device kleurt de clip om (kopie per bron en device).
+- **Rapport.** Velocity/Note Length in een gedempte keten, of in een keten die een vaste
+  ketenkiezer niet kiest, staat als "niet nodig".
+
+Gemeten met dezelfde code (debugbuild), aparte bibliotheek, tegen de v21-rapporten.
+
+| Project | Knoppen v21 → v22 | Lichtclips v21 → v22 |
+|---|---|---|
+| Bella Ciao | 124 → 539 | 39 → 208 |
+| Bring Me Joy | 78 → 434 | 55 → 157 |
+| xenogenesis | 144 → 144 | 125 → 126 |
+| Andere zes lokale projecten | gelijk | gelijk |
+| JY (extern) | 89 → 89 | 91 → 91 |
+
+- **Bella Ciao.** 20 Velocity- en 16 Note Length-instanties nagebootst. Op 496 pads komt licht
+  uit gevormde noten. Er zijn 140 kleurreeksen 13 → 14 → 9 → 10 → 57 → 58, elke stap
+  ongeveer 1 tel. Daarnaast 356 pads met kleur 3 zolang ze vastgehouden worden.
+- **Bring Me Joy.** 70 Velocity- en 64 Note Length-instanties nagebootst. Er zijn 13
+  "Color Arp"-reeksen 5 → 6 → 81 → 50, elk 1/8, uit de macro's van het buitenste rack.
+  De keten "Production" (alleen Velocity 3/1) staat op pagina 1–4 gedempt en op pagina 5–8
+  aan. Daar geeft elke druk kleur 3 zolang de knop vast is, zoals in Ableton.
+- **Statussen.** Alle statussen zijn gelijk gebleven. Het aantal oorzaken daalde van 35 naar
+  34, met 0 lampjes na Stop. Rapporten: `target/v22-local/compat-report.md` en
+  `target/v22-jy/compat-report.md`; replay-invoer en -uitvoer in `target/v22-replay/`.
+
+Simulator-replay (`--replay-project`, Bring Me Joy, 170 BPM):
+
+- Een druk op pad 38 van pagina 1 gaf 5 → 6 → 81 → 50 → uit, elke 174,6 ms. De reeks loopt
+  door na vroeg loslaten.
+- Een tweede druk midden in de reeks start de reeks opnieuw.
+- Kleur 3 op pagina 5 bleef aan na een paginawissel en ging uit bij loslaten.
+- Stop zette alles uit.
+
+Tests: 227 geslaagd, 0 mislukt, 3 genegeerd. `cargo fmt --check` en Clippy met
+`-D warnings` slaagden. Nieuwe tests dekken de notefx-rekenregels, macroresolutie in een
+geneste Color Arp, het 127-filter, omkleuren, een gedempte keten en de runtime. In de
+runtime: druk-, vast- en loslaatclips, een paginawissel terwijl vast, een herhaalde druk en
+Stop.
+
+Bewezen is alleen het gedrag in de simulator. Nog open, met de meldingen in het rapport:
+
+- **Gesynchroniseerde lengtes van Note Length.** Alleen index 5 = 1/16 is bevestigd (Live
+  12-preset "16th Notes"). De aanname is dat elke indexstap de lengte halveert (4 = 1/8,
+  1 = een maat). Afronden van een gemapte tussenwaarde, Gate in noot-uit-stand, Release
+  Velocity en Decay zijn niet gemeten.
+- **Velocity.** De formule voor de bereikomrekening is niet gemeten. Ook onbekend is of Live
+  een uitkomst 0 weglaat of op 1 zet. De 8 Note Length-instanties achter Bring Me Joy's
+  "Rate Preview" (Out Hi 0) blijven daarom gemeld.
+- **Overlap.** Een herhaalde druk start de reeks opnieuw, terwijl Ableton overlappende noten
+  laat lopen. Een noot-uit van een eerdere noot op dezelfde pad zet het lampje uit.
+- **Invoeraanslag 127 aangenomen** (Mini MK3). Op aanslaggevoelige Launchpads hangt
+  Lightweight in Ableton van de echte aanslag af; PadPlay rekent bij import met 127.
+- **Niet nagebootst.**
+  - Lightweight dat via Note Length later start: wordt bij de druk gestart, met een melding.
+  - Gevormde noten in Multi Effect/Alternate-varianten en in Depths-lagen.
+  - Top Lights' omzetting van de bovenste rij.
+- **Referentie.** Er is een Ableton-opname met Mini MK3 nodig van een Color Arp-pad en een
+  "Production"-pad.
+
+Release gebouwd als `target/release/padplay.exe` (omzetversie 22). De rapporten in
+`target/v22-local` en `target/v22-jy` zijn met deze exe gemaakt en geven dezelfde aantallen
+als de debugbuild: 34 en 12 oorzaken, statussen gelijk aan v21, 0 lampjes na Stop.
+
+### Meerdere projecten tegelijk importeren
+
+De knop "Project importeren" accepteert meerdere bestanden. Meerdere projecten tegelijk
+erin slepen werkt ook. PadPlay zet ze in een rij en importeert ze één voor één. Tegelijk
+importeren zou bij hetzelfde project in dezelfde projectmap schrijven. Dubbele bronnen en
+bronnen die al wachten of lopen vallen weg. De kaart toont "(2 van 5)". Annuleren stopt ook
+de rest van de rij. Aan het eind komt één samenvatting (geïmporteerd, al aanwezig, vorige
+versie behouden, geannuleerd, mislukt); de mislukte staan met hun foutmelding in de foutkaart.
+Een enkele import werkt zoals eerder en opent het project. Unit-test voor het ontdubbelen;
+de schermflow is niet automatisch getest.
+
+## Paginastand per spoor (omzetversie 23)
+
+In Ableton heeft elk spoor zijn eigen ketenkiezer met een eigen automatiseringslijn. PadPlay
+volgde tot nu toe één gedeelde paginakeuze en gaf een waarschuwing als de lijnen verschilden.
+
+Wat er gebouwd is:
+
+- **Model.** `Project.page_groups` (leeg = oud gedrag; oudere projecten laden ongewijzigd).
+  Een `PageGroup` heeft de knoppen van een lichtspoor, de startpagina en de paginawissels in
+  het arrangement.
+- **Import.** De eerste ketenkiezer met automatisering bepaalt de gedeelde pagina. Dat is het
+  audiorack als dat er is. Een lichtspoor met een andere automatisering wordt een paginagroep;
+  sporen met precies dezelfde lijn komen in dezelfde groep. Een spoor zonder automatisering, of
+  met dezelfde lijn, blijft gedeeld.
+- **Speler.**
+  - Een druk speelt de knop van elke groep op de pagina van die groep.
+  - Loslaten hoort bij de knoppen van de druk, ook als een groep intussen van pagina wisselde.
+  - In Automatisch volgt elke groep zijn eigen lijn.
+  - Een paginaknop of een Kaskobi Auto Page-pad wisselt alle sporen samen. Net als een
+    handmatige wijziging in Ableton zet dat de lijnen van de groepen buiten werking tot de
+    volgende start. Stop wist de groepspagina's.
+  - De gedeelde lijn blijft na een handmatige wissel lopen, zoals in eerdere versies.
+- **Rapport.** De waarschuwing "Pagina-automatisering verschilt tussen sporen" is vervangen door
+  een waarschuwing die de sporen noemt en zegt dat het niet in Ableton is nagemeten. De
+  simulatie telt de drukken waarbij een lichtspoor op een andere pagina stond.
+
+Gemeten met de release-exe (omzetversie 23), aparte bibliotheek, tegen de v22-rapporten. De
+debugbuild gaf dezelfde aantallen. De map "Launchpad Projects" bevat nu 15 projecten; 6 zijn
+sinds v22 toegevoegd en hebben geen vergelijking. Rapporten: `target/v23-local/compat-report.md`
+(43 oorzaken, door de nieuwe projecten) en `target/v23-jy/compat-report.md` (12 oorzaken).
+
+| Project | Groep | Eigen wissels | Drukken op een eigen lichtpagina |
+|---|---|---|---|
+| Bring Me Joy | Lights | start 4, tel 0 → 1, tel 128 → 3, tel 192 → 4 | 41 |
+| Dash | Lights Channel | vanaf tel 309 | 0 |
+| xenogenesis | Lights Channel | tel 257,5 → 3 | 0 |
+| Bilewater | Lights Channel | geen (vast op pagina 1) | 0 |
+
+- **Dash, xenogenesis en Bilewater.** Het arrangement drukt vóór de eerste afwijking op een Auto
+  Page-pad, en dat wisselt alle sporen samen. Daarna volgen de lichten de gedeelde pagina, zoals
+  eerder. Bilewater laat zien waarom dat klopt. Beide kiezers staan opgeslagen op stand 7, terwijl
+  de automatisering op de afspeelpositie (tel 4) pagina 1 zegt. Ze zijn dus met de hand gezet.
+- **Bring Me Joy.** De paginalijnen zijn Live 9-macrowaarden met breuken. Audio heeft 1,25,
+  2,82, 3 en 2,50; licht heeft 1,88, 3,44, 3 en 2,82. PadPlay rondt af, zoals al voor de gedeelde
+  pagina.
+  - Afkappen als controle gaf 98 in plaats van 26 drukken zonder knop. Afronden past dus beter.
+  - Tussen tel 128 en 192 staat het licht op pagina 3 en de audio op pagina 2.
+  - Van die 41 drukken vinden er 35 een lichtknop op de eigen pagina en 40 op de gedeelde. Dat
+    wijst licht op een gedeelde bedoeling, maar is geen bewijs.
+- **Overige projecten en JY.** Knoppen, klanken, lichtclips, statussen, stille knoppen en
+  drukken zonder knop zijn gelijk aan v22. Er staan 0 lampjes aan na Stop.
+- **Rapportwaarden.** Bij paginawissels in Automatisch tellen de groepswissels nu mee: Dash 9 →
+  13, Bring Me Joy 2 → 5, xenogenesis 3 → 4.
+
+Tests: 230 geslaagd, 0 mislukt, 3 genegeerd. `cargo fmt --check` en Clippy met `-D warnings`
+slaagden. Nieuwe tests:
+
+- `light_tracks_with_their_own_page_automation_become_page_groups` (import met twee lijnen en een
+  kopie).
+- `page_groups_follow_their_own_automation_until_a_page_button` (runtime: eigen wissels,
+  vasthouden over een groepswissel, paginaknop, Stop, vrij spelen daarna).
+
+Bewezen is alleen het gedrag in de simulator. Nog open:
+
+- **Ableton na het openen.** Onbekend is of Live een overschreven automatisering na het openen
+  weer volgt. De Live Set heeft daar geen vlag voor (alleen `ReEnableAutomationKeyMidi`).
+  PadPlay neemt aan van wel.
+- **Auto Page.** Aangenomen is dat Auto Page alle ketenkiezers wisselt, zoals een paginaknop.
+- **Afronding.** Hoe Live een gebroken waarde van een ketenkiezer afrondt, is niet gemeten.
+- **Referentie.** Een Ableton-opname van Bring Me Joy tussen tel 128 en 192 zou de vraag over
+  Joy beslissen.
+
+Release gebouwd als `target/release/padplay.exe` (omzetversie 23). Alle 15 projecten en JY:
+0 lampjes na Stop. Van de nieuwe projecten heeft Disciple - Get Lemon 102 drukken zonder knop
+in Automatisch; dat is nog niet onderzocht.
+
+## Flash en Pulse (omzetversie 24)
+
+Een Launchpad Mini MK3 in Programmer-modus leest het MIDI-kanaal van een lichtnoot:
+
+| Kanaal | Betekenis |
+|---|---|
+| 1 | vaste kleur |
+| 2 | Flash: wisselt elke tel tussen de vorige kleur en de nieuwe, elk een halve tel |
+| 3 | Pulse: dezelfde kleur, twee tellen per golf |
+
+PadPlay maakte van elk kanaal een vaste kleur.
+
+Wat er gebouwd is:
+
+- **Model.** `LightEvent.mode` (`Static`, `Flash`, `Pulse`), standaard vast. Oudere projecten
+  laden ongewijzigd.
+- **Import.** In lichtbestanden (`ableton.rs::light_file`) wordt kanaal 2 Flash en kanaal 3
+  Pulse. Kanaal 4–16 blijft vast en wordt in het rapport met aantal genoemd.
+  - Een melding (Info) telt de knipper- en pulsnoten.
+- **Speler.** PadPlay bootst Flash en Pulse in het beeld na, en dus ook op de Launchpad.
+  - Flash toont in de eerste helft van elke tel de nieuwe kleur, daarna de vorige. Als die
+    vorige pulseerde, pulseert hij ook in die helft.
+  - Pulse dimt de kleur met een cosinusgolf van twee tellen. Daarvoor gaat het lampje via
+    RGB, buiten het palet om.
+  - Een nieuwe vaste kleur, uit of Stop beëindigt knipperen en pulseren. Opnieuw knipperen
+    houdt dezelfde onderliggende kleur.
+  - In een arrangement lopen de tellen vanaf het begin, zoals de MIDI-klok uit Ableton. Bij vrij
+    spelen lopen ze vanaf het openen van het project, op het projecttempo.
+  - Licht in een Depths-laag blijft een vaste kleur.
+  - Het beeld werkt ongeveer elke 30 ms bij zolang er iets knippert of pulseert.
+
+Corpus: alle 518.955 lichtnoten in de lichtbestanden van "Launchpad Projects" staan op kanaal 1.
+JY heeft ook geen knipper- of pulsnoten. De rapporten in `target/v24-local` en `target/v24-jy`
+(release-exe) zijn daarom gelijk aan v23: 43 en 12 oorzaken, 0 lampjes na Stop.
+
+Tests: 232 geslaagd, 0 mislukt, 3 genegeerd. `cargo fmt --check` en Clippy met `-D warnings`
+slaagden. Nieuwe tests:
+
+- `light_file_channels_become_flash_and_pulse` (kanaal 1–4 en noot-uit).
+- `flash_and_pulse_animate_on_the_project_tempo` (afwisselen per halve tel, pulsniveau,
+  bijwerken van het beeld, uitzetten en Stop).
+
+Bewezen is alleen het gedrag in de simulator. Nog open:
+
+- **Pulsvorm en fase.** Hoe ver de hardware dimt, en of Flash met de nieuwe of de vorige kleur
+  begint, is niet gemeten.
+- **Echte hardware.** PadPlay stuurt de vorm als kleurwissels, niet als de eigen Flash/Pulse-
+  berichten van de Launchpad (`91h`/`92h`). Dat is gekozen omdat het beeld en de replay
+  hetzelfde moeten tonen.
+- **Andere bronnen.** Of Kaskobi-lichtdevices het kanaal uit het bestand ongewijzigd naar de
+  Launchpad sturen, is niet nagegaan. Er was geen project met kanaal 2/3 om dat te toetsen.
+- **Referentie.** Een opname van een vaste kleur gevolgd door Flash en Pulse op een Mini MK3
+  ontbreekt nog.
+
+Release gebouwd als `target/release/padplay.exe` (omzetversie 24).
+
+## Resonator v3.0.1-modi (omzetversie 25)
+
+Bron: statische lezing van `Resonator v3.0.1.amxd` (JSON van de patch, niets uitgevoerd) en de
+opgeslagen parameters van de 45 exemplaren in Bilewater. In v24 werden 27 exemplaren nagebootst,
+18 niet.
+
+**Timingcorrectie.** De patch heeft drie timingblokken (bpatchers):
+
+| Blok | Schakelaar | Gebruikt voor |
+|---|---|---|
+| obj-41 | `live.text[40]` | tijd tussen de stappen van de golf (`TimeMode3ms` / `TimeMode3sync`) |
+| obj-42 | `live.text[42]` | tijd per kleur (`TimeMode2ms` / `TimeMode2sync`) |
+| obj-109 | `TimeMode1` | makenote-duur, bepaalt hoe lang een pad "actief" is (`TimeMode1ms` / `TimeMode1sync`) |
+
+- Stand 0 ("Time") kiest het ms-vak, stand 1 de notenwaarde.
+- Alle exemplaren in Bilewater staan op 0 (ms).
+- v24 las `TimeMode1sync` als stap- en `TimeMode2sync` als kleurtijd, beide op notenwaarde
+  1/64. Dat was fout.
+- Het ms-vak heeft bereik 10–60000 met exponent 10. Live bewaart de lineaire knopstand: de
+  standaard van 100 ms staat er als 31320,877, en dat klopt met de formule
+  `10 + 59990·((v−10)/59990)^10`.
+- In Bilewater worden de echte tijden daarmee 12–171 ms per kleur en 40–100 ms per stap. In v24
+  was dat 21,5 ms bij 174 BPM, dus de golven liepen 2 tot 8 keer te snel.
+
+**Nieuwe modi**, zoals afgeleid uit de patch:
+
+- **Naar binnen** (`NoteOnStyle` = 1). Stap d start op (stappen−1−d) × staptijd, de pad zelf
+  als laatste. Naar binnen zonder enige vorm wordt niet nagebootst.
+- **Cirkel.**
+  - Ring k bevat de pads met (k−0,75)² < dx²+dy² < (k+0,75)².
+  - Ringen overlappen, en een pad kan ook in een richting of de ruit liggen.
+  - Elke start begint de kleurreeks van dat lampje opnieuw. Dat geldt nu ook voor een diagonaal
+    in richting én ruit; in v24 telde daar alleen de richting.
+- **NoteOnLoop.** Aan het eind van een ronde begint de kleurreeks opnieuw als de eigen pad nog
+  actief is.
+  - Met `InputMode` Time is de pad actief gedurende de makenote-duur. De rondes worden vooraf
+    uitgerold, en bij de standaard van 100 ms is dat één ronde.
+  - Met `InputMode` Hold krijgt de pad een eigen herhalende lichtclip die stopt bij loslaten.
+  - Hold met naar binnen wordt niet nagebootst.
+- **`NoteOffStyle`** kiest alleen de richting van de uit-golf na een noot-uit. Die golf wordt in
+  geen van beide standen nagebootst, dus beide standen zijn toegelaten. In het rapport staat dat
+  bij elk exemplaar.
+
+**Resultaat.**
+
+- Bilewater: 45 van 45 exemplaren nagebootst (42 "eenmalig", 3 "herhalend"). Resonator-pads
+  gingen van 238 naar 307, knoppen van 227 naar 247 en lichtclips van 334 naar 389. Status
+  Speelbaar, 0 lampjes na Stop, 0 regressies.
+- De oorzaak "Resonator v3.0.1 niet nagebootst" is weg. Nieuw is de benaderde regel "herhalend".
+- In het lokale corpus staat nu ook het project "Vize - Stars (Ableton 11)". Dat brengt nieuwe
+  oorzaken mee: Delay, Eyedrop v1.0.5, MIDI+LED+Setup v5.0.2, MidiVelocity, Resonator+v1.0 en
+  Resonator+v2.0.
+- Totaal: 49 oorzaken lokaal, 12 bij JY (ongewijzigd).
+- Rapporten: `target/v25-local` en `target/v25-jy`, gemaakt met een release-build uit
+  `target/v25build`.
+
+Tests: 236 geslaagd, 0 mislukt, 3 genegeerd. `cargo fmt --check` en Clippy met `-D warnings`
+slaagden. Nieuwe tests:
+
+- `saved_ms_knob_is_linear_and_converts_at_the_project_tempo`
+- `inwards_runs_from_the_last_step_to_the_pad`
+- `circle_rings_overlap_and_restart_the_colours`
+- `note_on_loop_repeats_the_pad_itself`
+
+De Grid Filter-test gebruikt nu de notenwaarde-stand.
+
+Niet bewezen, nog open:
+
+- Er is geen opname uit Ableton van v3.0.1. De vormen en tijden zijn uit de patch afgeleid, niet
+  gemeten.
+- **Uit-golf.** Wat de noot-uit-generatoren met lampjes doen die nog in hun kleurreeks zitten.
+- **Opnieuw starten.** Of een tweede start dezelfde kleurteller herstart (aangenomen) of een
+  tweede reeks parallel laat lopen.
+- **Hold-lus.** Max maakt bij loslaten de lopende ronde af. PadPlay zet het lampje meteen uit.
+- **Overige instellingen.** Square, SingleLED, AutoStep, LPEdges, TriggerMode, andere
+  Launchpad-posities en ColourMode ≠ 1 komen in het corpus niet voor en worden niet nagebootst.
+- **Andere versies.** Resonator v1.0, v2.0 (ook als `Resonator+v1.0`/`+v2.0` in Vize) en de
+  v3.0-exemplaren met één richting in xenogenesis staan nog open.
+
+Release gebouwd als `target/release/padplay.exe` (omzetversie 25).
+
+## Studio en Spelen gescheiden (2026-12-06)
+
+Als een spel in Spelen liep, gingen drukken op de Launchpad in de Studio naar het spel. Nu:
+
+- Bij het openen van de Studio pauzeert een lopend spel.
+- In de Studio hoort de Launchpad altijd bij de Studio.
+- Spatie, R en F1–F4 starten daar niets.
+- Verder spelen kan weer in Spelen.
+
+Alleen gebouwd en met de bestaande tests gecontroleerd. Er is geen fysieke test gedaan.
+
+## Leren en Automatisch instelbaar (Projecten-tab)
+
+Ontwerp: `docs/superpowers/specs/2026-12-06-leren-instellingen-design.md`. Plan:
+`docs/superpowers/plans/2026-12-06-leren-instellingen.md`.
+
+Nieuw blok "Instellingen" in de speler. Het wordt bewaard in de config en geldt voor alle
+projecten.
+
+- **Leren "Op tempo" of "Wacht op mij".**
+  - In de wachtstand is de tutorial een reeks stappen. Noten binnen 1/16 tel vormen samen één
+    stap (akkoord).
+  - Een stap is pas goed als elke pad van die stap sinds het begin van de stap gedrukt is. Eén
+    van twee is niet genoeg.
+  - Een paginaknop in de tutorial is een gewone stap en wisselt de pagina.
+  - Dezelfde pad in twee stappen achter elkaar vraagt twee drukken.
+  - Er klinkt alleen wat je zelf drukt. De voortgang staat als "Stap n / totaal" bij de status.
+  - De wachtstand geldt vanaf de volgende start.
+- **Rood knipperen** bij een verkeerde pad in de wachtstand: 0,25 s, paletkleur 5. Kan uit.
+- **Kleur van de stip:** die van het project of een eigen paletkleur.
+- **Volgende stip:** uit, of in een eigen kleur. Werkt in de wachtstand, bij Leren op tempo en
+  bij Automatisch.
+- **Lichteffecten aan/uit**, apart voor Leren en voor Automatisch. Uit betekent dat alleen de
+  stippen (en het rode knipperen) branden.
+- **Stip bij Automatisch:** toont de pad die het project nu drukt, en eventueel de volgende.
+
+Na een onafhankelijke review zijn deze punten opgelost:
+
+- Rood knipperen ging op het apparaat niet meer uit.
+- De stip bij Automatisch bleef hangen op een lange noot en ververste niet vanzelf.
+- Een herhaalde pad werd als volgende stip overgeslagen.
+- Een verkeerde paginaknop wisselde in de wachtstand toch de pagina.
+- In de Studio konden de bovenste knoppen en "volgende liedje automatisch" het spel nog
+  starten.
+
+Bewust open gelaten:
+
+- Een Select-keten in de wachtstand kiest de beginwaarde van de automatisering, niet die op de
+  tel van de stap.
+- Als een paginaknop en zijn paginawissel op dezelfde tel vallen, wisselt de pagina al bij de
+  stap ervoor.
+
+Tests: 251 geslaagd, 0 mislukt, 3 genegeerd. `cargo fmt --check` en Clippy met `-D warnings`
+slaagden. Nieuwe tests:
+
+- uit de review: `red_flash_turns_off_on_the_device_too`,
+  `autoplay_dot_moves_on_time_without_light_events`, `autoplay_dot_moves_past_a_long_note`,
+  `timed_learn_next_dot_keeps_a_repeated_pad`, `learn_wait_wrong_page_button_keeps_the_page`;
+- in `learn.rs`: `chords_within_a_sixteenth_are_one_step`,
+  `page_changes_join_the_step_they_fall_in`, `defaults_and_empty`;
+- in `runtime.rs`: `learn_wait_needs_every_pad_of_a_chord_and_ignores_wrong_pads`,
+  `learn_wait_same_pad_twice_needs_two_presses`,
+  `learn_wait_page_button_is_a_step_and_switches_the_page`, `learn_wait_stop_clears_everything`,
+  `guide_colors_next_dot_and_lights_off`, `autoplay_can_show_the_dot_without_lights`,
+  `changing_options_while_running_updates_the_picture`.
+
+Niet getest: het instellingenblok zelf (alleen gebouwd) en het gedrag op de Mini MK3.
+
+## Veel meer lichteffecten, blijvende lichten en combinaties (Studio)
+
+Geldt voor de lichten die je zelf in de Studio op liedjes zet; de omzetting van Ableton-projecten
+verandert niet (omzetversie blijft 25).
+
+- **29 nieuwe vormen** (52 → 81), in `src/lights/fx.rs`:
+  - één knop: Stip, Knipperen, Ademen, Vizier, Kader;
+  - figuren (8×8-plaatjes over de hele grid): Smiley, Muzieknoot, Vinkje, Kroon, Zon, Maan,
+    Bloem, en een Pijl die de gekozen richting volgt;
+  - cijfers en letters: Aftellen (3-2-1), Teller (elke druk +1, tot 99, met kleine cijfers vanaf
+    10), Letters (elke druk de volgende letter A–Z), met een eigen 5×7- en 3×5-lettertype;
+  - beweging: Klok, Laden, Propeller, Spot, Typemachine, Hartslag;
+  - deeltjes: Sterrenveld, Sneeuwvlokken, Zeepbellen, Ruis;
+  - grid: Gordijn, Stapelen, Strepen.
+  Twee nieuwe vormgroepen in de vormkiezer: "Figuren" en "Cijfers en letters".
+- **Blijven tot de volgende** (`LightFx::latch`, groep 1–8): het licht loopt door (maximaal een uur)
+  tot een pad met een effect in dezelfde groep wordt ingedrukt; dat neemt het over. Lagen van één
+  druk in dezelfde groep blijven samen staan. Instelbaar in het inspectiepaneel (Timing en
+  helderheid) en in de licht-ontwerper (Timing). Oude opgeslagen effecten laden met "uit".
+- **Combinaties**: presets kunnen meerdere lagen hebben (hoogstens 4 per pad). "Combinaties" speelt
+  ze tegelijk, "Na elkaar" gebruikt de wachttijd van de latere lagen. Klikken of slepen zet alle
+  lagen vanaf de gekozen laag. Het voorbeeld op de kaart toont alle lagen samen.
+- **Presets: 1940** (was ruim 900). Nieuwe categorieën: Eén knop, Iconen, Cijfers en letters,
+  Blijven staan, Combinaties, Na elkaar; Thema's gelden nu ook voor alle nieuwe vormen. Zoeken
+  vindt ook op categorienaam.
+
+Tests (`cargo test`: 257 geslaagd, 3 genegeerd): `letters_and_numbers_are_readable`,
+`icons_cover_the_grid_and_dot_stays_on_the_pad`, `latched_light_keeps_going`,
+`latched_lights_stay_until_the_next_pad_in_the_group_takes_over`,
+`far_more_presets_with_latches_and_combinations`,
+`combination_presets_fill_the_layers_from_the_chosen_one`; de bestaande tests lopen automatisch
+alle 81 vormen en alle 1940 presets (elke laag) na. Clippy en fmt schoon, release gebouwd.
+
+Niet getest: hoe de nieuwe vormen er op de Mini MK3 uitzien en de nieuwe knoppen in de interface
+(alleen gebouwd). Beperkingen: een blijvend licht stopt ook bij het stoppen van het liedje; er is
+nog geen "nogmaals drukken = uit"; de lichten van geïmporteerde Ableton-projecten gebruiken deze
+vormen niet.
+
+## Historische samenvatting bij commit 22d74a5
+
+| Status | Aantal onderdelen |
+|---|---|
+| Gebouwd | 49 |
+| Deels | 11 |
+| Niet gebouwd | 21 |
+
+## 1–4. Opzet, regels, onderzoek
+
+| # | Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|---|
+| 2 | Bestaande code onderzocht, geen herschrijving van wat werkt | Gebouwd | Tests blijven groen (204) | – |
+| 3 | REA-onderzoek gelezen en getoetst | Gebouwd | – | – |
+| 4 | GitHub-repositories onderzocht (licentie, code) | Deels | Tien Git-repositories lokaal gekloond; gerichte broncontrole | Zie REPOSITORY_RESEARCH.md voor dekking en revisies |
+
+## 5. Projectformaten
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Ableton `.als`, projectmap, ZIP | Gebouwd | 5 eigen projecten, gesimuleerd | – |
+| Apollo `.approj` | Gebouwd | Alleen zelfgemaakte testbestanden | Geen echt Apollo-project getest |
+| UniPad / UniPack (map, ZIP, `.uni`) | Gebouwd | Alleen zelfgemaakte testpacks | Geen echt pack getest; CP949-namen |
+| Losse MIDI-bestanden | Deels | Tests | Alleen als lichtbestand in een project; los wordt geweigerd met uitleg |
+| WAV, MP3, FLAC, OGG, AIFF | Gebouwd | Tests | – |
+| `.amxd` (Max for Live) | Deels | Tests | Wordt nooit uitgevoerd (masterplan §23); bekende Kaskobi-devices worden uit hun opgeslagen instellingen nagebootst; los `.amxd` wordt geweigerd |
+| Automatisch type, versie en structuur herkennen | Gebouwd | Tests | – |
+| Niets stil weglaten | Deels | Rapport per device | Instrument/lichtrouting van andere tracks en locaties van getroffen pads zijn niet volledig gedekt |
+
+## 6–7. Kaskobi- en Ableton-compatibiliteit
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Drum Rack, Instrument Rack, MIDI Effect Rack, geneste ketens | Gebouwd | Gesimuleerd | – |
+| Simpler (start/eind, gate, trigger, lus, volume, aanslag, vaste transpositie) | Gebouwd | Gesimuleerd | Volledige warping en slices ontbreken |
+| Sampler (multisample) | Niet gebouwd | – | Komt in de vijf projecten niet voor |
+| Key zones, velocity zones, chain selectors | Gebouwd | Gesimuleerd | – |
+| Choke-groepen, polyfonie | Gebouwd | Tests | – |
+| Paginawissels (Page Switcher, Auto-Page, Wormhole, automatisering) | Gebouwd | Gesimuleerd | – |
+| Macro's en geautomatiseerde ketenkiezers | Gebouwd | Tests + Carol | Andere macro-doelen dan de ketenkiezer niet |
+| Automatiseringslijnen (overige) | Niet gebouwd | – | Volume, effectparameters, Project Control |
+| Tempowijzigingen | Niet gebouwd | – | Vast tempo |
+| Pitch | Deels | Import- en simulatietests | Vaste transpositie en ingangsbereik in ondersteunde lichtketens. Dynamische instellingen en audioketens staan open |
+| Velocity | Deels | Gesimuleerd | Alleen vaste waarde op het tutorialspoor (gidskleur) |
+| Chord, Scale | Deels | Import- en simulatietests | Vaste nootmapping in ondersteunde lichtketens. Aanslagfactoren van Chord, Fold en projecttoonladder bij Scale staan open |
+| Arpeggiator, Note Length | Niet gebouwd | – | Note Length komt onder meer voor in Bella Ciao en Bring Me Joy |
+| Random | Deels | Import- en simulatietests | Vaste oplopende Alternate-instellingen voor ondersteunde racks |
+| MIDI-kanaalfilter | Deels | Gesimuleerd | Andere kanalen tellen als "knipperen/pulseren" en worden vaste kleur |
+| Audio-effecten: Limiter, EQ Eight, Utility (volume) | Gebouwd | Tests + gesimuleerd | Niet tegen Ableton-audio vergeleken |
+| Andere audio-effecten (compressor, filter, galm) | Niet gebouwd | – | – |
+| Kaskobi: MIDI Launcher, MIDIext, MultiMIDI, Multi Effect | Gebouwd / benaderd | Gesimuleerd | Volgorde MultiMIDI/Multi Effect afgeleid uit projecten |
+| Kaskobi: Resonator v3.0 (puls, lijn, kruis) | Deels | Gemeten in Ableton, gesimuleerd | Kleur en tempo benaderd; herhalen bij vasthouden niet |
+| Kaskobi: Depths Mixer/Selector | Gebouwd | Tests + gesimuleerd | Afgeleid uit de patch, niet gemeten |
+| Kaskobi: Resonator v3.0.1 | Deels | Statisch uit de patch, importregressie en simulatie met Bilewater (45 van 45) | Richtingen, ruit, cirkel, naar binnen, NoteOnLoop (Time/Hold) en ms-timing. Uit-golf, Square, AutoStep, LPEdges, TriggerMode en referentiemeting staan open (omzetversie 25) |
+| Kaskobi: Grid Filter | Deels | Importregressie en 45 actieve instanties in Bilewater | Vaste Filter-stand voor MIDI-noten in lichtketens, ook op Iris-uitvoer. Toggle en overige downstream-routes staan open |
+| Kaskobi: Iris | Deels | Import- en runtimetests | Paletstappen op oorspronkelijke of gerouteerde noten. Dynamische MIDI-apparaten en Ableton-referentiemetingen staan open |
+| Kaskobi: Project Control | Niet gebouwd | – | Geen invloed op klank of licht gevonden |
+| Device-register (nieuwe devices los toevoegen) | Gebouwd | Tests | – |
+
+## 8. Lichtengine
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| RGB en palet, per hardware | Gebouwd | Tests | – |
+| Aanslag naar kleur | Gebouwd | Tests | – |
+| Originele lichtbestanden op projecttempo | Gebouwd | Gesimuleerd | – |
+| Lagen (Depths), gelijktijdige en overlappende effecten | Gebouwd | Tests | – |
+| Fades, patronen, keyframes, lussen, vertragingen (Apollo) | Gebouwd | Tests | Pinch en lus-stand benaderd |
+| Pulseren, knipperen (MIDI-kanalen) | Niet gebouwd | – | Getoond als vaste kleur |
+| Rotatie, spiegelen, schalen | Deels | Tests | Alleen via Apollo (Flip, Rotate) en eigen liedjes |
+| Licht bij loslaten, per pagina | Gebouwd | Tests | – |
+| Lampjes uit na Stop, effect afbreken | Gebouwd | Gesimuleerd: 0 lampjes aan in alle 5 | – |
+| Geen gegenereerd licht in plaats van het origineel | Gebouwd | – | – |
+
+## 9. Launchpad-hardware
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Mini MK3 herkennen, poorten kiezen, Programmer-modus | Gebouwd | Op de Mini MK3 (gebruiker) | – |
+| Noten, CC, SysEx, RGB-berichten, coördinaten, boven- en zijknoppen | Gebouwd | Op de Mini MK3 (gebruiker) | – |
+| Opnieuw zoeken, lampjes resetten bij afsluiten | Gebouwd | – | Loskoppelen tijdens spelen niet apart getest |
+| Helderheid | Gebouwd | – | – |
+| Andere Launchpad-modellen | Deels | – | Code aanwezig, nooit aangesloten geweest |
+
+## 10. Audio-engine
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Lage vertraging, gelijktijdig afspelen, mixen | Gebouwd | Op hardware door gebruiker ("werkt prima") | – |
+| Volume per pad en master, voorladen, cache | Gebouwd | Tests | – |
+| Start/eind, lussen, polyfonie, choke | Gebouwd | Tests | – |
+| Audio-apparaat kiezen | Gebouwd | – | – |
+| Buffergrootte instelbaar | Niet gebouwd | – | – |
+| Golfvorm | Gebouwd | – | – |
+| Vertraging gemeten (knop → geluid, MIDI → licht) | Niet gebouwd | – | Alleen de verwerkingstijd in de app wordt gemeten |
+
+## 11–13. Muziek ontdekken, previews, bibliotheek
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Spotify / YouTube Music zoeken | Niet gebouwd | – | Geen netwerkcode in PadPlay |
+| Previews van zoekresultaten | Niet gebouwd | – | – |
+| MP3-conversie 192 kbps | Niet gebouwd | – | – |
+| Lokale bibliotheek: map volgen, slepen, metadata, hoezen | Gebouwd | Tests | – |
+| Zoeken, sorteren, favorieten, recent gespeeld | Gebouwd | Tests | – |
+| Afspeellijsten | Niet gebouwd | – | – |
+| Dubbele nummers herkennen | Deels | – | – |
+
+## 14–17. Bibliotheken, licht voor liedjes, editor, formaat
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Muziek- en projectbibliotheek gescheiden | Gebouwd | – | – |
+| Automatisch licht voor gewone liedjes (beat, BPM, secties, stems) | Deels | Tests | Licht volgt de analyse; geen live reactief licht op willekeurige audio |
+| Editor voor eigen liedjes (Studio: licht, indeling, opnemen, drums, ongedaan maken) | Gebouwd | Tests | – |
+| Editor voor geïmporteerde projecten | Niet gebouwd | – | Projecten zijn alleen af te spelen |
+| Eigen, geversioneerd projectformaat met cache en omzetversie | Gebouwd | Tests | – |
+
+## 18–20. Diagnose en testen
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Rapport per project (devices, samples, onderdelen) | Gebouwd | – | Plek in het project en getroffen pads nog niet per device |
+| Batch-diagnose `--compat-report` (JSON + Markdown, oorzaken gegroepeerd, regressies) | Gebouwd | 5 projecten | – |
+| Virtuele Launchpad | Gebouwd | Tests | – |
+| Unit-, importer-, audio-, licht- en regressietests | Gebouwd | 204 tests | – |
+| Golden-tests tegen Ableton of Apollo | Deels | Xenogenesis heeft tests voor uitgeschreven kleurreeksen uit Ableton | Gepaarde input- en uitvoeropname en geautomatiseerde vergelijking staan open |
+| Tijdgestempelde replay en vergelijking | Deels | Virtuele trace, padnormalisatie en vergelijking van statische Mini MK3-referentiepakketten | Fysieke opnameproef, flash/pulse en Ableton- of Apollo-referentieopnamen |
+| Hardware-test in de pijplijn | Niet gebouwd | – | – |
+| Prestatiemetingen | Deels | Debug-build | Release-build, CPU en opstarttijd niet gemeten |
+
+## 21–23. Interface, prestaties, beveiliging
+
+| Onderdeel | Status | Getest | Wat ontbreekt |
+|---|---|---|---|
+| Schermen: Bibliotheek, Spelen, Studio, Projecten, Instellingen, Profielen | Gebouwd | – | – |
+| Schermen Home, Discover, Now Playing | Niet gebouwd | – | – |
+| Slepen om te importeren, verbindingsstatus, virtuele Launchpad, donker | Gebouwd | – | – |
+| Zoeken en favorieten in de projectbibliotheek | Niet gebouwd | – | – |
+| Offline werken, geen cloud | Gebouwd | – | – |
+| ZIP-, XML- en padbeveiliging, geen code uitvoeren | Gebouwd | Tests | – |
+
+## 25. Documentatie
+
+| Document | Status |
+|---|---|
+| ARCHITECTURE, REPOSITORY_RESEARCH, COMPATIBILITY_MATRIX, SUPPORTED_DEVICES, PROJECT_FORMATS, LAUNCHPAD_HARDWARE, AUDIO_ENGINE, LIGHTING_ENGINE, MUSIC_PROVIDERS, SECURITY, TESTING, PERFORMANCE_BENCHMARKS, KNOWN_LIMITATIONS, THIRD_PARTY_LICENSES, IMPLEMENTATION_PROGRESS | Alle 15 aanwezig |
+
+## Open gedragsvragen
+
+De bestaande Xenogenesis-MIDI bevat gemeten kleurreeksen uit Ableton, beschreven in
+[Xenogenesis LED-trace](research/padplay-compatibility/XENOGENESIS_LED_TRACE.md). De invoer is
+daarbij niet afzonderlijk getijdstempeld. Voor v3.0.1 moet een geïsoleerde opname de aanvang,
+de laatste kleurstap en het overlapgedrag nog bevestigen. Iris staat in Senorita ook achter
+andere MIDI-processors en racks. Het huidige convertermodel geeft hun uitvoernoten en
+loslaatgedrag niet door aan Iris. Project Control verschijnt in alle vijf sets en vereist
+modellering van bedieningsacties en verificatie van de knoppen. De waarschuwingen blijven staan.

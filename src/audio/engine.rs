@@ -45,6 +45,7 @@ pub const OWNER_BEAT: u8 = 0;
 #[allow(dead_code)]
 pub const OWNER_PIANO: u8 = 1;
 pub const OWNER_PROJECT: u8 = 2;
+pub const GROUP_PROJECT_ARRANGEMENT: u8 = 69;
 /// Groepen 70..=127 zijn voor geïmporteerde projecten (choke per pagina, opnieuw starten per pad);
 /// 128 en hoger zijn van de toetsen (128 + noot).
 pub const GROUP_PROJECT_FIRST: u8 = 70;

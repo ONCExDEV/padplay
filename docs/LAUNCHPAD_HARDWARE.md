@@ -29,6 +29,8 @@ Het model wordt herkend aan de MIDI-poortnaam en via een Device Inquiry (`F0 7E 
 ## Wat wel en niet op echte hardware is gecontroleerd
 
 - Een echte Mini MK3 was aangesloten en werd door PadPlay herkend en verbonden.
+- De gebruiker meldt (2026-12-05) dat op de Mini MK3 alles goed werkt, behalve dat de lichten het
+  niet altijd doen. Welke projecten en pads dat zijn, is nog niet vastgesteld.
 - Het randlicht (knoppen boven/rechts, logo) is alleen op het scherm bekeken; **de uitvoer op het
   apparaat is niet visueel gecontroleerd**.
 - Vertraging van knop tot geluid is **niet gemeten** op hardware.

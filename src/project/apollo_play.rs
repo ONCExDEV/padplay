@@ -226,7 +226,9 @@ fn run_device(ctx: &mut Ctx, kind: &Kind, input: Vec<Sig>) -> Vec<Sig> {
                 if *bypass {
                     out.push(s);
                 }
-                out.push(Sig { idx: f(s.idx), ..s });
+                if !*bypass || s.idx != 100 {
+                    out.push(Sig { idx: f(s.idx), ..s });
+                }
             }
             out
         }
@@ -650,12 +652,12 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
                 continue;
             };
             let lit = s.lit();
-            events.push(LightEvent { tick: to_tick(s.t), note, color: if lit { nearest_palette(s.c) } else { 0 }, rgb: lit.then_some(s.c) });
+            events.push(LightEvent { tick: to_tick(s.t), note, color: if lit { nearest_palette(s.c) } else { 0 }, rgb: lit.then_some(s.c), ..Default::default() });
         }
         if events.is_empty() {
             return None;
         }
-        project.lights.push(LightClip { name, ticks_per_beat: TPB, events, skip_silence: false, depth: None });
+        project.lights.push(LightClip { name, ticks_per_beat: TPB, events, ..LightClip::default() });
         Some(project.lights.len() - 1)
     };
 
@@ -888,6 +890,17 @@ mod tests {
         let rel = clip_of(&p, &b.release[0]);
         assert_eq!(rel.events.len(), 2);
         assert_eq!(ms(&p, rel.events[1].tick).round(), 200.0);
+    }
+
+    #[test]
+    fn flip_and_rotate_preserve_one_logo_event_in_bypass() {
+        let mut ctx = Ctx { bpm: 120.0, macros: [0; 4], tracks: &[], lp: None, counters: HashMap::new(), multi_keys: HashMap::new(), truncated: false, dropped_output: 0 };
+        let logo = Sig { t: 0.0, idx: 100, c: RED, layer: 0 };
+        let pad = Sig { idx: 23, ..logo };
+        for (transform, target) in [(Kind::Flip { mode: 0, bypass: true }, 26), (Kind::Rotate { mode: 0, bypass: true }, 62)] {
+            let result = run_device(&mut ctx, &transform, vec![logo, pad]);
+            assert_eq!(result, vec![logo, pad, Sig { idx: target, ..pad }]);
+        }
     }
 
     #[test]

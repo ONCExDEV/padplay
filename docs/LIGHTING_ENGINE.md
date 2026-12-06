@@ -12,9 +12,15 @@
 ## Geïmporteerde projecten (`src/project/runtime.rs`)
 
 - Lichtclips uit MIDI-bestanden spelen paletkleuren (velocity = kleur) op `leds[128]`.
+- `executor.rs` gebruikt dezelfde tijdcursor voor eenmalige en aangehouden lichtclips.
+  Iris compileert paletstappen naar een clip, en UniPack bewaart één cyclus voor `keyLED loop 0`.
+  Een aangehouden clip stopt bij het loslaten van de triggerpad.
 - Lichtclips uit Apollo-projecten hebben echte RGB-kleuren (0–63 per kanaal); die gaan buiten het
   palet om naar het apparaat (Mini MK3: SysEx-type 3).
 - Resonator v3.0-vormen worden nagebootst uit metingen in Ableton (`resonator.rs`).
+- Grid Filter beperkt triggernoten in vaste Filter-stand. Resonator v3.0.1 gebruikt de
+  opgeslagen richtingen en paletstappen voor eenmalige, gesynchroniseerde patronen
+  (`kaskobi.rs`, `resonator.rs`). De v3.0.1-uitvoer blijft aangeduid als benaderd.
 - Depths-lagen: een lichtclip kan een `depth` (kanaal 1–8, laag -3..3) hebben. Dan schrijft hij
   niet rechtstreeks, maar in zijn laag (`put_led`): per kanaal en noot zeven lagen, het lampje toont
   de bovenste laag die aan staat en verandert alleen als die verandert. Zonder `depth` wint de

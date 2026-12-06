@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 13;
+pub const CONVERTER_VERSION: u32 = 25;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -42,6 +42,10 @@ pub struct Project {
     /// Automatiseringslijnen waar `Action::Select` naar verwijst.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automations: Vec<Automation>,
+    /// Sporen met een eigen paginakeuze (zie `PageGroup`). Leeg = alle knoppen volgen `bindings`
+    /// en één gedeelde pagina.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_groups: Vec<PageGroup>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,7 +116,7 @@ pub struct Sample {
     pub gain: f32,
     /// -1 (links) .. 1 (rechts).
     pub pan: f32,
-    /// Halve tonen omhoog/omlaag (wordt nu gemeld, niet toegepast als het niet 0 is).
+    /// Halve tonen omhoog/omlaag. Een verschuiving verandert ook de afspeelduur.
     pub transpose: f32,
     /// Hoeveel de aanslagsterkte het volume bepaalt (0 = niet, 1 = volledig).
     pub vel_to_vol: f32,
@@ -139,6 +143,12 @@ pub struct LightClip {
     /// Lichtlaag (Depths Selector): dit effect schrijft in een laag i.p.v. rechtstreeks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<Depth>,
+    /// Herhaal de clip zolang de startpad wordt vastgehouden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_ticks: Option<u32>,
+    /// Een nieuwe clip stopt andere actieve lichtclips met hetzelfde groepsnummer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choke_group: Option<u8>,
 }
 
 /// Een lichtlaag zoals Depths Selector/Mixer: per kanaal en noot zijn er zeven lagen (-3..=3);
@@ -151,7 +161,7 @@ pub struct Depth {
     pub layer: i8,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LightEvent {
     pub tick: u32,
     pub note: u8,
@@ -160,6 +170,38 @@ pub struct LightEvent {
     /// Echte kleur (R, G, B in 0..=63, zoals Apollo). Gaat voor `color` als hij er is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb: Option<[u8; 3]>,
+    /// Vast, knipperend of pulserend (Launchpad Programmer-modus: MIDI-kanaal 1, 2 of 3).
+    #[serde(default, skip_serializing_if = "LightMode::is_static")]
+    pub mode: LightMode,
+}
+
+/// Hoe een lampje een kleur toont. Zoals de Launchpad Mini MK3 in Programmer-modus:
+/// - `Flash`: wisselt elke tel tussen de vorige (vaste of pulserende) kleur en deze kleur, elk
+///   een halve tel;
+/// - `Pulse`: deze kleur pulseert, twee tellen per golf.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum LightMode {
+    #[default]
+    Static,
+    Flash,
+    Pulse,
+}
+
+impl LightMode {
+    pub fn is_static(&self) -> bool {
+        *self == LightMode::Static
+    }
+
+    /// Uit het MIDI-kanaal (0-gebaseerd) van een lichtnoot; `None` voor een kanaal zonder
+    /// bekende betekenis op de Launchpad.
+    pub fn from_channel(channel: u8) -> Option<Self> {
+        match channel {
+            0 => Some(LightMode::Static),
+            1 => Some(LightMode::Flash),
+            2 => Some(LightMode::Pulse),
+            _ => None,
+        }
+    }
 }
 
 impl LightClip {
@@ -283,6 +325,8 @@ pub struct Timeline {
     /// Pagina aan het begin (als de tijdlijn zelf niet met een paginaknop begint).
     pub start_page: usize,
     pub notes: Vec<TimelineNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<TimelineAudio>,
     /// Paletkleur van de aanwijzingen zoals het project die instelt (bijv. Kaskobi "Set Notes").
     #[serde(default)]
     pub guide_color: Option<u8>,
@@ -295,6 +339,20 @@ pub struct Timeline {
 pub struct PageChange {
     pub beat: f64,
     pub page: usize,
+}
+
+/// Knoppen van een spoor met een eigen paginakeuze. In Ableton heeft elk spoor zijn eigen
+/// ketenkiezer; in het arrangement volgt die zijn eigen automatisering, ook als die van de andere
+/// sporen afwijkt. Bij vrij spelen wisselen paginaknoppen alle groepen tegelijk.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PageGroup {
+    /// Naam van het spoor (voor het rapport).
+    pub name: String,
+    pub bindings: Vec<Binding>,
+    /// Pagina aan het begin van het arrangement.
+    pub start_page: usize,
+    /// Paginawissels in het arrangement, in tellen (zelfde tellen als de uitvoeringstijdlijn).
+    pub page_changes: Vec<PageChange>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -332,9 +390,16 @@ pub struct TimelineNote {
     pub velocity: u8,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TimelineAudio {
+    pub beat: f64,
+    pub len: f64,
+    pub sample: usize,
+}
+
 impl Timeline {
     pub fn length_beats(&self) -> f64 {
-        self.notes.iter().map(|n| n.beat + n.len).fold(0.0, f64::max)
+        self.notes.iter().map(|n| n.beat + n.len).chain(self.audio.iter().map(|a| a.beat + a.len)).fold(0.0, f64::max)
     }
 }
 
@@ -367,7 +432,9 @@ impl Compat {
 
     /// Kan de speler het project starten?
     pub fn can_play(self) -> bool {
-        matches!(self, Compat::FullySupported | Compat::Playable | Compat::PartiallySupported | Compat::MissingAssets)
+        // Oudere imports gebruikten UnsupportedDevices zodra er één onbekend device was,
+        // nadat al bevestigd was dat het project afspeelbare onderdelen bevatte.
+        matches!(self, Compat::FullySupported | Compat::Playable | Compat::PartiallySupported | Compat::MissingAssets | Compat::UnsupportedDevices)
     }
 }
 
@@ -489,16 +556,18 @@ impl Report {
     pub fn finish(&mut self) {
         self.devices.sort_by(|a, b| a.support.cmp(&b.support).then(a.name.cmp(&b.name)));
         let audio = self.area_level(AREA_AUDIO);
+        let lights = self.area_level(AREA_LIGHTS);
         let pads = self.area_level(AREA_PADS);
-        self.status = if self.issues.iter().any(|i| i.severity == Severity::Error) && (audio != Level::Full && audio != Level::Partial) {
+        let has_audio = matches!(audio, Level::Full | Level::Partial);
+        let has_lights = matches!(lights, Level::Full | Level::Partial);
+        let has_autoplay_audio = has_audio && self.area_level(AREA_AUTOPLAY) == Level::Full;
+        self.status = if self.issues.iter().any(|i| i.severity == Severity::Error) && !has_audio {
             Compat::InvalidProject
-        } else if audio == Level::None || (audio == Level::Absent && !matches!(self.area_level(AREA_LIGHTS), Level::Full | Level::Partial)) || matches!(pads, Level::None | Level::Absent) {
+        } else if !(has_audio || has_lights) || (matches!(pads, Level::None | Level::Absent) && !has_autoplay_audio) {
             Compat::UnsupportedProject
         } else if !self.missing_files.is_empty() {
             Compat::MissingAssets
-        } else if self.devices.iter().any(|d| d.support == Support::Unknown) {
-            Compat::UnsupportedDevices
-        } else if self.areas.iter().any(|a| a.level == Level::None) {
+        } else if self.devices.iter().any(|d| d.support == Support::Unknown) || self.areas.iter().any(|a| a.level == Level::None) {
             Compat::PartiallySupported
         } else if self.areas.iter().any(|a| a.level == Level::Partial) || self.devices.iter().any(|d| matches!(d.support, Support::Unsupported | Support::Approximated)) {
             Compat::Playable
@@ -528,7 +597,7 @@ impl Project {
             }
         }
         let mut used = vec![false; self.lights.len()];
-        for b in &mut self.bindings {
+        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())) {
             for a in b.press.iter_mut().chain(b.release.iter_mut()) {
                 visit(a, &mut |c| {
                     if let Some(u) = used.get_mut(*c) {
@@ -553,7 +622,7 @@ impl Project {
             i += 1;
             used[i - 1]
         });
-        for b in &mut self.bindings {
+        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())) {
             for a in b.press.iter_mut().chain(b.release.iter_mut()) {
                 visit(a, &mut |c| {
                     if let Some(&n) = new_index.get(*c) {
@@ -575,7 +644,15 @@ impl Project {
         if !(20.0..=400.0).contains(&self.bpm) {
             return Err(format!("ongeldig tempo {}", self.bpm));
         }
-        for b in &self.bindings {
+        if self.page_groups.len() > 32 {
+            return Err("te veel paginagroepen".into());
+        }
+        for g in &self.page_groups {
+            if g.start_page >= self.pages.len() || g.page_changes.iter().any(|c| c.page >= self.pages.len() || !c.beat.is_finite()) || g.page_changes.len() > 100_000 {
+                return Err("paginagroep met een pagina die niet bestaat".into());
+            }
+        }
+        for b in self.all_bindings() {
             if b.page >= self.pages.len() {
                 return Err(format!("knop op pagina {} die niet bestaat", b.page + 1));
             }
@@ -611,12 +688,30 @@ impl Project {
                 return Err("ongeldige automatiseringslijn".into());
             }
         }
+        for clip in &self.lights {
+            if let Some(period) = clip.repeat_ticks {
+                let origin = if clip.skip_silence { clip.first_tick() } else { 0 };
+                let span = clip.events.last().map_or(0, |event| event.tick.saturating_sub(origin));
+                if clip.events.is_empty() || period < span || f64::from(period) / f64::from(clip.ticks_per_beat.max(1)) * 60.0 / self.bpm < 0.001 {
+                    return Err("lichtlus met ongeldige lengte".into());
+                }
+            }
+        }
         for s in &self.samples {
             if s.file.contains("..") || s.file.contains(':') || s.file.starts_with('/') || s.file.starts_with('\\') {
                 return Err("ongeldig bestandspad in project".into());
             }
             if s.end <= s.start || s.source_rate == 0 {
                 return Err("klank met ongeldige lengte".into());
+            }
+        }
+        for t in &self.timelines {
+            if t.audio.len() > 20_000
+                || t.audio.iter().any(|a| {
+                    !a.beat.is_finite() || !(0.0..=2_000_000.0).contains(&a.beat) || !a.len.is_finite() || !(0.0..=1_000_000.0).contains(&a.len) || a.len == 0.0 || a.sample >= self.samples.len()
+                })
+            {
+                return Err("arrangement met ongeldige audioclip".into());
             }
         }
         for p in &self.page_buttons {
@@ -627,7 +722,24 @@ impl Project {
         Ok(())
     }
 
-    /// De knop voor (pagina, noot), als die er is.
+    /// Alle knoppen: de gedeelde en die van de paginagroepen.
+    pub fn all_bindings(&self) -> impl Iterator<Item = &Binding> {
+        self.bindings.iter().chain(self.page_groups.iter().flat_map(|g| &g.bindings))
+    }
+
+    /// Doet (pagina, noot) iets, in de gedeelde knoppen of in een paginagroep?
+    pub fn has_binding(&self, page: usize, note: u8) -> bool {
+        self.all_bindings().any(|b| b.page == page && b.note == note)
+    }
+
+    /// De knop voor (pagina, noot) in groep `group` (0 = gedeeld, n = `page_groups[n - 1]`).
+    pub fn group_binding(&self, group: usize, page: usize, note: u8) -> Option<&Binding> {
+        let list = if group == 0 { &self.bindings } else { &self.page_groups.get(group - 1)?.bindings };
+        list.iter().find(|b| b.page == page && b.note == note)
+    }
+
+    /// De gedeelde knop voor (pagina, noot), als die er is.
+    #[cfg(test)]
     pub fn binding(&self, page: usize, note: u8) -> Option<&Binding> {
         self.bindings.iter().find(|b| b.page == page && b.note == note)
     }
@@ -709,7 +821,10 @@ mod tests {
         assert_eq!(r.status, Compat::Playable);
         r.device("Raar device", Support::Unknown, "");
         r.finish();
-        assert_eq!(r.status, Compat::UnsupportedDevices);
+        assert_eq!(r.status, Compat::PartiallySupported);
+        assert!(r.status.can_play());
+        assert_eq!(r.devices[0].support, Support::Unknown);
+        assert!(Compat::UnsupportedDevices.can_play());
         r.missing_files.push("x.wav".into());
         r.finish();
         assert_eq!(r.status, Compat::MissingAssets);

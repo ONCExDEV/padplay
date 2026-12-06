@@ -71,6 +71,41 @@ pub enum Shape {
     Shutter,
     Fire,
     Dissolve,
+    // Added in v5: één knop
+    Dot,
+    Blink,
+    Breathe,
+    Crosshair,
+    Frame,
+    // Figuren (plaatjes op de hele grid)
+    Smiley,
+    MusicNote,
+    Check,
+    Crown,
+    Sun,
+    Moon,
+    Flower,
+    Arrow,
+    // Cijfers en letters
+    Countdown,
+    Counter,
+    Letter,
+    // Beweging
+    Clock,
+    Spinner,
+    Propeller,
+    Spotlight,
+    Typewriter,
+    Heartbeat,
+    // Deeltjes
+    Starfield,
+    Snow,
+    Bubbles,
+    Noise,
+    // Grid
+    Curtain,
+    Stack,
+    Stripes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,9 +117,14 @@ pub enum ShapeGroup {
     Particles,
     Motion,
     Full,
+    Figures,
+    Text,
 }
 
 impl ShapeGroup {
+    pub const ALL: [ShapeGroup; 9] =
+        [ShapeGroup::Pad, ShapeGroup::Rings, ShapeGroup::Lines, ShapeGroup::Sweeps, ShapeGroup::Particles, ShapeGroup::Motion, ShapeGroup::Full, ShapeGroup::Figures, ShapeGroup::Text];
+
     pub fn name(self) -> &'static str {
         match self {
             ShapeGroup::Pad => "Op de pad",
@@ -94,12 +134,14 @@ impl ShapeGroup {
             ShapeGroup::Particles => "Deeltjes",
             ShapeGroup::Motion => "Beweging",
             ShapeGroup::Full => "Hele grid",
+            ShapeGroup::Figures => "Figuren",
+            ShapeGroup::Text => "Cijfers en letters",
         }
     }
 }
 
 impl Shape {
-    pub const ALL: [Shape; 52] = [
+    pub const ALL: [Shape; 81] = [
         Shape::Glow,
         Shape::Pulse,
         Shape::Hold,
@@ -152,6 +194,35 @@ impl Shape {
         Shape::Shutter,
         Shape::Fire,
         Shape::Dissolve,
+        Shape::Dot,
+        Shape::Blink,
+        Shape::Breathe,
+        Shape::Crosshair,
+        Shape::Frame,
+        Shape::Smiley,
+        Shape::MusicNote,
+        Shape::Check,
+        Shape::Crown,
+        Shape::Sun,
+        Shape::Moon,
+        Shape::Flower,
+        Shape::Arrow,
+        Shape::Countdown,
+        Shape::Counter,
+        Shape::Letter,
+        Shape::Clock,
+        Shape::Spinner,
+        Shape::Propeller,
+        Shape::Spotlight,
+        Shape::Typewriter,
+        Shape::Heartbeat,
+        Shape::Starfield,
+        Shape::Snow,
+        Shape::Bubbles,
+        Shape::Noise,
+        Shape::Curtain,
+        Shape::Stack,
+        Shape::Stripes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -208,36 +279,68 @@ impl Shape {
             Shape::Shutter => "Luiken",
             Shape::Fire => "Vlammen",
             Shape::Dissolve => "Oplossen",
+            Shape::Dot => "Stip",
+            Shape::Blink => "Knipperen",
+            Shape::Breathe => "Ademen",
+            Shape::Crosshair => "Vizier",
+            Shape::Frame => "Kader",
+            Shape::Smiley => "Smiley",
+            Shape::MusicNote => "Muzieknoot",
+            Shape::Check => "Vinkje",
+            Shape::Crown => "Kroon",
+            Shape::Sun => "Zon",
+            Shape::Moon => "Maan",
+            Shape::Flower => "Bloem",
+            Shape::Arrow => "Pijl",
+            Shape::Countdown => "Aftellen",
+            Shape::Counter => "Teller",
+            Shape::Letter => "Letters",
+            Shape::Clock => "Klok",
+            Shape::Spinner => "Laden",
+            Shape::Propeller => "Propeller",
+            Shape::Spotlight => "Spot",
+            Shape::Typewriter => "Typemachine",
+            Shape::Heartbeat => "Hartslag",
+            Shape::Starfield => "Sterrenveld",
+            Shape::Snow => "Sneeuwvlokken",
+            Shape::Bubbles => "Zeepbellen",
+            Shape::Noise => "Ruis",
+            Shape::Curtain => "Gordijn",
+            Shape::Stack => "Stapelen",
+            Shape::Stripes => "Strepen",
         }
     }
 
     pub fn group(self) -> ShapeGroup {
         use Shape::*;
         match self {
-            Glow | Pulse | Hold => ShapeGroup::Pad,
-            Ripple | Rings | Burst | Implode | Square | Diamond | Corners | Echo => ShapeGroup::Rings,
-            Plus | XCross | Star | Row | Column | Laser | Comet | Lightning => ShapeGroup::Lines,
-            Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter => ShapeGroup::Sweeps,
-            Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix => ShapeGroup::Particles,
-            Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit => ShapeGroup::Motion,
-            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve => ShapeGroup::Full,
+            Glow | Pulse | Hold | Dot | Blink | Breathe => ShapeGroup::Pad,
+            Ripple | Rings | Burst | Implode | Square | Diamond | Corners | Echo | Frame => ShapeGroup::Rings,
+            Plus | XCross | Star | Row | Column | Laser | Comet | Lightning | Crosshair => ShapeGroup::Lines,
+            Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter | Curtain | Stripes => ShapeGroup::Sweeps,
+            Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
+            Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat => ShapeGroup::Motion,
+            Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve | Stack => ShapeGroup::Full,
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow => ShapeGroup::Figures,
+            Countdown | Counter | Letter => ShapeGroup::Text,
         }
     }
 
     /// Does the direction setting change anything?
     pub fn uses_direction(self) -> bool {
         use Shape::*;
-        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix)
+        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix | Arrow | Stripes)
     }
 
     /// Hoe deze vorm doorgaat in een lang effect.
     pub fn sustain(self) -> Sustain {
         use Shape::*;
         match self {
-            Glow | Pulse | Hold | Sparkle | Spiral | Strobe | Checker | Glitch | Flash | Shutter => Sustain::Hold(0.0),
+            Glow | Pulse | Hold | Sparkle | Spiral | Strobe | Checker | Glitch | Flash | Shutter | Dot | Blink | Breathe | Crosshair | Curtain => Sustain::Hold(0.0),
             Echo => Sustain::Hold(0.1),
+            Frame | Smiley | MusicNote | Check | Crown | Sun | Moon | Flower => Sustain::Hold(0.3),
             Heart => Sustain::Hold(0.4),
-            Radar | Border | Tunnel | Equalizer | Scanner | Plasma | Pinwheel | Waves | Orbit | Fire | Helix | Fill => Sustain::Hold(0.5),
+            Radar | Border | Tunnel | Equalizer | Scanner | Plasma | Pinwheel | Waves | Orbit | Fire | Helix | Fill | Clock | Spinner | Propeller | Spotlight | Noise | Stripes => Sustain::Hold(0.5),
             _ => Sustain::Repeat,
         }
     }
@@ -295,6 +398,28 @@ impl Shape {
             Shutter => 0.9,
             Fire => 1.8,
             Dissolve => 1.2,
+            Dot => 0.6,
+            Blink => 1.0,
+            Breathe => 2.0,
+            Crosshair => 0.7,
+            Frame => 0.8,
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower => 1.2,
+            Arrow => 1.2,
+            Countdown => 2.4,
+            Counter | Letter => 0.9,
+            Clock => 2.0,
+            Spinner => 1.2,
+            Propeller => 1.6,
+            Spotlight => 3.0,
+            Typewriter => 2.4,
+            Heartbeat => 1.4,
+            Starfield => 1.6,
+            Snow => 3.0,
+            Bubbles => 2.4,
+            Noise => 0.9,
+            Curtain => 1.2,
+            Stack => 3.0,
+            Stripes => 1.6,
         }
     }
 
@@ -621,6 +746,9 @@ pub struct LightFx {
     pub saturation: f32,
     /// Kleur laten verschuiven: graden van de kleurencirkel per seconde.
     pub hue_drift: f32,
+    /// Blijven tot de volgende: 0 = uit, 1..=8 = groep. Het licht blijft doorgaan tot een pad met
+    /// een effect in dezelfde groep wordt ingedrukt; die neemt het dan over.
+    pub latch: u8,
 }
 
 impl Default for LightFx {
@@ -647,12 +775,17 @@ impl Default for LightFx {
             flicker: 0.0,
             saturation: 1.0,
             hue_drift: 0.0,
+            latch: 0,
         }
     }
 }
 
 /// Langste instelbare duur (s).
 pub const MAX_LENGTH: f32 = 60.0;
+/// Aantal groepen voor "blijven tot de volgende".
+pub const LATCH_GROUPS: u8 = 8;
+/// Hoe lang een blijvend licht maximaal doorgaat (s) als niets het overneemt.
+pub const LATCH_SECS: f32 = 3600.0;
 /// Langste wachttijd en in-/uitfaden (s).
 pub const MAX_TIMING: f32 = 10.0;
 
@@ -666,9 +799,19 @@ impl LightFx {
         self.shape.base_duration() / self.speed.clamp(0.2, 5.0) as f64
     }
 
+    /// Blijft dit licht staan tot een ander in dezelfde groep het overneemt?
+    pub fn latched(&self) -> bool {
+        (1..=LATCH_GROUPS).contains(&self.latch)
+    }
+
+    /// Ingestelde duur (s); een blijvend licht duurt (bijna) eindeloos.
+    fn wanted_length(&self) -> f32 {
+        if self.latched() { LATCH_SECS } else { self.length.min(MAX_LENGTH) }
+    }
+
     /// Duurt het effect langer dan één keer de animatie?
     pub fn is_long(&self) -> bool {
-        self.length as f64 > self.cycle() + 1e-3
+        self.wanted_length() as f64 > self.cycle() + 1e-3
     }
 
     /// Totale duur (s), zonder de wachttijd vooraf. Lang genoeg voor het in- en uitfaden.
@@ -678,7 +821,7 @@ impl LightFx {
         if !self.is_long() {
             return cycle.max(fades);
         }
-        let len = self.length.min(MAX_LENGTH) as f64;
+        let len = self.wanted_length() as f64;
         let d = match self.shape.sustain() {
             // Hele herhalingen, zodat het netjes eindigt.
             Sustain::Repeat => (len / cycle).round().max(1.0) * cycle,
@@ -704,7 +847,9 @@ impl LightFx {
             s.push_str(" · ");
             s.push_str(self.direction.arrow());
         }
-        if self.is_long() {
+        if self.latched() {
+            s.push_str(&format!(" · blijft (groep {})", self.latch));
+        } else if self.is_long() {
             s.push_str(&format!(" · {:.0} s", self.duration()));
         }
         if self.neon {
@@ -1494,9 +1639,346 @@ impl Instance {
                 let v = smooth((a - t_on) / 0.06).min(smooth((t_off - a) / 0.06));
                 (v, hash(seed, ci + 3, ri + 3))
             }
+            // ---- Eén knop ----
+            Dot => {
+                // Precies de pad (groter = ook de buren), hard aan en aan het eind uit.
+                let v = if d < hard_radius(s) { 1.0 } else { 0.0 };
+                (v * if fa < 0.8 { 1.0 } else { (1.0 - fa) / 0.2 }, d / 6.0)
+            }
+            Blink => {
+                let on = (t * 4.0).fract() < 0.5;
+                (if on && d < hard_radius(s) { 1.0 - fa * 0.3 } else { 0.0 }, d / 6.0)
+            }
+            Breathe => {
+                let v = 0.5 - 0.5 * (t * TAU).cos();
+                (if d < hard_radius(s) { v } else { 0.0 }, d / 6.0)
+            }
+            Crosshair => {
+                let on = dx.abs() < w || dy.abs() < w;
+                (if on { if fa < 0.6 { 1.0 } else { (1.0 - fa) / 0.4 } } else { 0.0 }, d / 8.0)
+            }
+            Frame => {
+                let dc = dx.abs().max(dy.abs());
+                let r = s.round().max(1.0);
+                let mut v = if (dc - r).abs() < 0.5 { 1.0 } else { 0.0 };
+                if d < 0.5 {
+                    v = 0.45;
+                }
+                (v * envelope(fa, 0.05, 0.4), dc / 4.0)
+            }
+            // ---- Figuren ----
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower => {
+                let bits = match self.fx.shape {
+                    Smiley => &ICON_SMILEY,
+                    MusicNote => &ICON_NOTE,
+                    Check => &ICON_CHECK,
+                    Crown => &ICON_CROWN,
+                    Sun => &ICON_SUN,
+                    Moon => &ICON_MOON,
+                    _ => &ICON_FLOWER,
+                };
+                let on = bitmap8(bits, col, row);
+                // Verschijnt vanaf de pad, ademt zachtjes en dooft uit.
+                let reveal = smooth(((fa / 0.15) * 12.0 - d) / 1.5);
+                let breathe = 0.85 + 0.15 * (t * TAU).cos();
+                (if on { reveal * breathe * envelope(fa, 0.0, 0.35) } else { 0.0 }, row / 7.0)
+            }
+            Arrow => {
+                // Een pijl die in de gekozen richting over de grid schuift.
+                let (cx, cy) = (col - 3.5, row - 3.5);
+                let along = cx * ux + cy * uy - (-6.5 + a * 13.0);
+                let across = (-cx * uy + cy * ux).abs();
+                let thick = 0.55 * s.clamp(1.0, 2.0);
+                let shaft = (-3.5..=0.6).contains(&along) && across < thick;
+                let head = (0.0..=3.0).contains(&along) && across <= (3.0 - along) + 0.3;
+                (if shaft || head { 1.0 } else { 0.0 }, ((along + 3.5) / 6.5).clamp(0.0, 1.0))
+            }
+            // ---- Cijfers en letters ----
+            Countdown => {
+                // 3, 2, 1: elk cijfer springt op en dooft weer.
+                let k = (a * 3.0).floor().min(2.0);
+                let digit = 3 - k as usize;
+                let local = a * 3.0 - k;
+                let on = glyph(&FONT5X7[digit], 5, 1, 0, col, row);
+                (if on { envelope(local, 0.05, 0.3) } else { 0.0 }, k / 2.0)
+            }
+            Counter => {
+                // Telt bij elke druk één verder (1..99); in een lang effect telt hij zelf door.
+                let n = ph.n % 99 + 1;
+                let on = if n < 10 {
+                    glyph(&FONT5X7[n as usize], 5, 1, 0, col, row)
+                } else {
+                    glyph(&DIGITS3X5[(n / 10) as usize], 3, 0, 1, col, row) || glyph(&DIGITS3X5[(n % 10) as usize], 3, 4, 1, col, row)
+                };
+                (if on { envelope(a, 0.05, 0.3) } else { 0.0 }, row / 7.0)
+            }
+            Letter => {
+                // Elke druk de volgende letter: A, B, C…
+                let k = 10 + (ph.n % 26) as usize;
+                let on = glyph(&FONT5X7[k], 5, 1, 0, col, row);
+                (if on { envelope(a, 0.05, 0.3) } else { 0.0 }, row / 7.0)
+            }
+            // ---- Beweging ----
+            Clock => {
+                // Een wijzer die vanaf twaalf uur rond de pad draait.
+                let hand = -PI / 2.0 + t * TAU;
+                let diff = angle_diff(dy.atan2(dx), hand);
+                let len = 3.0 * s.clamp(0.6, 2.0);
+                let mut v = if d <= len + 0.3 && diff * d.max(0.5) < 0.55 { 1.0 } else { 0.0 };
+                if d < 0.5 {
+                    v = 1.0;
+                }
+                (v * envelope(fa, 0.05, 0.2), (d / len).min(1.0))
+            }
+            Spinner => {
+                // Een laadrondje om de pad: één fel puntje met een staart.
+                let r = 1.5 * s.clamp(0.7, 2.5);
+                if (d - r).abs() >= 0.75 {
+                    return (0.0, 0.0);
+                }
+                let diff = (t * TAU * 1.5 - dy.atan2(dx)).rem_euclid(TAU);
+                let v = (-diff * 1.2).exp().max(0.08);
+                (v * envelope(fa, 0.05, 0.2), diff / TAU)
+            }
+            Propeller => {
+                // Een lange lijn door de pad die rondjes draait.
+                let ang = t * TAU * 0.75;
+                let perp = (dx * ang.sin() - dy * ang.cos()).abs();
+                let mut v = gauss(perp, 0.55 * s);
+                if d < 0.5 {
+                    v = 1.0;
+                }
+                (v * envelope(fa, 0.05, 0.2), d / 8.0)
+            }
+            Spotlight => {
+                // Een zachte lichtvlek die vanaf de pad over de grid zwerft.
+                let ph0 = hash(seed, 4, 4) * TAU;
+                let k = smooth(t * 3.0);
+                let tx = 3.5 + 3.0 * (t * TAU * 0.37 + ph0).sin();
+                let ty = 3.5 + 3.0 * (t * TAU * 0.29 + ph0 * 1.3).cos();
+                let (sx, sy) = (ox + (tx - ox) * k, oy + (ty - oy) * k);
+                let dd = ((col - sx).powi(2) + (row - sy).powi(2)).sqrt();
+                (gauss(dd, 1.3 * s) * envelope(fa, 0.05, 0.2), (dd / 4.0).min(1.0))
+            }
+            Typewriter => {
+                // Pads gaan één voor één aan in leesvolgorde, vanaf de pad.
+                let start = oy.round().clamp(0.0, 7.0) * 8.0 + ox.round().clamp(0.0, 7.0);
+                let idx = (row.round() * 8.0 + col.round() - start).rem_euclid(64.0);
+                let typed = a * 80.0;
+                let v = if idx < typed { if typed - idx < 1.0 { 1.0 } else { 0.75 } } else { 0.0 };
+                (v * envelope(a, 0.0, 0.2), idx / 64.0)
+            }
+            Heartbeat => {
+                // Een hartslaglijn (ECG) die van links naar rechts door de rij van de pad loopt.
+                let (oxc, oyc) = (ox.round().clamp(0.0, 7.0), oy.round().clamp(0.0, 7.0));
+                let head = -1.0 + a * 14.0;
+                let tail = 5.0;
+                let x = head - col;
+                if !(0.0..=tail).contains(&x) {
+                    return (0.0, 0.0);
+                }
+                let k = (col.round() - oxc) as i32;
+                let peak = match k {
+                    0 => -2.5 * s.clamp(0.6, 1.4),
+                    1 => 1.5,
+                    _ => 0.0,
+                };
+                let target = oyc + peak;
+                let (lo, hi) = (oyc.min(target).round(), oyc.max(target).round());
+                let on = if k == 0 || k == 1 { row >= lo - 0.5 && row <= hi + 0.5 } else { (row - oyc).abs() < 0.5 };
+                (if on { 1.0 - x / tail } else { 0.0 }, col / 7.0)
+            }
+            // ---- Deeltjes ----
+            Starfield => {
+                // Sterren die vanaf de pad naar buiten vliegen en steeds sneller gaan.
+                let mut best = (0.0f32, 0.0f32);
+                for k in 0..16 {
+                    let t0 = hash(seed, k, 51) * 0.6;
+                    if a < t0 {
+                        continue;
+                    }
+                    let tt = (a - t0) / (1.0 - t0);
+                    let ang = hash(seed, k, 50) * TAU;
+                    let r = 0.3 + tt * tt * 11.0;
+                    let (px, py) = (ox + r * ang.cos(), oy + r * ang.sin());
+                    let dd = ((col - px).powi(2) + (row - py).powi(2)).sqrt();
+                    let v = gauss(dd, 0.55) * (0.3 + 0.7 * tt);
+                    if v > best.0 {
+                        best = (v, k as f32 / 16.0);
+                    }
+                }
+                best
+            }
+            Snow => {
+                // Rustig vallende vlokken.
+                let c = col.round() as i32;
+                if c != ox.round() as i32 && hash(seed, c, 60) > 0.55 * s.clamp(0.5, 1.8) {
+                    return (0.0, 0.0);
+                }
+                let mut v = 0.0f32;
+                for k in 0..2 {
+                    let t0 = hash(seed, c, 61 + k) * 0.3 + k as f32 * 0.3;
+                    let y = -1.0 + (a - t0) * 11.0 * (0.8 + 0.4 * hash(seed, c, 63 + k));
+                    if a >= t0 {
+                        v = v.max(gauss(row - y, 0.45));
+                    }
+                }
+                (v, hash(seed, c, 65))
+            }
+            Bubbles => {
+                // Bellen (ringetjes) die van onder naar boven stijgen.
+                let mut best = (0.0f32, 0.0f32);
+                for k in 0..6 {
+                    let t0 = if k == 0 { 0.0 } else { hash(seed, k, 71) * 0.5 };
+                    if a < t0 {
+                        continue;
+                    }
+                    let tt = (a - t0) / (1.0 - t0);
+                    let x0 = if k == 0 { ox } else { hash(seed, k, 70) * 7.0 };
+                    let bx = x0 + 0.5 * (tt * 9.0).sin();
+                    let by = 8.5 - tt * 11.0;
+                    let r = 0.7 + hash(seed, k, 72) * 0.7 * s.clamp(0.5, 2.0);
+                    let dd = ((col - bx).powi(2) + (row - by).powi(2)).sqrt();
+                    let v = gauss(dd - r, 0.35);
+                    if v > best.0 {
+                        best = (v, k as f32 / 6.0);
+                    }
+                }
+                best
+            }
+            Noise => {
+                // Ruis zoals een oude tv: elke pad een willekeurige helderheid.
+                let frame = (t * 24.0) as i32;
+                let (ci, ri) = (col as i32, row as i32);
+                let v = hash(seed, ci + frame * 31, ri + frame * 17).powf(1.5 / s.clamp(0.5, 3.0));
+                (v * envelope(fa, 0.05, 0.3), hash(seed, ci + frame, ri + 5))
+            }
+            // ---- Grid ----
+            Curtain => {
+                // Gordijnen die van links en rechts naar de kolom van de pad dichtgaan, en weer open.
+                let close = (PI * t).sin().abs();
+                let far = ox.max(7.0 - ox) + 0.5;
+                let edge = far * (1.0 - close);
+                let dist = dx.abs();
+                let v = if dist >= edge - 0.5 { 1.0 } else { gauss(dist - edge + 0.5, 0.5) };
+                (v * (0.35 + 0.65 * close), (dist / 7.0).clamp(0.0, 1.0))
+            }
+            Stack => {
+                // Blokjes vallen één voor één en stapelen op vanaf de bodem (zoals een puzzelspel).
+                let rows = (4.0 * s).round().clamp(1.0, 8.0) as i32;
+                let blocks = rows * 8;
+                let (c, r) = (col.round() as i32, row.round() as i32);
+                let mut v = 0.0f32;
+                for i in 0..blocks {
+                    let level = i / 8;
+                    if ((i % 8) * 3 + level * 5) % 8 != c {
+                        continue;
+                    }
+                    let target = 7 - level;
+                    let t_i = i as f32 / blocks as f32 * 0.7;
+                    if a < t_i {
+                        break;
+                    }
+                    let y = -1.0 + (a - t_i) * 45.0;
+                    if y >= target as f32 {
+                        if r == target {
+                            v = 1.0;
+                        }
+                    } else if (row - y).abs() < 0.5 {
+                        v = 1.0;
+                    }
+                }
+                (v * envelope(a, 0.0, 0.15), (7.0 - row) / 7.0)
+            }
+            Stripes => {
+                // Schuine strepen die over de hele grid schuiven.
+                let band = ((p + q * 0.6) / (2.0 * s) - t * 2.5).rem_euclid(1.0);
+                (if band < 0.45 { envelope(fa, 0.05, 0.25) } else { 0.0 }, ((p - pmin) / span).clamp(0.0, 1.0))
+            }
         }
     }
 }
+
+/// Straal van "precies de pad" (groter = ook de buren).
+fn hard_radius(s: f32) -> f32 {
+    0.5 + (s - 1.0).max(0.0) * 0.9
+}
+
+/// Kleinste hoek tussen twee richtingen (0..PI).
+fn angle_diff(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(TAU);
+    d.min(TAU - d)
+}
+
+/// Staat de pad (col, row) aan in een plaatje van 8×8 (bit 7 = kolom 0)?
+fn bitmap8(bits: &[u8; 8], col: f32, row: f32) -> bool {
+    let (c, r) = (col.round() as i32, row.round() as i32);
+    if !(0..8).contains(&c) || !(0..8).contains(&r) {
+        return false;
+    }
+    bits[r as usize] >> (7 - c) & 1 == 1
+}
+
+/// Staat de pad aan in een teken van `width` breed (bovenste bit = linkerkolom), geplaatst op (x0, y0)?
+fn glyph(rows: &[u8], width: i32, x0: i32, y0: i32, col: f32, row: f32) -> bool {
+    let (c, r) = (col.round() as i32 - x0, row.round() as i32 - y0);
+    if c < 0 || c >= width || r < 0 || r >= rows.len() as i32 {
+        return false;
+    }
+    rows[r as usize] >> (width - 1 - c) & 1 == 1
+}
+
+const ICON_SMILEY: [u8; 8] = [0x3C, 0x42, 0xA5, 0x81, 0xA5, 0x99, 0x42, 0x3C];
+const ICON_NOTE: [u8; 8] = [0x1F, 0x1F, 0x11, 0x11, 0x11, 0x77, 0x66, 0x00];
+const ICON_CHECK: [u8; 8] = [0x00, 0x01, 0x03, 0x06, 0xCC, 0x78, 0x30, 0x00];
+const ICON_CROWN: [u8; 8] = [0x00, 0x99, 0xDB, 0xFF, 0xFF, 0x7E, 0x7E, 0x00];
+const ICON_SUN: [u8; 8] = [0x99, 0x42, 0x3C, 0xBD, 0xBD, 0x3C, 0x42, 0x99];
+const ICON_MOON: [u8; 8] = [0x38, 0x70, 0xE0, 0xE0, 0xE0, 0xF1, 0x7E, 0x3C];
+const ICON_FLOWER: [u8; 8] = [0x18, 0x24, 0x5A, 0x24, 0x18, 0x08, 0x1C, 0x08];
+
+/// Cijfers 0-9 en letters A-Z, 5 breed en 7 hoog.
+const FONT5X7: [[u8; 7]; 36] = [
+    [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+    [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+    [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+    [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+    [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+    [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+    [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+    [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+    [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+    [0x0E, 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11],
+    [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+    [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+    [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+    [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+    [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+    [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+    [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+    [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+    [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+    [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+    [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+    [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+    [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+    [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+    [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+    [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+    [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+    [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+    [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+    [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+    [0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04],
+    [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+];
+
+/// Kleine cijfers 0-9, 3 breed en 5 hoog (voor twee cijfers naast elkaar).
+const DIGITS3X5: [[u8; 5]; 10] =
+    [[7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1], [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]];
 
 /// The four corners of the grid.
 const CORNER_POINTS: [(f32, f32); 4] = [(0.0, 0.0), (7.0, 0.0), (0.0, 7.0), (7.0, 7.0)];
@@ -1757,5 +2239,55 @@ mod tests {
         let fx = LightFx { saturation: 0.0, ..LightFx::new(Shape::Hold, Rgb::new(255, 0, 0)) };
         let c = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0).sample(3.0, 3.0, 0.1);
         assert!(c.r == c.g && c.g == c.b && c.r > 0, "{c:?}");
+    }
+
+    /// Welke pads branden op tijd `t` (8 rijen als tekst, '#' = aan).
+    fn picture(fx: LightFx, origin: (f32, f32), n: u32, t: f64) -> Vec<String> {
+        let inst = Instance::new(fx, origin, 0.0, 1.0, 3, n);
+        (0..8).map(|r| (0..8).map(|c| if inst.sample(c as f32, r as f32, t).is_off() { '.' } else { '#' }).collect()).collect()
+    }
+
+    #[test]
+    fn letters_and_numbers_are_readable() {
+        let mid = |fx: LightFx| fx.duration() * 0.5;
+        let letter = LightFx::new(Shape::Letter, Rgb::WHITE);
+        let a = picture(letter, (3.0, 3.0), 0, mid(letter));
+        assert_eq!(a[0], "..###...", "{a:#?}");
+        assert_eq!(a[4], ".#####..", "A heeft een dwarsstreep: {a:#?}");
+        let b = picture(letter, (3.0, 3.0), 1, mid(letter));
+        assert_eq!(b[0], ".####...", "tweede druk = B: {b:#?}");
+        // De teller laat bij de 12e druk "12" zien met twee kleine cijfers.
+        let counter = LightFx::new(Shape::Counter, Rgb::WHITE);
+        let twelve = picture(counter, (0.0, 0.0), 11, mid(counter));
+        assert_eq!(twelve[1], ".#..###.", "{twelve:#?}");
+        assert_eq!(twelve[5], "###.###.", "{twelve:#?}");
+        // Aftellen: eerst een 3, aan het eind een 1.
+        let cd = LightFx::new(Shape::Countdown, Rgb::WHITE);
+        let three = picture(cd, (3.0, 3.0), 0, cd.duration() * 0.15);
+        assert_eq!(three[0], ".#####..", "{three:#?}");
+        let one = picture(cd, (3.0, 3.0), 0, cd.duration() * 0.85);
+        assert_eq!(one[6], "..###...", "{one:#?}");
+    }
+
+    #[test]
+    fn icons_cover_the_grid_and_dot_stays_on_the_pad() {
+        let smiley = LightFx::new(Shape::Smiley, Rgb::YELLOW);
+        let pic = picture(smiley, (0.0, 0.0), 0, smiley.duration() * 0.4);
+        assert_eq!(pic[2], "#.#..#.#", "{pic:#?}");
+        let dot = LightFx::new(Shape::Dot, Rgb::RED);
+        let pic = picture(dot, (5.0, 2.0), 0, 0.1);
+        let lit: usize = pic.iter().map(|r| r.matches('#').count()).sum();
+        assert_eq!(lit, 1, "alleen de pad zelf: {pic:#?}");
+        assert_eq!(&pic[2][5..6], "#");
+    }
+
+    #[test]
+    fn latched_light_keeps_going() {
+        let fx = LightFx { latch: 2, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        assert!(fx.latched() && fx.is_long());
+        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0);
+        assert!(!inst.sample(3.0, 3.0, 120.0).is_off(), "na twee minuten nog aan");
+        assert!(fx.summary().contains("blijft"));
+        assert!(!LightFx::new(Shape::Dot, Rgb::RED).latched());
     }
 }

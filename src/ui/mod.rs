@@ -141,6 +141,8 @@ pub struct App {
     studio_frame: Option<Frame>,
     /// Drukken op de echte Launchpad terwijl de Studio open is.
     studio_events: Vec<PadEvent>,
+    /// Tabblad van de vorige frame (om bij het openen van de Studio het spel te pauzeren).
+    prev_tab: Tab,
     covers: covers::Covers,
     /// Bewaarde versies van het geladen liedje.
     versions: Versions,
@@ -229,6 +231,7 @@ impl App {
             editor: editor::EditorState::default(),
             studio_frame: None,
             studio_events: Vec::new(),
+            prev_tab: Tab::Library,
             versions: Versions::default(),
             versions_dirty: false,
             version_sync_time: 0.0,
@@ -627,13 +630,24 @@ impl App {
 
     // ---------- elke frame ----------
 
-    /// Laat de Studio de Launchpad overnemen (voorbeeld van lichten, pads kiezen, opnemen)?
+    /// Laat de Studio de Launchpad overnemen (voorbeeld van lichten, pads kiezen, opnemen)? In de
+    /// Studio hoort de Launchpad altijd bij de Studio; een lopend spel is dan gepauzeerd.
     fn studio_owns_device(&self) -> bool {
-        self.tab == Tab::Studio && !self.game.running && self.game.song.is_some()
+        self.tab == Tab::Studio && self.game.song.is_some()
+    }
+
+    /// Bij het openen van de Studio een lopend spel pauzeren, zodat drukken en geluid niet
+    /// meer naar Spelen gaan. Verder spelen kan daarna gewoon in Spelen.
+    fn pause_game_for_studio(&mut self, now: f64) {
+        if self.tab == Tab::Studio && self.prev_tab != Tab::Studio && self.game.running && !self.game.paused {
+            self.game.toggle_pause(now);
+        }
+        self.prev_tab = self.tab;
     }
 
     fn tick(&mut self) {
         let now = self.now();
+        self.pause_game_for_studio(now);
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
         // Thema: direct wisselen bij een andere keuze, of als Windows wisselt (bij "Systeem").
@@ -656,7 +670,8 @@ impl App {
             if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some() || (self.editor.rec.is_some() && ev.pad.top_index().is_some())) {
                 // Tijdens het opnemen hoort ook de bovenrij bij de opname (← = vorige druk weg).
                 self.studio_events.push(ev);
-            } else {
+            } else if !studio {
+                // In de Studio gaan ook de bovenste knoppen niet naar het (gepauzeerde) spel.
                 self.game.handle(ev, now);
             }
         }
@@ -723,6 +738,7 @@ impl App {
             self.finished_at = None;
         }
         if self.cfg.auto_next
+            && self.tab != Tab::Studio
             && self.load_job.is_none()
             && let Some(f) = self.finished_at
             && now - f > 4.0
@@ -798,8 +814,9 @@ impl App {
             return;
         }
         // Launchpad-projecten (ZIP, .als, projectmap) gaan naar Projecten, niet naar de muziek.
-        if let Some(p) = dropped.iter().find(|p| crate::project::importer::is_project_drop(p)) {
-            self.import_project(p.clone());
+        let projects: Vec<PathBuf> = dropped.iter().filter(|p| crate::project::importer::is_project_drop(p)).cloned().collect();
+        if !projects.is_empty() {
+            self.import_projects(projects);
             return;
         }
         let mut first: Option<usize> = None;
@@ -929,6 +946,8 @@ impl App {
                 Key::S if modifiers.command && self.game.song.is_some() => self.save_as_version(),
                 Key::A if modifiers.command && self.tab == Tab::Studio => self.studio_select_all(),
                 Key::Delete | Key::Backspace if self.tab == Tab::Studio => self.studio_undoable(|a| a.studio_clear_fx()),
+                // In de Studio starten de spel-sneltoetsen niets: de Launchpad hoort daar bij de Studio.
+                Key::Space | Key::R | Key::F1 | Key::F2 | Key::F3 | Key::F4 if self.tab == Tab::Studio => {}
                 Key::Space => self.game.toggle_pause(now),
                 Key::Escape => {
                     if self.editor.rec.is_some() {

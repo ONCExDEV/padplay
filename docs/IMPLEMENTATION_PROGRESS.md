@@ -22,7 +22,10 @@ Stand 2026-12-05. "Klaar" betekent gebouwd en met tests gedekt, tenzij anders ve
 | Hardware-verificatie in de testpijplijn | Niet gebouwd |
 | Golden audio-tests tegen Ableton | Niet gebouwd |
 | Depths-lichtlagen | Gebouwd; gedrag afgeleid uit de patch, niet tegen Ableton gemeten |
-| Resonator v3.0.1, Iris | Niet gebouwd |
+| Resonator v3.0.1 | Deels, eenmalige gesynchroniseerde patronen |
+| Grid Filter | Vaste Filter-stand voor triggernoten |
+| Iris | Niet gebouwd |
+| Replay en vergelijking | CLI voor virtuele led- en paginatraces; opname staat open |
 
 ## Deze ronde
 

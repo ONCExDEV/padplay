@@ -88,11 +88,30 @@ impl LightEngine {
 
     /// Start one effect on a pad.
     pub fn trigger(&mut self, fx: &LightFx, pad: Pad, now: f64, intensity: f32) {
+        self.take_over(std::slice::from_ref(fx));
         self.trigger_at(fx, pos(pad), now, intensity);
+    }
+
+    /// Blijvende lichten in dezelfde groep als deze nieuwe effecten stoppen: het nieuwe neemt over.
+    fn take_over(&mut self, layers: &[LightFx]) {
+        let mut groups = [false; fx::LATCH_GROUPS as usize + 1];
+        for fx in layers.iter().filter(|f| f.latched()) {
+            groups[fx.latch as usize] = true;
+        }
+        if groups.iter().any(|g| *g) {
+            self.effects.retain(|e| !(e.fx.latched() && groups[e.fx.latch as usize]));
+        }
+    }
+
+    /// Alle blijvende lichten stoppen (bv. bij een nieuwe pagina of het einde van een liedje).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn release_latched(&mut self) {
+        self.effects.retain(|e| !e.fx.latched());
     }
 
     /// Start all layers of a pad at once (counts as one press).
     pub fn trigger_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
+        self.take_over(layers);
         for fx in layers {
             self.trigger_at(fx, pos(pad), now, intensity);
         }
@@ -338,6 +357,32 @@ mod tests {
         le.render(&mut f, 13.0, None);
         assert!((0..8).all(|c| !f.get(Pad::grid(c, 7)).is_off()), "de equalizer loopt nog op 13 s");
         assert!(le.effects.iter().any(|e| e.fx.shape == Shape::Equalizer));
+    }
+
+    #[test]
+    fn latched_lights_stay_until_the_next_pad_in_the_group_takes_over() {
+        let mut le = LightEngine::new();
+        le.settings.background = false;
+        let red = LightFx { latch: 1, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        let blue = LightFx { latch: 1, ..LightFx::new(Shape::Dot, Rgb::BLUE) };
+        let other = LightFx { latch: 2, ..LightFx::new(Shape::Dot, Rgb::GREEN) };
+        le.trigger_layers(&[red], Pad::grid(0, 0), 0.0, 1.0);
+        le.trigger_layers(&[other], Pad::grid(7, 7), 0.0, 1.0);
+        let mut f = Frame::default();
+        le.render(&mut f, 30.0, None);
+        assert!(!f.get(Pad::grid(0, 0)).is_off(), "rood blijft staan");
+        le.trigger_layers(&[blue], Pad::grid(5, 5), 31.0, 1.0);
+        let mut f = Frame::default();
+        le.render(&mut f, 31.1, None);
+        assert!(f.get(Pad::grid(0, 0)).is_off(), "blauw neemt het over van rood");
+        assert!(!f.get(Pad::grid(5, 5)).is_off());
+        assert!(!f.get(Pad::grid(7, 7)).is_off(), "groep 2 blijft staan");
+        // Een pad met twee blijvende lagen in dezelfde groep houdt beide lagen.
+        let two = [LightFx { latch: 3, ..LightFx::new(Shape::Dot, Rgb::RED) }, LightFx { latch: 3, ..LightFx::new(Shape::Frame, Rgb::BLUE) }];
+        le.trigger_layers(&two, Pad::grid(3, 3), 32.0, 1.0);
+        assert_eq!(le.effects.iter().filter(|e| e.fx.latch == 3).count(), 2);
+        le.release_latched();
+        assert_eq!(le.active_count(), 0);
     }
 
     #[test]

@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 const BPM: f64 = 60.0;
 const TPB: u16 = 1000;
 /// Eindeloze lichteffecten (loop 0) worden tot zo lang uitgeschreven en stoppen bij loslaten.
-const LOOP_CAP_MS: u64 = 30_000;
 /// Grens per lichtclip en het aantal varianten per knop (zie `Project::validate`).
 const MAX_EVENTS: usize = 200_000;
 const MAX_VARIANTS: usize = 64;
@@ -205,15 +204,9 @@ fn parse_led(text: &str, n: &mut Counts) -> (Vec<Ev>, u64) {
     (out, t)
 }
 
-/// Gebeurtenissen `repeats` keer achter elkaar (0 = eindeloos, tot `LOOP_CAP_MS`).
+/// Schrijf eenmalige en eindige clips uit. Bij 0 bewaart de runtime één cyclus.
 fn unroll(evs: &[Ev], len: u64, repeats: u64) -> (Vec<LightEvent>, bool) {
-    let times = if len == 0 {
-        1
-    } else if repeats == 0 {
-        LOOP_CAP_MS.div_ceil(len).max(1)
-    } else {
-        repeats.min(10_000)
-    };
+    let times = if len == 0 { 1 } else { repeats.clamp(1, 10_000) };
     let mut out = Vec::new();
     let mut cut = false;
     'outer: for k in 0..times {
@@ -223,7 +216,7 @@ fn unroll(evs: &[Ev], len: u64, repeats: u64) -> (Vec<LightEvent>, bool) {
                 break 'outer;
             }
             let ms = (k * len).saturating_add(e.ms).min(u32::MAX as u64) as u32;
-            out.push(LightEvent { tick: ms, note: e.note, color: e.color, rgb: e.rgb });
+            out.push(LightEvent { tick: ms, note: e.note, color: e.color, rgb: e.rgb, ..Default::default() });
         }
     }
     (out, cut)
@@ -255,7 +248,6 @@ fn index_files(dir: &Path) -> HashMap<String, PathBuf> {
 struct Knob {
     sounds: Vec<Vec<Action>>,
     lights: Vec<usize>,
-    endless: Vec<usize>,
 }
 
 pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
@@ -420,13 +412,13 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
             let (events, cut) = unroll(&evs, len, repeats);
             cut_clips += cut as usize;
             led_files += 1;
-            project.lights.push(LightClip { name: path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), ticks_per_beat: TPB, events, skip_silence: false, depth: None });
+            let repeat_ticks = (repeats == 0 && len > 0).then_some(len.min(u64::from(u32::MAX)) as u32);
+            project.lights.push(LightClip { name: path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), ticks_per_beat: TPB, events, repeat_ticks, ..LightClip::default() });
             let clip = project.lights.len() - 1;
             let p = pads.entry((page, note)).or_default();
             p.lights.push(clip);
-            if repeats == 0 && len > 0 {
+            if repeat_ticks.is_some() {
                 endless_files += 1;
-                p.endless.push(clip);
             } else if repeats > 1 {
                 repeat_files += 1;
             }
@@ -451,8 +443,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
             [clip] => press.push(Action::StartLight { clip: *clip }),
             many => press.push(Action::Cycle { variants: many.iter().map(|&clip| vec![Action::StartLight { clip }]).collect() }),
         }
-        let release = p.endless.iter().map(|&clip| Action::StopLight { clip }).collect();
-        project.bindings.push(Binding { page, note, choke: 0, press, release });
+        project.bindings.push(Binding { page, note, choke: 0, press, release: Vec::new() });
     }
     if project.bindings.len() > limits.max_bindings {
         bail!("te veel knoppen ({})", project.bindings.len());
@@ -518,7 +509,16 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
             }
         }
         if !notes.is_empty() {
-            project.timelines.push(Timeline { name: "autoPlay".into(), kind: TimelineKind::Performance, origin: Origin::Original, start_page: 0, notes, guide_color: None, page_changes: Vec::new() });
+            project.timelines.push(Timeline {
+                name: "autoPlay".into(),
+                kind: TimelineKind::Performance,
+                origin: Origin::Original,
+                start_page: 0,
+                notes,
+                audio: Vec::new(),
+                guide_color: None,
+                page_changes: Vec::new(),
+            });
         }
     }
 
@@ -545,7 +545,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
         r.device("keyLED herhalen (loop > 1)", Support::Native, "uitgeschreven herhalingen");
     }
     if endless_files > 0 {
-        r.device("keyLED eindeloos (loop 0)", Support::Approximated, "herhaalt tot loslaten, uiterlijk 30 s");
+        r.device("keyLED eindeloos (loop 0)", Support::Native, "één cyclus wordt herhaald tot loslaten");
     }
     if auto_lines > 0 {
         r.device("autoPlay", Support::Native, "opgenomen uitvoering, inclusief ketenwissels");
@@ -592,7 +592,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
         AREA_LIGHTS,
         if led_files == 0 {
             Level::Absent
-        } else if endless_files > 0 || cut_clips > 0 {
+        } else if cut_clips > 0 {
             Level::Partial
         } else {
             Level::Full
@@ -701,14 +701,14 @@ pub(crate) mod tests {
         assert_eq!(lights.len(), 2);
         // Eerste bestand (gesorteerd op naam: "1 1 1 0 b" vóór "1 1 1 1 a") is eindeloos: stopt bij loslaten.
         let Action::StartLight { clip: endless } = lights[0][0] else { panic!() };
-        assert_eq!(b.release, vec![Action::StopLight { clip: endless }]);
-        let e = &p.lights[endless].events;
-        assert_eq!(e.len() as u64, 2 * LOOP_CAP_MS.div_ceil(200));
+        assert!(b.release.is_empty());
+        assert_eq!(p.lights[endless].repeat_ticks, Some(200));
+        assert_eq!(p.lights[endless].events.len(), 2);
         let Action::StartLight { clip: once } = lights[1][0] else { panic!() };
         let ev = &p.lights[once].events;
-        assert_eq!(ev[0], LightEvent { tick: 0, note: n11, color: ev[0].color, rgb: Some([63, 0, 0]) });
+        assert_eq!(ev[0], LightEvent { tick: 0, note: n11, color: ev[0].color, rgb: Some([63, 0, 0]), ..Default::default() });
         assert_eq!(ev[1].tick, 100);
-        assert_eq!(ev[2], LightEvent { tick: 100, note: 28, color: 5, rgb: None });
+        assert_eq!(ev[2], LightEvent { tick: 100, note: 28, color: 5, rgb: None, ..Default::default() });
         assert_eq!(ev[3].tick, 150);
 
         // Lus-klank (loop 0): gate en herhalen; lichtbestand 3× uitgeschreven.

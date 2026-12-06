@@ -9,6 +9,8 @@
 //!   onveranderd naar het apparaat; het scherm toont een benadering.
 
 use super::layout::note_to_pad;
+pub use super::learn::LearnOptions;
+use super::learn::{Step, steps};
 use super::model::*;
 use crate::audio::SongBuffer;
 use crate::audio::engine::{Due, EngineRemote, GROUP_PROJECT_FIRST, GROUP_PROJECT_LAST, OWNER_PROJECT, PlayOpts};
@@ -84,11 +86,14 @@ pub struct View {
     pub samples_failed: Vec<String>,
     pub memory_mb: f64,
     pub load_ms: f64,
+    /// Leren in de wachtstand: (huidige stap, aantal stappen).
+    pub learn_step: Option<(usize, usize)>,
 }
 
 enum Cmd {
     Pad(PadEvent, Instant),
     Start(Mode),
+    Learn(LearnOptions),
     Stop,
     Reset,
     Shutdown,
@@ -139,6 +144,11 @@ impl Player {
 
     pub fn stop(&self) {
         let _ = self.cmd.send(Cmd::Stop);
+    }
+
+    /// Instellingen voor Leren en Automatisch.
+    pub fn set_learn(&self, o: LearnOptions) {
+        let _ = self.cmd.send(Cmd::Learn(o));
     }
 
     pub fn reset(&self) {
@@ -234,7 +244,8 @@ pub struct Sound {
 pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &Mutex<View>, waker: &Arc<dyn Fn() + Send + Sync>) -> Vec<Option<Sound>> {
     let t0 = Instant::now();
     let limits = super::limits::Limits::default();
-    let mut files: HashMap<(String, u32, String), Option<SongBuffer>> = HashMap::new();
+    let mut files = HashMap::new();
+    let mut pitch_source = None::<(String, anyhow::Result<crate::audio::AudioData>)>;
     let mut failed = Vec::new();
     let mut bytes = 0u64;
     let mut out = Vec::with_capacity(p.samples.len());
@@ -247,13 +258,49 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
             waker();
         }
         let eq: Vec<_> = s.eq.iter().filter(|e| !e.is_neutral()).collect();
-        let key = (s.file.clone(), s.pan.to_bits(), if eq.is_empty() { String::new() } else { format!("{eq:?}") });
+        // Encode the pitch into the buffer once. Playback remains at the device rate, so
+        // trim positions scale with the buffer and pad triggers need no real-time resampler.
+        let render_rate = (f64::from(rate) * 2.0_f64.powf(-f64::from(s.transpose.clamp(-49.0, 49.0)) / 12.0)).round().max(1.0) as u32;
+        let trim = (render_rate != rate).then_some((s.start, s.end, s.source_rate));
+        let key = (s.file.clone(), s.pan.to_bits(), render_rate, trim, if eq.is_empty() { String::new() } else { format!("{eq:?}") });
         if !files.contains_key(&key) {
-            let path = super::archive::resolve_inside(dir, &s.file);
-            let decoded = path.as_deref().map(crate::audio::decode_file);
+            let decode = || {
+                let path = super::archive::resolve_inside(dir, &s.file).ok_or_else(|| anyhow::anyhow!("ongeldig pad"))?;
+                crate::audio::decode_file(&path)
+            };
+            let uncached;
+            let decoded = if trim.is_some() {
+                // Hergebruik één bron voor opeenvolgende verschoven fragmenten, zonder alle
+                // originele bronnen tegelijk in het geheugen te houden.
+                if pitch_source.as_ref().is_none_or(|(file, _)| *file != s.file) {
+                    pitch_source = Some((s.file.clone(), decode()));
+                }
+                &pitch_source.as_ref().unwrap().1
+            } else {
+                uncached = decode();
+                &uncached
+            };
             let buf = match decoded {
-                Some(Ok(a)) if a.duration() <= limits.max_sample_seconds && bytes < limits.max_sample_memory => {
-                    let mut data = if a.sample_rate == rate { a.samples } else { crate::audio::resample::resample_stereo(&a.samples, a.sample_rate, rate) };
+                Ok(a) => (|| {
+                    let input = match trim {
+                        Some((start, end, rate)) => {
+                            let scale = f64::from(a.sample_rate) / f64::from(rate.max(1));
+                            let start = (start as f64 * scale) as usize;
+                            let end = ((end as f64 * scale).ceil() as usize).min(a.frames());
+                            if start >= end {
+                                failed.push(format!("{} (ongeldig fragment)", s.file));
+                                return None;
+                            }
+                            &a.samples[start * 2..end * 2]
+                        }
+                        None => &a.samples,
+                    };
+                    let duration = (input.len() / 2) as f64 / f64::from(a.sample_rate);
+                    if duration > limits.max_sample_seconds || bytes.saturating_add((duration * f64::from(render_rate)).ceil() as u64 * 8) > limits.max_sample_memory {
+                        failed.push(format!("{} (te lang of geheugenlimiet bereikt)", s.file));
+                        return None;
+                    }
+                    let mut data = crate::audio::resample::resample_stereo(input, a.sample_rate, render_rate);
                     if s.pan.abs() > 0.001 {
                         // Ableton-panorama (constante som): links ×(1−pan) bij rechts, rechts ×(1+pan) bij links.
                         let (l, r) = ((1.0 - s.pan).min(1.0), (1.0 + s.pan).min(1.0));
@@ -268,17 +315,9 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                     }
                     bytes += data.len() as u64 * 4;
                     Some(Arc::new(data))
-                }
-                Some(Ok(_)) => {
-                    failed.push(format!("{} (te lang of geheugenlimiet bereikt)", s.file));
-                    None
-                }
-                Some(Err(e)) => {
+                })(),
+                Err(e) => {
                     failed.push(format!("{}: {e}", s.file));
-                    None
-                }
-                None => {
-                    failed.push(format!("{} (ongeldig pad)", s.file));
                     None
                 }
             };
@@ -286,7 +325,10 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
         }
         let sound = files.get(&key).cloned().flatten().map(|buf| {
             let frames = buf.len() / 2;
-            let scale = rate as f64 / s.source_rate.max(1) as f64;
+            if trim.is_some() {
+                return Sound { buf, start: 0, end: frames };
+            }
+            let scale = render_rate as f64 / s.source_rate.max(1) as f64;
             let start = ((s.start as f64 * scale) as usize).min(frames);
             let end = ((s.end as f64 * scale).ceil() as usize).min(frames);
             Sound { buf, start, end }
@@ -310,8 +352,14 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum What {
     Press(u8, u8),
+    Audio(usize),
     Release(u8),
+    /// Paginawissel uit de tijdlijn: alleen de gedeelde pagina.
     Page(usize),
+    /// Paginawissel uit de automatisering van een paginagroep: (groep, pagina).
+    GroupPage(usize, usize),
+    /// Paginawissel door een pad (Kaskobi Auto Page): alle sporen samen, zoals een paginaknop.
+    PageAll(usize),
     GuideOn(u8, u8),
     GuideOff(u8),
     End,
@@ -320,9 +368,14 @@ enum What {
 impl What {
     /// Drukken en paginawissels gaan met voorsprong naar de audio; aanwijzingen op de echte tijd.
     fn early(self) -> bool {
-        matches!(self, What::Press(..) | What::Release(_) | What::Page(_))
+        matches!(self, What::Press(..) | What::Audio(_) | What::Release(_) | What::Page(_) | What::GroupPage(..) | What::PageAll(_))
     }
 }
+
+/// Lopend lichteffect: (paginagroep, pagina, noot, lichtclip).
+type PlayKey = (usize, usize, u8, usize);
+/// Een actie in de knoppen van een pad: (paginagroep, pagina, noot, index in `press`).
+type ActionKey = (usize, usize, u8, usize);
 
 #[derive(Clone, Copy, Debug)]
 struct Timed {
@@ -350,16 +403,14 @@ impl Ord for Timed {
 }
 
 struct LightPlay {
-    key: (usize, u8, usize),
+    key: PlayKey,
     clip: usize,
-    start: Instant,
-    origin: u32,
-    next: usize,
+    cursor: super::executor::Cursor,
     held: Vec<u8>,
 }
 
 struct Groups {
-    map: HashMap<(usize, i16), u8>,
+    map: HashMap<(usize, usize, i16), u8>,
     next: u8,
 }
 
@@ -368,8 +419,9 @@ impl Groups {
         Self { map: HashMap::new(), next: GROUP_PROJECT_FIRST }
     }
 
-    /// Engine-groep voor een choke-groep (positief) of een losse pad (negatief) op een pagina.
-    fn get(&mut self, key: (usize, i16)) -> u8 {
+    /// Engine-groep voor een choke-groep (positief) of een losse pad (negatief) op een pagina van
+    /// een paginagroep: (paginagroep, pagina, choke of pad).
+    fn get(&mut self, key: (usize, usize, i16)) -> u8 {
         if let Some(&g) = self.map.get(&key) {
             return g;
         }
@@ -387,6 +439,32 @@ impl Groups {
 
 /// Markering in `leds`: dit lampje heeft een eigen RGB-kleur (paletkleuren zijn 0..=127).
 pub(super) const RGB_LED: u8 = 0x80;
+
+/// Knipperen of pulseren van een lampje (Launchpad Programmer-modus). `leds`/`rgb` houden de
+/// kleur die knippert of pulseert; bij knipperen staat hier de kleur waarmee hij afwisselt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Fx {
+    #[default]
+    None,
+    Pulse,
+    Flash {
+        /// De vorige kleur (zoals in `leds`) en of die pulseerde.
+        under: u8,
+        under_rgb: [u8; 3],
+        under_pulse: bool,
+    },
+}
+
+/// Helderheid van een pulserend lampje op tel `beat`: een golf van twee tellen, van vol naar
+/// donker en terug (vorm benaderd; de hardware is niet nagemeten).
+fn pulse_level(beat: f64) -> f64 {
+    0.5 + 0.5 * (std::f64::consts::PI * beat).cos()
+}
+
+/// Laat een knipperend lampje in de eerste helft van elke tel de nieuwe kleur zien.
+fn flash_on(beat: f64) -> bool {
+    beat.rem_euclid(1.0) < 0.5
+}
 
 /// Zeven lichtlagen van één noot, laag 3 (bovenop) eerst: (kleur zoals in `leds`, rgb). 0 = leeg.
 type Layers = [(u8, [u8; 3]); 7];
@@ -433,13 +511,28 @@ pub struct Rt {
     rgb: [[u8; 3]; 128],
     /// Depths-lichtlagen: (kanaal, noot) → zeven lagen, bovenste eerst (zie `put_led`).
     layers: HashMap<(u8, u8), Layers>,
+    /// Knipperen/pulseren per noot.
+    fx: [Fx; 128],
+    /// Begin van de tellen voor knipperen en pulseren buiten een arrangement (zoals de interne
+    /// klok van de Launchpad) en het tijdstip van het laatst opgebouwde beeld.
+    fx_epoch: Instant,
+    now: Instant,
     guide: [u8; 128],
     dirty: bool,
-    held: HashMap<u8, usize>,
-    /// Aantal drukken per `Cycle`-actie: (pagina, noot, index in `press`).
-    cycles: HashMap<(usize, u8, usize), usize>,
-    /// Gekozen variant per `Select`-actie bij de laatste druk: (pagina, noot, index in `press`).
-    selected: HashMap<(usize, u8, usize), usize>,
+    /// Ingedrukte noten: per noot de knoppen die de druk speelde, als (paginagroep, pagina).
+    held: HashMap<u8, Vec<(usize, usize)>>,
+    /// Aantal drukken per `Cycle`-actie.
+    cycles: HashMap<ActionKey, usize>,
+    /// Gekozen variant per `Select`-actie bij de laatste druk.
+    selected: HashMap<ActionKey, usize>,
+    /// Eigen pagina per paginagroep (`project.page_groups`) zolang Automatisch zijn automatisering
+    /// volgt; `None` = de gedeelde pagina.
+    group_pages: Vec<Option<usize>>,
+    /// Er is met de hand van pagina gewisseld: in Ableton overschrijft dat de automatisering, dus
+    /// volgen de groepen tot de volgende start de gedeelde pagina.
+    pages_overridden: bool,
+    /// Drukken waarbij een paginagroep op een andere pagina stond dan de gedeelde (diagnose).
+    own_page_presses: u32,
     groups: Groups,
     run_start: Option<Instant>,
     run_len: f64,
@@ -451,11 +544,31 @@ pub struct Rt {
     /// Drukken op een noot zonder knop op de huidige pagina: (pagina, noot) → aantal.
     /// In Automatisch wijst dit op een fout in de pagina- of notenindeling.
     unbound: HashMap<(usize, u8), u32>,
+    /// Instellingen voor Leren en Automatisch.
+    learn: LearnOptions,
+    /// De lopende tijdlijn als stappen (Leren, en Automatisch voor de stip).
+    steps: Vec<Step>,
+    /// Paletkleur van de stip uit het project (gidskleur), anders wit.
+    project_guide: u8,
+    /// Wachtstand van de lopende Leren-sessie (vastgezet bij de start).
+    wait: bool,
+    /// Huidige stap in de wachtstand.
+    step: usize,
+    /// Noten van de huidige stap die sinds het begin van de stap gedrukt zijn.
+    step_hits: Vec<u8>,
+    /// Laatste verkeerde druk per noot (kort rood knipperen).
+    wrong: [Option<Instant>; 128],
 }
+
+/// Hoe lang een verkeerde pad rood knippert.
+const WRONG_FLASH: Duration = Duration::from_millis(250);
+/// Paletkleur van een verkeerde druk.
+const WRONG_COLOR: u8 = 5;
 
 impl Rt {
     pub fn new(project: Arc<Project>, sounds: Vec<Option<Sound>>, out: Option<Box<dyn AudioOut>>, link: Option<DeviceLink>, view: Arc<Mutex<View>>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
         let page_notes = project.page_buttons.iter().map(|b| (b.note, b.page)).collect();
+        let group_pages = vec![None; project.page_groups.len()];
         if let Some(o) = &out {
             o.set_bus(&project.bus);
         }
@@ -474,11 +587,17 @@ impl Rt {
             leds: [0; 128],
             rgb: [[0; 3]; 128],
             layers: HashMap::new(),
+            fx: [Fx::None; 128],
+            fx_epoch: Instant::now(),
+            now: Instant::now(),
             guide: [0; 128],
             dirty: true,
             held: HashMap::new(),
             cycles: HashMap::new(),
             selected: HashMap::new(),
+            group_pages,
+            pages_overridden: false,
+            own_page_presses: 0,
             groups: Groups::new(),
             run_start: None,
             run_len: 0.0,
@@ -488,7 +607,68 @@ impl Rt {
             light_events: 0,
             last_view: Instant::now(),
             unbound: HashMap::new(),
+            learn: LearnOptions::default(),
+            steps: Vec::new(),
+            project_guide: 3,
+            wait: false,
+            step: 0,
+            step_hits: Vec::new(),
+            wrong: [None; 128],
         }
+    }
+
+    /// Instellingen voor Leren en Automatisch; het beeld volgt meteen. De wachtstand geldt vanaf
+    /// de volgende start, zodat een lopende sessie niet halverwege van vorm verandert.
+    pub fn set_learn(&mut self, o: LearnOptions) {
+        self.learn = o;
+        self.dirty = true;
+    }
+
+    /// Wachtstand: (huidige stap, aantal stappen).
+    pub fn learn_progress(&self) -> Option<(usize, usize)> {
+        (self.mode == Mode::Learn && self.wait).then_some((self.step, self.steps.len()))
+    }
+
+    /// Kleur van de huidige stip: eigen keuze, anders die van het project.
+    fn guide_color(&self) -> u8 {
+        self.learn.guide_color.unwrap_or(self.project_guide)
+    }
+
+    /// Wachtstand: de druk tegen de huidige stap houden (vóór de gewone verwerking).
+    fn check_step(&mut self, note: u8, at: Instant) {
+        let Some(step) = self.steps.get(self.step) else { return };
+        if step.notes.contains(&note) {
+            if !self.step_hits.contains(&note) {
+                self.step_hits.push(note);
+            }
+        } else if self.learn.wrong_flash {
+            self.wrong[note as usize & 0x7F] = Some(at);
+        }
+        self.dirty = true;
+    }
+
+    /// Wachtstand: na de druk de volgende stap als de huidige compleet is.
+    fn advance_step(&mut self) {
+        let Some(step) = self.steps.get(self.step) else { return };
+        if !step.notes.iter().all(|n| self.step_hits.contains(n)) {
+            return;
+        }
+        self.step += 1;
+        self.step_hits.clear();
+        self.dirty = true;
+        match self.steps.get(self.step).map(|s| s.page) {
+            Some(Some(page)) => self.set_page(page),
+            Some(None) => {}
+            None => self.end_run(),
+        }
+    }
+
+    /// Einde van een tijdlijn (Leren of Automatisch).
+    fn end_run(&mut self) {
+        self.run_start = None;
+        self.wait = false;
+        self.mode = Mode::Play;
+        self.dirty = true;
     }
 
     /// Huidige pagina.
@@ -498,12 +678,25 @@ impl Rt {
 
     /// Direct naar een pagina (diagnose: elke pagina aflopen).
     pub(super) fn jump_page(&mut self, page: usize) {
-        self.set_page(page);
+        self.set_page_all(page);
+    }
+
+    /// Pagina van een paginagroep (0 = gedeeld).
+    fn group_page(&self, group: usize) -> usize {
+        match group {
+            0 => self.page,
+            g => self.group_pages.get(g - 1).copied().flatten().unwrap_or(self.page),
+        }
     }
 
     /// (gestarte klanken, lichtgebeurtenissen).
     pub(super) fn counters(&self) -> (u64, u64) {
         (self.sounds_started, self.light_events)
+    }
+
+    /// Drukken waarbij een paginagroep een eigen pagina had.
+    pub(super) fn own_page_presses(&self) -> u32 {
+        self.own_page_presses
     }
 
     /// Drukken zonder knop, per (pagina, noot).
@@ -545,6 +738,10 @@ impl Rt {
                 recv(cmd) -> m => match m {
                     Ok(Cmd::Pad(ev, at)) => self.live(ev, at),
                     Ok(Cmd::Start(mode)) => self.start(mode, Instant::now()),
+                    Ok(Cmd::Learn(o)) => {
+                        self.set_learn(o);
+                        self.flush_view(Instant::now(), true);
+                    }
                     Ok(Cmd::Stop) => self.stop(Instant::now(), false),
                     Ok(Cmd::Reset) => self.stop(Instant::now(), true),
                     Ok(Cmd::Shutdown) | Err(_) => {
@@ -574,35 +771,64 @@ impl Rt {
     }
 
     pub fn press(&mut self, note: u8, velocity: u8, at: Instant) {
+        let waiting = self.mode == Mode::Learn && self.wait;
+        if waiting {
+            self.check_step(note, at);
+            // Een verkeerde paginaknop wisselt niet: anders spelen de goede pads daarna de klanken
+            // van een andere pagina.
+            if self.page_notes.contains_key(&note) && !self.steps.get(self.step).is_some_and(|s| s.notes.contains(&note)) {
+                return;
+            }
+        }
+        self.press_binding(note, velocity, at);
+        if waiting {
+            self.advance_step();
+        }
+    }
+
+    fn press_binding(&mut self, note: u8, velocity: u8, at: Instant) {
         if let Some(&page) = self.page_notes.get(&note) {
-            self.set_page(page);
+            self.set_page_all(page);
             return;
         }
-        let page = self.page;
-        let Some(b) = self.project.binding(page, note).cloned() else {
-            *self.unbound.entry((page, note)).or_insert(0) += 1;
+        // Elke paginagroep op zijn eigen pagina (zonder groepen: alleen de gedeelde knoppen).
+        let project = self.project.clone();
+        if self.group_pages.iter().any(|p| p.is_some_and(|p| p != self.page)) {
+            self.own_page_presses += 1;
+        }
+        let mut pressed = Vec::new();
+        for group in 0..=project.page_groups.len() {
+            let page = self.group_page(group);
+            if let Some(b) = project.group_binding(group, page, note) {
+                pressed.push((group, b));
+            }
+        }
+        if pressed.is_empty() {
+            *self.unbound.entry((self.page, note)).or_insert(0) += 1;
             return;
-        };
-        self.held.insert(note, page);
-        for (i, a) in b.press.iter().enumerate() {
-            match a {
-                Action::Cycle { variants } if !variants.is_empty() => {
-                    let n = self.cycles.entry((page, note, i)).or_insert(0);
-                    let pick = *n % variants.len();
-                    *n += 1;
-                    for v in &variants[pick] {
-                        self.act(&b, v, note, velocity, at);
+        }
+        self.held.insert(note, pressed.iter().map(|(g, b)| (*g, b.page)).collect());
+        for (group, b) in pressed {
+            for (i, a) in b.press.iter().enumerate() {
+                match a {
+                    Action::Cycle { variants } if !variants.is_empty() => {
+                        let n = self.cycles.entry((group, b.page, note, i)).or_insert(0);
+                        let pick = *n % variants.len();
+                        *n += 1;
+                        for v in &variants[pick] {
+                            self.act(group, b, v, note, velocity, at);
+                        }
                     }
-                }
-                Action::Select { automation, values, variants } if !variants.is_empty() => {
-                    let value = self.automation_value(*automation, at).round() as i64;
-                    let pick = values.iter().position(|v| *v == value).unwrap_or(0).min(variants.len() - 1);
-                    self.selected.insert((page, note, i), pick);
-                    for v in &variants[pick] {
-                        self.act(&b, v, note, velocity, at);
+                    Action::Select { automation, values, variants } if !variants.is_empty() => {
+                        let value = self.automation_value(*automation, at).round() as i64;
+                        let pick = values.iter().position(|v| *v == value).unwrap_or(0).min(variants.len() - 1);
+                        self.selected.insert((group, b.page, note, i), pick);
+                        for v in &variants[pick] {
+                            self.act(group, b, v, note, velocity, at);
+                        }
                     }
+                    a => self.act(group, b, a, note, velocity, at),
                 }
-                a => self.act(&b, a, note, velocity, at),
             }
         }
     }
@@ -619,30 +845,30 @@ impl Rt {
     }
 
     /// Eén eenvoudige actie uitvoeren (geen `Cycle`).
-    fn act(&mut self, b: &Binding, a: &Action, note: u8, velocity: u8, at: Instant) {
+    fn act(&mut self, group: usize, b: &Binding, a: &Action, note: u8, velocity: u8, at: Instant) {
         match *a {
-            Action::PlaySample { sample } => self.play_sample(b, sample, velocity, at),
-            Action::StartLight { clip } => self.start_light((b.page, note, clip), clip, at),
-            Action::StopLight { clip } => self.stop_light((b.page, note, clip)),
+            Action::PlaySample { sample } => self.play_sample(group, b, sample, velocity, at),
+            Action::StartLight { clip } => self.start_light((group, b.page, note, clip), clip, at),
+            Action::StopLight { clip } => self.stop_light((group, b.page, note, clip)),
             Action::SetPage { page: to, delay } => {
                 let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
-                self.push(when, What::Page(to));
+                self.push(when, What::PageAll(to));
             }
             Action::Cycle { .. } | Action::Select { .. } => {}
         }
     }
 
     /// De acties die bij de laatste druk echt gespeeld zijn (bij `Cycle` de gekozen variant).
-    fn last_pressed<'b>(&self, b: &'b Binding) -> Vec<&'b Action> {
+    fn last_pressed<'b>(&self, group: usize, b: &'b Binding) -> Vec<&'b Action> {
         let mut out = Vec::new();
         for (i, a) in b.press.iter().enumerate() {
             match a {
                 Action::Cycle { variants } if !variants.is_empty() => {
-                    let n = self.cycles.get(&(b.page, b.note, i)).copied().unwrap_or(1).max(1);
+                    let n = self.cycles.get(&(group, b.page, b.note, i)).copied().unwrap_or(1).max(1);
                     out.extend(variants[(n - 1) % variants.len()].iter());
                 }
                 Action::Select { variants, .. } if !variants.is_empty() => {
-                    let pick = self.selected.get(&(b.page, b.note, i)).copied().unwrap_or(0).min(variants.len() - 1);
+                    let pick = self.selected.get(&(group, b.page, b.note, i)).copied().unwrap_or(0).min(variants.len() - 1);
                     out.extend(variants[pick].iter());
                 }
                 a => out.push(a),
@@ -652,37 +878,44 @@ impl Rt {
     }
 
     pub fn release(&mut self, note: u8, at: Instant) {
-        let Some(page) = self.held.remove(&note) else { return };
-        let Some(b) = self.project.binding(page, note).cloned() else { return };
         let project = self.project.clone();
-        for a in self.last_pressed(&b) {
-            if let Action::PlaySample { sample } = *a
-                && let Some(s) = project.samples.get(sample)
-                && s.gate
-            {
-                let g = self.group(&b);
-                if let Some(out) = &self.out {
-                    out.release(at, g, (s.fade_out_ms / 1000.0).clamp(0.002, 10.0));
+        let repeats: Vec<_> = self.plays.iter().filter(|p| p.key.2 == note && project.lights[p.clip].repeat_ticks.is_some()).map(|p| p.key).collect();
+        for key in repeats {
+            self.stop_light(key);
+        }
+        // Loslaten hoort bij de knoppen van de druk, ook als de pagina intussen wisselde.
+        let Some(pressed) = self.held.remove(&note) else { return };
+        for (group, page) in pressed {
+            let Some(b) = project.group_binding(group, page, note) else { continue };
+            for a in self.last_pressed(group, b) {
+                if let Action::PlaySample { sample } = *a
+                    && let Some(s) = project.samples.get(sample)
+                    && s.gate
+                {
+                    let g = self.group(group, b);
+                    if let Some(out) = &self.out {
+                        out.release(at, g, (s.fade_out_ms / 1000.0).clamp(0.002, 10.0));
+                    }
                 }
             }
-        }
-        for a in b.release.iter().flat_map(Action::flat) {
-            self.act(&b, a, note, 100, at);
+            for a in b.release.iter().flat_map(Action::flat) {
+                self.act(group, b, a, note, 100, at);
+            }
         }
     }
 
-    fn group(&mut self, b: &Binding) -> u8 {
-        let key = if b.choke > 0 { (b.page, b.choke as i16) } else { (b.page, -(b.note as i16) - 1) };
+    fn group(&mut self, page_group: usize, b: &Binding) -> u8 {
+        let key = if b.choke > 0 { (page_group, b.page, b.choke as i16) } else { (page_group, b.page, -(b.note as i16) - 1) };
         self.groups.get(key)
     }
 
-    fn play_sample(&mut self, b: &Binding, sample: usize, velocity: u8, at: Instant) {
+    fn play_sample(&mut self, page_group: usize, b: &Binding, sample: usize, velocity: u8, at: Instant) {
         let (Some(s), Some(Some(sound))) = (self.project.samples.get(sample), self.sounds.get(sample)) else { return };
         let vel = 1.0 - s.vel_to_vol * (1.0 - velocity as f32 / 127.0);
         let gain = (s.gain * vel).clamp(0.0, 4.0);
         let looped = s.looped;
         let sound = sound.clone();
-        let g = self.group(b);
+        let g = self.group(page_group, b);
         let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: crate::audio::fx::BUS_PROJECT };
         if let Some(out) = &self.out {
             out.play(at, opts, sound.buf);
@@ -690,30 +923,72 @@ impl Rt {
         self.sounds_started += 1;
     }
 
+    fn play_arrangement_audio(&mut self, sample: usize, at: Instant) {
+        let (Some(s), Some(Some(sound))) = (self.project.samples.get(sample), self.sounds.get(sample)) else { return };
+        let group = crate::audio::engine::GROUP_PROJECT_ARRANGEMENT;
+        let opts = PlayOpts { gain: s.gain, bus: crate::audio::fx::BUS_PROJECT, ..PlayOpts::one_shot(255, sound.start, sound.end, group) };
+        if let Some(out) = &self.out {
+            out.play(at, opts, sound.buf.clone());
+        }
+        self.sounds_started += 1;
+    }
+
     /// Een lopend lichteffect stoppen en zijn lampjes uit (zoals een MIDI-flush).
-    fn stop_light(&mut self, key: (usize, u8, usize)) {
+    fn stop_light(&mut self, key: PlayKey) {
         if let Some(i) = self.plays.iter().position(|p| p.key == key) {
             let old = self.plays.remove(i);
             let depth = self.project.lights.get(old.clip).and_then(|c| c.depth);
             for n in old.held {
+                self.fx[n as usize & 0x7F] = Fx::None;
                 put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n as usize & 0x7F, depth, 0, [0; 3]);
             }
             self.dirty = true;
         }
     }
 
-    fn start_light(&mut self, key: (usize, u8, usize), clip: usize, at: Instant) {
-        // Opnieuw starten: eerst de lampjes van de vorige keer uit.
-        self.stop_light(key);
-        let Some(c) = self.project.lights.get(clip) else { return };
-        let origin = if c.skip_silence { c.first_tick() } else { 0 };
-        self.plays.push(LightPlay { key, clip, start: at, origin, next: 0, held: Vec::new() });
+    fn start_light(&mut self, key: PlayKey, clip: usize, at: Instant) {
+        let Some(group) = self.project.lights.get(clip).map(|c| c.choke_group) else { return };
+        if let Some(group) = group {
+            let replaced: Vec<_> = self.plays.iter().filter(|p| self.project.lights[p.clip].choke_group == Some(group)).map(|p| p.key).collect();
+            for old in replaced {
+                self.stop_light(old);
+            }
+        } else {
+            // Opnieuw starten: eerst de lampjes van de vorige keer uit.
+            self.stop_light(key);
+        }
+        let c = &self.project.lights[clip];
+        self.plays.push(LightPlay { key, clip, cursor: super::executor::Cursor::new(c, at), held: Vec::new() });
     }
 
     fn set_page(&mut self, page: usize) {
         if page < self.project.pages.len() && page != self.page {
             self.page = page;
             self.dirty = true;
+        }
+    }
+
+    /// Met de hand (paginaknop of Auto Page): alle sporen naar deze pagina. Net als een handmatige
+    /// wijziging in Ableton zet dat de pagina-automatisering van de groepen buiten werking.
+    fn set_page_all(&mut self, page: usize) {
+        if page >= self.project.pages.len() {
+            return;
+        }
+        self.set_page(page);
+        if self.group_pages.iter().any(Option::is_some) {
+            self.group_pages.fill(None);
+            self.dirty = true;
+        }
+        self.pages_overridden = true;
+    }
+
+    /// Paginawissel uit de automatisering van een paginagroep (1..).
+    fn set_group_page(&mut self, group: usize, page: usize) {
+        if self.pages_overridden || page >= self.project.pages.len() {
+            return;
+        }
+        if let Some(slot) = group.checked_sub(1).and_then(|i| self.group_pages.get_mut(i)) {
+            *slot = Some(page);
         }
     }
 
@@ -728,29 +1003,58 @@ impl Rt {
             Mode::Autoplay => {
                 let Some(t) = self.project.timeline(TimelineKind::Performance).or(self.project.timeline(TimelineKind::Tutorial)).cloned() else { return };
                 self.page = t.start_page.min(self.project.pages.len().saturating_sub(1));
+                for c in &t.page_changes {
+                    self.push(at(c.beat), What::Page(c.page));
+                }
+                // Alleen de uitvoering heeft paginagroepen (de automatisering van het arrangement).
+                if t.kind == TimelineKind::Performance {
+                    let project = self.project.clone();
+                    for (i, g) in project.page_groups.iter().enumerate() {
+                        self.group_pages[i] = Some(g.start_page.min(project.pages.len().saturating_sub(1)));
+                        for c in &g.page_changes {
+                            self.push(at(c.beat), What::GroupPage(i + 1, c.page));
+                        }
+                    }
+                }
                 for n in &t.notes {
                     self.push(at(n.beat), What::Press(n.note, n.velocity));
                     self.push(at(n.beat + n.len.max(0.01)), What::Release(n.note));
                 }
-                for c in &t.page_changes {
-                    self.push(at(c.beat), What::Page(c.page));
+                // Voor de stip bij Automatisch.
+                self.steps = steps(&t);
+                self.project_guide = t.guide_color.unwrap_or(3);
+                for a in &t.audio {
+                    self.push(at(a.beat), What::Audio(a.sample));
                 }
                 self.run_len = t.length_beats();
                 self.push(at(self.run_len + 4.0), What::End);
                 self.run_start = Some(t0);
             }
             Mode::Learn => {
-                let Some(t) = self.project.timeline(TimelineKind::Tutorial).or(self.project.timeline(TimelineKind::Performance)).cloned() else { return };
+                let Some(t) = self.project.timeline(TimelineKind::Tutorial).or(self.project.timeline(TimelineKind::Performance)).filter(|t| !t.notes.is_empty()).cloned() else { return };
                 self.page = t.start_page.min(self.project.pages.len().saturating_sub(1));
                 // Gidskleur uit het project; anders een rustige standaardkleur van PadPlay (wit).
-                let color = t.guide_color.unwrap_or(3);
-                for n in &t.notes {
-                    self.push(at(n.beat), What::GuideOn(n.note, color));
-                    self.push(at(n.beat + n.len.max(0.05)), What::GuideOff(n.note));
-                }
+                // De eigen stipkleur uit de instellingen gaat er bij het tekenen overheen.
+                self.project_guide = t.guide_color.unwrap_or(3);
+                self.steps = steps(&t);
                 self.run_len = t.length_beats();
-                self.push(at(self.run_len + 2.0), What::End);
-                self.run_start = Some(t0);
+                if self.learn.wait {
+                    // Wacht op mij: geen klok, de stappen gaan door met de juiste drukken.
+                    self.wait = true;
+                    self.step = 0;
+                    self.step_hits.clear();
+                    if let Some(Some(page)) = self.steps.first().map(|s| s.page) {
+                        self.set_page(page);
+                    }
+                } else {
+                    let color = self.project_guide;
+                    for n in &t.notes {
+                        self.push(at(n.beat), What::GuideOn(n.note, color));
+                        self.push(at(n.beat + n.len.max(0.05)), What::GuideOff(n.note));
+                    }
+                    self.push(at(self.run_len + 2.0), What::End);
+                    self.run_start = Some(t0);
+                }
             }
         }
         self.dirty = true;
@@ -761,15 +1065,26 @@ impl Rt {
         self.queue.clear();
         if let Some(out) = &self.out {
             out.cancel();
+            if self.mode == Mode::Autoplay {
+                out.release(now, crate::audio::engine::GROUP_PROJECT_ARRANGEMENT, 0.04);
+            }
             for g in self.groups.all() {
                 out.release(now, g, 0.04);
             }
         }
         self.plays.clear();
         self.leds = [0; 128];
+        self.fx = [Fx::None; 128];
         self.layers.clear();
         self.guide = [0; 128];
+        self.steps.clear();
+        self.wait = false;
+        self.step = 0;
+        self.step_hits.clear();
+        self.wrong = [None; 128];
         self.held.clear();
+        self.group_pages.fill(None);
+        self.pages_overridden = false;
         if reset {
             self.cycles.clear();
         }
@@ -784,6 +1099,7 @@ impl Rt {
 
     /// Alles wat nu (of binnen de voorsprong) aan de beurt is.
     pub fn process(&mut self, now: Instant) {
+        self.now = now;
         while let Some(top) = self.queue.peek().copied() {
             let due = if top.what.early() { top.at <= now + LOOKAHEAD } else { top.at <= now };
             if !due {
@@ -792,8 +1108,11 @@ impl Rt {
             self.queue.pop();
             match top.what {
                 What::Press(n, v) => self.press(n, v, top.at),
+                What::Audio(sample) => self.play_arrangement_audio(sample, top.at),
                 What::Release(n) => self.release(n, top.at),
                 What::Page(p) => self.set_page(p),
+                What::GroupPage(g, p) => self.set_group_page(g, p),
+                What::PageAll(p) => self.set_page_all(p),
                 What::GuideOn(n, c) => {
                     self.guide[n as usize & 0x7F] = c;
                     self.dirty = true;
@@ -802,15 +1121,82 @@ impl Rt {
                     self.guide[n as usize & 0x7F] = 0;
                     self.dirty = true;
                 }
-                What::End => {
-                    self.run_start = None;
-                    self.mode = Mode::Play;
-                    self.dirty = true;
-                }
+                What::End => self.end_run(),
             }
         }
         self.advance_lights(now);
+        // Uitgedoofd rood knipperen: één keer opnieuw tekenen, zodat ook de Launchpad het uitzet.
+        for w in self.wrong.iter_mut() {
+            if w.is_some_and(|w| now.saturating_duration_since(w) >= WRONG_FLASH) {
+                *w = None;
+                self.dirty = true;
+            }
+        }
+        // Knipperen en pulseren veranderen het beeld ook zonder nieuwe gebeurtenis.
+        if self.animating() {
+            self.dirty = true;
+        }
         self.flush_view(now, false);
+    }
+
+    /// Knippert of pulseert er een lampje (ook kort rood na een verkeerde druk), of loopt er een
+    /// stip mee in de tijd?
+    fn animating(&self) -> bool {
+        self.fx.iter().any(|f| *f != Fx::None) || self.wrong.iter().any(Option::is_some) || (self.mode == Mode::Autoplay && self.learn.guide_auto && self.run_start.is_some())
+    }
+
+    /// Tel van de lopende tijdlijn (negatief tijdens het aftellen).
+    fn run_beat(&self) -> Option<f64> {
+        let s = self.run_start?;
+        Some(if self.now >= s { self.now.duration_since(s).as_secs_f64() / self.spb() } else { -(s.duration_since(self.now).as_secs_f64() / self.spb()) })
+    }
+
+    /// Paletkleuren van de huidige en de volgende stip per noot (0 = geen).
+    fn guides(&self) -> ([u8; 128], [u8; 128]) {
+        let mut cur = [0u8; 128];
+        let mut next = [0u8; 128];
+        let color = self.guide_color();
+        let (now_step, next_step): (Option<&Step>, Option<&Step>) = match self.mode {
+            Mode::Learn if self.wait => (self.steps.get(self.step), self.steps.get(self.step + 1)),
+            Mode::Learn => {
+                for (c, &g) in cur.iter_mut().zip(self.guide.iter()) {
+                    if g > 0 {
+                        *c = color;
+                    }
+                }
+                let beat = self.run_beat().unwrap_or(0.0);
+                // Overlap met de brandende stip valt hieronder weg (`cur` gaat voor).
+                (None, self.steps.iter().find(|s| s.beat > beat))
+            }
+            Mode::Autoplay if self.learn.guide_auto => match self.run_beat() {
+                Some(beat) => {
+                    // De laatst begonnen stap; tijdens het aftellen de eerste.
+                    let i = self.steps.iter().rposition(|s| s.beat <= beat).unwrap_or(0);
+                    (self.steps.get(i), self.steps.get(i + 1))
+                }
+                None => (None, None),
+            },
+            _ => (None, None),
+        };
+        for &n in now_step.map(|s| s.notes.as_slice()).unwrap_or(&[]) {
+            cur[n as usize & 0x7F] = color;
+        }
+        if let (Some(c), Some(s)) = (self.learn.next_color, next_step) {
+            for &n in &s.notes {
+                let i = n as usize & 0x7F;
+                if cur[i] == 0 {
+                    next[i] = c;
+                }
+            }
+        }
+        (cur, next)
+    }
+
+    /// Tellen voor knipperen en pulseren: in een arrangement vanaf het begin (zoals de MIDI-klok
+    /// uit Ableton), anders vanaf het openen van het project (de interne klok, op projecttempo).
+    fn fx_beat(&self) -> f64 {
+        let epoch = self.run_start.unwrap_or(self.fx_epoch);
+        if self.now >= epoch { self.now.duration_since(epoch).as_secs_f64() / self.spb() } else { -(epoch.duration_since(self.now).as_secs_f64() / self.spb()) }
     }
 
     fn advance_lights(&mut self, now: Instant) {
@@ -820,36 +1206,38 @@ impl Rt {
         while i < self.plays.len() {
             let p = &mut self.plays[i];
             let clip = &project.lights[p.clip];
-            let tpb = clip.ticks_per_beat.max(1) as f64;
-            while let Some(e) = clip.events.get(p.next) {
-                let t = p.start + Duration::from_secs_f64(e.tick.saturating_sub(p.origin) as f64 / tpb * spb);
-                if t > now {
-                    break;
-                }
-                if e.tick >= p.origin {
-                    let n = e.note as usize & 0x7F;
-                    let (color, c) = match e.rgb {
-                        Some(c) if c != [0, 0, 0] => (RGB_LED, c),
-                        Some(_) => (0, [0; 3]),
-                        None => (e.color & 0x7F, [0; 3]),
-                    };
-                    put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n, clip.depth, color, c);
-                    let lit = color != 0;
-                    if lit {
-                        if !p.held.contains(&e.note) {
-                            p.held.push(e.note);
-                        }
-                    } else {
-                        p.held.retain(|n| *n != e.note);
+            while let Some(e) = p.cursor.take_due(clip, now, spb) {
+                let n = e.note as usize & 0x7F;
+                let (color, c) = match e.rgb {
+                    Some(c) if c != [0, 0, 0] => (RGB_LED, c),
+                    Some(_) => (0, [0; 3]),
+                    None => (e.color & 0x7F, [0; 3]),
+                };
+                // Knipperen en pulseren gelden voor licht dat rechtstreeks naar de Launchpad gaat;
+                // in een Depths-laag telt alleen de kleur.
+                self.fx[n] = match (e.mode, color, clip.depth) {
+                    (_, 0, _) | (_, _, Some(_)) | (LightMode::Static, _, _) => Fx::None,
+                    (LightMode::Pulse, _, None) => Fx::Pulse,
+                    (LightMode::Flash, _, None) => match self.fx[n] {
+                        // Opnieuw knipperen: blijft afwisselen met dezelfde onderliggende kleur.
+                        flash @ Fx::Flash { .. } => flash,
+                        fx => Fx::Flash { under: self.leds[n], under_rgb: self.rgb[n], under_pulse: fx == Fx::Pulse },
+                    },
+                };
+                put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n, clip.depth, color, c);
+                if color != 0 {
+                    if !p.held.contains(&e.note) {
+                        p.held.push(e.note);
                     }
-                    self.light_events += 1;
-                    self.dirty = true;
+                } else {
+                    p.held.retain(|n| *n != e.note);
                 }
-                p.next += 1;
+                self.light_events += 1;
+                self.dirty = true;
             }
             // Klaar en niets meer aan: weg. Lampjes die nog aan staan blijven tot de volgende start
             // van dit effect ze uitzet (zoals in het origineel).
-            if p.next >= clip.events.len() && p.held.is_empty() {
+            if p.cursor.finished(clip) && p.held.is_empty() {
                 self.plays.remove(i);
             } else {
                 i += 1;
@@ -866,11 +1254,11 @@ impl Rt {
         }
         for p in &self.plays {
             let clip = &self.project.lights[p.clip];
-            if let Some(e) = clip.events.get(p.next) {
-                take(p.start + Duration::from_secs_f64(e.tick.saturating_sub(p.origin) as f64 / clip.ticks_per_beat.max(1) as f64 * spb));
+            if let Some(at) = p.cursor.next_at(clip, spb) {
+                take(at);
             }
         }
-        if self.run_start.is_some() {
+        if self.run_start.is_some() || self.animating() {
             take(now + Duration::from_millis(30));
         }
         best
@@ -881,15 +1269,48 @@ impl Rt {
         let mut frame = Frame::default();
         // Alles via het palet (0 = uit), ook lampjes zonder effect.
         let mut pal: PaletteLayer = [0; 100];
+        let beat = self.fx_beat();
+        let (cur, next) = self.guides();
+        // Lichteffecten van het project uit: alleen de stippen (en rood bij een fout).
+        let lights = match self.mode {
+            Mode::Learn => self.learn.lights_learn,
+            Mode::Autoplay => self.learn.lights_auto,
+            Mode::Play => true,
+        };
         for n in 0..128u8 {
             let Some(pad) = note_to_pad(n) else { continue };
-            let mut c = self.leds[n as usize];
-            if self.mode == Mode::Learn && self.guide[n as usize] > 0 {
-                c = self.guide[n as usize];
+            let i = n as usize;
+            let (mut c, mut rgb, mut pulse) = if lights { (self.leds[i], self.rgb[i], self.fx[i] == Fx::Pulse) } else { (0, [0; 3], false) };
+            if lights
+                && let Fx::Flash { under, under_rgb, under_pulse } = self.fx[i]
+                && !flash_on(beat)
+            {
+                (c, rgb, pulse) = (under, under_rgb, under_pulse);
             }
-            if c == RGB_LED {
+            if next[i] > 0 {
+                (c, pulse) = (next[i], false);
+            }
+            if cur[i] > 0 {
+                (c, pulse) = (cur[i], false);
+            }
+            if self.wrong[i].is_some_and(|w| self.now.saturating_duration_since(w) < WRONG_FLASH) {
+                (c, pulse) = (WRONG_COLOR, false);
+            }
+            if pulse && c != 0 {
+                // Pulseren: dezelfde kleur, gedimd buiten het palet om.
+                let full = if c == RGB_LED {
+                    rgb.map(|v| (v.min(63) as u32 * 255 / 63) as u8)
+                } else {
+                    let p = palette_rgb(c);
+                    [p.r, p.g, p.b]
+                };
+                let level = pulse_level(beat);
+                let [r, g, b] = full.map(|v| (v as f64 * level).round() as u8);
+                pal[pad.index()] = crate::device::grid::NO_PALETTE;
+                frame.0[pad.index()] = crate::device::color::Rgb::new(r, g, b);
+            } else if c == RGB_LED {
                 // Eigen kleur (0..=63 per kanaal) buiten het palet om.
-                let [r, g, b] = self.rgb[n as usize].map(|v| (v.min(63) as u32 * 255 / 63) as u8);
+                let [r, g, b] = rgb.map(|v| (v.min(63) as u32 * 255 / 63) as u8);
                 pal[pad.index()] = crate::device::grid::NO_PALETTE;
                 frame.0[pad.index()] = crate::device::color::Rgb::new(r, g, b);
             } else {
@@ -901,6 +1322,7 @@ impl Rt {
     }
 
     fn flush_view(&mut self, now: Instant, force: bool) {
+        self.now = now;
         let frame = if self.dirty {
             self.dirty = false;
             let (frame, pal) = self.compose();
@@ -923,7 +1345,9 @@ impl Rt {
             }
             v.page = self.page;
             v.mode = self.mode;
-            v.running = self.run_start.is_some();
+            let progress = self.learn_progress();
+            v.running = self.run_start.is_some() || progress.is_some_and(|(s, n)| s < n);
+            v.learn_step = progress;
             v.beat = beat;
             v.length_beats = self.run_len;
             v.input = self.input;
@@ -1027,12 +1451,14 @@ mod tests {
                 ticks_per_beat: 96,
                 skip_silence: true,
                 depth: None,
+                repeat_ticks: None,
+                choke_group: None,
                 events: vec![
-                    LightEvent { tick: 96, note: 36, color: 5, rgb: None },
-                    LightEvent { tick: 144, note: 36, color: 0, rgb: None },
-                    LightEvent { tick: 192, note: 99, color: 21, rgb: None },
-                    LightEvent { tick: 200, note: 40, color: 5, rgb: Some([63, 0, 0]) },
-                    LightEvent { tick: 210, note: 40, color: 0, rgb: None },
+                    LightEvent { tick: 96, note: 36, color: 5, rgb: None, ..Default::default() },
+                    LightEvent { tick: 144, note: 36, color: 0, rgb: None, ..Default::default() },
+                    LightEvent { tick: 192, note: 99, color: 21, rgb: None, ..Default::default() },
+                    LightEvent { tick: 200, note: 40, color: 5, rgb: Some([63, 0, 0]), ..Default::default() },
+                    LightEvent { tick: 210, note: 40, color: 0, rgb: None, ..Default::default() },
                 ],
             }],
             bindings: vec![
@@ -1050,6 +1476,7 @@ mod tests {
                     TimelineNote { beat: 1.0, len: 0.5, note: 37, velocity: 127 },
                     TimelineNote { beat: 4.0, len: 0.5, note: 36, velocity: 127 },
                 ],
+                audio: Vec::new(),
                 guide_color: None,
                 page_changes: vec![],
             }],
@@ -1062,6 +1489,111 @@ mod tests {
         let sounds = vec![Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 0, end: 100 }); 2];
         let rt = Rt::new(Arc::new(project()), sounds, Some(Box::new(Out(rec.clone()))), None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
         (rt, rec)
+    }
+
+    #[test]
+    fn sample_transpose_resamples_pitch_and_trim_with_separate_cache_entries() {
+        let root = std::env::temp_dir().join(format!("padplay-pitch-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let rate = 8000;
+        let stereo: Vec<_> = (0..1000).flat_map(|i| [0.5 * (std::f32::consts::TAU * i as f32 / 80.0).sin(); 2]).collect();
+        crate::audio::engine::write_wav(&root.join("assets/a.wav"), rate, &stereo).unwrap();
+        let base = Sample { start: 80, end: 880, source_rate: rate, ..sample(false) };
+        let p = Project { samples: vec![base.clone(), Sample { transpose: 12.0, ..base.clone() }, Sample { transpose: -12.0, ..base }], ..Default::default() };
+        let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let sounds = load_sounds(&p, &root, rate, &Mutex::new(View::default()), &waker);
+        let sounds: Vec<_> = sounds.into_iter().map(Option::unwrap).collect();
+        assert_eq!(sounds.iter().map(|s| (s.start, s.end, s.buf.len() / 2)).collect::<Vec<_>>(), [(80, 880, 1000), (0, 400, 400), (0, 1600, 1600)]);
+        for (sound, period) in sounds.iter().zip([80, 40, 160]) {
+            assert!((sound.buf[(sound.start + period * 2 + period / 4) * 2] - 0.5).abs() < 0.02);
+            assert!((sound.buf[(sound.start + period * 2 + period * 3 / 4) * 2] + 0.5).abs() < 0.02);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn arrangement_audio_plays_in_parallel_with_pad_voices_and_stops() {
+        let (mut rt, rec) = rt();
+        Arc::get_mut(&mut rt.project).unwrap().timelines[0].audio = vec![TimelineAudio { beat: 0.0, len: 2.0, sample: 0 }];
+        let now = Instant::now();
+        rt.start(Mode::Autoplay, now);
+        let at = now + LEAD_IN;
+        rt.process(at);
+        let group = crate::audio::engine::GROUP_PROJECT_ARRANGEMENT;
+        {
+            let plays = rec.plays.lock().unwrap();
+            let &(when, backing) = plays.iter().find(|(_, opts)| opts.group == group).unwrap();
+            assert_eq!(when, at);
+            assert_eq!(backing.choke, None);
+            assert!(plays.iter().any(|(_, opts)| opts.group != group));
+        }
+        rt.stop(at, true);
+        assert!(rec.releases.lock().unwrap().contains(&(at, group)));
+    }
+
+    #[test]
+    fn arrangement_page_change_precedes_the_pad_press_at_the_same_beat() {
+        let (mut rt, rec) = rt();
+        let timeline = &mut Arc::get_mut(&mut rt.project).unwrap().timelines[0];
+        timeline.notes = vec![TimelineNote { beat: 0.0, len: 1.0, note: 36, velocity: 127 }];
+        timeline.page_changes = vec![PageChange { beat: 0.0, page: 1 }];
+        let now = Instant::now();
+        rt.start(Mode::Autoplay, now);
+        rt.process(now + LEAD_IN);
+        assert_eq!(rt.page(), 1);
+        assert_eq!(rec.plays.lock().unwrap().len(), 1);
+        assert!(rt.plays.is_empty(), "pad 36 has no light effect on page 2");
+    }
+
+    #[test]
+    fn grouped_light_clips_clear_their_predecessor_across_pages() {
+        let mut p = project();
+        p.lights.clear();
+        p.bindings.clear();
+        for (page, note, group) in [(0, 36, Some(1)), (0, 37, Some(2)), (1, 38, Some(1))] {
+            let clip = p.lights.len();
+            p.lights.push(LightClip {
+                name: note.to_string(),
+                ticks_per_beat: 96,
+                events: vec![LightEvent { tick: 0, note, color: 13, rgb: None, ..Default::default() }, LightEvent { tick: 96, note, color: 5, rgb: None, ..Default::default() }],
+                choke_group: group,
+                ..LightClip::default()
+            });
+            p.bindings.push(Binding { page, note, choke: 0, press: vec![Action::StartLight { clip }], release: vec![] });
+        }
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let now = Instant::now();
+        rt.press(36, 127, now);
+        rt.press(37, 127, now);
+        rt.process(now);
+        assert_eq!(&rt.led_state()[36..=38], &[13, 13, 0]);
+        let later = now + Duration::from_millis(100);
+        rt.jump_page(1);
+        rt.press(38, 127, later);
+        rt.process(later);
+        assert_eq!(&rt.led_state()[36..=38], &[0, 13, 13]);
+        rt.process(now + Duration::from_millis(550));
+        assert_eq!(&rt.led_state()[36..=38], &[0, 5, 13]);
+    }
+
+    #[test]
+    fn light_executor_repeats_until_release_even_after_a_page_change() {
+        let mut p = project();
+        p.lights[0] = super::super::executor::PaletteSequence { colors: vec![3, 13], interval: Delay::Ms(20.0), repeat_while_held: true }.compile("Repeat".into(), 36, p.bpm);
+        assert!(p.validate().is_ok());
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.press(36, 127, t);
+        for (ms, color) in [(0, 3), (21, 13), (41, 3), (61, 13)] {
+            rt.process(t + Duration::from_millis(ms));
+            assert_eq!(rt.led_state()[36], color, "tijdstip: {ms}");
+        }
+        let release = t + Duration::from_millis(70);
+        rt.jump_page(1);
+        rt.release(36, release);
+        rt.process(release);
+        assert_eq!(rt.led_state()[36], 0);
+        assert!(rt.wake_at(release).is_none());
     }
 
     #[test]
@@ -1121,6 +1653,150 @@ mod tests {
         rt.press(38, 127, t + Duration::from_millis(500));
         let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
         assert_eq!(starts, vec![0, 200, 0, 200, 0]);
+    }
+
+    /// Noten uit Velocity/Note Length (zie `notefx`): een reeks met vaste lengtes bij indrukken,
+    /// een lampje zolang de knop vast is, en een noot die pas bij loslaten start. Ook bij een
+    /// paginawissel terwijl de knop vast is, een herhaalde druk en Stop.
+    #[test]
+    fn note_length_lights_on_press_hold_and_release() {
+        let mut p = project();
+        p.bindings.clear();
+        let clip = |name: &str, events: &[(u32, u8)]| LightClip {
+            name: name.into(),
+            ticks_per_beat: 960,
+            events: events.iter().map(|&(tick, color)| LightEvent { tick, note: 36, color, rgb: None, ..Default::default() }).collect(),
+            ..LightClip::default()
+        };
+        // 120 BPM: 480 tikken = 250 ms.
+        p.lights = vec![clip("druk", &[(0, 5), (480, 0), (480, 9), (960, 0)]), clip("vast", &[(0, 3)]), clip("los", &[(0, 21), (480, 0)])];
+        p.bindings.push(Binding {
+            page: 0,
+            note: 36,
+            choke: 0,
+            press: vec![Action::StartLight { clip: 0 }, Action::StartLight { clip: 1 }],
+            release: vec![Action::StopLight { clip: 1 }, Action::StartLight { clip: 2 }],
+        });
+        assert!(p.validate().is_ok());
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        // Twee clips op hetzelfde lampje: de laatste gebeurtenis wint (vast = 3).
+        rt.press(36, 127, t);
+        rt.process(t);
+        assert_eq!(rt.led_state()[36], 3);
+        rt.process(at(260));
+        assert_eq!(rt.led_state()[36], 9, "tweede stap van de reeks");
+        // Paginawissel terwijl vast: loslaten hoort bij de pagina van de druk.
+        rt.jump_page(1);
+        rt.release(36, at(300));
+        rt.process(at(300));
+        assert_eq!(rt.led_state()[36], 21, "noot bij loslaten");
+        rt.process(at(560));
+        assert_eq!(rt.led_state()[36], 0, "alles klaar");
+        assert!(rt.wake_at(at(560)).is_none());
+        // Herhaalde druk tijdens de reeks start hem opnieuw; Stop zet alles uit.
+        rt.jump_page(0);
+        rt.press(36, 127, at(600));
+        rt.release(36, at(610));
+        rt.press(36, 127, at(700));
+        rt.process(at(700));
+        assert_eq!(rt.led_state()[36], 3, "vast na de tweede druk");
+        // De noot van het vorige loslaten eindigt nu en zet het lampje uit, zoals een noot-uit
+        // op dezelfde toonhoogte.
+        rt.process(at(860));
+        assert_eq!(rt.led_state()[36], 0);
+        rt.process(at(960));
+        assert_eq!(rt.led_state()[36], 9, "reeks van de tweede druk");
+        rt.stop(at(970), true);
+        assert_eq!(rt.led_state()[36], 0);
+        rt.process(at(2000));
+        assert_eq!(rt.led_state()[36], 0, "na Stop komt er niets meer");
+        assert!(rt.wake_at(at(2000)).is_none());
+    }
+
+    /// Knipperen wisselt elke halve tel tussen de nieuwe en de vorige kleur; pulseren dimt
+    /// dezelfde kleur over twee tellen. Uitzetten en Stop beëindigen beide.
+    #[test]
+    fn flash_and_pulse_animate_on_the_project_tempo() {
+        let mut p = project();
+        let ev = |tick, note, color, mode| LightEvent { tick, note, color, mode, ..Default::default() };
+        p.lights[0].events = vec![ev(0, 50, 5, LightMode::Static), ev(0, 50, 21, LightMode::Flash), ev(0, 51, 45, LightMode::Pulse), ev(192, 50, 0, LightMode::Static)];
+        p.lights[0].skip_silence = false;
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.fx_epoch = t;
+        let at = |ms| t + Duration::from_millis(ms);
+        let (p50, p51) = (note_to_pad(50).unwrap().index(), note_to_pad(51).unwrap().index());
+        rt.press(36, 127, t);
+        // 120 BPM: een tel = 500 ms.
+        rt.process(at(100));
+        let (frame, pal) = rt.compose();
+        assert_eq!(pal[p50], 21, "eerste halve tel: de nieuwe kleur");
+        let (full, level) = (palette_rgb(45), pulse_level(0.2));
+        let dim = |v: u8| (v as f64 * level).round() as u8;
+        assert_eq!((pal[p51], frame.0[p51]), (crate::device::grid::NO_PALETTE, crate::device::color::Rgb::new(dim(full.r), dim(full.g), dim(full.b))));
+        rt.process(at(350));
+        assert_eq!(rt.compose().1[p50], 5, "tweede halve tel: de vorige kleur");
+        rt.process(at(500));
+        assert_eq!(rt.compose().0.0[p51], crate::device::color::Rgb::new(0, 0, 0), "na een tel is de puls donker");
+        assert!(rt.wake_at(at(500)).is_some_and(|w| w <= at(530)), "het beeld blijft bijwerken");
+        // Op tel 2 gaat noot 50 uit: niet meer knipperen.
+        rt.process(at(1010));
+        assert_eq!(rt.compose().1[p50], 0);
+        assert_eq!(rt.fx[50], Fx::None);
+        rt.stop(at(1100), true);
+        assert!(!rt.animating());
+        assert!(rt.wake_at(at(1100)).is_none());
+    }
+
+    /// Paginagroepen: in Automatisch volgt een lichtspoor zijn eigen paginawissels, loslaten hoort
+    /// bij de pagina van de druk, een paginaknop wisselt alle sporen samen en Stop wist alles.
+    #[test]
+    fn page_groups_follow_their_own_automation_until_a_page_button() {
+        let mut p = project();
+        // Clip i zet lampje 50 + i aan (gedeeld: 0 en 1, groep: 2 en 3).
+        p.lights = (0..4u8)
+            .map(|i| LightClip { name: i.to_string(), ticks_per_beat: 96, events: vec![LightEvent { tick: 0, note: 50 + i, color: 5 + i, rgb: None, ..Default::default() }], ..LightClip::default() })
+            .collect();
+        let light = |page, clip| Binding { page, note: 36, choke: 0, press: vec![Action::StartLight { clip }], release: vec![Action::StopLight { clip }] };
+        p.bindings = vec![light(0, 0), light(1, 1)];
+        p.page_groups = vec![PageGroup { name: "Lichten".into(), bindings: vec![light(0, 2), light(1, 3)], start_page: 1, page_changes: vec![PageChange { beat: 2.0, page: 0 }] }];
+        p.timelines[0].notes = [(0.0, 0.5), (1.8, 0.4), (3.0, 0.5)].map(|(beat, len)| TimelineNote { beat, len, note: 36, velocity: 127 }).to_vec();
+        assert!(p.validate().is_ok());
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let now = Instant::now();
+        rt.start(Mode::Autoplay, now);
+        // 120 BPM: een tel = 500 ms.
+        let beat = |b: f64| now + LEAD_IN + Duration::from_secs_f64(b * 0.5);
+        let lit = |rt: &Rt| rt.led_state()[50..54].to_vec();
+        rt.process(beat(0.1));
+        assert_eq!(lit(&rt), [5, 0, 0, 8], "gedeeld pagina 1, lichtspoor pagina 2");
+        rt.process(beat(0.6));
+        assert_eq!(lit(&rt), [0, 0, 0, 0], "loslaten");
+        rt.process(beat(2.1));
+        assert_eq!(lit(&rt), [5, 0, 0, 8], "vastgehouden over de wissel van het lichtspoor");
+        rt.process(beat(2.3));
+        assert_eq!(lit(&rt), [0, 0, 0, 0], "loslaten stopt het licht van de pagina van de druk");
+        rt.process(beat(3.1));
+        assert_eq!(lit(&rt), [5, 0, 7, 0], "lichtspoor nu op pagina 1");
+        assert_eq!(rt.page(), 0);
+        // Een paginaknop wisselt alles samen; latere automatisering van de groep telt niet meer.
+        rt.process(beat(3.6));
+        rt.press(101, 127, beat(3.6));
+        rt.press(36, 127, beat(3.7));
+        rt.process(beat(3.7));
+        assert_eq!(lit(&rt)[1..], [6, 0, 8], "beide op pagina 2");
+        rt.release(36, beat(3.8));
+        rt.process(beat(3.8));
+        assert_eq!(lit(&rt)[1..], [0, 0, 0]);
+        rt.stop(beat(4.0), true);
+        assert_eq!(rt.group_pages, [None]);
+        assert!(!rt.pages_overridden);
+        // Vrij spelen na Stop: de groep volgt de gedeelde pagina.
+        rt.press(36, 127, beat(4.1));
+        rt.process(beat(4.1));
+        assert_eq!(lit(&rt), [5, 0, 7, 0]);
     }
 
     /// UniPack: eindeloos licht stopt bij loslaten (lampjes uit); een lus-klank speelt herhalend.
@@ -1189,7 +1865,9 @@ mod tests {
             ticks_per_beat: 96,
             skip_silence: false,
             depth: Some(Depth { channel, layer }),
-            events: vec![LightEvent { tick: 0, note: 50, color, rgb: None }, LightEvent { tick: off_tick, note: 50, color: 0, rgb: None }],
+            repeat_ticks: None,
+            choke_group: None,
+            events: vec![LightEvent { tick: 0, note: 50, color, rgb: None, ..Default::default() }, LightEvent { tick: off_tick, note: 50, color: 0, rgb: None, ..Default::default() }],
         };
         // Clip 1: laag 2 (boven), kleur 5, uit na 2 tellen. Clip 2: laag -1, kleur 9, uit na 8 tellen.
         // Clip 3: kanaal 2, kleur 21, uit na 1 tel.
@@ -1278,5 +1956,182 @@ mod tests {
         rt.stop(t0 + Duration::from_millis(2100), true);
         assert_eq!(rt.page, 0);
         assert!(rt.queue.is_empty());
+    }
+
+    /// Speler met een tutorial van deze noten (tel, noot) en deze leeropties.
+    fn learn_rt(notes: &[(f64, u8)], opts: LearnOptions) -> Rt {
+        let (mut rt, _) = rt();
+        let p = Arc::get_mut(&mut rt.project).unwrap();
+        p.timelines.push(Timeline {
+            name: "tutorial".into(),
+            kind: TimelineKind::Tutorial,
+            origin: Origin::Original,
+            start_page: 0,
+            notes: notes.iter().map(|&(beat, note)| TimelineNote { beat, len: 0.5, note, velocity: 127 }).collect(),
+            audio: Vec::new(),
+            guide_color: None,
+            page_changes: vec![],
+        });
+        rt.set_learn(opts);
+        rt
+    }
+
+    fn pal(rt: &Rt, note: u8) -> u8 {
+        rt.compose().1[note_to_pad(note).unwrap().index()]
+    }
+
+    #[test]
+    fn learn_wait_needs_every_pad_of_a_chord_and_ignores_wrong_pads() {
+        let mut rt = learn_rt(&[(0.0, 36), (0.0, 37), (1.0, 38)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        assert_eq!(rt.learn_progress(), Some((0, 2)));
+        rt.press(38, 100, t);
+        rt.press(36, 100, t);
+        assert_eq!(rt.step, 0, "één van twee is niet genoeg");
+        rt.release(36, t);
+        rt.press(37, 100, t);
+        assert_eq!(rt.step, 1);
+        rt.press(38, 100, t);
+        assert_eq!(rt.step, 2);
+        rt.process(t);
+        assert!(!rt.view.lock().unwrap().running, "klaar na de laatste stap");
+        assert_eq!(rt.mode, Mode::Play);
+    }
+
+    #[test]
+    fn learn_wait_same_pad_twice_needs_two_presses() {
+        let mut rt = learn_rt(&[(0.0, 36), (1.0, 36)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(36, 100, t);
+        assert_eq!(rt.step, 1);
+        rt.press(36, 100, t);
+        assert_eq!(rt.step, 2);
+    }
+
+    #[test]
+    fn learn_wait_page_button_is_a_step_and_switches_the_page() {
+        let mut rt = learn_rt(&[(0.0, 101), (1.0, 36)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(101, 100, t);
+        assert_eq!((rt.step, rt.page()), (1, 1));
+    }
+
+    #[test]
+    fn learn_wait_stop_clears_everything() {
+        let mut rt = learn_rt(&[(0.0, 36)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(38, 100, t);
+        rt.stop(t, true);
+        assert_eq!((rt.step, rt.steps.len()), (0, 0));
+        assert!(rt.compose().1.iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn guide_colors_next_dot_and_lights_off() {
+        let opts = LearnOptions { wait: true, guide_color: Some(45), next_color: Some(9), lights_learn: false, ..LearnOptions::default() };
+        let mut rt = learn_rt(&[(0.0, 36), (1.0, 37)], opts);
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        assert_eq!((pal(&rt, 36), pal(&rt, 37)), (45, 9));
+        // Een verkeerde pad knippert rood en dooft na 0,25 s.
+        rt.press(38, 100, t);
+        assert_eq!(pal(&rt, 38), 5);
+        rt.process(t + Duration::from_millis(300));
+        assert_eq!(pal(&rt, 38), 0);
+        // Goed gedrukt: het licht van pad 36 zelf blijft weg (lichteffecten uit), 37 is nu de stip.
+        rt.press(36, 100, t + Duration::from_millis(300));
+        rt.process(t + Duration::from_millis(310));
+        assert_eq!((pal(&rt, 36), pal(&rt, 37)), (0, 45));
+    }
+
+    #[test]
+    fn autoplay_can_show_the_dot_without_lights() {
+        let (mut rt, _) = rt();
+        rt.set_learn(LearnOptions { guide_auto: true, lights_auto: false, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Autoplay, t);
+        rt.process(t + LEAD_IN);
+        let layer = rt.compose().1;
+        let dot = note_to_pad(36).unwrap().index();
+        assert_eq!(layer[dot], 3);
+        assert!(layer.iter().enumerate().all(|(i, &c)| i == dot || c == 0));
+    }
+
+    /// Wat het scherm (en dus de Launchpad) laatst kreeg op deze noot.
+    fn shown(rt: &Rt, note: u8) -> crate::device::color::Rgb {
+        rt.view.lock().unwrap().frame.0[note_to_pad(note).unwrap().index()]
+    }
+
+    #[test]
+    fn red_flash_turns_off_on_the_device_too() {
+        let mut rt = learn_rt(&[(0.0, 36)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(38, 100, t);
+        rt.process(t + Duration::from_millis(20));
+        assert_eq!(shown(&rt, 38), palette_rgb(WRONG_COLOR));
+        rt.process(t + Duration::from_millis(300));
+        assert_eq!(shown(&rt, 38), palette_rgb(0), "na 0,25 s weer uit op het apparaat");
+    }
+
+    #[test]
+    fn autoplay_dot_moves_on_time_without_light_events() {
+        let (mut rt, _) = rt();
+        rt.set_learn(LearnOptions { guide_auto: true, lights_auto: false, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Autoplay, t);
+        rt.process(t + LEAD_IN);
+        assert_eq!(shown(&rt, 36), palette_rgb(3));
+        // Tel 1,2: pad 37 is nu aan de beurt (120 BPM = 0,5 s per tel).
+        rt.process(t + LEAD_IN + Duration::from_millis(600));
+        assert_eq!(shown(&rt, 37), palette_rgb(3));
+        assert_eq!(shown(&rt, 36), palette_rgb(0));
+    }
+
+    #[test]
+    fn autoplay_dot_moves_past_a_long_note() {
+        let (mut rt, _) = rt();
+        Arc::get_mut(&mut rt.project).unwrap().timelines[0].notes[0].len = 4.0;
+        rt.set_learn(LearnOptions { guide_auto: true, lights_auto: false, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Autoplay, t);
+        rt.process(t + LEAD_IN + Duration::from_millis(750));
+        assert_eq!((pal(&rt, 37), pal(&rt, 36)), (3, 0), "op tel 1,5 is 37 de huidige, niet de lange 36");
+    }
+
+    #[test]
+    fn timed_learn_next_dot_keeps_a_repeated_pad() {
+        let mut rt = learn_rt(&[(0.0, 36), (1.0, 36), (2.0, 37)], LearnOptions { next_color: Some(9), ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.process(t + LEAD_IN + Duration::from_millis(50));
+        assert_eq!(pal(&rt, 36), 3);
+        assert_eq!(pal(&rt, 37), 0, "de volgende stap is 36 nog een keer, niet 37");
+    }
+
+    #[test]
+    fn learn_wait_wrong_page_button_keeps_the_page() {
+        let mut rt = learn_rt(&[(0.0, 36), (1.0, 37)], LearnOptions { wait: true, ..LearnOptions::default() });
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(101, 100, t);
+        assert_eq!((rt.page(), rt.step), (0, 0));
+        assert_eq!(pal(&rt, 101), WRONG_COLOR);
+    }
+
+    #[test]
+    fn changing_options_while_running_updates_the_picture() {
+        let mut rt = learn_rt(&[(8.0, 37)], LearnOptions::default());
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        rt.press(36, 100, t);
+        rt.process(t);
+        assert_eq!(pal(&rt, 36), 5);
+        rt.set_learn(LearnOptions { lights_learn: false, ..LearnOptions::default() });
+        assert_eq!(pal(&rt, 36), 0);
     }
 }

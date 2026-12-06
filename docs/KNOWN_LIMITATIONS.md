@@ -2,7 +2,8 @@
 
 ## Formaten
 - UniPack: alleen getest met zelfgemaakte testpacks. Alleen het 8×8-deel (geen grotere rasters).
-  `loop` > 1 bij een klank speelt één keer. Eindeloos licht (`loop 0`) stopt uiterlijk na 30 s.
+  `loop` > 1 bij een klank speelt één keer. Eindeloos licht (`loop 0`) herhaalt zolang de pad
+  wordt vastgehouden.
   Koreaanse CP949-tekst wordt niet omgezet, dus zulke bestandsnamen worden niet gevonden.
   Ketenopdrachten binnen lichtbestanden en het logo worden genegeerd.
 - Apollo: alleen licht (Apollo heeft geen geluid). Alleen getest met zelfgemaakte testbestanden,
@@ -15,24 +16,31 @@
 - Limiter (spoor, groep, master) en EQ Eight worden nagebootst, maar niet tegen Ableton's uitvoer
   vergeleken. Benaderd zijn de automatische release van de Limiter en de vorm van 48 dB-filters met
   een Q anders dan 0,71. Utility: alleen volume. Andere audio-effecten (Auto Filter, compressie,
-  galm) worden niet toegepast. Alleen het audiospoor met de pads gaat door deze keten.
+  galm) worden niet toegepast. Padklanken en arrangement-audio delen de projectbus.
+- Arrangement-audio ondersteunt fragmenten op de originele tijdlijn, inclusief clips met
+  tempo-gelijke warpmarkers. Afwijkende warping, lussen, cliptranspositie, fades,
+  clipautomatisering en effecten per arrangementspoor zijn nog niet volledig ondersteund.
 - Tempowijzigingen: PadPlay speelt op een vast tempo.
 - Automatisering: alleen ketenkiezers worden gevolgd (paginawissels en geneste racks). Een
   geautomatiseerde kiezer zonder Multi Effect volgt bij vrij spelen de beginwaarde, want dan loopt
-  er geen arrangement. Dat geval komt in de vijf projecten niet voor en is alleen met tests gedekt.
+  er geen arrangement.
   Andere lijnen (volume, effectparameters, Project Control) worden niet afgespeeld.
-- Niet nagebootst: Resonator v3.0.1, Iris, Grid Filter, Project Control, Chord, Scale, Pitch met
-  transpositie, Velocity behalve een vaste uitkomst op het tutorialspoor.
+- Resonator v3.0.1: eenmalige gesynchroniseerde pulsen, richtingen en ruiten worden benaderd.
+  Lopende, omgekeerde en overige modi ontbreken. Grid Filter beperkt triggernoten in de vaste
+  Filter-stand, ook na een Iris-reeks. Toggle en andere routes met gegenereerde events ontbreken.
+- Iris benadert paletstappen met vaste timing of tempo. Ondersteunde lichtketens geven vaste
+  Pitch-, Scale- en Chord-bewerkingen door. Aanslagfactoren van Chord, Fold bij Scale en
+  dynamisch bestuurde parameters blijven open.
+- Niet nagebootst: Project Control, Note Length en Velocity behalve een vaste uitkomst
+  op het tutorialspoor.
 - Multi Effect is benaderd.
 - Depths: de lagen volgen de opbouw van de patch, maar zijn niet tegen Ableton gemeten. Een
   wijziging van een Selector-instelling (die in Ableton alle lagen wist) gebeurt in PadPlay niet.
   Licht dat niet via een Selector of Mixer loopt, staat buiten de lagen: daar wint de laatste kleur,
-  ook boven een laag. Lagen achter een niet-nagebootste Resonator v3.0.1 blijven donker.
-- Automatisering wordt als trappen gelezen; Ableton verloopt tussen twee punten geleidelijk.
-  Bij de vijf projecten zijn alle paginawissels echte sprongen. Eén open vondst is xenogenesis: de
-  ketenkiezer van het lichtrek (Lights Channel) loopt geleidelijk van 0 naar 2 over tel 0–257,5.
-  Wat dat in Ableton precies doet met de lichtpagina's, is niet gemeten. PadPlay volgt daar de
-  pagina van het audiorek.
+  ook boven een laag. Lagen achter nog niet ondersteunde Resonator-instellingen blijven donker.
+- Paginakeuzes gebruiken de opgeslagen automatiseringspunten als stappen. Ableton kan tussen
+  punten interpoleren. Als audio- en lichtsporen verschillende tijdlijnen gebruiken, volgt
+  PadPlay één gedeelde pagina en meldt het die afwijking.
 
 ## Hardware
 - Alleen de Launchpad Mini MK3 is aangesloten geweest; andere modellen zijn niet getest.
