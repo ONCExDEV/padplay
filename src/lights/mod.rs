@@ -281,13 +281,21 @@ impl LightEngine {
                 let v = (0.05 + 0.12 * level) * (0.4 + 0.6 * h);
                 c = bg.scale(v);
             }
+            // Getekende lichten liggen bovenop met hun eigen kleur (de nieuwste wint); optellen
+            // maakte overlappende beeldjes en een achtergrond lichter dan getekend.
+            let mut drawn: Option<Rgb> = None;
             for e in &self.effects {
                 let s = e.sample(col, row, now);
-                if !s.is_off() {
+                if s.is_off() {
+                    continue;
+                }
+                if e.fx.shape == Shape::Drawing {
+                    drawn = Some(s);
+                } else {
                     c = c.add(s);
                 }
             }
-            frame.add(pad, c);
+            frame.add(pad, drawn.unwrap_or(c));
         }
     }
 
@@ -339,6 +347,22 @@ pub fn draw_logo(frame: &mut Frame, color: Rgb, phase: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawing_shows_its_own_colour_on_top() {
+        let mut d = drawing::Drawing::new("vast");
+        let teal = Rgb::new(0, 60, 70);
+        d.frames[0].set(2, 2, teal);
+        d.frames[0].ms = 1000;
+        drawing::register(&d);
+        let mut le = LightEngine::new();
+        // Zachte druk zoals in Spelen, met een ander effect en achtergrond eronder.
+        le.trigger(&LightFx::new(Shape::Glow, Rgb::RED), Pad::grid(2, 2), 0.0, 1.0);
+        le.trigger(&LightFx::drawn(d.id), Pad::grid(2, 2), 0.0, 0.55);
+        let mut f = Frame::default();
+        le.render(&mut f, 0.1, Some((Rgb::WHITE, 1.0)));
+        assert_eq!(f.get(Pad::grid(2, 2)), teal, "precies de getekende kleur");
+    }
 
     #[test]
     fn every_shape_lights_something_and_fades_out() {

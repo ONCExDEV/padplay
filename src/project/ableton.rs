@@ -274,6 +274,33 @@ fn eq_device(d: Node<'_>) -> Option<EqDevice> {
     Some(EqDevice { bands, scale: d.val_f64("Scale/Manual").unwrap_or(1.0).clamp(-2.0, 2.0) as f32, out_db: d.val_f64("GlobalGain/Manual").unwrap_or(0.0).clamp(-12.0, 12.0) as f32 })
 }
 
+/// Ableton's Reverb lezen. `None` bij Freeze (een bevroren galm is geen vaste klank).
+fn reverb_device(d: Node<'_>) -> Option<ReverbParams> {
+    if d.val_bool("FreezeOn/Manual") == Some(true) {
+        return None;
+    }
+    let f = |k: &str, def: f64| d.val_f64(&format!("{k}/Manual")).unwrap_or(def);
+    let on = |k: &str| d.val_bool(&format!("{k}/Manual")) == Some(true);
+    // Invoerfilter: een band rond BandFreq met BandWidth octaven; Lo/Hi Cut zetten elke kant aan.
+    let (freq, width) = (f("BandFreq", 830.0).clamp(20.0, 18_000.0) as f32, f("BandWidth", 5.85).clamp(0.5, 9.0) as f32);
+    let half = 2f32.powf(width / 2.0);
+    Some(ReverbParams {
+        predelay_ms: f("PreDelay", 2.5).clamp(0.0, 250.0) as f32,
+        decay_ms: f("DecayTime", 1200.0).clamp(200.0, 60_000.0) as f32,
+        size: f("RoomSize", 100.0).clamp(0.22, 500.0) as f32,
+        wet: f("MixDirect", 0.5).clamp(0.0, 1.0) as f32,
+        in_lowcut: on("BandLowOn").then_some(freq / half),
+        in_hicut: on("BandHighOn").then_some(freq * half),
+        hi_shelf: on("ShelfHighOn").then(|| (f("ShelfHiFreq", 4500.0) as f32, f("ShelfHiGain", 0.7) as f32)),
+        width: (f("StereoSeparation", 100.0) / 100.0).clamp(0.0, 1.0) as f32,
+    })
+}
+
+/// De hoogste send-waarde (lineair) in de set, over alle sporen en returns.
+fn max_send(tracks: &[Node<'_>]) -> f32 {
+    tracks.iter().filter_map(|t| t.path("DeviceChain/Mixer/Sends")).flat_map(|s| s.children()).filter_map(|h| h.val_f64("Send/Manual")).fold(0.0f64, f64::max) as f32
+}
+
 /// Een Limiter-device: (versterking lineair, instellingen).
 fn limiter(d: Node<'_>) -> (f32, LimiterParams) {
     let gain = 10f32.powf(d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-24.0, 24.0) as f32 / 20.0);
@@ -674,6 +701,14 @@ struct Builder<'r> {
     flags: Flags,
     /// EQ Eight-devices in de ketens rond de klank die nu gelezen wordt (buiten naar binnen).
     eq_stack: Vec<EqDevice>,
+    /// Reverb-devices rond de klank die nu gelezen wordt (binnenste eerst), met hun device-index.
+    reverb_stack: Vec<(u32, ReverbParams)>,
+    /// Reverb-devices die in een klank zijn verwerkt.
+    reverb_compiled: HashSet<u32>,
+    /// Pads die via een Drum Rack in een pad klinken.
+    nested_drums: usize,
+    /// Drum-Rack-pads op "All Notes" met een Drum Rack erin.
+    all_notes_pads: usize,
     /// Automatiseringslijnen van het audiospoor: doel-id → (beginwaarde, punten).
     envelopes: HashMap<String, Envelope>,
     /// Doel-id → index in `project.automations` (lijnen die een `Select` volgt).
@@ -825,6 +860,7 @@ impl Builder<'_> {
             gate: false,
             looped: false,
             eq: Vec::new(),
+            reverb: Vec::new(),
         });
         Some(TimelineAudio { beat, len, sample })
     }
@@ -891,7 +927,9 @@ impl Builder<'_> {
             gate,
             looped: false,
             eq: self.eq_stack.clone(),
+            reverb: self.reverb_stack.iter().map(|(_, p)| *p).collect(),
         };
+        self.reverb_compiled.extend(self.reverb_stack.iter().map(|(i, _)| *i));
         Some(self.add_sample(s))
     }
 
@@ -914,7 +952,15 @@ impl Builder<'_> {
         let eqs: Vec<EqDevice> = devs.children().filter(|d| d.tag() == "Eq8" && is_on(*d)).filter_map(eq_device).filter(|e| !e.is_neutral()).collect();
         let pushed = eqs.len();
         self.eq_stack.extend(eqs);
+        // Reverb in deze keten: vooraf in de klank berekend (buiten naar binnen; binnenste laatst
+        // in de stapel, maar de galm van een buitenste keten hoort ná die van een binnenste).
+        let revs: Vec<(u32, ReverbParams)> = devs.children().filter(|d| d.tag() == "Reverb" && is_on(*d)).filter_map(|d| reverb_device(d).map(|p| (d.document_index(), p))).collect();
+        let pushed_rev = revs.len();
+        for r in revs {
+            self.reverb_stack.insert(0, r);
+        }
         self.pad_chain_devices(devs, gain * util, note, depth, press);
+        self.reverb_stack.drain(..pushed_rev);
         self.eq_stack.truncate(self.eq_stack.len() - pushed);
     }
 
@@ -951,6 +997,19 @@ impl Builder<'_> {
                     if !cycled && !self.rack_select(d, gain, note, depth, press) {
                         let chooser = d.val_f64("ChainSelector/Manual").unwrap_or(0.0).round() as i64;
                         self.rack_chains(d, gain, note, depth, chooser, press);
+                    }
+                }
+                "DrumGroupDevice" if depth < 8 => {
+                    // Drum Rack in een pad: de doorgegeven noot speelt de pad die erop luistert.
+                    for db in branches(d).filter(|b| branch_audible(*b)) {
+                        let Some(rn) = db.val_i64("BranchInfo/ReceivingNote") else { continue };
+                        if 128 - rn != note as i64 {
+                            continue;
+                        }
+                        let Some(inner) = branch_devices(db) else { continue };
+                        let sending = db.val_i64("BranchInfo/SendingNote").unwrap_or(60).clamp(0, 127) as u8;
+                        self.nested_drums += 1;
+                        self.pad_chain(inner, gain * branch_volume(db), sending, depth + 1, press);
                     }
                 }
                 t if t.starts_with("MxDevice") => {
@@ -1099,8 +1158,32 @@ impl Builder<'_> {
 
     /// Eén Drum Rack (één pagina): elke keten = één noot.
     fn drum_rack(&mut self, page: usize, drum: Node<'_>, outer_gain: f32) {
+        self.drum_rack_depth(page, drum, outer_gain, 0);
+    }
+
+    fn drum_rack_depth(&mut self, page: usize, drum: Node<'_>, outer_gain: f32, depth: usize) {
         for db in branches(drum) {
             let Some(rn) = db.val_i64("BranchInfo/ReceivingNote") else { continue };
+            // "All Notes" (bewaard als 0): de pad laat elke noot door naar een Drum Rack erin
+            // (Vize - Stars, pagina 5–8); de pads van die binnenste rack zijn de echte pads.
+            if rn == 0 && depth < 4 && branch_audible(db) {
+                let Some(devs) = branch_devices(db) else { continue };
+                let eqs: Vec<EqDevice> = devs.children().filter(|d| d.tag() == "Eq8" && is_on(*d)).filter_map(eq_device).filter(|e| !e.is_neutral()).collect();
+                let pushed = eqs.len();
+                self.eq_stack.extend(eqs);
+                let revs: Vec<(u32, ReverbParams)> = devs.children().filter(|d| d.tag() == "Reverb" && is_on(*d)).filter_map(|d| reverb_device(d).map(|p| (d.document_index(), p))).collect();
+                let pushed_rev = revs.len();
+                for r in revs {
+                    self.reverb_stack.insert(0, r);
+                }
+                for inner in devs.children().filter(|d| d.tag() == "DrumGroupDevice" && is_on(*d)) {
+                    self.all_notes_pads += 1;
+                    self.drum_rack_depth(page, inner, outer_gain * branch_volume(db), depth + 1);
+                }
+                self.reverb_stack.drain(..pushed_rev);
+                self.eq_stack.truncate(self.eq_stack.len() - pushed);
+                continue;
+            }
             // Ableton bewaart 128 − noot.
             let note = 128 - rn;
             if !(0..=127).contains(&note) {
@@ -2220,6 +2303,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         layered: HashMap::new(),
         flags: Flags::default(),
         eq_stack: Vec::new(),
+        reverb_stack: Vec::new(),
+        reverb_compiled: HashSet::new(),
+        nested_drums: 0,
+        all_notes_pads: 0,
         envelopes: HashMap::new(),
         selected_automations: HashMap::new(),
         select_pads: 0,
@@ -2261,6 +2348,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut shape_devices: Vec<(u32, String, &'static str)> = Vec::new();
     let mut multi_light_devices = Vec::new();
     let mut twist_devices = Vec::new();
+    let mut reverb_devices: Vec<(u32, String)> = Vec::new();
+    // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
+    let sends_silent = max_send(&tracks) < 0.001;
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
         let on_tutorial = is_tutorial(*t);
@@ -2408,10 +2498,17 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         b.flags.eq_other = true;
                         (Support::Unsupported, "L/R- of M/S-stand wordt niet toegepast")
                     }
+                    "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" && sends_silent => {
+                        b.project.report.device(&format!("{name} (return)"), Support::NotNeeded, "staat op een returnspoor en alle sends staan op −60 dB of lager; in Ableton niet hoorbaar");
+                        return;
+                    }
                     "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" => {
                         (Support::Unsupported, "effect staat op een returnspoor; de parallelle audiostroom via sends en returns wordt niet nagebootst")
                     }
-                    "Reverb" if !devs.children().any(|top| top == d) => (Support::Unsupported, "galm staat in een rackketen; vereist een eigen audiobus voor die keten"),
+                    "Reverb" if !devs.children().any(|top| top == d) => {
+                        reverb_devices.push((d.document_index(), name));
+                        return;
+                    }
                     // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
                     "MidiVelocity" if on_tutorial && velocity_fixed(d).is_some() => {
                         b.flags.guide_velocity = velocity_fixed(d);
@@ -2587,6 +2684,28 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&name, Support::Approximated, "vaste volgorde van de opgeslagen slots bij indrukken, inclusief lege slots; fase en lichtreset niet in Ableton gemeten");
         } else {
             b.project.report.device(&name, Support::Unsupported, "geen ondersteunde cyclus met één inkomende noot en leesbare lichtbestanden");
+        }
+    }
+    if b.all_notes_pads > 0 {
+        let n = b.all_notes_pads;
+        b.project.report.issue(Severity::Info, format!("{n} Drum-Rack-pad(s) staan op \"All Notes\" met een Drum Rack erin: elke noot gaat ongewijzigd door naar die binnenste Drum Rack, waarvan de pads de echte pads zijn; niet in Ableton nagemeten"));
+    }
+    if b.nested_drums > 0 {
+        let n = b.nested_drums;
+        b.project.report.issue(
+            Severity::Info,
+            format!("{n} klank(en) komen uit een Drum Rack binnen een pad: de pad geeft zijn noot door, zoals in Ableton; afknijpgroepen van de binnenste Drum Rack worden niet nagebootst"),
+        );
+    }
+    for (index, name) in reverb_devices {
+        if b.reverb_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (in de klank)"),
+                Support::Approximated,
+                "galm vooraf berekend in de klank van de pad, met staart: galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus, en loslaten of afknijpen breekt de staart af; niet gemeten in Ableton",
+            );
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "galm staat in een rackketen die geen klank van een pad is; vereist een eigen audiobus voor die keten");
         }
     }
     for (index, name, tag) in shape_devices {
@@ -3568,6 +3687,55 @@ pub(crate) mod tests {
         assert_eq!(dev("EQ Eight"), Some(Support::Approximated));
         let fx = p.report.areas.iter().find(|a| a.name == AREA_AUDIO_FX).unwrap();
         assert!(fx.detail.contains("3 Limiter"), "{}", fx.detail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reverb in de keten van een pad, en een Drum Rack in een pad (zoals Vize - Stars): de pad
+    /// geeft C3 door aan de binnenste Drum Rack; de galm komt in de klank.
+    #[test]
+    fn pad_reverb_and_nested_drum_racks_reach_the_sound() {
+        let reverb = r#"<Reverb><On><Manual Value="true"/></On><PreDelay><Manual Value="2.5"/></PreDelay><BandLowOn><Manual Value="true"/></BandLowOn><BandHighOn><Manual Value="false"/></BandHighOn><BandFreq><Manual Value="830"/></BandFreq><BandWidth><Manual Value="5.85"/></BandWidth><ShelfHighOn><Manual Value="true"/></ShelfHighOn><ShelfHiFreq><Manual Value="4500"/></ShelfHiFreq><ShelfHiGain><Manual Value="0.7"/></ShelfHiGain><DecayTime><Manual Value="796"/></DecayTime><RoomSize><Manual Value="100"/></RoomSize><StereoSeparation><Manual Value="100"/></StereoSeparation><MixDirect><Manual Value="0.119"/></MixDirect><FreezeOn><Manual Value="false"/></FreezeOn></Reverb>"#;
+        let base = mini_set("Samples/a.wav", "Lights/x.mid");
+        let start = base.find("<OriginalSimpler>").unwrap();
+        let end = base.find("</OriginalSimpler>").unwrap() + "</OriginalSimpler>".len();
+        let inner = format!("{}{reverb}", &base[start..end]);
+        let nested = format!("<DrumGroupDevice><Branches>{}{}</Branches></DrumGroupDevice>", drum_branch(60, 0, &inner), drum_branch(61, 0, &base[start..end]));
+        let set = format!("{}{nested}{}", &base[..start], &base[end..]);
+        let dir = std::env::temp_dir().join(format!("padplay-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let c = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Rev.als").unwrap();
+        let p = &c.project;
+        // Alleen de binnenste pad op C3 klinkt (niet die op C#3), met de galm erin.
+        assert_eq!(p.samples.len(), 1, "{:?}", p.samples);
+        let r = &p.samples[0].reverb;
+        assert_eq!(r.len(), 1);
+        assert!((r[0].wet - 0.119).abs() < 1e-4 && (r[0].decay_ms - 796.0).abs() < 1e-3);
+        assert!(r[0].in_lowcut.is_some_and(|f| (f - 830.0 / 2f32.powf(5.85 / 2.0)).abs() < 0.5) && r[0].in_hicut.is_none());
+        assert_eq!(r[0].hi_shelf, Some((4500.0, 0.7)));
+        let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
+        assert_eq!(dev("Reverb (in de klank)"), Some(Support::Approximated));
+        assert!(p.report.issues.iter().any(|i| i.text.contains("Drum Rack binnen een pad")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Een Drum-Rack-pad op "All Notes" met een Drum Rack erin (Vize - Stars, pagina 5–8): de
+    /// pads van de binnenste rack worden de echte pads.
+    #[test]
+    fn all_notes_drum_pad_passes_through_to_the_inner_rack() {
+        let base = mini_set("Samples/a.wav", "Lights/x.mid");
+        let start = base.find("<DrumBranch>").unwrap();
+        let end = base.find("</DrumBranch>").unwrap() + "</DrumBranch>".len();
+        let wrapped = drum_branch(128, 0, &format!("<DrumGroupDevice><Branches>{}</Branches></DrumGroupDevice>", &base[start..end]));
+        let set = format!("{}{wrapped}{}", &base[..start], &base[end..]);
+        let dir = std::env::temp_dir().join(format!("padplay-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let c = convert(&doc, &Resolver::new(&dir), &Limits::default(), "All.als").unwrap();
+        assert_eq!(c.project.samples.len(), 1);
+        assert!(c.project.report.issues.iter().any(|i| i.text.contains("All Notes")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

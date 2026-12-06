@@ -61,8 +61,13 @@ enum PresetFilter {
     All,
     Mine,
     Favorites,
+    /// Lichtclips uit de geïmporteerde projecten (als tekeningen op hun eigen plek).
+    Projects,
     Cat(Category),
 }
+
+/// Projectlichten, gelezen in een achtergrondtaak (None = nog bezig).
+type ProjectLights = std::sync::Arc<std::sync::Mutex<Option<Vec<crate::project::light_presets::ProjectLight>>>>;
 
 pub struct EditorState {
     pub sub: StudioTab,
@@ -77,6 +82,7 @@ pub struct EditorState {
     layer: usize,
     filter: PresetFilter,
     preset_search: String,
+    project_lights: Option<ProjectLights>,
     pub fx_engine: LightEngine,
     new_preset_name: String,
     rng: Rng,
@@ -137,6 +143,7 @@ impl Default for EditorState {
             layer: 0,
             filter: PresetFilter::All,
             preset_search: String::new(),
+            project_lights: None,
             fx_engine,
             new_preset_name: String::new(),
             rng: Rng::new(0xF00D),
@@ -842,7 +849,7 @@ impl App {
             self.studio_press(ev.pad, false, now);
         }
         let avail = ui.available_size();
-        let insp_w = 300.0;
+        let insp_w = self.cfg.studio_inspector_w.clamp(260.0, 520.0);
         let gap = 20.0;
         let browser_min = 300.0;
         let grid = (avail.y - 70.0).min(avail.x - insp_w - browser_min - 2.0 * gap).clamp(240.0, 600.0);
@@ -859,7 +866,26 @@ impl App {
                     self.inspector(ui, now);
                 });
             });
-            ui.add_space(gap);
+            // Verschuifbare scheiding tussen instellingen en presets (dubbelklik = standaard).
+            let max_w = (avail.x - grid - browser_min - 2.0 * gap).clamp(260.0, 520.0);
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(gap, avail.y.max(200.0)), Sense::click_and_drag());
+            let hot = resp.hovered() || resp.dragged();
+            if hot {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            let mid = r.center().x;
+            ui.painter()
+                .line_segment([Pos2::new(mid, r.top() + 8.0), Pos2::new(mid, r.bottom() - 8.0)], Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { theme::ACCENT() } else { theme::line(0.12) }));
+            if resp.dragged() {
+                self.cfg.studio_inspector_w = (insp_w + resp.drag_delta().x).clamp(260.0, max_w);
+            }
+            if resp.drag_stopped() {
+                self.cfg.save();
+            }
+            if resp.double_clicked() {
+                self.cfg.studio_inspector_w = 300.0;
+                self.cfg.save();
+            }
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 self.preset_browser(ui, now);
@@ -1889,6 +1915,7 @@ impl App {
             chip(ui, PresetFilter::All, "Alles");
             chip(ui, PresetFilter::Mine, "Mijn presets");
             chip(ui, PresetFilter::Favorites, "Favorieten");
+            chip(ui, PresetFilter::Projects, "Uit projecten");
             for c in Category::ALL {
                 chip(ui, PresetFilter::Cat(c), c.name());
             }
@@ -1927,6 +1954,40 @@ impl App {
                 }
             }
         }
+        let mut loading_projects = false;
+        if filter == PresetFilter::Projects {
+            // Eén keer lezen, in de achtergrond: projecten kunnen groot zijn.
+            let shared = self
+                .editor
+                .project_lights
+                .get_or_insert_with(|| {
+                    let slot: ProjectLights = Default::default();
+                    let s = slot.clone();
+                    std::thread::spawn(move || {
+                        let list = crate::project::light_presets::collect_library();
+                        if let Ok(mut g) = s.lock() {
+                            *g = Some(list);
+                        }
+                    });
+                    slot
+                })
+                .clone();
+            // Alleen namen en nummers overnemen (de beeldjes staan al in het tekeningenregister).
+            let ready: Option<Vec<(String, u32)>> = shared.lock().ok().and_then(|g| g.as_ref().map(|list| list.iter().map(|l| (l.drawing.name.clone(), l.drawing.id)).collect()));
+            match ready {
+                Some(list) => {
+                    for (name, id) in list {
+                        if q.is_empty() || name.to_lowercase().contains(&q) {
+                            cards.push((name, vec![LightFx::drawn(id)], false));
+                        }
+                    }
+                }
+                None => {
+                    loading_projects = true;
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            }
+        }
         if matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
             for p in presets::all() {
                 if let PresetFilter::Cat(c) = filter
@@ -1944,6 +2005,8 @@ impl App {
         if cards.is_empty() {
             ui.add_space(20.0);
             ui.label(theme::dim(match filter {
+                PresetFilter::Projects if loading_projects => "Lichten uit je geïmporteerde projecten worden gelezen…",
+                PresetFilter::Projects if q.is_empty() => "Nog geen lichten: importeer eerst een project bij Projecten.",
                 PresetFilter::Favorites if q.is_empty() => "Bewaar een effect met het hartje of via het rechtermuisknopmenu van een preset.",
                 PresetFilter::Mine if q.is_empty() => "Nog geen eigen presets",
                 _ => "Niets gevonden",

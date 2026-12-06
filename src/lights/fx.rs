@@ -116,6 +116,9 @@ pub enum Shape {
     Hourglass,
     Ricochet,
     TileCascade,
+    /// Armen met een witte kop en een staart lopen vanaf de randen over de rij en kolom van de
+    /// pad naar de pad toe; daarna dooft het kruis uit (zoals xenogenesis, opname 6 december).
+    ArmsIn,
     /// Zelf getekend (zie `LightFx::drawing`). Staat niet in `ALL`: je kiest hem via de teken-editor.
     Drawing,
 }
@@ -153,7 +156,7 @@ impl ShapeGroup {
 }
 
 impl Shape {
-    pub const ALL: [Shape; 91] = [
+    pub const ALL: [Shape; 92] = [
         Shape::Glow,
         Shape::Pulse,
         Shape::Hold,
@@ -245,6 +248,7 @@ impl Shape {
         Shape::Hourglass,
         Shape::Ricochet,
         Shape::TileCascade,
+        Shape::ArmsIn,
     ];
 
     pub fn name(self) -> &'static str {
@@ -269,6 +273,7 @@ impl Shape {
             Shape::Hourglass => "Zandloper",
             Shape::Ricochet => "Stuiterstraal",
             Shape::TileCascade => "Tegelcascade",
+            Shape::ArmsIn => "Armen naar de pad",
             Shape::XCross => "Kruis",
             Shape::Star => "Ster",
             Shape::Row => "Rij",
@@ -350,7 +355,7 @@ impl Shape {
             Glow | Pulse | Hold | Dot | Blink | Breathe => ShapeGroup::Pad,
             Ripple | Rings | Burst | Implode | Square | Diamond | Corners | Echo | Frame => ShapeGroup::Rings,
             Plus | XCross | Star | Row | Column | Laser | Comet | Lightning | Crosshair | IncomingPlus | CrossIn | Zipper => ShapeGroup::Lines,
-            CenterSweep => ShapeGroup::Sweeps,
+            CenterSweep | ArmsIn => ShapeGroup::Sweeps,
             Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter | Curtain | Stripes | CornerSweep | CornerReturn | Accordion | Hourglass | TileCascade => ShapeGroup::Sweeps,
             Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
             Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat | Ricochet => ShapeGroup::Motion,
@@ -459,6 +464,7 @@ impl Shape {
             Stripes => 1.6,
             IncomingPlus | CrossIn => 0.8,
             CenterSweep => 0.52,
+            ArmsIn => 0.75,
             CornerSweep | CornerReturn | Accordion | Zipper | Hourglass | TileCascade => 1.0,
             Ricochet => 1.4,
             // De echte duur komt uit de tekening (`LightFx::cycle`).
@@ -1214,7 +1220,9 @@ impl Instance {
             // Eigen kleuren uit de tekening; helderheid, timing, kleurtoon en neon gelden wel.
             let Some(d) = &self.drawn else { return Rgb::BLACK };
             let c = d.color_flipped(col, row, ph.a as f64 * d.length(), self.origin, self.drawn_flip);
-            let v = ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
+            // Geen aanslagsterkte: een tekening toont de getekende helderheid, ook bij een zachte
+            // druk in Spelen (daar is de sterkte 0,5 + 0,5 × aanslag).
+            let v = ph.tail * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
             if c.is_off() || v <= 0.004 {
                 return Rgb::BLACK;
             }
@@ -1318,6 +1326,57 @@ impl Instance {
                 let opposite = 7.0 - step;
                 let distance = [(step, 3.0), (opposite, 4.0), (4.0, step), (3.0, opposite)].into_iter().map(|(x, y)| (col - x).hypot(row - y)).fold(f32::INFINITY, f32::min);
                 (gauss(distance, w.max(0.25)) * (1.0 - 0.65 * smooth((a - 0.82) / 0.18)), a)
+            }
+            ArmsIn => {
+                // Welke armen: links/rechts, omhoog/omlaag, de diagonalen of (Auto) alle vier.
+                let (h, v, diag) = match self.fx.direction {
+                    Direction::Left | Direction::Right | Direction::Horizontal => (true, false, false),
+                    Direction::Up | Direction::Down | Direction::Vertical => (false, true, false),
+                    Direction::UpLeft | Direction::UpRight | Direction::DownLeft | Direction::DownRight => (false, false, true),
+                    _ => (true, true, false),
+                };
+                let (cx, cy) = (dx.round() as i32, dy.round() as i32);
+                // Afstand van deze pad tot de ingedrukte pad langs de arm, en de armlengte tot de rand.
+                let along = if cx == 0 && cy == 0 {
+                    Some((0.0, 0.0))
+                } else if h && cy == 0 {
+                    Some((cx.abs() as f32, if cx < 0 { ox } else { 7.0 - ox }))
+                } else if v && cx == 0 {
+                    Some((cy.abs() as f32, if cy < 0 { oy } else { 7.0 - oy }))
+                } else if diag && cx.abs() == cy.abs() {
+                    let rx = if cx < 0 { ox } else { 7.0 - ox };
+                    let ry = if cy < 0 { oy } else { 7.0 - oy };
+                    Some((cx.abs() as f32, rx.min(ry)))
+                } else {
+                    None
+                };
+                let Some((k, reach)) = along else { return (0.0, 0.0) };
+                let tail = (s * 2.0).round().clamp(1.0, 7.0);
+                const IN: f32 = 0.6;
+                if a < IN {
+                    // Binnenkomen: de kop (wit) staat op `head` pads van de pad, de staart erachter
+                    // richting de rand, steeds donkerder.
+                    // Elke arm begint op zijn eigen rand; alle koppen komen tegelijk aan.
+                    let head = (reach * (1.0 - a / IN)).round();
+                    if k == 0.0 {
+                        // De pad zelf licht pas op als de koppen er (bijna) zijn.
+                        return if a >= IN * 0.92 { (1.0, 0.0) } else { (0.0, 0.0) };
+                    }
+                    let rel = k - head;
+                    if k > reach || !(0.0..=tail).contains(&rel) {
+                        return (0.0, 0.0);
+                    }
+                    let u = rel / tail.max(1.0);
+                    (1.0 - 0.7 * u, u)
+                } else {
+                    // Aangekomen: het hele kruis staat, het midden het felst, en dooft uit.
+                    let q = (a - IN) / (1.0 - IN);
+                    if k > reach {
+                        return (0.0, 0.0);
+                    }
+                    let near = 1.0 - k / reach.max(1.0);
+                    ((1.0 - q) * (0.3 + 0.7 * near), if k == 0.0 { 0.0 } else { 0.4 + 0.6 * (1.0 - near) })
+                }
             }
             CornerSweep | CornerReturn => {
                 let (vx, vy) = (self.corner.0 - ox, self.corner.1 - oy);
@@ -2539,6 +2598,38 @@ mod tests {
             assert!(inst.sample(0.0, 0.0, now).is_off());
         }
         assert!(inst.sample(3.0, 3.0, inst.start + inst.duration + 0.01).is_off());
+    }
+
+    #[test]
+    fn arms_come_in_along_the_row_and_column_then_fade() {
+        let fx = LightFx { palette: Palette::Gradient, color: Rgb::WHITE, color2: Rgb::CYAN, size: 2.0, ..LightFx::new(Shape::ArmsIn, Rgb::WHITE) };
+        let origin = (2.0, 5.0);
+        let inst = Instance::new(fx, origin, 0.0, 1.0, 1, 0);
+        let at = |a: f64| inst.start + inst.cycle * a;
+        let lit = |c: f32, r: f32, now: f64| !inst.sample(c, r, now).is_off();
+        // Begin: alleen koppen ver weg op de rij en kolom van de pad, nooit ernaast.
+        let early = at(0.12);
+        assert!(lit(7.0, 5.0, early) || lit(6.0, 5.0, early), "rechterarm komt van de rand");
+        assert!(!lit(2.0, 5.0, early), "de pad zelf nog uit");
+        for r in 0..8 {
+            for c in 0..8 {
+                if c != 2 && r != 5 {
+                    assert!(!lit(c as f32, r as f32, early), "buiten de armen: {c},{r}");
+                }
+            }
+        }
+        // De kop is wit, de staart (richting de rand) gaat naar de padkleur.
+        let mid = at(0.36);
+        let head = (0..8).filter(|&c| c > 2).find(|&c| lit(c as f32, 5.0, mid)).unwrap() as f32;
+        let h = inst.sample(head, 5.0, mid);
+        let t = inst.sample(head + 1.0, 5.0, mid);
+        assert!(h.r > t.r, "kop witter dan de staart: {h:?} {t:?}");
+        // Aangekomen: de pad brandt, daarna dooft alles uit.
+        assert!(lit(2.0, 5.0, at(0.62)));
+        assert!(!lit(2.0, 5.0, inst.start + inst.duration + 0.01));
+        // Alleen links en rechts: de kolom blijft donker.
+        let only_h = Instance::new(LightFx { direction: Direction::Horizontal, ..fx }, origin, 0.0, 1.0, 1, 0);
+        assert!((0..8).all(|r| r == 5 || only_h.sample(2.0, r as f32, at(0.62)).is_off()));
     }
 
     #[test]

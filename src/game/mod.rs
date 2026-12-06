@@ -1269,6 +1269,32 @@ impl Game {
                         _ => Shape::Glow,
                     };
                     self.lights.trigger(&LightFx::new(eff, color), pad, now, 0.6 + 0.4 * vel);
+                    // Een reeks goed: grotere lichten. Elke 8 raak armen naar de pad, elke 16 ook
+                    // een sweep over de hele grid.
+                    let combo = self.stats.combo;
+                    if combo > 0 && combo.is_multiple_of(8) {
+                        let arms = LightFx { palette: crate::lights::Palette::Gradient, color: Rgb::WHITE, color2: color, size: 2.0, ..LightFx::new(Shape::ArmsIn, color) };
+                        self.lights.trigger(&arms, pad, now, 1.0);
+                    }
+                    if combo > 0 && combo.is_multiple_of(16) {
+                        let sweep = LightFx { size: 2.0, ..LightFx::new(Shape::Sweep, color.lerp(Rgb::WHITE, 0.3)) };
+                        self.lights.trigger(&sweep, pad, now + 0.3, 0.9);
+                    }
+                    // In een loopje (volgende doel vlak erna) wijst een komeet naar de volgende pad.
+                    let beat = self.song.as_ref().map(|s| s.analysis.beat_period()).unwrap_or(0.5);
+                    let tt = self.targets[i].time;
+                    if let Some(next) = self.targets.iter().skip(i + 1).find(|n| n.judged.is_none())
+                        && next.time - tt <= beat * 0.55
+                        && let (Some((c0, r0)), Some((c1, r1))) = (pad.grid_pos(), next.pad.grid_pos())
+                    {
+                        let dir = match (c1 as i32 - c0 as i32, r1 as i32 - r0 as i32) {
+                            (x, _) if x > 0 => crate::lights::Direction::Right,
+                            (x, _) if x < 0 => crate::lights::Direction::Left,
+                            (_, y) if y > 0 => crate::lights::Direction::Down,
+                            _ => crate::lights::Direction::Up,
+                        };
+                        self.lights.trigger(&LightFx { direction: dir, ..LightFx::new(Shape::Comet, color) }, pad, now, 0.8);
+                    }
                 }
                 self.flash(pad, j.color(), now, 0.22);
             }
@@ -1913,56 +1939,95 @@ fn distinct_pad(m: &SongMap, pad: Pad, prev: Option<Pad>, rng: &mut Rng) -> Pad 
     }
 }
 
-/// Doelen voor de ritme-modus: op de tellen (makkelijk: maten), op de pad van het stukje dat
-/// op dat moment klinkt. Zo leer je in Ritme meteen de indeling.
+/// Ritmes binnen één maat, in tellen (0..4). Van rustig naar druk; de keuze per maat volgt de
+/// aanslagen in de muziek (zie `make_targets`).
+const BAR_PATTERNS: &[&[f64]] = &[
+    &[0.0],
+    &[0.0, 2.0],
+    &[0.0, 1.0, 2.0, 3.0],
+    &[0.0, 1.5, 2.0, 3.0],
+    &[0.0, 1.0, 2.0, 2.5, 3.0],
+    &[0.0, 0.5, 1.0, 2.0, 3.0],
+    &[0.0, 1.0, 2.0, 3.0, 3.5],
+    &[0.0, 0.75, 1.5, 2.0, 3.0],
+    &[0.0, 2.0, 2.5, 3.0, 3.5],
+    &[0.0, 1.0, 1.5, 2.0, 3.0, 3.5],
+    &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5],
+];
+
+/// Een maatpatroon bij deze moeilijkheid: niet te druk en geen te snelle tussenstappen.
+fn pattern_allowed(p: &[f64], d: Difficulty) -> bool {
+    let min_step = p.windows(2).map(|w| w[1] - w[0]).fold(4.0, f64::min);
+    match d {
+        Difficulty::Easy => p.len() <= 2,
+        Difficulty::Normal => p.len() <= 5 && min_step >= 0.5,
+        Difficulty::Hard => p.len() <= 6 && min_step >= 0.5,
+        Difficulty::Expert => true,
+    }
+}
+
+/// Doelen voor de ritme-modus. Per maat een ritme dat bij de muziek past: het patroon dat het best
+/// op de aanslagen (onsets) van die maat valt, rustiger in stille stukken en drukker bij veel
+/// energie. Dezelfde soort sectie (zoals elk refrein) krijgt dezelfde keuzes, het eind van een
+/// sectie vaak een loopje. De pad is die van het stukje dat op dat moment klinkt (zo leer je de
+/// indeling); snelle reeksen lopen over naburige pads.
 pub fn make_targets(a: &Analysis, m: &SongMap, d: Difficulty, key: &str) -> Vec<Target> {
     let mut times: Vec<(f64, f32)> = Vec::new();
     let first_ok = 0.6;
-    match d {
-        Difficulty::Easy => {
-            for (i, &b) in a.bars.iter().enumerate() {
-                if b >= first_ok {
-                    times.push((b, 1.0));
-                }
-                // Halverwege de maat ook (tel 3) bij hoge energie.
-                let e = a.section_at_bar(i).and_then(|s| a.sections.get(s)).map(|s| s.energy).unwrap_or(0.5);
-                if e > 0.75 {
-                    let mid = (b + a.bar_end(i)) / 2.0;
-                    if mid >= first_ok && mid < a.duration - 0.2 {
-                        times.push((mid, 0.6));
-                    }
-                }
+    let allowed: Vec<usize> = (0..BAR_PATTERNS.len()).filter(|&i| pattern_allowed(BAR_PATTERNS[i], d)).collect();
+    let mut last_pick: [Option<usize>; 2] = [None, None];
+    for (i, &b) in a.bars.iter().enumerate() {
+        let end = a.bar_end(i);
+        let beat = ((end - b) / 4.0).max(0.05);
+        let section = a.section_at_bar(i);
+        let sec = section.and_then(|s| a.sections.get(s));
+        let energy = sec.map(|s| s.energy).unwrap_or_else(|| a.energy_at(b));
+        // Plek in de sectie en of dit de laatste maat ervan is (dan mag er een loopje komen).
+        let (in_sec, last_bar) = sec.map(|s| (i.saturating_sub(s.start_bar), i + 1 >= s.end_bar)).unwrap_or((i, false));
+        let onsets: Vec<(f64, f32)> = a.onsets.iter().copied().filter(|&(t, _)| t >= b - 0.05 * beat && t < end - 0.05 * beat).collect();
+        if energy < 0.06 && onsets.iter().all(|o| o.1 < 0.3) {
+            // Stil: hier niets te tikken.
+            continue;
+        }
+        // Zelfde sectiesoort en plek = zelfde toeval, zodat herhalingen herkenbaar blijven.
+        let label = sec.map(|s| s.label).unwrap_or(99);
+        let mut rng = Rng::new(util::fnv1a(key.as_bytes()) ^ (label as u64) << 32 ^ (in_sec as u64) << 8 ^ d as u64);
+        let density_cost = 0.22 * (1.2 - energy.clamp(0.0, 1.0)) as f64;
+        let mut best = (f64::MIN, allowed[0]);
+        for &pi in &allowed {
+            let p = BAR_PATTERNS[pi];
+            // Hoeveel aanslag er onder elke tik van het patroon ligt.
+            let hit: f64 = p
+                .iter()
+                .map(|&x| {
+                    let t = b + x * beat;
+                    onsets.iter().filter(|o| (o.0 - t).abs() <= 0.16 * beat).map(|o| o.1 as f64).fold(0.0, f64::max)
+                })
+                .sum();
+            let mut score = hit - density_cost * p.len() as f64 + 0.12 * rng.float() as f64;
+            if last_bar && energy > 0.45 && p.iter().any(|&x| x >= 3.5) {
+                score += 0.35;
+            }
+            // Niet drie keer achter elkaar precies hetzelfde (tenzij het echt veel beter past).
+            if last_pick.iter().all(|l| *l == Some(pi)) {
+                score -= 0.3;
+            }
+            if score > best.0 {
+                best = (score, pi);
             }
         }
-        Difficulty::Normal => {
-            for (i, &b) in a.beats.iter().enumerate() {
-                let e = a.energy_at(b);
-                let s = a.beat_strength.get(i).copied().unwrap_or(0.5);
-                // Stille tellen overslaan.
-                if b >= first_ok && (e > 0.08 || s > 0.3) {
-                    times.push((b, s));
-                }
+        last_pick = [last_pick[1], Some(best.1)];
+        for &x in BAR_PATTERNS[best.1] {
+            let t = b + x * beat;
+            if t >= first_ok {
+                let strength = if x == 0.0 { 1.0 } else { 0.6 };
+                times.push((t, strength));
             }
         }
-        Difficulty::Hard | Difficulty::Expert => {
-            for (i, &b) in a.beats.iter().enumerate() {
-                if b >= first_ok && a.energy_at(b) > 0.05 {
-                    times.push((b, a.beat_strength.get(i).copied().unwrap_or(0.5)));
-                }
-            }
-            let thr = if d == Difficulty::Hard { 0.55 } else { 0.3 };
-            let half = a.beat_period() / 2.0;
-            for &(t, s) in &a.onsets {
-                if s < thr || t < first_ok {
-                    continue;
-                }
-                // Op een halve tel uitlijnen.
-                let b = a.beat_at(t);
-                let base = a.beats.get(b).copied().unwrap_or(t);
-                let q = base + ((t - base) / half).round() * half;
-                times.push((q, s));
-            }
-        }
+    }
+    if times.is_empty() {
+        // Geen maten gevonden: dan gewoon op de tellen.
+        times = a.beats.iter().copied().filter(|&t| t >= first_ok).map(|t| (t, 0.5)).collect();
     }
     times.sort_by(|x, y| x.0.total_cmp(&y.0));
     let min_gap = match d {
@@ -1985,8 +2050,39 @@ pub fn make_targets(a: &Analysis, m: &SongMap, d: Difficulty, key: &str) -> Vec<
     }
     let mut rng = Rng::new(util::fnv1a(key.as_bytes()) ^ d as u64);
     let mut prev: Option<Pad> = None;
-    let mut out = Vec::with_capacity(filtered.len());
+    let mut prev_t = f64::NEG_INFINITY;
+    // Richting van een snelle reeks (loopje): wordt per reeks gekozen.
+    let mut run_dir: (i32, i32) = (1, 0);
+    let beat = a.beat_period().max(0.05);
+    let mut out: Vec<Target> = Vec::with_capacity(filtered.len());
     for (t, _s) in filtered {
+        // Binnen een halve tel na de vorige: een loopje over de naburige pad in dezelfde richting.
+        // Alleen waar het stukje op een pad staat (stukjes zonder pad spelen vanzelf).
+        let placed_here = m.slice_at_time(t + 0.01).is_none_or(|i| m.groups[m.slices[i].group].placed());
+        if placed_here
+            && t - prev_t <= beat * 0.55
+            && let (Some(p), Some(last)) = (prev, out.last())
+            && let Some((c, r)) = p.grid_pos()
+        {
+            if out.len() < 2 || t - out[out.len() - 2].time > beat * 0.55 {
+                run_dir = [(1, 0), (-1, 0), (0, 1), (0, -1)][rng.below(4)];
+            }
+            let step = |dir: (i32, i32)| {
+                let (x, y) = (c as i32 + dir.0, r as i32 + dir.1);
+                ((0..8).contains(&x) && (0..8).contains(&y)).then(|| Pad::grid(x as u8, y as u8)).filter(|p| !m.in_kit_zone(*p))
+            };
+            let next = step(run_dir).or_else(|| {
+                run_dir = (-run_dir.0, -run_dir.1);
+                step(run_dir)
+            });
+            if let Some(pad) = next {
+                let color = last.color;
+                prev = Some(pad);
+                prev_t = t;
+                out.push(Target { time: t, pad, color, judged: None });
+                continue;
+            }
+        }
         let (pad, color) = match m.slice_at_time(t + 0.01) {
             Some(i) => {
                 let g = &m.groups[m.slices[i].group];
@@ -2000,6 +2096,7 @@ pub fn make_targets(a: &Analysis, m: &SongMap, d: Difficulty, key: &str) -> Vec<
         };
         let pad = distinct_pad(m, pad, prev, &mut rng);
         prev = Some(pad);
+        prev_t = t;
         out.push(Target { time: t, pad, color, judged: None });
     }
     out
@@ -2300,6 +2397,35 @@ mod tests {
         assert!(hits >= 8, "{:?}", g.stats);
         assert!(misses >= 8, "{:?}", g.stats);
         assert!((hits as i32 - misses as i32).abs() <= 2, "{:?}", g.stats);
+    }
+
+    #[test]
+    fn rhythm_targets_follow_the_onsets_of_the_music() {
+        let mut s = synthetic_song(120.0, 16, 22050, Difficulty::Normal);
+        // Een syncope in elke maat: aanslagen op tel 1, 2½, 3 en 4 (0, 1.5, 2, 3).
+        let a = &mut s.analysis;
+        let bars = a.bars.clone();
+        a.onsets.clear();
+        for (i, &b) in bars.iter().enumerate() {
+            let beat = (a.bar_end(i) - b) / 4.0;
+            for x in [0.0, 1.5, 2.0, 3.0] {
+                a.onsets.push((b + x * beat, 1.0));
+            }
+        }
+        let targets = make_targets(&s.analysis, &s.map, Difficulty::Normal, &s.key);
+        let a = &s.analysis;
+        let mut syncopes = 0;
+        let mut on_beat_2 = 0;
+        for (i, &b) in a.bars.iter().enumerate().skip(1) {
+            let beat = (a.bar_end(i) - b) / 4.0;
+            let has = |x: f64| targets.iter().any(|t| (t.time - (b + x * beat)).abs() < 0.02);
+            syncopes += has(1.5) as usize;
+            on_beat_2 += has(1.0) as usize;
+        }
+        assert!(syncopes >= (a.bars.len() - 1) * 3 / 4, "het ritme volgt de syncope: {syncopes} van {}", a.bars.len() - 1);
+        assert!(on_beat_2 * 4 <= a.bars.len(), "geen vaste tel 2 waar niets klinkt: {on_beat_2}");
+        // Zelfde liedje = zelfde doelen (herkenbaar bij opnieuw spelen).
+        assert_eq!(targets.len(), make_targets(&s.analysis, &s.map, Difficulty::Normal, &s.key).len());
     }
 
     #[test]

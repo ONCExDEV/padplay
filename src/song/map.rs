@@ -239,6 +239,10 @@ impl SongMap {
         for id in used {
             if let Some(d) = library.iter().find(|d| d.id == id).or_else(|| self.drawings.iter().find(|d| d.id == id)) {
                 out.push(d.clone());
+            } else if let Some(d) = crate::lights::drawing::get(id) {
+                // Een licht uit een geïmporteerd project (alleen in het register): gaat zo mee met
+                // de cover en werkt ook na herstarten.
+                out.push((*d).clone());
             }
         }
         self.drawings = out;

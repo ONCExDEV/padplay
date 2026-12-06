@@ -997,10 +997,11 @@ impl App {
 
     // ---------- tekenen ----------
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        // Merk: klein 2×2-padje en de naam.
+    fn sidebar(&mut self, ui: &mut egui::Ui, compact: bool) {
+        // Merk: klein 2×2-padje en de naam, met de knop om het menu in en uit te klappen.
+        let mut toggle = false;
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
+            ui.add_space(if compact { (ui.available_width() - 22.0) / 2.0 } else { 6.0 });
             let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
             let p = ui.painter();
             let cell = 10.0;
@@ -1010,12 +1011,32 @@ impl App {
                 let col = if k == 0 { theme::ACCENT() } else { theme::TEXT().gamma_multiply(0.35) };
                 p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(3), col);
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT()));
+            if !compact {
+                ui.add_space(4.0);
+                ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::icon_button_sized(ui, icon::PREV, "Menu inklappen (meer ruimte)", 26.0, false).clicked() {
+                        toggle = true;
+                    }
+                });
+            }
         });
+        if compact {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                if theme::icon_button_sized(ui, icon::NEXT, "Menu uitklappen", 26.0, false).clicked() {
+                    toggle = true;
+                }
+            });
+        }
+        if toggle {
+            self.cfg.nav_compact = !self.cfg.nav_compact;
+            self.cfg.save();
+        }
         ui.add_space(18.0);
         for tab in Tab::MAIN {
-            if theme::nav_item(ui, tab.icon(), tab.name(), self.tab == tab).clicked() {
+            let r = if compact { theme::nav_icon(ui, tab.icon(), tab.name(), self.tab == tab) } else { theme::nav_item(ui, tab.icon(), tab.name(), self.tab == tab) };
+            if r.clicked() {
                 self.tab = tab;
             }
             ui.add_space(4.0);
@@ -1027,6 +1048,35 @@ impl App {
         let bottom_h: f32 = ui.data(|d| d.get_temp(h_id)).unwrap_or(170.0);
         ui.add_space((ui.available_height() - bottom_h).max(8.0));
         let bottom_start = ui.cursor().top();
+        if compact {
+            let busy = self.scan_job.is_some() || self.kit_job.is_some() || self.analyze_job.is_some();
+            if busy {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED())).on_hover_text("Bezig op de achtergrond");
+                });
+            }
+            ui.add_space(12.0);
+            if theme::nav_icon(ui, Tab::Settings.icon(), Tab::Settings.name(), self.tab == Tab::Settings).clicked() {
+                self.tab = Tab::Settings;
+            }
+            ui.add_space(10.0);
+            let (col, tip) = match (&self.status.device, self.status.state) {
+                (Some(c), LinkState::Ready) => (theme::GOOD, format!("Verbonden · {}", c.model.name())),
+                (Some(c), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => (theme::ACCENT(), format!("{} · {}", self.status.state.label(), c.model.name())),
+                (Some(c), _) => (theme::WARN, format!("{} · {}", self.status.state.label(), c.model.name())),
+                _ => (theme::FAINT(), "Geen Launchpad".to_string()),
+            };
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(12), theme::RAISED());
+            ui.painter().circle_filled(r.center(), 5.0, col);
+            resp.on_hover_text(tip);
+            let used = r.bottom() - bottom_start;
+            if (used - bottom_h).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(h_id, used));
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if let Some(job) = &self.scan_job {
             let f = job.progress.found.load(Ordering::Relaxed);
             let d = job.progress.done.load(Ordering::Relaxed);
@@ -1191,8 +1241,13 @@ impl eframe::App for App {
         self.handle_dropped_files(&ctx);
         self.keyboard(&ctx);
         const GAP: i8 = 12;
-        egui::Panel::left("nav").resizable(false).exact_size(260.0).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP })).show(ui, |ui| {
-            theme::panel(ui, Margin { left: 12, right: 12, top: 20, bottom: 12 }, |ui| self.sidebar(ui));
+        // Het menu klapt vloeiend in en uit (alleen pictogrammen geeft meer ruimte aan de rest).
+        let target = if self.cfg.nav_compact { 84.0 } else { 260.0 };
+        let nav_w = ctx.animate_value_with_time(egui::Id::unique("nav_width"), target, 0.16);
+        egui::Panel::left("nav").resizable(false).exact_size(nav_w).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP })).show(ui, |ui| {
+            let compact = nav_w < 170.0;
+            let side = if compact { 8 } else { 12 };
+            theme::panel(ui, Margin { left: side, right: side, top: 20, bottom: 12 }, |ui| self.sidebar(ui, compact));
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin::same(GAP))).show(ui, |ui| {
             theme::panel(ui, Margin { left: 32, right: 32, top: 26, bottom: 20 }, |ui| {
