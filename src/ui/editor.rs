@@ -1871,7 +1871,9 @@ impl App {
         let mut open_drawer = false;
         // Alles op één middenlijn: de zoekbalk even hoog als de knoppen ernaast, tekst en pictogram
         // verticaal gecentreerd.
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // Vaste hoogte: een `with_layout` in een kolom neemt anders de hele hoogte en centreert de
+        // zoekbalk midden in de kolom.
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let w = ui.available_width() - 330.0;
             egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
                 ui.set_width(w.max(120.0));
