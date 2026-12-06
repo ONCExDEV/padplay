@@ -296,6 +296,32 @@ fn reverb_device(d: Node<'_>) -> Option<ReverbParams> {
     })
 }
 
+/// Een vaste Auto Filter (geen LFO, envelop, drive of automatisering; Clean-circuit; laag- of
+/// hoogdoorlaat) als EQ-banden: 12 dB = één tweede-ordestap, 24 dB = twee (Butterworth). De
+/// frequentieknop staat in Ableton als nootwaarde (69 = 440 Hz). Resonantie > 0 wordt benaderd.
+fn auto_filter_eq(d: Node<'_>, automated: &HashSet<String>) -> Option<EqDevice> {
+    let f = |k: &str| d.val_f64(&format!("{k}/Manual"));
+    if [f("LfoAmount"), f("ModHub"), f("Drive")].iter().any(|v| v.unwrap_or(0.0).abs() > 1e-6) || f("CircuitLpHp").unwrap_or(0.0) != 0.0 {
+        return None;
+    }
+    if ["Cutoff", "FilterType", "Resonance", "On", "LfoAmount", "ModHub"].iter().any(|p| d.child(p).is_some_and(|n| parameter_changes(n, automated))) {
+        return None;
+    }
+    let low = match f("FilterType").unwrap_or(0.0) as i64 {
+        0 => true,
+        1 => false,
+        _ => return None,
+    };
+    let freq = (440.0 * 2f64.powf((f("Cutoff").unwrap_or(135.0).clamp(20.0, 135.0) - 69.0) / 12.0)) as f32;
+    let res = f("Resonance").unwrap_or(0.0).clamp(0.0, 1.25) as f32;
+    let mode = if low { 6 } else { 1 };
+    let steep = d.val_bool("Slope/Manual").unwrap_or(true);
+    let qs: &[f32] = if steep { &[0.5412, 1.3066] } else { &[std::f32::consts::FRAC_1_SQRT_2] };
+    let n = qs.len();
+    let bands = qs.iter().enumerate().map(|(i, q)| EqBand { mode, freq, gain_db: 0.0, q: if i + 1 == n { q * (1.0 + 4.0 * res) } else { *q } }).collect();
+    Some(EqDevice { bands, scale: 1.0, out_db: 0.0 })
+}
+
 /// De hoogste send-waarde (lineair) in de set, over alle sporen en returns.
 fn max_send(tracks: &[Node<'_>]) -> f32 {
     tracks.iter().filter_map(|t| t.path("DeviceChain/Mixer/Sends")).flat_map(|s| s.children()).filter_map(|h| h.val_f64("Send/Manual")).fold(0.0f64, f64::max) as f32
@@ -705,6 +731,8 @@ struct Builder<'r> {
     reverb_stack: Vec<(u32, ReverbParams)>,
     /// Reverb-devices die in een klank zijn verwerkt.
     reverb_compiled: HashSet<u32>,
+    /// Auto Filters die als vaste filter in een klank zijn verwerkt.
+    filter_compiled: HashSet<u32>,
     /// Pads die via een Drum Rack in een pad klinken.
     nested_drums: usize,
     /// Drum-Rack-pads op "All Notes" met een Drum Rack erin.
@@ -949,7 +977,19 @@ impl Builder<'_> {
             }
         }
         // EQ Eight in deze keten geldt voor elke klank erin (ook in geneste racks).
-        let eqs: Vec<EqDevice> = devs.children().filter(|d| d.tag() == "Eq8" && is_on(*d)).filter_map(eq_device).filter(|e| !e.is_neutral()).collect();
+        let mut eqs: Vec<EqDevice> = Vec::new();
+        for d in devs.children().filter(|d| is_on(*d)) {
+            match d.tag() {
+                "Eq8" => eqs.extend(eq_device(d).filter(|e| !e.is_neutral())),
+                "AutoFilter" => {
+                    if let Some(e) = auto_filter_eq(d, &self.automated_targets) {
+                        self.filter_compiled.insert(d.document_index());
+                        eqs.push(e);
+                    }
+                }
+                _ => {}
+            }
+        }
         let pushed = eqs.len();
         self.eq_stack.extend(eqs);
         // Reverb in deze keten: vooraf in de klank berekend (buiten naar binnen; binnenste laatst
@@ -2306,6 +2346,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         reverb_stack: Vec::new(),
         reverb_compiled: HashSet::new(),
         nested_drums: 0,
+        filter_compiled: HashSet::new(),
         all_notes_pads: 0,
         envelopes: HashMap::new(),
         selected_automations: HashMap::new(),
@@ -2349,6 +2390,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut multi_light_devices = Vec::new();
     let mut twist_devices = Vec::new();
     let mut reverb_devices: Vec<(u32, String)> = Vec::new();
+    let mut filter_devices: Vec<(u32, String)> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
     let sends_silent = max_send(&tracks) < 0.001;
     for t in &tracks {
@@ -2505,8 +2547,20 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" => {
                         (Support::Unsupported, "effect staat op een returnspoor; de parallelle audiostroom via sends en returns wordt niet nagebootst")
                     }
-                    "Reverb" if !devs.children().any(|top| top == d) => {
+                    "Reverb" if is_on(d) && !devs.children().any(|top| top == d) => {
                         reverb_devices.push((d.document_index(), name));
+                        return;
+                    }
+                    "AutoFilter" if is_on(d) => {
+                        filter_devices.push((d.document_index(), name));
+                        return;
+                    }
+                    // Audio-effecten die uit staan doen in Ableton niets.
+                    "AutoFilter" | "Compressor2" | "GlueCompressor" | "Reverb" | "Delay" | "CrossDelay" | "Saturator" | "Chorus2" | "PhaserNew" | "AutoPan" | "Redux2" | "Overdrive" | "Gate"
+                    | "MultibandDynamics"
+                        if !is_on(d) =>
+                    {
+                        b.project.report.device(&format!("{name} (uit)"), Support::NotNeeded, "staat uit; doet in Ableton niets");
                         return;
                     }
                     // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
@@ -2696,6 +2750,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             Severity::Info,
             format!("{n} klank(en) komen uit een Drum Rack binnen een pad: de pad geeft zijn noot door, zoals in Ableton; afknijpgroepen van de binnenste Drum Rack worden niet nagebootst"),
         );
+    }
+    for (index, name) in filter_devices {
+        if b.filter_compiled.contains(&index) {
+            b.project.report.device(&format!("{name} (vast)"), Support::Approximated, "vaste laag- of hoogdoorlaat vooraf in de klank (12/24 dB, Clean); resonantie benaderd; niet gemeten in Ableton");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "Auto Filter met LFO, envelop, drive, ander circuit of filtertype, automatisering, of buiten de keten van een pad");
+        }
     }
     for (index, name) in reverb_devices {
         if b.reverb_compiled.contains(&index) {
@@ -3717,6 +3778,29 @@ pub(crate) mod tests {
         let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
         assert_eq!(dev("Reverb (in de klank)"), Some(Support::Approximated));
         assert!(p.report.issues.iter().any(|i| i.text.contains("Drum Rack binnen een pad")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Een vaste Auto Filter in een pad (Everybody Hates Me): laagdoorlaat 24 dB op noot 105,79
+    /// (≈ 3,7 kHz) wordt twee EQ-stappen; een uitgezette Compressor is "niet nodig".
+    #[test]
+    fn static_auto_filter_becomes_a_filter_in_the_sound() {
+        let af = r#"<AutoFilter><On><Manual Value="true"/></On><FilterType><Manual Value="0"/></FilterType><CircuitLpHp><Manual Value="0"/></CircuitLpHp><Slope><Manual Value="true"/></Slope><Cutoff><Manual Value="105.793648"/></Cutoff><Resonance><Manual Value="0"/></Resonance><Drive><Manual Value="0"/></Drive><ModHub><Manual Value="0"/></ModHub><LfoAmount><Manual Value="0"/></LfoAmount></AutoFilter>"#;
+        let comp = r#"<Compressor2><On><Manual Value="false"/></On></Compressor2>"#;
+        let set = mini_set("Samples/a.wav", "Lights/x.mid").replacen("<OriginalSimpler>", &format!("{af}{comp}<OriginalSimpler>"), 1);
+        let dir = std::env::temp_dir().join(format!("padplay-af-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let c = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Af.als").unwrap();
+        let p = &c.project;
+        let eq = &p.samples[0].eq;
+        assert_eq!(eq.len(), 1);
+        assert_eq!(eq[0].bands.len(), 2);
+        assert!(eq[0].bands.iter().all(|b| b.mode == 6 && (b.freq - 3684.0).abs() < 5.0), "{:?}", eq[0].bands);
+        let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
+        assert_eq!(dev("AutoFilter (vast)"), Some(Support::Approximated));
+        assert_eq!(dev("Compressor2 (uit)"), Some(Support::NotNeeded));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

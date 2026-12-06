@@ -178,6 +178,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
         crate::lights::drawing::register_all(&cfg.drawings);
+        theme::load_folds(&cfg.folds);
         theme::apply(&cc.egui_ctx, theme::wants_dark(cfg.theme, &cc.egui_ctx));
         let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
@@ -1240,6 +1241,11 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.handle_dropped_files(&ctx);
         self.keyboard(&ctx);
+        // Open/dicht van categorieën bewaren zodra er op een kop is geklikt.
+        if let Some(folds) = theme::take_folds() {
+            self.cfg.folds = folds;
+            self.cfg.save();
+        }
         const GAP: i8 = 12;
         // Het menu klapt vloeiend in en uit (alleen pictogrammen geeft meer ruimte aan de rest).
         let target = if self.cfg.nav_compact { 84.0 } else { 260.0 };
