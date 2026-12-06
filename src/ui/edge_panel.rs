@@ -66,7 +66,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 theme::info(
                     ui,
-                    "De knoppen boven en rechts en het logo kunnen hun eigen licht krijgen.\nDe knop blijft gewoon werken (pagina's, modus...), alleen het lampje doet wat jij kiest.\nCtrl+klik = meer randknoppen tegelijk.",
+                    "De knoppen boven en rechts en het logo kunnen hun eigen licht krijgen.\nDe knop blijft gewoon werken (pagina's, modus...), alleen het lampje doet wat jij kiest.\nKlik op het logo rechtsboven om alleen het logo te bewerken.\nCtrl+klik = meer randknoppen tegelijk.\nLichtclips uit projecten met randlicht laten de randknoppen en het logo vanzelf meedoen.",
                 );
             });
         });
@@ -74,20 +74,78 @@ impl App {
 
         // ---- Presets ----
         let presets = edge::presets();
-        let preset_name = presets.iter().find(|(_, p)| current == Some(*p)).map(|(n, _)| *n).unwrap_or(if current.is_some() { "eigen" } else { "geen" });
-        theme::fold(ui, "edge_presets", "Presets", preset_name, true, |ui| {
+        let own = &mut self.cfg.edge_presets;
+        let preset_name = presets
+            .iter()
+            .map(|(n, p)| (n.to_string(), *p))
+            .chain(own.iter().cloned())
+            .find(|(_, p)| current == Some(*p))
+            .map(|(n, _)| n)
+            .unwrap_or_else(|| if current.is_some() { "eigen".to_string() } else { "geen".to_string() });
+        let mut own_changed = false;
+        theme::fold(ui, "edge_presets", "Presets", &preset_name, true, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 if theme::pill(ui, "Geen eigen licht", current.is_none()).on_hover_text("De knop brandt weer in de kleur van wat hij doet").clicked() {
                     set_none = true;
                 }
-                for (name, p) in &presets {
-                    if look_chip(ui, name, p, slot, &ctx, current == Some(*p)).on_hover_text(p.anim.hint()).clicked() {
+            });
+            // Eigen presets: bewaard in de instellingen, voor elk liedje te gebruiken.
+            let id = ui.make_persistent_id("edge_own_name");
+            let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+            ui.add_space(8.0);
+            ui.label(theme::small_label("Mijn presets"));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                let mut remove = None;
+                for (i, (n, p)) in own.iter().enumerate() {
+                    let r = look_chip(ui, n, p, slot, &ctx, current == Some(*p)).on_hover_text(format!("{}\nRechtsklik = verwijderen", p.anim.hint()));
+                    if r.clicked() {
                         look = *p;
                     }
+                    if r.secondary_clicked() {
+                        remove = Some(i);
+                    }
+                }
+                if let Some(i) = remove {
+                    own.remove(i);
+                    own_changed = true;
+                }
+                if own.is_empty() {
+                    ui.label(theme::small_label("Nog geen. Maak een look en bewaar hem hieronder."));
                 }
             });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("Naam van deze look").desired_width(150.0));
+                let ok = !name.trim().is_empty() && current.is_some();
+                if ui.add_enabled(ok, egui::Button::new(format!("{}  Bewaren", icon::SAVE))).on_hover_text("De look van deze knop bewaren als eigen preset").clicked() {
+                    let n = name.trim().to_string();
+                    own.retain(|(m, _)| *m != n);
+                    own.push((n, look));
+                    own_changed = true;
+                    name.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, name));
+            for group in edge::PRESET_GROUPS {
+                ui.add_space(8.0);
+                ui.label(theme::small_label(group));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for (name, p) in presets.iter().filter(|(_, p)| edge::preset_group(p.anim) == group) {
+                        if look_chip(ui, name, p, slot, &ctx, current == Some(*p)).on_hover_text(p.anim.hint()).clicked() {
+                            look = *p;
+                        }
+                    }
+                });
+            }
         });
+        if own_changed {
+            self.cfg.save();
+        }
         ui.add_space(8.0);
 
         // ---- Animatie ----
@@ -153,6 +211,9 @@ impl App {
                 }
                 if theme::button(ui, icon::GRID, "Alle randknoppen en logo").clicked() {
                     apply_to = Some(edge::all().to_vec());
+                }
+                if theme::button(ui, icon::GRID, "Ook het logo").on_hover_text("Het Novation-logo rechtsboven dezelfde look geven").clicked() {
+                    apply_to = Some(vec![edge::LOGO]);
                 }
             });
             ui.add_space(4.0);

@@ -65,6 +65,8 @@ pub struct DrawEditor {
     redo: Vec<(Drawing, usize)>,
     /// Pads die tijdens deze sleepbeweging al getekend zijn (één stap ongedaan maken per beweging).
     stroke: bool,
+    /// Laatste pad van deze sleepbeweging: bij snel slepen worden de pads ertussen ook getekend.
+    last_cell: Option<(i32, i32)>,
     /// Gekopieerd beeldje.
     clip: Option<DrawFrame>,
     /// Waar "Op pads zetten" naartoe gaat (groepen in de Studio) en welke laag.
@@ -89,6 +91,7 @@ impl DrawEditor {
             undo: Vec::new(),
             redo: Vec::new(),
             stroke: false,
+            last_cell: None,
             clip: None,
             targets,
             layer,
@@ -135,31 +138,41 @@ impl DrawEditor {
     /// Eén pad bewerken met het gekozen gereedschap. `erase` = rechtermuisknop.
     pub fn apply_tool(&mut self, col: i32, row: i32, erase: bool) {
         let tool = if erase { Tool::Eraser } else { self.tool };
+        let on_edge = lights::drawing::edge_slot_at(col, row).is_some();
+        if on_edge && self.d.follow_pad {
+            // Randknoppen hebben een vaste plek; een tekening die met de pad meeschuift kan ze niet gebruiken.
+            return;
+        }
         match tool {
             Tool::Brush | Tool::Eraser => {
                 let c = if tool == Tool::Brush { self.color } else { Rgb::BLACK };
-                if self.cur().get(col, row) != c {
+                if self.cur().get_at(col, row) != c {
                     if !self.stroke {
                         self.snapshot();
                         self.stroke = true;
                     }
-                    self.cur_mut().set(col, row, c);
+                    self.cur_mut().set_at(col, row, c);
                 }
             }
             Tool::Fill => {
-                if self.cur().get(col, row) != self.color {
+                if self.cur().get_at(col, row) != self.color {
                     self.snapshot();
                     let c = self.color;
-                    self.cur_mut().flood(col, row, c);
+                    if on_edge {
+                        self.cur_mut().set_at(col, row, c);
+                    } else {
+                        self.cur_mut().flood(col, row, c);
+                    }
                 }
             }
             Tool::Picker => {
-                let c = self.cur().get(col, row);
+                let c = self.cur().get_at(col, row);
                 if !c.is_off() {
                     self.color = c;
                     self.tool = Tool::Brush;
                 }
             }
+            Tool::Anchor if on_edge => {}
             Tool::Anchor => {
                 self.snapshot();
                 self.d.anchor = (col.clamp(0, 7) as u8, row.clamp(0, 7) as u8);
@@ -170,6 +183,24 @@ impl DrawEditor {
 
     pub fn end_stroke(&mut self) {
         self.stroke = false;
+        self.last_cell = None;
+    }
+
+    /// Kwast of gum langs een sleepbeweging: ook de pads tussen de vorige en deze plek, zodat een
+    /// snelle beweging een doorlopende lijn wordt in plaats van losse stippen.
+    pub fn stroke_to(&mut self, col: i32, row: i32, erase: bool) {
+        let from = self.last_cell.unwrap_or((col, row));
+        let (dx, dy) = (col - from.0, row - from.1);
+        let steps = dx.abs().max(dy.abs()).max(1);
+        for k in 1..=steps {
+            let t = k as f32 / steps as f32;
+            let (c, r) = ((from.0 as f32 + dx as f32 * t).round() as i32, (from.1 as f32 + dy as f32 * t).round() as i32);
+            let ok = ((0..8).contains(&c) && (0..8).contains(&r)) || lights::drawing::edge_slot_at(c, r).is_some();
+            if ok {
+                self.apply_tool(c, r, erase);
+            }
+        }
+        self.last_cell = Some((col, row));
     }
 
     pub fn add_frame(&mut self, copy: bool) {
@@ -211,21 +242,26 @@ impl DrawEditor {
         // Ook tijdens afspelen het zacht overlopen laten zien (ankerpunt hier niet: geen druk).
         let mut still = self.d.clone();
         still.follow_pad = false;
-        for r in 0..8 {
-            for c in 0..8 {
-                f.set(c, r, still.color(c as f32, r as f32, t, (0.0, 0.0)));
+        for r in -1..8 {
+            for c in 0..9 {
+                f.set_at(c, r, still.color(c as f32, r as f32, t, (0.0, 0.0)));
             }
         }
         (i, f)
     }
 
-    /// Beeld voor de echte Launchpad.
+    /// Beeld voor de echte Launchpad (met randknoppen en logo).
     fn device_frame(&self, now: f64) -> Frame {
         let (_, f) = self.shown(now);
         let mut out = Frame::default();
         for r in 0..8u8 {
             for c in 0..8u8 {
                 out.set(Pad::grid(c, r), f.get(c as i32, r as i32));
+            }
+        }
+        if !self.d.follow_pad {
+            for (s, p) in lights::edge::all().iter().enumerate() {
+                out.set(*p, f.edge_get(s));
             }
         }
         out
@@ -247,6 +283,39 @@ pub fn bake(fx: &LightFx, origin: (f32, f32), step_ms: u32) -> Vec<DrawFrame> {
             for r in 0..8 {
                 for c in 0..8 {
                     f.set(c, r, inst.sample(c as f32, r as f32, t));
+                }
+            }
+            f
+        })
+        .collect()
+}
+
+/// Meerdere lagen samen omzetten naar beeldjes, zoals de lichtengine ze optelt (zonder
+/// tekeningen: die hebben al beeldjes). Maximaal 10 seconden.
+pub fn bake_layers(layers: &[LightFx], origin: (f32, f32), step_ms: u32) -> Vec<DrawFrame> {
+    let layers: Vec<LightFx> = layers.iter().filter(|f| f.shape != lights::Shape::Drawing).map(|f| LightFx { latch: 0, ..*f }).collect();
+    let Some(first) = layers.first() else { return vec![DrawFrame { ms: step_ms, ..Default::default() }] };
+    if layers.len() == 1 {
+        return bake(first, origin, step_ms);
+    }
+    let insts: Vec<Instance> = layers.iter().map(|fx| Instance::new(*fx, origin, 0.0, 1.0, 7, 0)).collect();
+    let total = layers.iter().map(|fx| fx.wait() + fx.duration()).fold(0.0f64, f64::max).min(10.0);
+    let step = step_ms.clamp(MIN_FRAME_MS, 1000) as f64 / 1000.0;
+    let n = ((total / step).ceil() as usize).clamp(1, MAX_FRAMES);
+    (0..n)
+        .map(|k| {
+            let t = k as f64 * step;
+            let mut f = DrawFrame { ms: step_ms, ..Default::default() };
+            for r in 0..8 {
+                for c in 0..8 {
+                    let (mut rr, mut gg, mut bb) = (0u16, 0u16, 0u16);
+                    for i in &insts {
+                        let s = i.sample(c as f32, r as f32, t);
+                        rr += s.r as u16;
+                        gg += s.g as u16;
+                        bb += s.b as u16;
+                    }
+                    f.set(c, r, Rgb::new(rr.min(255) as u8, gg.min(255) as u8, bb.min(255) as u8));
                 }
             }
             f
@@ -597,33 +666,55 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(18), theme::DEVICE());
     let inner = rect.shrink(16.0);
-    let cell = inner.width() / 8.0;
+    // 9×9: de 8×8 pads, met de bovenrij erboven en de rechterkolom ernaast (logo rechtsboven).
+    let cell = inner.width() / 9.0;
     let gap = 5.0;
     let (shown_i, shown) = d.shown(now);
     let prev = (d.playing.is_none() && d.onion && d.frame > 0).then(|| d.d.frames[d.frame - 1].clone());
-    let hover = resp.hover_pos().filter(|q| inner.contains(*q)).map(|q| (((q.x - inner.left()) / cell).floor() as i32, ((q.y - inner.top()) / cell).floor() as i32));
-    for r in 0..8 {
-        for c in 0..8 {
-            let col = shown.get(c, r);
+    let at = |q: egui::Pos2| {
+        let (c, r) = (((q.x - inner.left()) / cell).floor() as i32, ((q.y - inner.top()) / cell).floor() as i32 - 1);
+        (((0..8).contains(&c) && (0..8).contains(&r)) || lights::drawing::edge_slot_at(c, r).is_some()).then_some((c, r))
+    };
+    let hover = resp.hover_pos().filter(|q| inner.contains(*q)).and_then(at);
+    let edges_off = d.d.follow_pad;
+    for r in -1..8 {
+        for c in 0..9 {
+            let edge = lights::drawing::edge_slot_at(c, r);
+            let grid = (0..8).contains(&c) && (0..8).contains(&r);
+            if !grid && edge.is_none() {
+                continue;
+            }
+            let col = shown.get_at(c, r);
             let mut fill = if col.is_off() { theme::DEVICE_PAD } else { theme::led(col) };
             if col.is_off()
                 && let Some(pf) = &prev
             {
-                let pc = pf.get(c, r);
+                let pc = pf.get_at(c, r);
                 if !pc.is_off() {
                     fill = theme::DEVICE_PAD.lerp_to_gamma(theme::led(pc), 0.25);
                 }
             }
-            let rr = Rect::from_min_size(inner.min + Vec2::new(c as f32 * cell + gap / 2.0, r as f32 * cell + gap / 2.0), Vec2::splat(cell - gap));
+            let full = Rect::from_min_size(inner.min + Vec2::new(c as f32 * cell + gap / 2.0, (r + 1) as f32 * cell + gap / 2.0), Vec2::splat(cell - gap));
+            // Randknoppen iets kleiner, het logo nog kleiner, zoals op de Launchpad.
+            let rr = if edge == Some(lights::edge::slot(lights::edge::LOGO).unwrap_or(8)) {
+                full.shrink(cell * 0.22)
+            } else if edge.is_some() {
+                full.shrink(cell * 0.1)
+            } else {
+                full
+            };
+            if edge.is_some() && edges_off {
+                fill = fill.gamma_multiply(0.35);
+            }
             p.rect_filled(rr, CornerRadius::same(6), fill);
-            if hover == Some((c, r)) && d.playing.is_none() {
+            if hover == Some((c, r)) && d.playing.is_none() && !(edge.is_some() && edges_off) {
                 p.rect_stroke(rr, CornerRadius::same(6), Stroke::new(2.0, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
             }
         }
     }
     if d.d.follow_pad {
         let (ac, ar) = d.d.anchor;
-        let o = inner.min + Vec2::new((ac as f32 + 0.5) * cell, (ar as f32 + 0.5) * cell);
+        let o = inner.min + Vec2::new((ac as f32 + 0.5) * cell, (ar as f32 + 1.5) * cell);
         p.circle_stroke(o, cell * 0.34, Stroke::new(2.0, Color32::from_white_alpha(200)));
         p.circle_filled(o, 3.0, Color32::from_white_alpha(200));
     }
@@ -633,15 +724,12 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
     // Tekenen.
     let (down, erase) = ui.input(|i| (i.pointer.primary_down() || i.pointer.secondary_down(), i.pointer.secondary_down()));
     let active = resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked() || resp.secondary_clicked();
-    if active
-        && let Some((c, r)) =
-            hover.or_else(|| resp.interact_pointer_pos().filter(|q| inner.contains(*q)).map(|q| (((q.x - inner.left()) / cell).floor() as i32, ((q.y - inner.top()) / cell).floor() as i32)))
-    {
+    if active && let Some((c, r)) = hover.or_else(|| resp.interact_pointer_pos().filter(|q| inner.contains(*q)).and_then(at)) {
         d.playing = None;
         let continuous = matches!(d.tool, Tool::Brush | Tool::Eraser) || erase;
         if continuous {
             if down || resp.clicked() || resp.secondary_clicked() {
-                d.apply_tool(c, r, erase || resp.secondary_clicked());
+                d.stroke_to(c, r, erase || resp.secondary_clicked());
             }
         } else if resp.clicked() {
             d.apply_tool(c, r, false);

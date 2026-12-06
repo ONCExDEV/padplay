@@ -21,15 +21,65 @@ pub const MAX_FRAMES: usize = 256;
 pub struct DrawFrame {
     pub cells: Vec<Rgb>,
     pub ms: u32,
+    /// De knoppen boven en rechts en het logo (volgorde van `edge::slot`, leeg = allemaal uit).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edge: Vec<Rgb>,
 }
 
 impl Default for DrawFrame {
     fn default() -> Self {
-        Self { cells: vec![Rgb::BLACK; 64], ms: 150 }
+        Self { cells: vec![Rgb::BLACK; 64], ms: 150, edge: Vec::new() }
     }
 }
 
+/// Plek van een randknop in een beeldje, vanuit (kolom, rij van boven) net buiten de 8×8:
+/// rij -1 = bovenrij, kolom 8 = rechterkolom, (8, -1) = logo.
+pub fn edge_slot_at(col: i32, row: i32) -> Option<usize> {
+    if !(-1..=8).contains(&col) || !(-1..=8).contains(&row) || ((0..8).contains(&col) && (0..8).contains(&row)) {
+        return None;
+    }
+    let pad = crate::device::Pad::new((col + 1) as u8, (8 - row) as u8);
+    super::edge::slot(pad)
+}
+
 impl DrawFrame {
+    /// Kleur van randknop `slot`.
+    pub fn edge_get(&self, slot: usize) -> Rgb {
+        self.edge.get(slot).copied().unwrap_or(Rgb::BLACK)
+    }
+
+    /// Randknop `slot` een kleur geven.
+    pub fn edge_set(&mut self, slot: usize, c: Rgb) {
+        if slot < super::edge::EDGE_COUNT {
+            self.edge.resize(super::edge::EDGE_COUNT, Rgb::BLACK);
+            self.edge[slot] = c;
+        }
+        if self.edge.iter().all(|c| c.is_off()) {
+            self.edge.clear();
+        }
+    }
+
+    /// Kleur op (kolom, rij van boven), ook net buiten de 8×8 (randknoppen en logo).
+    pub fn get_at(&self, col: i32, row: i32) -> Rgb {
+        match edge_slot_at(col, row) {
+            Some(s) => self.edge_get(s),
+            None => self.get(col, row),
+        }
+    }
+
+    /// Als `set`, ook voor de randknoppen en het logo.
+    pub fn set_at(&mut self, col: i32, row: i32, c: Rgb) {
+        match edge_slot_at(col, row) {
+            Some(s) => self.edge_set(s, c),
+            None => self.set(col, row, c),
+        }
+    }
+
+    /// Brandt er een randknop in dit beeldje?
+    pub fn has_edge(&self) -> bool {
+        self.edge.iter().any(|c| !c.is_off())
+    }
+
     pub fn get(&self, col: i32, row: i32) -> Rgb {
         if !(0..8).contains(&col) || !(0..8).contains(&row) {
             return Rgb::BLACK;
@@ -45,7 +95,7 @@ impl DrawFrame {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.iter().all(|c| c.is_off())
+        self.cells.iter().all(|c| c.is_off()) && !self.has_edge()
     }
 
     pub fn duration(&self) -> f64 {
@@ -132,6 +182,11 @@ impl Drawing {
         Self { id: new_id(), name: name.into(), ..Default::default() }
     }
 
+    /// Laat de tekening ook randknoppen of het logo branden?
+    pub fn has_edge(&self) -> bool {
+        !self.follow_pad && self.frames.iter().any(DrawFrame::has_edge)
+    }
+
     /// Hoe lang alle beeldjes samen duren (s), minstens één korte tik.
     pub fn length(&self) -> f64 {
         self.frames.iter().map(DrawFrame::duration).sum::<f64>().max(MIN_FRAME_MS as f64 / 1000.0)
@@ -200,6 +255,16 @@ impl Drawing {
     pub fn color_flipped(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Rgb {
         let Some((i, k)) = self.frame_at(secs) else { return Rgb::BLACK };
         let (mut c, mut r) = (col.round() as i32, row.round() as i32);
+        // Randknoppen op hun vaste plek (alleen bij tekeningen die niet meeschuiven).
+        if !self.follow_pad
+            && let Some(s) = edge_slot_at(c, r)
+        {
+            let now = self.frames[i].edge_get(s);
+            if !self.smooth || i + 1 >= self.frames.len() {
+                return now;
+            }
+            return now.lerp(self.frames[i + 1].edge_get(s), k);
+        }
         if self.follow_pad {
             // Afstand tot de ingedrukte pad, eventueel gespiegeld, vanaf het ankerpunt.
             let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
@@ -269,6 +334,30 @@ mod tests {
         f.set(7, 7, Rgb::BLUE);
         d.frames.push(f);
         d
+    }
+
+    #[test]
+    fn edge_buttons_and_logo_have_their_own_cells() {
+        use crate::device::Pad;
+        use crate::lights::edge;
+        assert_eq!(edge_slot_at(0, -1), edge::slot(Pad::top(0)));
+        assert_eq!(edge_slot_at(8, 0), edge::slot(Pad::right(0)));
+        assert_eq!(edge_slot_at(8, -1), edge::slot(edge::LOGO));
+        assert_eq!(edge_slot_at(3, 3), None, "speelveld");
+        assert_eq!(edge_slot_at(-1, 3), None, "geen linkerkolom op de Mini MK3");
+        let mut d = Drawing::new("rand");
+        d.frames[0].set_at(8, -1, Rgb::GREEN);
+        assert!(d.has_edge());
+        assert_eq!(d.color(8.0, -1.0, 0.0, (0.0, 0.0)), Rgb::GREEN, "logo brandt");
+        assert!(d.color(7.0, 0.0, 0.0, (0.0, 0.0)).is_off());
+        // Weer uit: geen randlicht meer, en het bewaarde beeldje heeft geen lege randlijst.
+        d.frames[0].set_at(8, -1, Rgb::BLACK);
+        assert!(!d.has_edge());
+        assert!(!serde_json::to_string(&d.frames[0]).unwrap().contains("edge"));
+        // Meeschuivende tekeningen gebruiken de rand niet.
+        d.frames[0].set_at(0, -1, Rgb::RED);
+        d.follow_pad = true;
+        assert!(!d.has_edge());
     }
 
     #[test]

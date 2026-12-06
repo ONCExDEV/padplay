@@ -142,6 +142,14 @@ pub struct Config {
     pub studio_inspector_w: f32,
     /// Open/dicht van uitklapbare categorieën, per id (onthouden na herstarten).
     pub folds: std::collections::BTreeMap<String, bool>,
+    /// Presets: de kleur van het effect komt ook op de pad (in plaats van andersom).
+    pub preset_paints_pad: bool,
+    /// De effectkleur voor presets als `preset_paints_pad` aan staat.
+    pub preset_color: crate::device::Rgb,
+    /// Snelheid van de voorbeelden in de presetlijst (1 = normaal).
+    pub preset_preview_speed: f32,
+    /// Eigen presets voor het randlicht (naam, look).
+    pub edge_presets: Vec<(String, crate::lights::edge::EdgeLook)>,
     /// Opnemen: het liedje begint pas bij de eerste druk op een pad (geen aftellen).
     pub rec_start_on_pad: bool,
     /// Kleur en lichten van nieuwe pads bij het inspelen.
@@ -188,6 +196,10 @@ impl Default for Config {
             nav_compact: false,
             studio_inspector_w: 300.0,
             folds: Default::default(),
+            preset_paints_pad: false,
+            preset_color: crate::device::Rgb::CYAN,
+            preset_preview_speed: 1.0,
+            edge_presets: Vec::new(),
             rec_style: Default::default(),
             kit_zone: Zone::default(),
             learn: Default::default(),

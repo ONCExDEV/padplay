@@ -540,15 +540,31 @@ impl Palette {
     pub fn name(self) -> &'static str {
         match self {
             Palette::Solid => "Eén kleur",
-            Palette::Gradient => "Verloop",
+            Palette::Gradient => "Verloop (2 kleuren)",
             Palette::Rainbow => "Regenboog",
             Palette::RainbowFlow => "Regenboog (stromend)",
             Palette::Random => "Willekeurig per druk",
             Palette::Cycle => "Volgende kleur per druk",
-            Palette::Multi => "Eigen kleuren: verloop",
-            Palette::MultiFlow => "Eigen kleuren: stromend",
-            Palette::MultiFade => "Eigen kleuren: overlopen in de tijd",
-            Palette::MultiCycle => "Eigen kleuren: volgende per druk",
+            Palette::Multi => "Verloop (meer kleuren)",
+            Palette::MultiFlow => "Meer kleuren, stromend",
+            Palette::MultiFade => "Meer kleuren, na elkaar",
+            Palette::MultiCycle => "Meer kleuren, één per druk",
+        }
+    }
+
+    /// Korte uitleg voor de kleurkeuze.
+    pub fn help(self) -> &'static str {
+        match self {
+            Palette::Solid => "Het hele effect in één kleur",
+            Palette::Gradient => "Van de ene kleur naar de andere, over het effect",
+            Palette::Rainbow => "Alle kleuren van de regenboog over het effect",
+            Palette::RainbowFlow => "Regenboog die blijft stromen",
+            Palette::Random => "Elke druk een willekeurige kleur",
+            Palette::Cycle => "Elke druk de volgende kleur van de regenboog",
+            Palette::Multi => "Verloop over al je kleuren (kies ze hieronder, tot 16)",
+            Palette::MultiFlow => "Je kleuren stromen over het effect",
+            Palette::MultiFade => "Het effect gaat in de tijd van kleur naar kleur",
+            Palette::MultiCycle => "Elke druk de volgende kleur uit je lijst",
         }
     }
 
@@ -1154,6 +1170,11 @@ impl Instance {
         self.drawn_flip = self.drawn.as_ref().map_or((false, false), |d| d.flip_for(self.origin));
         self.duration = fx.duration();
         self.cycle = fx.playback_cycle();
+    }
+
+    /// Een tekening die zelf randknoppen of het logo laat branden (ook zonder "doorlopen over de rand").
+    pub fn draws_edges(&self) -> bool {
+        self.drawn.as_ref().is_some_and(|d| d.has_edge())
     }
 
     pub fn alive(&self, now: f64) -> bool {

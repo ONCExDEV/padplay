@@ -5,6 +5,17 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Kleuren, verlopen, presets bewerken en randlicht (2026-12-06, ongewijzigde omzetversie 32)
+
+- **Eigen kleuren**: een rechtsklik haalt een zelf gekozen kleur uit de rij met recente kleuren. De kleurkiezer (`editor::custom_color_button`) laat je slepen in het kleurvlak en de tintbalk, toont oud en nieuw naast elkaar en past de kleur pas toe na **Toepassen**. Deze kiezer wordt nu overal gebruikt: padkleur, kleurenlijsten, sectiekleuren, opnamekleur en drumpads.
+- **Verlopen**: de paletnamen zeggen nu wat ze doen, met een uitleg eronder. "Verloop (meer kleuren)" en de andere paletten met meer kleuren hebben een eigen kleurenlijst met toevoegen, verwijderen en harde of zachte overgangen. Vanuit een tweekleurig verloop leidt een knop naar meer kleuren.
+- **Presetkleur op de pad**: in de presetlijst zet de knop "Effectkleur op de pad" de gekozen effectkleur ook op de pad, ook als die grijs was. De schuif "Voorbeeld" vertraagt of versnelt de voorbeelden (0,1–2×) zonder sprong.
+- **Preset bewerken**: het rechtsklikmenu van een preset opent hem in de licht-ontwerper. "Uit elkaar halen in de teken-editor" zet alle lagen om naar losse beeldjes (`drawing::bake_layers`), die je per pad kunt aanpassen.
+- **Tekenen**: snel slepen trekt nu een doorlopende lijn (`DrawEditor::stroke_to`) in plaats van losse stippen. Het canvas toont de bovenrij, de rechterkolom en het logo, en die kun je ook tekenen. Tekeningen die met de pad meeschuiven gebruiken de rand niet.
+- **Randlicht**: 84 randpresets in vier groepen (Rustig, Op de muziek, Bewegend, Bij indrukken). Je eigen looks bewaar je als preset in `Config.edge_presets`; een rechtsklik verwijdert ze. Het logo is los te kiezen, en de knop "Ook het logo" geeft het dezelfde look.
+- **Projectlichten op de rand**: lichtclips uit projecten nemen nu ook de bovenrij, de rechterkolom en het logo mee (`DrawFrame.edge`, 17 plekken). Ook clips met alleen randlicht worden een preset. De lichtengine laat die randknoppen branden, ook zonder "doorlopen over de rand" (`render_drawn_edges`). In de bekende Ableton-notenindeling heeft het logo geen noot, dus projectclips sturen het logo niet aan.
+- Getest met 320 unit-tests. Formatter en Clippy slagen. Corpus- en JY-rapport (`target/v33-verified*`) tonen geen regressie. Niet visueel of op de Mini MK3 gecontroleerd.
+
 ## Projectbibliotheek vernieuwen en leegmaken
 
 - **Alles opnieuw omzetten** start de normale importstappen per project, ook als het project al met de huidige omzetter is omgezet. De import bewaart het oorspronkelijke pad. Bij oudere imports of verplaatste bronnen vraagt PadPlay om een bronmap en zoekt daar op de bewaarde naam. De bron moet dezelfde project-ID opleveren. Bij ontbrekende bestanden, een fout of annulering blijft de vorige versie behouden voor het betreffende project.
