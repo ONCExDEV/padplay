@@ -7,7 +7,7 @@
 //! op de echte Launchpad te zien.
 
 use super::App;
-use super::editor::{color_row, fmt_num, paint_preview};
+use super::editor::{color_row, fmt_num, light_favorite_button, paint_preview};
 use super::theme::{self, icon};
 use crate::device::{Frame, Pad, Rgb};
 use crate::lights::LightEngine;
@@ -56,7 +56,7 @@ impl Designer {
         self.engine.clear();
         let pad = Pad::grid(self.origin.0.round().clamp(0.0, 7.0) as u8, self.origin.1.round().clamp(0.0, 7.0) as u8);
         self.engine.trigger(&self.fx, pad, now, 1.0);
-        self.next_play = now + self.fx.wait() + self.fx.duration() + 0.45;
+        self.next_play = now + self.fx.wait() + self.fx.preview_duration() + 0.45;
     }
 }
 
@@ -114,6 +114,7 @@ impl App {
         let size = Vec2::new((screen.width() - 80.0).min(1080.0), (screen.height() - 70.0).min(760.0));
         let mut close = false;
         let mut save = false;
+        let mut favorite = false;
         let mut apply = false;
         let mut load: Option<UserPreset> = None;
         let mut delete: Option<String> = None;
@@ -196,6 +197,7 @@ impl App {
                                     }
                                 });
                             });
+                            favorite = light_favorite_button(ui, self.cfg.is_light_favorite(std::slice::from_ref(&d.fx)));
                         });
                         ui.add_space(12.0);
                         ui.label(theme::overline("Mijn presets"));
@@ -238,13 +240,21 @@ impl App {
                             let before = d.fx;
                             settings(ui, &mut d.fx, &recent);
                             if d.fx != before {
-                                if d.fx.shape != before.shape || d.fx.palette != before.palette || d.fx.direction != before.direction || d.fx.delay != before.delay {
+                                if d.fx.shape != before.shape
+                                    || d.fx.palette != before.palette
+                                    || d.fx.direction != before.direction
+                                    || d.fx.delay != before.delay
+                                    || d.fx.latch != before.latch
+                                    || d.fx.length != before.length
+                                    || d.fx.speed != before.speed
+                                    || d.fx.fade_in != before.fade_in
+                                    || d.fx.fade_out != before.fade_out
+                                {
                                     d.play(now);
                                 } else {
                                     // Schuifjes en kleuren: het lopende effect meteen bijwerken.
                                     let fx = d.fx;
                                     d.engine.retune_all(&fx);
-                                    d.next_play = d.next_play.max(now + 0.2).min(now + fx.wait() + fx.duration() + 0.45);
                                 }
                             }
                         });
@@ -264,6 +274,10 @@ impl App {
         if let Some(n) = delete {
             self.cfg.user_presets.retain(|u| u.name != n);
             self.toast_info(format!("Preset '{n}' verwijderd"));
+        }
+        if favorite && let Some(d) = &self.designer {
+            let label = if d.name.trim().is_empty() { format!("{} · {}×", d.fx.shape.name(), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
+            self.toggle_light_favorite(&label, vec![d.fx]);
         }
         if save && let Some(d) = &self.designer {
             let name = d.name.trim().to_string();
@@ -415,7 +429,7 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     // ---- Timing ----
     let dur = if fx.latched() {
         format!("blijft · groep {}", fx.latch)
-    } else if fx.is_long() {
+    } else if fx.length > 0.0 {
         format!("{} s", fmt_num(fx.length))
     } else {
         "normaal".into()
@@ -423,21 +437,21 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     theme::fold(ui, "dz_timing", "Timing", &dur, true, |ui| {
         super::editor::latch_picker(ui, &mut fx.latch);
         ui.add_space(4.0);
-        let cycle = fx.cycle() as f32;
-        param(ui, "Duur", &format!("Hoe lang het licht doorgaat. Korter dan {} s = één keer de animatie.", fmt_num(cycle)), &mut fx.length, 0.0..=fx::MAX_LENGTH, 2, " s", false);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            for (len, label) in [(0.0, "Normaal"), (1.0, "1 s"), (2.0, "2 s"), (4.0, "4 s"), (8.0, "8 s"), (16.0, "16 s"), (32.0, "32 s")] {
-                let on = if len == 0.0 { !fx.is_long() } else { fx.is_long() && (fx.length - len).abs() < 0.01 };
-                if theme::pill(ui, label, on).clicked() {
-                    fx.length = len;
+        ui.add_enabled_ui(!fx.latched(), |ui| {
+            param(ui, "Duur", "0 gebruikt de natuurlijke duur. Een ingestelde duur begint na de wachttijd.", &mut fx.length, 0.0..=fx::MAX_LENGTH, 2, " s", false);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for (len, label) in [(0.0, "Automatisch"), (1.0, "1 s"), (2.0, "2 s"), (4.0, "4 s"), (8.0, "8 s"), (16.0, "16 s"), (32.0, "32 s")] {
+                    if theme::pill(ui, label, (fx.length - len).abs() < 0.01).clicked() {
+                        fx.length = len;
+                    }
                 }
-            }
+            });
         });
         ui.add_space(4.0);
         param(ui, "Wachten", "Pas na zoveel seconden beginnen", &mut fx.delay, 0.0..=fx::MAX_TIMING, 2, " s", false);
         param(ui, "Opkomen", "Rustig feller worden aan het begin", &mut fx.fade_in, 0.0..=fx::MAX_TIMING, 2, " s", false);
-        param(ui, "Uitdoven", "Rustig donkerder worden aan het eind", &mut fx.fade_out, 0.0..=fx::MAX_TIMING, 2, " s", false);
+        param(ui, "Uitdoven", "Rustig donkerder worden aan het eind, of wanneer een volgende pad het overneemt", &mut fx.fade_out, 0.0..=fx::MAX_TIMING, 2, " s", false);
     });
     ui.add_space(8.0);
 

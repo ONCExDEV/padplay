@@ -4,7 +4,8 @@ use crate::device::{ManualPorts, Model};
 use crate::game::record::RecQuantize;
 use crate::game::{ButtonMap, GameSettings, IdleStyle, Mode, Quantize};
 use crate::lights::ShowSettings;
-use crate::lights::presets::UserPreset;
+use crate::lights::fx::LightFx;
+use crate::lights::presets::{LightFavorite, UserPreset};
 use crate::song::kit::Zone;
 use crate::song::{Difficulty, LayoutStyle};
 use crate::util;
@@ -110,6 +111,8 @@ pub struct Config {
     pub keyboard_pads: bool,
     /// Eigen lichteffecten die de gebruiker als preset bewaard heeft.
     pub user_presets: Vec<UserPreset>,
+    /// Lichtvarianten met alle instellingen, onafhankelijk van de presets.
+    pub light_favorites: Vec<LightFavorite>,
     /// Zelf getekende lichten (teken-editor).
     pub drawings: Vec<crate::lights::drawing::Drawing>,
     /// Kleuren die de gebruiker onlangs gekozen heeft (Studio).
@@ -159,6 +162,7 @@ impl Default for Config {
             auto_next: false,
             keyboard_pads: true,
             user_presets: Vec::new(),
+            light_favorites: Vec::new(),
             drawings: Vec::new(),
             recent_colors: Vec::new(),
             layout_style: LayoutStyle::default(),
@@ -194,6 +198,21 @@ impl Config {
 
     pub fn is_favorite(&self, p: &PathBuf) -> bool {
         self.favorites.contains(p)
+    }
+
+    pub fn is_light_favorite(&self, layers: &[LightFx]) -> bool {
+        self.light_favorites.iter().any(|f| f.layers == layers)
+    }
+
+    pub fn toggle_light_favorite(&mut self, label: &str, layers: Vec<LightFx>) -> bool {
+        if let Some(i) = self.light_favorites.iter().position(|f| f.layers == layers) {
+            self.light_favorites.remove(i);
+            return false;
+        }
+        let name =
+            std::iter::once(label.to_owned()).chain((2..).map(|i| format!("{label} ({i})"))).find(|name| self.light_favorites.iter().all(|f| f.name != *name)).unwrap_or_else(|| label.to_owned());
+        self.light_favorites.insert(0, LightFavorite { name, layers });
+        true
     }
 
     pub fn toggle_favorite(&mut self, p: &PathBuf) {
@@ -241,5 +260,23 @@ mod tests {
         c.push_recent(&b);
         c.push_recent(&a);
         assert_eq!(c.recent, vec![a, b]);
+    }
+
+    #[test]
+    fn light_favorites_store_exact_settings_independently() {
+        use crate::device::Rgb;
+        use crate::lights::fx::Shape;
+        let mut c = Config::default();
+        let sweep = LightFx { delay: 0.123, fade_out: 0.35, length: 1.25, ..LightFx::new(Shape::CenterSweep, Rgb::RED) };
+        let pulse = LightFx { pulse_rate: 2.0, ..LightFx::new(Shape::Pulse, Rgb::GREEN) };
+        let original = vec![sweep, pulse];
+        let faster = vec![LightFx { speed: 1.001, ..sweep }, pulse];
+        assert!(c.toggle_light_favorite("Sweep", original.clone()));
+        assert!(c.toggle_light_favorite("Sweep", faster.clone()));
+        assert_ne!(c.light_favorites[0].name, c.light_favorites[1].name);
+        let mut reopened: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(reopened.light_favorites, c.light_favorites);
+        assert!(!reopened.toggle_light_favorite("Sweep", faster));
+        assert!(reopened.is_light_favorite(&original));
     }
 }

@@ -827,7 +827,13 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                 }
             }
         });
-        let source = d.source;
+    });
+    // Op een eigen regel: een uitgeschakelde groep in een omlopende rij krijgt alleen de restbreedte
+    // en zette de tekst letter voor letter onder elkaar.
+    let source = d.source;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.add_enabled_ui(source.is_some(), |ui| {
             if theme::pill(ui, "Uit effect van de pad", false)
                 .on_hover_text("Het lichteffect van de gekozen pad omzetten naar beeldjes (50 ms per beeldje), om daarna zelf aan te passen. Vervangt alle beeldjes.")
@@ -861,6 +867,13 @@ fn options(ui: &mut egui::Ui, d: &mut DrawEditor) {
     });
     if d.d.follow_pad {
         ui.label(theme::small_label(format!("Ankerpunt: kolom {}, rij {} · kies het met het gereedschap Ankerpunt", d.d.anchor.0 + 1, d.d.anchor.1 + 1)));
+        let mut fit = d.d.fit_space;
+        theme::row(ui, "Naar de vrije kant spiegelen (staart blijft binnen de Launchpad)", |ui| {
+            if theme::toggle(ui, &mut fit).changed() {
+                d.snapshot();
+                d.d.fit_space = fit;
+            }
+        });
     }
     ui.label(theme::small_label("Herhalen, blijven tot de volgende, helderheid en neon stel je daarna in bij het lichteffect van de pad."));
 }

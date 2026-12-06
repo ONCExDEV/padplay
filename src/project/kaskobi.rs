@@ -5,8 +5,8 @@
 //! eerlijke status (nagebootst, benaderd, niet nodig, niet ondersteund of onbekend).
 
 use super::executor::PaletteSequence;
-use super::layout::pad_to_note;
-use super::model::{Delay, Depth, Support};
+use super::layout::{note_to_pad, pad_to_note};
+use super::model::{Delay, Depth, ProjectControl, Support};
 use super::xml::Node;
 use crate::device::Pad;
 use serde_json::Value;
@@ -18,6 +18,8 @@ pub enum Kind {
     PageSwitcher,
     /// Na een druk (met vertraging) naar een vaste pagina.
     AutoPage,
+    /// Outbreak Twist met opgeslagen macrodoelen.
+    Twist,
     /// Speelt een lichtbestand af bij een druk.
     MidiLauncher,
     /// MIDIFire leest een vast MIDI-lichtbestand uit zijn hoofdslot.
@@ -37,7 +39,7 @@ pub enum Kind {
     SetNotes,
     /// Invoer/uitvoer/apparaatinstellingen: PadPlay regelt de Launchpad zelf.
     Routing,
-    /// Projectbediening (Ableton-transport, opnemen, maskers …); niet uitgevoerd.
+    /// Projectbediening, waaronder projectbrede licht- en tellerresets.
     ProjectControl,
     /// Oefenschakelaar in het project; alleen bekend in de uit-stand (dan doet hij niets).
     PracticeMode,
@@ -45,6 +47,8 @@ pub enum Kind {
     VideoPalette,
     /// Meerdere lichtbestanden op één pad (`dropfile1`, `dropfile2` …), per druk het volgende.
     MultiMidi,
+    /// Multi Light v3.0 heeft 32 vaste slots en een eigen cycluslengte.
+    MultiLight3,
     /// Vóór een Instrument Rack: per druk de volgende keten (round-robin over samples).
     MultiEffect,
     /// Kaskobi's Top Lights: lichtnoten buiten 36–123 worden CC's (+63, dus 28–35 → CC 91–98 = de
@@ -77,10 +81,14 @@ pub fn identify(patch: &str) -> Adapter {
         // Zelfde opgeslagen instellingen als Auto-Page (pagina, notenwaarde, ms, sync); in xenogenesis
         // valt elke paginawissel in het arrangement 1/16 na een druk op de pad met dit device.
         (Kind::AutoPage, Support::Native, "na een druk naar een vaste pagina (zelfde instellingen als Auto-Page)")
+    } else if p == "twist" || p.starts_with("twist-") {
+        (Kind::Twist, Support::Unsupported, "vereist een directe paginaopdracht naar een herkende paginamacro")
     } else if has("multimidi") || has("multi midi") {
         // Afgeleid uit Carol of the BASS: pads met twee lichtbestanden worden twee keer gedrukt en
         // het eerste bestand eindigt waar het tweede begint.
         (Kind::MultiMidi, Support::Approximated, "wisselt per druk naar het volgende lichtbestand (volgorde afgeleid uit het project)")
+    } else if p == "multi light v3.0" || p.starts_with("multi light v3.0-") {
+        (Kind::MultiLight3, Support::Unsupported, "vereist een vaste cycluslengte, indrukken als trigger en een route met één inkomende noot")
     } else if has("multi effect") || has("multi-effect") {
         // Afgeleid uit Carol of the BASS: de tweede keten speelt het stuk audio dat precies het
         // drukinterval later in hetzelfde bestand ligt.
@@ -134,10 +142,6 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.note = "staat uit in het project en doet dan niets";
     }
     let b = blob(device);
-    if a.kind == Kind::GridFilter && grid_filter(device).is_some() {
-        a.support = Support::Native;
-        a.note = "opgeslagen matrix bepaalt welke noten verdergaan; Filter-stand";
-    }
     if a.kind == Kind::MidiFire && midi_fire_file(device, patch).is_some() {
         a.support = Support::Approximated;
         a.note = "origineel MIDI-lichtbestand bij pad-aanslag; aparte timing, stopgedrag en remix nog niet volledig nagebootst";
@@ -190,13 +194,18 @@ pub(super) fn midi_light_file<'a>(device: Node<'a>, name: &str, kind: Kind) -> O
     }
 }
 
-/// De matrix gebruikt kolommen van links en rijen van boven, allebei vanaf 0.
-/// De Toggle-stand verandert de selectie tijdens het spelen en vereist eigen runtimegedrag.
-pub fn grid_filter(device: Node<'_>) -> Option<u128> {
+pub(super) const GRID_FILTER_MODE: &str = "Multi Sample Mode[3]";
+
+/// Lees de uitgaande notenmasker van een vaste stand. Toggle wijzigt in Max de matrix,
+/// maar de uitgang van die tak is niet aangesloten op MIDI-uitvoer.
+pub(super) fn grid_filter(device: Node<'_>) -> Option<(u128, bool)> {
     let b = blob(device);
-    if blob_num(&b, "Multi Sample Mode[3]") != Some(0.0) {
-        return None;
+    match param(device, GRID_FILTER_MODE).or_else(|| blob_num(&b, GRID_FILTER_MODE))? {
+        0.0 => {}
+        1.0 => return Some((0, true)),
+        _ => return None,
     }
+    // De matrix gebruikt kolommen van links en rijen van boven, allebei vanaf 0.
     let cells = b.get("matrixctrl")?.as_array()?;
     let (triples, remainder) = cells.as_chunks::<3>();
     if !remainder.is_empty() {
@@ -222,7 +231,7 @@ pub fn grid_filter(device: Node<'_>) -> Option<u128> {
             _ => return None,
         }
     }
-    Some(keys)
+    Some((keys, false))
 }
 
 /// Iris gebruikt een nul als afsluiting van de actieve tabel.
@@ -328,6 +337,70 @@ pub fn param(device: Node<'_>, name: &str) -> Option<f64> {
     list.subtree().find(|n| n.tag().starts_with("MxD") && n.val("Name") == Some(name)).and_then(|n| n.val_f64("Timeable/Manual"))
 }
 
+const PROJECT_CONTROL_SWITCHES: [&str; 8] = ["live.text[8]", "live.text[27]", "live.text[29]", "live.text[35]", "live.text[33]", "live.text[25]", "live.text[31]", "live.text[10]"];
+const PROJECT_CONTROL_RESETS: [(&str, &str, bool); 2] = [("live.text[27]", "umenu[5]", true), ("live.text[29]", "umenu[6]", false)];
+
+pub(super) fn project_control_action_parameter(name: &str) -> bool {
+    matches!(name, "live.text[8]" | "umenu" | "umenu[1]") || PROJECT_CONTROL_RESETS.iter().any(|&(switch, menu, _)| switch == name || menu == name)
+}
+
+/// Na de gebeurtenis-items volgen 128 noten en 128 CC's.
+/// Alleen bekende knopposities kunnen als PadPlay-bediening werken.
+fn project_control_note(menu: f64, offset: u16) -> Option<u8> {
+    if menu.fract() != 0.0 || !(f64::from(offset)..f64::from(offset + 256)).contains(&menu) {
+        return None;
+    }
+    let input = menu as u16 - offset;
+    if input < 128 {
+        let note = input as u8;
+        return note_to_pad(note).map(|_| note);
+    }
+    let pad = Pad::from_index(usize::from(input - 128))?;
+    // De Launchpad stuurt het speelveld als noten; alleen randknoppen sturen CC's.
+    (!pad.is_grid()).then(|| pad_to_note(pad)).flatten()
+}
+
+/// Lees de opgeslagen resetfuncties. Een ontbrekend profiel blijft zichtbaar als niet nagebootst.
+pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Support, &'static str) {
+    let b = blob(device);
+    let setting = |key| param(device, key).or_else(|| blob_num(&b, key));
+    let enabled = |key| setting(key) == Some(1.0);
+    if PROJECT_CONTROL_SWITCHES.iter().all(|key| setting(key) == Some(0.0)) {
+        return (Vec::new(), Support::NotNeeded, "alle opgeslagen functies staan uit");
+    }
+    let mut controls: Vec<ProjectControl> = Vec::new();
+    for (switch, menu, stop_lights) in PROJECT_CONTROL_RESETS {
+        if enabled(switch)
+            && let Some(note) = setting(menu).and_then(|v| project_control_note(v, 5))
+        {
+            if let Some(c) = controls.iter_mut().find(|c| c.note == note) {
+                c.stop_lights |= stop_lights;
+                c.reset_cycles |= !stop_lights;
+            } else {
+                controls.push(ProjectControl { note, stop_lights, reset_cycles: !stop_lights, ..Default::default() });
+            }
+        }
+    }
+    if enabled("live.text[8]")
+        && setting("umenu[1]") == Some(1.0)
+        && let Some(note) = setting("umenu").and_then(|v| project_control_note(v, 2))
+    {
+        if let Some(control) = controls.iter_mut().find(|c| c.note == note) {
+            control.stop_transport = true;
+        } else {
+            controls.push(ProjectControl { note, stop_transport: true, ..Default::default() });
+        }
+    }
+    if controls.is_empty() {
+        return (controls, Support::Unsupported, "geen ondersteunde knoptrigger voor transportstop, licht- of tellerreset; overige functies niet nagebootst");
+    }
+    (
+        controls,
+        Support::Approximated,
+        "opgeslagen knoptriggers voeren transportstop, lichtreset en/of tellerreset uit; transport starten, omschakelen, gebeurtenistriggers en overige functies ontbreken",
+    )
+}
+
 /// Auto-Page: doelpagina (0-gebaseerd) en vertraging.
 ///
 /// Opgeslagen als `live.numbox` = pagina (1-gebaseerd), `live.text[39]` = gesynchroniseerd,
@@ -353,6 +426,20 @@ pub fn auto_page(device: Node<'_>) -> Option<(usize, Delay)> {
         if ms == 0.0 { Delay::None } else { Delay::Ms(ms) }
     };
     Some((page as usize - 1, delay))
+}
+
+/// Eén directe opdracht naar macro 0. De betekenis van dat doel wordt op het paginarack
+/// gecontroleerd. De overige macro's en de vloeiende standen blijven buiten dit profiel.
+pub(super) fn twist_page(device: Node<'_>) -> Option<usize> {
+    let b = blob(device);
+    let enabled = b.get("table[13]")?.as_array()?;
+    let smooth = b.get("table[7]")?.as_array()?;
+    let targets = b.get("table[1]")?.as_array()?;
+    if enabled.len() != 8 || smooth.len() != 8 || targets.len() != 8 || enabled[0].as_u64() != Some(1) || smooth[0].as_u64() != Some(0) || enabled[1..].iter().any(|v| v.as_u64() != Some(0)) {
+        return None;
+    }
+    let page = targets[0].as_u64()?;
+    (page < 64).then_some(page as usize)
 }
 
 /// Lichtbestandspeler: stilte aan het begin overslaan?
@@ -384,6 +471,45 @@ pub fn set_notes_velocity(device: Node<'_>) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn twist_reads_page_zero_and_preserves_unsupported_macro_modes() {
+        let saved = |target, smooth, extra| {
+            let json = format!(r#"{{"table[1]":[{target},0,0,0,0,0,0,0],"table[7]":[{smooth},0,0,0,0,0,0,0],"table[13]":[1,{extra},0,0,0,0,0,0]}}"#);
+            let hex = json.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let xml = format!("<MxDeviceMidiEffect><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>");
+            twist_page(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root())
+        };
+        assert_eq!(saved(0, 0, 0), Some(0));
+        assert_eq!(saved(7, 0, 0), Some(7));
+        assert_eq!(saved(64, 0, 0), None);
+        assert_eq!(saved(1, 1, 0), None);
+        assert_eq!(saved(1, 0, 1), None);
+    }
+
+    #[test]
+    fn project_control_decodes_saved_note_and_cc_menus() {
+        use super::*;
+        use crate::project::{limits::Limits, xml::Doc};
+
+        let saved = r#"{"live.text[8]":[1],"umenu":[221],"umenu[1]":[1],"live.text[27]":[1],"live.text[29]":[1],"live.text[35]":[0],"live.text[33]":[0],"live.text[25]":[0],"live.text[31]":[0],"live.text[10]":[0]}"#;
+        let read = |saved: &str, lights: u16, cycles: u16| {
+            let hex = saved.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let menu = |name, value| format!(r#"<MxDIntParameter><Name Value="{name}"/><Timeable><Manual Value="{value}"/></Timeable></MxDIntParameter>"#);
+            let xml = format!(
+                "<MxDeviceMidiEffect><ParameterList><ParameterList>{}{}</ParameterList></ParameterList><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>",
+                menu("umenu[5]", lights),
+                menu("umenu[6]", cycles)
+            );
+            project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root())
+        };
+        assert_eq!(read(saved, 33, 224).0, [ProjectControl { note: 28, stop_lights: true, reset_cycles: true, stop_transport: true }]);
+        let toggle = saved.replace(r#""umenu[1]":[1]"#, r#""umenu[1]":[2]"#);
+        assert_eq!(read(&toggle, 3, 34).0, [ProjectControl { note: 29, reset_cycles: true, ..Default::default() }]);
+        assert_eq!(read(&toggle, 3, 0).1, Support::Unsupported);
+        assert_eq!(read(&saved.replace("[1]", "[0]"), 33, 33).1, Support::NotNeeded);
+        assert_eq!(read("{}", 33, 33).1, Support::Unsupported);
+    }
+
     use super::*;
     use crate::project::limits::Limits;
     use crate::project::xml::Doc;

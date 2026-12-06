@@ -106,6 +106,16 @@ pub enum Shape {
     Curtain,
     Stack,
     Stripes,
+    IncomingPlus,
+    CrossIn,
+    CenterSweep,
+    CornerSweep,
+    CornerReturn,
+    Accordion,
+    Zipper,
+    Hourglass,
+    Ricochet,
+    TileCascade,
     /// Zelf getekend (zie `LightFx::drawing`). Staat niet in `ALL`: je kiest hem via de teken-editor.
     Drawing,
 }
@@ -143,7 +153,7 @@ impl ShapeGroup {
 }
 
 impl Shape {
-    pub const ALL: [Shape; 81] = [
+    pub const ALL: [Shape; 91] = [
         Shape::Glow,
         Shape::Pulse,
         Shape::Hold,
@@ -225,6 +235,16 @@ impl Shape {
         Shape::Curtain,
         Shape::Stack,
         Shape::Stripes,
+        Shape::IncomingPlus,
+        Shape::CrossIn,
+        Shape::CenterSweep,
+        Shape::CornerSweep,
+        Shape::CornerReturn,
+        Shape::Accordion,
+        Shape::Zipper,
+        Shape::Hourglass,
+        Shape::Ricochet,
+        Shape::TileCascade,
     ];
 
     pub fn name(self) -> &'static str {
@@ -239,6 +259,16 @@ impl Shape {
             Shape::Square => "Vierkant",
             Shape::Diamond => "Ruit",
             Shape::Plus => "Plus",
+            Shape::IncomingPlus => "Inkomende plus",
+            Shape::CrossIn => "Kruis naar de pad",
+            Shape::CenterSweep => "Sweep naar het midden",
+            Shape::CornerSweep => "Sweep naar hoek",
+            Shape::CornerReturn => "Sweep vanaf hoek",
+            Shape::Accordion => "Accordeon",
+            Shape::Zipper => "Ritssluiting",
+            Shape::Hourglass => "Zandloper",
+            Shape::Ricochet => "Stuiterstraal",
+            Shape::TileCascade => "Tegelcascade",
             Shape::XCross => "Kruis",
             Shape::Star => "Ster",
             Shape::Row => "Rij",
@@ -319,10 +349,11 @@ impl Shape {
         match self {
             Glow | Pulse | Hold | Dot | Blink | Breathe => ShapeGroup::Pad,
             Ripple | Rings | Burst | Implode | Square | Diamond | Corners | Echo | Frame => ShapeGroup::Rings,
-            Plus | XCross | Star | Row | Column | Laser | Comet | Lightning | Crosshair => ShapeGroup::Lines,
-            Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter | Curtain | Stripes => ShapeGroup::Sweeps,
+            Plus | XCross | Star | Row | Column | Laser | Comet | Lightning | Crosshair | IncomingPlus | CrossIn | Zipper => ShapeGroup::Lines,
+            CenterSweep => ShapeGroup::Sweeps,
+            Sweep | Split | Wipe | Zigzag | Waves | Helix | Shutter | Curtain | Stripes | CornerSweep | CornerReturn | Accordion | Hourglass | TileCascade => ShapeGroup::Sweeps,
             Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
-            Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat => ShapeGroup::Motion,
+            Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat | Ricochet => ShapeGroup::Motion,
             Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve | Stack => ShapeGroup::Full,
             Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Drawing => ShapeGroup::Figures,
             Countdown | Counter | Letter => ShapeGroup::Text,
@@ -332,7 +363,10 @@ impl Shape {
     /// Does the direction setting change anything?
     pub fn uses_direction(self) -> bool {
         use Shape::*;
-        matches!(self, Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix | Arrow | Stripes)
+        matches!(
+            self,
+            Laser | Comet | Sweep | Split | Wipe | Rain | Meteors | Scanner | Fill | Zigzag | Waves | Bounce | Helix | Arrow | Stripes | IncomingPlus | CornerSweep | CornerReturn | Ricochet
+        )
     }
 
     /// Hoe deze vorm doorgaat in een lang effect.
@@ -423,6 +457,10 @@ impl Shape {
             Curtain => 1.2,
             Stack => 3.0,
             Stripes => 1.6,
+            IncomingPlus | CrossIn => 0.8,
+            CenterSweep => 0.52,
+            CornerSweep | CornerReturn | Accordion | Zipper | Hourglass | TileCascade => 1.0,
+            Ricochet => 1.4,
             // De echte duur komt uit de tekening (`LightFx::cycle`).
             Drawing => 1.0,
         }
@@ -792,8 +830,6 @@ impl Default for LightFx {
 pub const MAX_LENGTH: f32 = 60.0;
 /// Aantal groepen voor "blijven tot de volgende".
 pub const LATCH_GROUPS: u8 = 8;
-/// Hoe lang een blijvend licht maximaal doorgaat (s) als niets het overneemt.
-pub const LATCH_SECS: f32 = 3600.0;
 /// Langste wachttijd en in-/uitfaden (s).
 pub const MAX_TIMING: f32 = 10.0;
 
@@ -821,30 +857,35 @@ impl LightFx {
         (1..=LATCH_GROUPS).contains(&self.latch)
     }
 
-    /// Ingestelde duur (s); een blijvend licht duurt (bijna) eindeloos.
-    fn wanted_length(&self) -> f32 {
-        if self.latched() { LATCH_SECS } else { self.length.min(MAX_LENGTH) }
-    }
-
     /// Duurt het effect langer dan één keer de animatie?
     pub fn is_long(&self) -> bool {
-        self.wanted_length() as f64 > self.cycle() + 1e-3
+        self.duration() > self.cycle() + 1e-3
     }
 
     /// Totale duur (s), zonder de wachttijd vooraf. Lang genoeg voor het in- en uitfaden.
     pub fn duration(&self) -> f64 {
-        let cycle = self.cycle();
-        let fades = (self.fade_in.clamp(0.0, MAX_TIMING) + self.fade_out.clamp(0.0, MAX_TIMING)) as f64;
-        if !self.is_long() {
-            return cycle.max(fades);
+        if self.latched() {
+            return f64::INFINITY;
         }
-        let len = self.wanted_length() as f64;
-        let d = match self.shape.sustain() {
-            // Hele herhalingen, zodat het netjes eindigt.
-            Sustain::Repeat => (len / cycle).round().max(1.0) * cycle,
-            Sustain::Hold(_) => len,
-        };
-        d.max(fades)
+        self.preview_duration()
+    }
+
+    /// Een begrensde doorloop voor de miniatuur en het herhalende voorbeeld.
+    pub fn preview_duration(&self) -> f64 {
+        if self.length > 0.0 {
+            return f64::from(self.length.clamp(0.01, MAX_LENGTH));
+        }
+        self.cycle().max(f64::from(self.fade_in.clamp(0.0, MAX_TIMING) + self.fade_out.clamp(0.0, MAX_TIMING)))
+    }
+
+    fn playback_cycle(&self) -> f64 {
+        let cycle = self.cycle();
+        let duration = self.duration();
+        if self.latched() || self.length <= 0.0 || duration <= cycle || self.shape.sustain() != Sustain::Repeat {
+            return cycle;
+        }
+        // Verdeel de herhalingen over de gekozen duur zodat ook de laatste animatie afloopt.
+        duration / (duration / cycle).round().max(1.0)
     }
 
     /// Wachttijd voor het licht begint (s).
@@ -871,8 +912,8 @@ impl LightFx {
         }
         if self.latched() {
             s.push_str(&format!(" · blijft (groep {})", self.latch));
-        } else if self.is_long() {
-            s.push_str(&format!(" · {:.0} s", self.duration()));
+        } else if self.length > 0.0 {
+            s.push_str(&format!(" · {} s", self.length));
         }
         if self.neon {
             s.push_str(" · neon");
@@ -1007,11 +1048,17 @@ pub struct Instance {
     pub random_hue: f32,
     /// De eigen tekening (vorm Tekening), opgezocht bij het starten.
     drawn: Option<std::sync::Arc<super::drawing::Drawing>>,
+    /// Spiegeling van de tekening voor deze druk (naar de vrije kant, zie `Drawing::flip_for`).
+    drawn_flip: (bool, bool),
+    corner: (f32, f32),
+    pub(super) latch_batch: u64,
+    released_at: Option<f64>,
 }
 
 impl Instance {
     pub fn new(fx: LightFx, origin: (f32, f32), start: f64, intensity: f32, seed: u64, n: u32) -> Self {
         let (dir, mirror) = fx.direction.motion(fx.shape, origin);
+        let corner = (if dir.0 < 0.0 || dir.0 == 0.0 && origin.0 >= 3.5 { 0.0 } else { 7.0 }, if dir.1 < 0.0 || dir.1 == 0.0 && origin.1 >= 3.5 { 0.0 } else { 7.0 });
         let mut prange = (f32::MAX, f32::MIN);
         for r in 0..8 {
             for c in 0..8 {
@@ -1022,6 +1069,8 @@ impl Instance {
         }
         // Met een wachttijd begint het effect later (tot dan is het er wel, maar nog donker).
         let start = start + fx.wait();
+        let drawn = Self::lookup(&fx);
+        let drawn_flip = drawn.as_ref().map_or((false, false), |d| d.flip_for(origin));
         Self {
             fx,
             origin,
@@ -1030,12 +1079,16 @@ impl Instance {
             prange,
             start,
             duration: fx.duration(),
-            cycle: fx.cycle(),
+            cycle: fx.playback_cycle(),
             intensity: intensity.clamp(0.0, 1.5),
             seed,
             n,
             random_hue: Rng::new(seed ^ 0xC0FFEE).float(),
-            drawn: Self::lookup(&fx),
+            drawn,
+            drawn_flip,
+            corner,
+            latch_batch: 0,
+            released_at: None,
         }
     }
 
@@ -1047,13 +1100,17 @@ impl Instance {
     fn timing_gain(&self, e: f64, col: f32, row: f32) -> f32 {
         let fx = &self.fx;
         let mut g = 1.0f32;
-        let fin = fx.fade_in.clamp(0.0, MAX_TIMING) as f64;
+        let fade_in = f64::from(fx.fade_in.clamp(0.0, MAX_TIMING));
+        let fade_out = f64::from(fx.fade_out.clamp(0.0, MAX_TIMING));
+        let fit = if fade_in + fade_out > self.duration { self.duration / (fade_in + fade_out) } else { 1.0 };
+        let fin = fade_in * fit;
         if fin > 0.0 {
             g *= smooth((e / fin) as f32);
         }
-        let fout = fx.fade_out.clamp(0.0, MAX_TIMING) as f64;
+        let fout = fade_out * fit;
         if fout > 0.0 {
-            g *= smooth(((self.duration - e) / fout) as f32);
+            let left = self.released_at.map_or(self.duration - e, |at| at + fout - (self.start + e));
+            g *= smooth((left / fout) as f32);
         }
         if fx.pulse_rate > 0.0 {
             let depth = fx.pulse_depth.clamp(0.0, 1.0);
@@ -1088,12 +1145,21 @@ impl Instance {
     pub fn retune(&mut self, fx: LightFx) {
         self.fx = fx;
         self.drawn = Self::lookup(&fx);
+        self.drawn_flip = self.drawn.as_ref().map_or((false, false), |d| d.flip_for(self.origin));
         self.duration = fx.duration();
-        self.cycle = fx.cycle();
+        self.cycle = fx.playback_cycle();
     }
 
     pub fn alive(&self, now: f64) -> bool {
-        now - self.start < self.duration
+        now - self.start < self.duration && self.released_at.is_none_or(|at| now < at + f64::from(self.fx.fade_out.clamp(0.0, MAX_TIMING)))
+    }
+
+    pub(super) fn release(&mut self, now: f64) {
+        self.released_at.get_or_insert(now);
+    }
+
+    pub(super) fn releasing(&self) -> bool {
+        self.released_at.is_some()
     }
 
     pub fn is_long(&self) -> bool {
@@ -1104,17 +1170,12 @@ impl Instance {
     /// de hele duur laten doorgaan (zonder hapering).
     pub fn extend(&mut self, now: f64) {
         let elapsed = (now - self.start).max(0.0);
-        let len = self.fx.duration();
-        let mut total = elapsed + len;
-        if self.fx.shape.sustain() == Sustain::Repeat {
-            total = (total / self.cycle).ceil() * self.cycle;
-        }
-        self.duration = self.duration.max(total);
+        self.duration = self.duration.max(elapsed + self.fx.duration());
     }
 
     fn phase(&self, now: f64) -> Option<Phase> {
         let e = now - self.start;
-        if e < 0.0 || e >= self.duration {
+        if e < 0.0 || !self.alive(now) {
             return None;
         }
         let c = self.cycle.max(1e-3);
@@ -1152,7 +1213,7 @@ impl Instance {
         if self.fx.shape == Shape::Drawing {
             // Eigen kleuren uit de tekening; helderheid, timing, kleurtoon en neon gelden wel.
             let Some(d) = &self.drawn else { return Rgb::BLACK };
-            let c = d.color(col, row, ph.a as f64 * d.length(), self.origin);
+            let c = d.color_flipped(col, row, ph.a as f64 * d.length(), self.origin, self.drawn_flip);
             let v = ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
             if c.is_off() || v <= 0.004 {
                 return Rgb::BLACK;
@@ -1227,6 +1288,77 @@ impl Instance {
         let line = |on: bool, along: f32, reach: f32| -> f32 { if on && along <= reach { fade * (0.35 + 0.65 * (-(reach - along) / 3.0).exp()) } else { 0.0 } };
         use Shape::*;
         match self.fx.shape {
+            IncomingPlus => {
+                let edge = |value: f32, direction: f32| {
+                    if direction > 0.0 {
+                        0.0
+                    } else if direction < 0.0 {
+                        7.0
+                    } else {
+                        value
+                    }
+                };
+                let (sx, sy) = if self.fx.direction == Direction::Auto { (if ox < 3.5 { 7.0 } else { 0.0 }, if oy < 3.5 { 7.0 } else { 0.0 }) } else { (edge(ox, ux), edge(oy, uy)) };
+                let progress = (a / 0.8).min(1.0);
+                let (x, y) = (sx + (ox - sx) * progress, sy + (oy - sy) * progress);
+                let (x, y) = ((col - x.round()).abs(), (row - y.round()).abs());
+                let arm = x.max(y);
+                let visible = x.min(y) <= (s * 0.5).floor() && arm <= (s * 2.0).ceil();
+                (if visible { 1.0 - 0.55 * smooth((a - 0.8) * 5.0) } else { 0.0 }, arm / 8.0)
+            }
+            CrossIn => {
+                let arm = dx.abs().min(dy.abs());
+                let outer = if dx * dy >= 0.0 { ox.min(oy).max((7.0 - ox).min(7.0 - oy)) } else { ox.min(7.0 - oy).max((7.0 - ox).min(oy)) };
+                let front = outer * (1.0 - a);
+                (if (dx.abs() - dy.abs()).abs() < s { gauss(arm - front, w) } else { 0.0 }, arm / 7.0)
+            }
+            CenterSweep => {
+                // De vier armen komen tegelijk binnen en eindigen op de centrale 2×2.
+                let step = (a * 4.0).floor().min(3.0);
+                let opposite = 7.0 - step;
+                let distance = [(step, 3.0), (opposite, 4.0), (4.0, step), (3.0, opposite)].into_iter().map(|(x, y)| (col - x).hypot(row - y)).fold(f32::INFINITY, f32::min);
+                (gauss(distance, w.max(0.25)) * (1.0 - 0.65 * smooth((a - 0.82) / 0.18)), a)
+            }
+            CornerSweep | CornerReturn => {
+                let (vx, vy) = (self.corner.0 - ox, self.corner.1 - oy);
+                let length = vx.hypot(vy);
+                if length < 0.01 {
+                    return (core(d) * fade, 0.0);
+                }
+                let along = (dx * vx + dy * vy) / length;
+                let progress = if self.fx.shape == CornerReturn { 1.0 - a } else { a };
+                let width = s.max(0.65);
+                let distance = (along - length * progress).abs();
+                let v = if (-0.01..=length + 0.01).contains(&along) { smooth(1.0 - distance / width) } else { 0.0 };
+                (v, along / length)
+            }
+            Accordion => {
+                let radius = (a * TAU).sin().abs() * 7.0;
+                let x = dx.abs().min(dy.abs());
+                (gauss(x - radius, w) * envelope(fa, 0.05, 0.15), d / 10.0)
+            }
+            Zipper => {
+                let row_offset = dy.abs();
+                let tooth = if (row_offset as i32).rem_euclid(2) == 0 { dx } else { -dx };
+                let front = a * 11.0;
+                let order = row_offset + tooth.max(0.0);
+                (if tooth >= 0.0 { gauss(order - front, w) } else { 0.0 }, row_offset / 7.0)
+            }
+            Hourglass => {
+                let pinch = (a * 2.0 - 1.0).abs();
+                let side = (dx.abs() - dy.abs() * pinch).abs();
+                (gauss(side, w) * envelope(fa, 0.05, 0.12), dy.abs() / 7.0)
+            }
+            Ricochet => {
+                let head = (reflect(ox + ux * a * 19.0), reflect(oy + uy * a * 19.0));
+                let distance = (col - head.0).hypot(row - head.1);
+                (gauss(distance, s * 0.75) * envelope(fa, 0.03, 0.08), distance / 4.0)
+            }
+            TileCascade => {
+                let tile = ((dx.abs() / 2.0).floor(), (dy.abs() / 2.0).floor());
+                let order = tile.0 + tile.1 + (tile.0 - tile.1).abs() * 0.25;
+                (gauss(order - a * 7.2, w), order / 7.0)
+            }
             Glow => (core(d) * fade.powf(1.5), d / 6.0),
             Pulse => {
                 let blink = 0.5 + 0.5 * (t * 3.0 * TAU).cos();
@@ -2194,10 +2326,11 @@ mod tests {
     #[test]
     fn repeating_shapes_end_on_a_whole_animation() {
         let fx = LightFx { length: 10.0, ..LightFx::new(Shape::Ripple, Rgb::BLUE) };
-        let reps = fx.duration() / fx.cycle();
+        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 3, 0);
+        assert_eq!(inst.duration, 10.0);
+        let reps = inst.duration / inst.cycle;
         assert!((reps - reps.round()).abs() < 1e-9 && reps >= 10.0, "{reps}");
         // Elke herhaling begint opnieuw bij de pad.
-        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 3, 0);
         assert!(!inst.sample(3.0, 3.0, inst.cycle * 4.02).is_off());
     }
 
@@ -2219,7 +2352,8 @@ mod tests {
         assert!(!fx.is_long());
         assert_eq!(fx.duration(), fx.cycle());
         let fx = LightFx { length: 0.5, ..fx };
-        assert!(!fx.is_long(), "korter dan één animatie = gewoon");
+        assert!(!fx.is_long());
+        assert_eq!(fx.duration(), 0.5);
     }
 
     #[test]
@@ -2374,8 +2508,61 @@ mod tests {
         let fx = LightFx { latch: 2, ..LightFx::new(Shape::Dot, Rgb::RED) };
         assert!(fx.latched() && fx.is_long());
         let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0);
-        assert!(!inst.sample(3.0, 3.0, 120.0).is_off(), "na twee minuten nog aan");
+        assert!(!inst.sample(3.0, 3.0, 7200.0).is_off(), "na twee uur nog aan");
         assert!(fx.summary().contains("blijft"));
         assert!(!LightFx::new(Shape::Dot, Rgb::RED).latched());
+    }
+
+    #[test]
+    fn incoming_plus_arrives_on_the_pressed_pad() {
+        let inst = Instance::new(LightFx::new(Shape::IncomingPlus, Rgb::RED), (2.0, 3.0), 0.0, 1.0, 1, 0);
+        assert!(!inst.sample(7.0, 7.0, 0.0).is_off());
+        assert!(inst.sample(2.0, 3.0, 0.0).is_off());
+        let arrival = inst.duration * 0.85;
+        for (x, y) in [(2.0, 3.0), (1.0, 3.0), (3.0, 3.0), (2.0, 2.0), (2.0, 4.0)] {
+            assert!(!inst.sample(x, y, arrival).is_off());
+        }
+        assert!(inst.sample(3.0, 4.0, arrival).is_off());
+    }
+
+    #[test]
+    fn center_sweep_moves_horizontally_and_vertically_at_the_same_time() {
+        let fx = LightFx { delay: 0.1, ..LightFx::new(Shape::CenterSweep, Rgb::RED) };
+        let inst = Instance::new(fx, (1.0, 6.0), 0.0, 1.0, 1, 0);
+        assert!(inst.sample(0.0, 3.0, 0.05).is_off());
+        for (t, step) in [(0.01, 0.0), (0.32, 1.0), (0.57, 2.0), (0.8, 3.0)] {
+            let now = inst.start + inst.cycle * t;
+            let other = 7.0 - step;
+            for (x, y) in [(step, 3.0), (other, 4.0), (4.0, step), (3.0, other)] {
+                assert!(inst.sample(x, y, now).r > 200);
+            }
+            assert!(inst.sample(0.0, 0.0, now).is_off());
+        }
+        assert!(inst.sample(3.0, 3.0, inst.start + inst.duration + 0.01).is_off());
+    }
+
+    #[test]
+    fn sweeps_follow_all_four_corners_in_both_directions() {
+        let origin = (3.0, 4.0);
+        for (direction, corner) in [(Direction::UpLeft, (0.0, 0.0)), (Direction::UpRight, (7.0, 0.0)), (Direction::DownLeft, (0.0, 7.0)), (Direction::DownRight, (7.0, 7.0))] {
+            for (shape, first, last) in [(Shape::CornerSweep, origin, corner), (Shape::CornerReturn, corner, origin)] {
+                let fx = LightFx { direction, ..LightFx::new(shape, Rgb::GREEN) };
+                let inst = Instance::new(fx, origin, 0.0, 1.0, 1, 0);
+                assert!(!inst.sample(first.0, first.1, 0.0).is_off());
+                assert!(inst.sample(last.0, last.1, 0.0).is_off());
+                assert!(!inst.sample(last.0, last.1, inst.duration * 0.98).is_off());
+                assert!(inst.sample(first.0, first.1, inst.duration * 0.98).is_off());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_duration_starts_after_delay_and_fades_fit_inside_it() {
+        let fx = LightFx { length: 0.4, delay: 0.25, fade_in: 1.0, fade_out: 1.0, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        let inst = Instance::new(fx, (3.0, 3.0), 1.0, 1.0, 1, 0);
+        assert!(inst.sample(3.0, 3.0, 1.24).is_off());
+        assert_eq!(inst.sample(3.0, 3.0, 1.45), Rgb::RED);
+        assert!(inst.alive(1.64));
+        assert!(!inst.alive(1.66));
     }
 }

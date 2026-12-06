@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
+    Patterns,
     Basic,
     Rings,
     Lines,
@@ -29,7 +30,8 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 18] = [
+    pub const ALL: [Category; 19] = [
+        Category::Patterns,
         Category::Basic,
         Category::OneButton,
         Category::Rings,
@@ -52,6 +54,7 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
+            Category::Patterns => "Vormen & beweging",
             Category::Basic => "Basis",
             Category::Rings => "Ringen",
             Category::Lines => "Lijnen",
@@ -114,6 +117,13 @@ pub const MAX_LAYERS: usize = 4;
 pub struct UserPreset {
     pub name: String,
     pub fx: LightFx,
+}
+
+/// Een exacte kopie van de instellingen, inclusief eventuele combinaties en vaste kleuren.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LightFavorite {
+    pub name: String,
+    pub layers: Vec<LightFx>,
 }
 
 struct B(Preset);
@@ -204,6 +214,52 @@ const FOREST_A: Rgb = Rgb::new(0, 120, 20);
 const FOREST_B: Rgb = Rgb::new(180, 255, 0);
 const LAVA_A: Rgb = Rgb::new(120, 0, 0);
 const LAVA_B: Rgb = Rgb::new(255, 90, 0);
+
+fn movement_presets() -> Vec<Preset> {
+    use Direction::*;
+    use Shape::*;
+    let c = Category::Patterns;
+    let starters = [
+        ("Inkomende plus", IncomingPlus, Auto),
+        ("Sweep naar hoek linksboven", CornerSweep, UpLeft),
+        ("Sweep naar hoek rechtsboven", CornerSweep, UpRight),
+        ("Sweep naar hoek linksonder", CornerSweep, DownLeft),
+        ("Sweep naar hoek rechtsonder", CornerSweep, DownRight),
+        ("Sweep vanaf hoek linksboven", CornerReturn, UpLeft),
+        ("Sweep vanaf hoek rechtsboven", CornerReturn, UpRight),
+        ("Sweep vanaf hoek linksonder", CornerReturn, DownLeft),
+        ("Sweep vanaf hoek rechtsonder", CornerReturn, DownRight),
+        ("Plus van links", IncomingPlus, Right),
+        ("Plus van rechts", IncomingPlus, Left),
+        ("Plus van boven", IncomingPlus, Down),
+        ("Plus van onder", IncomingPlus, Up),
+        ("Kruis naar de pad", CrossIn, Auto),
+        ("Accordeon", Accordion, Auto),
+        ("Ritssluiting", Zipper, Auto),
+        ("Zandloper", Hourglass, Auto),
+        ("Stuiterstraal", Ricochet, DownRight),
+        ("Tegelcascade", TileCascade, Auto),
+    ];
+    let mut out: Vec<_> = starters.iter().map(|&(name, shape, dir)| p(name, c, shape).dir(dir).0).collect();
+    out.insert(0, p("Xenogenesis · Sweep naar het midden", c, CenterSweep).0);
+    let corners = [UpLeft, UpRight, DownRight, DownLeft];
+    out.push(combo("Sweep naar alle vier hoeken", c, corners.map(|dir| l(CornerSweep).dir(dir)).into()).0);
+    out.push(combo("Sweep vanaf alle vier hoeken", c, corners.map(|dir| l(CornerReturn).dir(dir)).into()).0);
+    out.push(combo("Hoeksweep met de klok mee", c, corners.into_iter().enumerate().map(|(i, dir)| l(CornerSweep).dir(dir).wait(i as f32 * 0.35)).collect()).0);
+    let followers = [Ripple, Diamond, XCross, Laser, Spiral, Sparkle, Shutter, Frame, Orbit, Star, Stack, Border];
+    for (name, shape, dir) in starters {
+        let lead = || l(shape).dir(dir);
+        for follow in followers {
+            let second = || l(follow).bright(0.7);
+            let end = shape.base_duration() as f32;
+            let follow_name = follow.name().to_lowercase();
+            out.push(combo(format!("{name} + {follow_name}"), c, vec![lead(), second()]).0);
+            out.push(combo(format!("{name}, dan {follow_name}"), c, vec![lead(), second().wait(end)]).0);
+            out.push(combo(format!("{name}, {follow_name}, terug"), c, vec![lead(), second().wait(end * 0.6), lead().wait(end * 1.4)]).0);
+        }
+    }
+    out
+}
 
 fn build() -> Vec<Preset> {
     use Category as C;
@@ -465,7 +521,8 @@ fn build() -> Vec<Preset> {
         p("Stapelen · regenboog", C::Full, Stack).pal(Rainbow),
         p("Stapelen · verloop", C::Full, Stack).pal(Gradient).to(w),
     ];
-    let mut out: Vec<Preset> = list.into_iter().map(|b| b.0).collect();
+    let mut out: Vec<Preset> = movement_presets();
+    out.extend(list.into_iter().map(|b| b.0));
 
     // ---- Eén knop: alleen (of rond) de pad zelf, in veel uitvoeringen ----
     let one = [(Dot, ""), (Blink, ""), (Breathe, ""), (Crosshair, ""), (Frame, ""), (Hold, " (zacht)"), (Glow, " (kort)")];

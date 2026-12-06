@@ -148,12 +148,12 @@ impl App {
             match built {
                 Some(m) => {
                     self.editor.rec_blank = false;
-                    let name = self.versions.next_name();
-                    self.versions.add(name.clone(), m.clone());
+                    let name = self.versions.add_recording(m.clone());
                     self.apply_map(m);
                     self.save_versions();
+                    self.profiles = None;
                     self.game.reset();
-                    self.toast_good(format!("Nieuwe versie '{name}' · {n} drukken"));
+                    self.toast_good(format!("'{name}' opgenomen · {n} drukken"));
                 }
                 None => self.toast_bad("Opname kon niet worden toegepast"),
             }

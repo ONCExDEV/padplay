@@ -51,6 +51,8 @@ pub struct LightEngine {
     effects: Vec<Instance>,
     rng: Rng,
     presses: u32,
+    latch_batch: u64,
+    pending_latches: [Option<(f64, u64)>; fx::LATCH_GROUPS as usize + 1],
     last_beat: Option<usize>,
     last_section: Option<usize>,
     pub settings: ShowSettings,
@@ -66,11 +68,21 @@ pub const MAX_EFFECTS: usize = 96;
 
 impl LightEngine {
     pub fn new() -> Self {
-        Self { effects: Vec::new(), rng: Rng::new(0x5EED), presses: 0, last_beat: None, last_section: None, settings: ShowSettings::default() }
+        Self {
+            effects: Vec::new(),
+            rng: Rng::new(0x5EED),
+            presses: 0,
+            latch_batch: 0,
+            pending_latches: [None; fx::LATCH_GROUPS as usize + 1],
+            last_beat: None,
+            last_section: None,
+            settings: ShowSettings::default(),
+        }
     }
 
     pub fn clear(&mut self) {
         self.effects.clear();
+        self.pending_latches.fill(None);
         self.last_beat = None;
         self.last_section = None;
     }
@@ -89,41 +101,71 @@ impl LightEngine {
 
     /// Start one effect on a pad.
     pub fn trigger(&mut self, fx: &LightFx, pad: Pad, now: f64, intensity: f32) {
-        self.take_over(std::slice::from_ref(fx));
-        self.trigger_at(fx, pos(pad), now, intensity);
+        self.start_layers(std::slice::from_ref(fx), pad, now, intensity);
     }
 
-    /// Blijvende lichten in dezelfde groep als deze nieuwe effecten stoppen: het nieuwe neemt over.
-    fn take_over(&mut self, layers: &[LightFx]) {
-        let mut groups = [false; fx::LATCH_GROUPS as usize + 1];
-        for fx in layers.iter().filter(|f| f.latched()) {
-            groups[fx.latch as usize] = true;
-        }
-        if groups.iter().any(|g| *g) {
-            self.effects.retain(|e| !(e.fx.latched() && groups[e.fx.latch as usize]));
+    /// De oude groep blijft zichtbaar tot de vroegste laag van de nieuwe druk begint.
+    fn advance_latches(&mut self, now: f64) {
+        for (group, pending) in self.pending_latches.iter_mut().enumerate() {
+            if let Some((at, batch)) = *pending
+                && at <= now
+            {
+                self.effects.retain_mut(|e| {
+                    if usize::from(e.fx.latch) != group || e.latch_batch == batch {
+                        return true;
+                    }
+                    if e.start >= at {
+                        return false;
+                    }
+                    e.release(at);
+                    e.alive(now)
+                });
+                *pending = None;
+            }
         }
     }
 
     /// Alle blijvende lichten stoppen (bv. bij een nieuwe pagina of het einde van een liedje).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn release_latched(&mut self) {
+        self.pending_latches.fill(None);
         self.effects.retain(|e| !e.fx.latched());
     }
 
     /// Start all layers of a pad at once (counts as one press).
     pub fn trigger_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
-        self.take_over(layers);
+        self.start_layers(layers, pad, now, intensity);
+        self.presses = self.presses.wrapping_add(1);
+    }
+
+    fn start_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
+        if layers.iter().any(LightFx::latched) {
+            self.advance_latches(now);
+            self.latch_batch = self.latch_batch.wrapping_add(1);
+            let mut first = [f64::INFINITY; fx::LATCH_GROUPS as usize + 1];
+            for fx in layers.iter().filter(|f| f.latched()) {
+                let at = &mut first[usize::from(fx.latch)];
+                *at = at.min(now + fx.wait());
+            }
+            for (group, at) in first.into_iter().enumerate().filter(|(_, at)| at.is_finite()) {
+                if let Some((_, replaced)) = self.pending_latches[group] {
+                    self.effects.retain(|e| usize::from(e.fx.latch) != group || e.latch_batch != replaced);
+                }
+                self.pending_latches[group] = Some((at, self.latch_batch));
+            }
+        }
         for fx in layers {
             self.trigger_at(fx, pos(pad), now, intensity);
         }
-        self.presses = self.presses.wrapping_add(1);
     }
 
     fn trigger_at(&mut self, fx: &LightFx, origin: (f32, f32), now: f64, intensity: f32) {
         // Een lang effect dat op deze pad al loopt: verlengen in plaats van stapelen,
         // zodat het rustig doorgaat als je de pad nog eens indrukt.
-        if fx.is_long()
-            && let Some(e) = self.effects.iter_mut().find(|e| e.fx == *fx && e.origin == origin && e.alive(now))
+        if !fx.latched()
+            && fx.is_long()
+            && fx.wait() == 0.0
+            && let Some(e) = self.effects.iter_mut().find(|e| e.fx == *fx && e.origin == origin && e.start <= now && e.alive(now))
         {
             e.extend(now);
             e.intensity = e.intensity.max(intensity.clamp(0.0, 1.5));
@@ -131,11 +173,20 @@ impl LightEngine {
         }
         if self.effects.len() >= MAX_EFFECTS {
             // Vol: het effect dat het eerst klaar is, maakt plaats (lange effecten blijven staan).
-            let soonest = self.effects.iter().enumerate().min_by(|a, b| (a.1.start + a.1.duration).total_cmp(&(b.1.start + b.1.duration))).map(|(i, _)| i).unwrap_or(0);
-            self.effects.remove(soonest);
+            if let Some(i) = self.effects.iter().position(|e| !e.alive(now)) {
+                self.effects.remove(i);
+            } else if let Some((i, _)) = self.effects.iter().enumerate().filter(|(_, e)| !e.fx.latched()).min_by(|a, b| (a.1.start + a.1.duration).total_cmp(&(b.1.start + b.1.duration))) {
+                self.effects.remove(i);
+            } else if let Some(i) = self.effects.iter().position(Instance::releasing) {
+                self.effects.remove(i);
+            } else {
+                return;
+            }
         }
         let seed = self.rng.next_u64();
-        self.effects.push(Instance::new(*fx, origin, now, intensity, seed, self.presses));
+        let mut effect = Instance::new(*fx, origin, now, intensity, seed, self.presses);
+        effect.latch_batch = self.latch_batch;
+        self.effects.push(effect);
     }
 
     /// Automatic light show: effects on beats, bars and new sections.
@@ -217,6 +268,7 @@ impl LightEngine {
 
     /// Draw the background plus all active effects on the grid (the rest of the frame is kept).
     pub fn render(&mut self, frame: &mut Frame, now: f64, background: Option<(Rgb, f32)>) {
+        self.advance_latches(now);
         self.effects.retain(|e| e.alive(now));
         for pad in Pad::all_grid() {
             let (col, row) = pos(pad);
@@ -384,6 +436,29 @@ mod tests {
         assert_eq!(le.effects.iter().filter(|e| e.fx.latch == 3).count(), 2);
         le.release_latched();
         assert_eq!(le.active_count(), 0);
+    }
+
+    #[test]
+    fn delayed_latch_keeps_the_old_lights_and_cancels_superseded_presses() {
+        let mut engine = LightEngine::new();
+        let a = Pad::grid(0, 0);
+        let b = Pad::grid(2, 2);
+        let c = Pad::grid(7, 7);
+        let dot = LightFx { latch: 1, fade_out: 0.25, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        engine.trigger_layers(&[dot], a, 0.0, 1.0);
+        let delayed = LightFx { delay: 1.0, ..dot };
+        engine.trigger_layers(&[delayed], b, 1.0, 1.0);
+        engine.trigger_layers(&[delayed, LightFx { delay: 1.5, ..dot }], c, 1.5, 1.0);
+        let mut render = |now| {
+            let mut frame = Frame::default();
+            engine.render(&mut frame, now, None);
+            (frame.get(a), frame.get(b), frame.get(c))
+        };
+        assert_eq!(render(2.1), (Rgb::RED, Rgb::BLACK, Rgb::BLACK));
+        let (old, canceled, current) = render(2.6);
+        assert!(!old.is_off() && old != Rgb::RED);
+        assert!(canceled.is_off() && !current.is_off());
+        assert_eq!(render(3.4), (Rgb::BLACK, Rgb::BLACK, Rgb::RED));
     }
 
     #[test]

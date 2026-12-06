@@ -38,9 +38,30 @@ pub struct Outcome {
 pub struct ImportJob {
     pub rx: Receiver<Msg>,
     pub cancel: Arc<AtomicBool>,
-    pub source: PathBuf,
+    pub request: Arc<Request>,
     pub step: String,
     pub frac: f32,
+}
+
+pub enum Request {
+    Import(PathBuf),
+    Refresh { project: Box<store::Summary>, search: Option<PathBuf> },
+}
+
+impl Request {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Import(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+            Self::Refresh { project, .. } => project.meta.title.clone(),
+        }
+    }
+
+    pub fn import_source(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Import(path) => Some(path),
+            Self::Refresh { .. } => None,
+        }
+    }
 }
 
 /// Wat er gesleept werd.
@@ -128,18 +149,20 @@ pub fn find_apollo(base: &Path) -> Option<PathBuf> {
 }
 
 /// Een Apollo-bestand importeren (alleen licht; geen bijbehorende bestanden).
-fn run_apollo(file: &Path, source: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+fn run_apollo(file: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
+    let ImportContext { library, limits, cancel, tx, refresh } = *ctx;
     step(tx, "Apollo-project lezen…", 0.4);
     if std::fs::metadata(file)?.len() > limits.max_xml_bytes {
         bail!("het Apollo-project is te groot");
     }
     let bytes = std::fs::read(file).context("kan het Apollo-project niet lezen")?;
     let id = format!("{:016x}", crate::util::fnv1a(&bytes));
+    check_identity(refresh, &id)?;
     std::fs::create_dir_all(library)?;
     let existing = library.join(&id);
     if existing.join("project.json").is_file()
         && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
-        && s.meta.converter >= CONVERTER_VERSION
+        && use_cached(&s, refresh)?
     {
         return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
     }
@@ -159,10 +182,12 @@ fn run_apollo(file: &Path, source: &Path, library: &Path, limits: &Limits, cance
     std::fs::create_dir_all(&stage)?;
     project.id = id.clone();
     project.meta.source_file = source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    project.meta.source_path = std::path::absolute(source).ok();
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.converter = CONVERTER_VERSION;
     project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
     store::write(&stage, &project)?;
+    check_cancel(cancel)?;
     let backup = library.join(format!(".backup-{id}-{nanos}"));
     publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
     step(tx, "Klaar", 1.0);
@@ -196,15 +221,17 @@ fn copy_assets(assets: &[ableton::Asset], stage: &Path, limits: &Limits, cancel:
 }
 
 /// Een UniPack (map `dir` met info en keySound) importeren.
-fn run_unipack(dir: &Path, source: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+fn run_unipack(dir: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
+    let ImportContext { library, limits, cancel, tx, refresh } = *ctx;
     step(tx, "UniPack lezen…", 0.42);
     let uni = super::unipack::convert(dir, limits)?;
     let id = format!("{:016x}", uni.identity);
+    check_identity(refresh, &id)?;
     std::fs::create_dir_all(library)?;
     let existing = library.join(&id);
     if existing.join("project.json").is_file()
         && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
-        && s.meta.converter >= CONVERTER_VERSION
+        && use_cached(&s, refresh)?
     {
         return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
     }
@@ -220,11 +247,13 @@ fn run_unipack(dir: &Path, source: &Path, library: &Path, limits: &Limits, cance
     let mut project = uni.conv.project;
     project.id = id.clone();
     project.meta.source_file = source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    project.meta.source_path = std::path::absolute(source).ok();
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.asset_bytes = bytes_copied;
     project.meta.converter = CONVERTER_VERSION;
     project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
     store::write(&stage, &project)?;
+    check_cancel(cancel)?;
     let backup = library.join(format!(".backup-{id}-{nanos}"));
     publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
     step(tx, "Klaar", 1.0);
@@ -240,16 +269,26 @@ impl Drop for TempDir {
     }
 }
 
-pub fn start(path: PathBuf) -> ImportJob {
+pub fn start(request: Request) -> ImportJob {
     let (tx, rx) = unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    let src = path.clone();
-    let _ = std::thread::Builder::new().name("project-import".into()).spawn(move || {
-        let result = run(&src, &store::root(), &Limits::default(), &c, &tx).map_err(|e| format!("{e:#}"));
-        let _ = tx.send(Msg::Done(result));
+    let request = Arc::new(request);
+    let work = request.clone();
+    let progress = tx.clone();
+    let spawned = std::thread::Builder::new().name("project-import".into()).spawn(move || {
+        let library = store::root();
+        let limits = Limits::default();
+        let result = match work.as_ref() {
+            Request::Import(path) => run(path, &library, &limits, &c, &progress),
+            Request::Refresh { project, search } => refresh_project(project, search.as_deref(), &library, &limits, &c, &progress),
+        };
+        let _ = progress.send(Msg::Done(result.map_err(|e| format!("{e:#}"))));
     });
-    ImportJob { rx, cancel, source: path, step: "Voorbereiden…".into(), frac: 0.0 }
+    if let Err(e) = spawned {
+        let _ = tx.send(Msg::Done(Err(format!("Kan de import niet starten: {e}"))));
+    }
+    ImportJob { rx, cancel, request, step: "Voorbereiden…".into(), frac: 0.0 }
 }
 
 fn step(tx: &Sender<Msg>, text: &str, frac: f32) {
@@ -258,11 +297,74 @@ fn step(tx: &Sender<Msg>, text: &str, frac: f32) {
 
 /// De hele import naar `library` (de map met projecten).
 pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+    run_source(path, &ImportContext { library, limits, cancel, tx, refresh: None })
+}
+
+struct ImportContext<'a> {
+    library: &'a Path,
+    limits: &'a Limits,
+    cancel: &'a AtomicBool,
+    tx: &'a Sender<Msg>,
+    refresh: Option<&'a str>,
+}
+
+fn check_cancel(cancel: &AtomicBool) -> anyhow::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("geannuleerd");
+    }
+    Ok(())
+}
+
+fn check_identity(expected: Option<&str>, actual: &str) -> anyhow::Result<()> {
+    if expected.is_some_and(|id| id != actual) {
+        bail!("de bron hoort bij een ander of gewijzigd project. Importeer die bron afzonderlijk");
+    }
+    Ok(())
+}
+
+fn use_cached(summary: &store::Summary, refresh: Option<&str>) -> anyhow::Result<bool> {
+    if refresh.is_some() && summary.meta.converter > CONVERTER_VERSION {
+        bail!("dit project is omgezet met een nieuwere PadPlay");
+    }
+    Ok(refresh.is_none() && summary.meta.converter >= CONVERTER_VERSION)
+}
+
+fn refresh_project(project: &store::Summary, search: Option<&Path>, library: &Path, limits: &Limits, cancel: &AtomicBool, tx: &Sender<Msg>) -> anyhow::Result<Outcome> {
+    let ctx = ImportContext { library, limits, cancel, tx, refresh: Some(&project.id) };
+    check_cancel(cancel)?;
+    if let Some(path) = project.meta.source_path.as_deref().filter(|p| p.exists()) {
+        return run_source(path, &ctx);
+    }
+    let name = &project.meta.source_file;
+    if let Some(dir) = search {
+        step(tx, "Oorspronkelijk project zoeken…", 0.01);
+        let mut last_error = None;
+        let entries = walkdir::WalkDir::new(dir).max_depth(6).follow_links(false);
+        for entry in entries.into_iter().take(50_000).filter_map(Result::ok) {
+            check_cancel(cancel)?;
+            if (entry.file_type().is_file() || entry.file_type().is_dir()) && entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+                match run_source(entry.path(), &ctx) {
+                    Ok(result) => return Ok(result),
+                    Err(e) => last_error = Some(e),
+                }
+            }
+        }
+        check_cancel(cancel)?;
+        if let Some(e) = last_error {
+            return Err(e);
+        }
+    }
+    bail!("oorspronkelijke bron ‘{name}’ niet gevonden. De bestaande versie is behouden");
+}
+
+fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
+    let ImportContext { library, limits, cancel, tx, refresh } = *ctx;
+    check_cancel(cancel)?;
     let kind = detect(path);
     match kind {
         Detected::MidiFile => bail!("Een los MIDI-bestand is een lichtbestand zonder geluid. Sleep het hele project (ZIP, map of .als) erin."),
         Detected::MaxDevice => bail!("Dit is een Max for Live-device, geen project. PadPlay voert geen devices uit; sleep het project zelf erin."),
-        Detected::Apollo => return run_apollo(path, path, library, limits, cancel, tx),
+        Detected::Apollo => return run_apollo(path, path, ctx),
         Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, UniPack, map, .als of .approj)."),
         _ => {}
     }
@@ -270,12 +372,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = TempDir(library.join(format!(".import-{}-{nanos}", std::process::id())));
     std::fs::create_dir_all(&tmp.0)?;
-    let check = || -> anyhow::Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            bail!("geannuleerd");
-        }
-        Ok(())
-    };
+    let check = || check_cancel(cancel);
 
     // 1. Bronmap bepalen.
     let search_base = match kind {
@@ -299,10 +396,10 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
             Some(a) => a,
             None => {
                 if let Some(uni) = super::unipack::find(&search_base) {
-                    return run_unipack(&uni, path, library, limits, cancel, tx);
+                    return run_unipack(&uni, path, ctx);
                 }
                 match find_apollo(&search_base) {
-                    Some(ap) => return run_apollo(&ap, path, library, limits, cancel, tx),
+                    Some(ap) => return run_apollo(&ap, path, ctx),
                     None => bail!("geen Ableton Live Set (.als), UniPack (info + keySound) of Apollo-project (.approj) gevonden in het project"),
                 }
             }
@@ -320,6 +417,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     // De hash van de Set is de identiteit (de map in de bibliotheek); of het eerdere resultaat
     // nog klopt, bepaalt de vingerafdruk hieronder.
     let id = format!("{:016x}", crate::util::fnv1a(&bytes));
+    check_identity(refresh, &id)?;
     let als_name = als.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let xml_bytes = if xml::is_gzip(&bytes) { xml::gunzip(&bytes, limits.max_xml_bytes)? } else { bytes.clone() };
     check()?;
@@ -344,7 +442,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
         && let Some(s) = crate::util::load_json::<store::Summary>(&existing.join("summary.json"))
     {
         let stored = Fingerprint::load(&existing);
-        if s.meta.converter >= CONVERTER_VERSION && fingerprint.matches(stored.as_ref()) {
+        if use_cached(&s, refresh)? && fingerprint.matches(stored.as_ref()) {
             return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
         }
         // Mist deze bron iets wat de bestaande versie wél had? Dan die versie houden.
@@ -374,6 +472,7 @@ pub fn run(path: &Path, library: &Path, limits: &Limits, cancel: &AtomicBool, tx
     let mut project = conv.project;
     project.id = id.clone();
     project.meta.source_file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    project.meta.source_path = std::path::absolute(path).ok();
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.asset_bytes = bytes_copied;
     project.meta.converter = CONVERTER_VERSION;
@@ -641,6 +740,95 @@ mod tests {
         // Ook vanuit een andere map met dezelfde Set en dezelfde bestanden.
         assert!(import(&gen_project(&w.0.join("B"), true, true), &lib).already);
         assert!(leftovers(&lib).is_empty(), "{:?}", leftovers(&lib));
+    }
+
+    #[test]
+    fn refresh_finds_legacy_source_and_ignores_cache() {
+        let w = Work::new("refresh-legacy");
+        let lib = w.lib();
+        let originals = w.0.join("Originals");
+        let als = gen_project(&originals.join("Nested"), true, true);
+        let first = import(&als, &lib);
+        let installed = lib.join(&first.id);
+        let mut legacy = project(&lib, &first.id);
+        legacy.meta.source_path = None;
+        legacy.meta.converter = CONVERTER_VERSION - 1;
+        store::write(&installed, &legacy).unwrap();
+        let (tx, _) = unbounded();
+        let limits = Limits::default();
+        let cancel = AtomicBool::new(false);
+        let refresh = |p: &store::Summary, dir| refresh_project(p, dir, &lib, &limits, &cancel, &tx);
+        let refreshed = refresh(&store::Summary::of(&legacy), Some(&originals)).unwrap();
+        assert_eq!(refreshed.id, first.id);
+        assert!(!refreshed.already);
+        let updated = project(&lib, &first.id);
+        assert_eq!(updated.meta.converter, CONVERTER_VERSION);
+        assert_eq!(updated.meta.source_path.as_deref(), Some(als.as_path()));
+        assert!(import(&als, &lib).already);
+        assert!(!refresh(&store::Summary::of(&updated), None).unwrap().already);
+    }
+
+    #[test]
+    fn refresh_preserves_project_when_source_is_wrong_or_incomplete() {
+        let w = Work::new("refresh-preserve");
+        let lib = w.lib();
+        let als = gen_project(&w.0.join("Original"), true, true);
+        let first = import(&als, &lib);
+        let mut summary = store::Summary::of(&project(&lib, &first.id));
+        let dir = lib.join(&first.id);
+        let before = snapshot(&dir);
+        let incomplete = gen_project(&w.0.join("Incomplete"), false, true);
+        let (tx, _) = unbounded();
+        let limits = Limits::default();
+        let cancel = AtomicBool::new(false);
+        let refresh = |p: &store::Summary| refresh_project(p, None, &lib, &limits, &cancel, &tx);
+        summary.meta.source_path = Some(incomplete);
+        assert_eq!(refresh(&summary).unwrap().kept_previous, [WAV]);
+        let wrong = gen_project(&w.0.join("Wrong"), true, true);
+        let mut bytes = std::fs::read(&wrong).unwrap();
+        bytes.push(0);
+        std::fs::write(&wrong, bytes).unwrap();
+        summary.meta.source_path = Some(wrong);
+        assert!(refresh(&summary).unwrap_err().to_string().contains("ander of gewijzigd project"));
+        summary.meta.source_path = None;
+        assert!(refresh(&summary).unwrap_err().to_string().contains("niet gevonden"));
+        assert_eq!(snapshot(&dir), before);
+        assert_eq!(std::fs::read_dir(&lib).unwrap().count(), 1);
+    }
+
+    /// Oefent de bibliotheekacties met echte bestanden in een wegwerpmap.
+    #[test]
+    #[ignore = "vereist originele projecten en een kopie van een bestaande bibliotheek"]
+    fn refresh_library_acceptance() {
+        let originals = PathBuf::from(std::env::var_os("PADPLAY_REFRESH_ORIGINALS").expect("originele projecten"));
+        let legacy = PathBuf::from(std::env::var_os("PADPLAY_REFRESH_LEGACY").expect("bestaande bibliotheek"));
+        let work = Work::new("refresh-library");
+        let lib = work.lib();
+        let mut summaries = Vec::new();
+        for entry in std::fs::read_dir(legacy).unwrap().filter_map(Result::ok) {
+            let Some(summary) = crate::util::load_json::<store::Summary>(&entry.path().join("summary.json")) else { continue };
+            let dest = lib.join(entry.file_name());
+            std::fs::create_dir_all(&dest).unwrap();
+            for name in ["project.json", "summary.json", super::super::cache::FILE] {
+                let source = entry.path().join(name);
+                if source.is_file() {
+                    std::fs::copy(source, dest.join(name)).unwrap();
+                }
+            }
+            summaries.push(summary);
+        }
+        assert!(!summaries.is_empty());
+        let (tx, _) = unbounded();
+        for summary in &summaries {
+            let result = refresh_project(summary, Some(&originals), &lib, &Limits::default(), &AtomicBool::new(false), &tx).unwrap();
+            assert!(!result.already && result.kept_previous.is_empty(), "{result:?}");
+            assert_eq!(result.id, summary.id);
+            let refreshed = project(&lib, &result.id);
+            assert_eq!(refreshed.meta.converter, CONVERTER_VERSION);
+            assert!(refreshed.meta.source_path.is_some_and(|p| p.starts_with(&originals) && p.exists()));
+        }
+        assert_eq!(std::fs::read_dir(&lib).unwrap().count(), summaries.len());
+        eprintln!("{} bestaande projecten opnieuw omgezet", summaries.len());
     }
 
     /// Herimport die een eerder aanwezig bestand mist: vorige versie blijft, inclusief assets en cache.

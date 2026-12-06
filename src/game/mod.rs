@@ -389,6 +389,8 @@ pub struct Game {
     jam_hold: Option<(Pad, usize, f64)>,
     /// Wanneer elke randknop het laatst ingedrukt is (voor het randlicht "Bij indrukken").
     pub edge_presses: [f64; edge::EDGE_COUNT],
+    /// Laatste stukje dat de nu klinkende doorlopende stem nog dekt (zie `auto_run_end`).
+    covered_to: Option<usize>,
 }
 
 /// Zo lang moet je een pad vasthouden voordat het liedje vanzelf doorspeelt (een gewone tik is korter).
@@ -435,6 +437,7 @@ impl Game {
             hold: None,
             jam_hold: None,
             edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
+            covered_to: None,
         }
     }
 
@@ -866,17 +869,42 @@ impl Game {
     }
 
     fn play_slice(&mut self, i: usize, now: f64, choke: bool) {
+        self.play_slices(i, i, now, choke);
+    }
+
+    /// Stukjes `i..=last` als één doorlopende stem (zonder naden tussen de stukjes).
+    fn play_slices(&mut self, i: usize, last: usize, now: f64, choke: bool) {
         let slot = self.melody_slot();
         let Some(s) = &self.song else { return };
-        let sl = &s.map.slices[i];
+        let (start, end) = (s.map.slices[i].start, s.map.slices[last.max(i)].end);
         let o = self.audio.as_ref().map(|a| {
-            let (st, en) = a.frames(sl.start, sl.end);
+            let (st, en) = a.frames(start, end);
             PlayOpts { slot, ..PlayOpts::song(st, en, choke) }
         });
         if let Some(o) = o {
             self.emit(o);
         }
+        self.covered_to = (last > i).then_some(last);
         self.last_slice = Some((i, now));
+    }
+
+    /// Laatste stukje van de aaneengesloten reeks vanaf `i` waarvan de volgende stukjes vanzelf spelen
+    /// (op geen pad, zoals het einde na de laatste noot van een eigen opname). Die klinken dan als
+    /// één stem: los gestart begon elk stukje een beeldje te laat opnieuw en haperde het liedje.
+    fn auto_run_end(&self, i: usize) -> usize {
+        let Some(s) = &self.song else { return i };
+        let slices = &s.map.slices;
+        let looping = self.looping_section();
+        let mut j = i;
+        while let (Some(cur), Some(next)) = (slices.get(j), slices.get(j + 1)) {
+            let seamless = (next.start - cur.end).abs() < 0.02;
+            let same_loop = looping.is_none_or(|sec| next.section == sec);
+            if s.map.groups[next.group].placed() || !seamless || !same_loop {
+                break;
+            }
+            j += 1;
+        }
+        j
     }
 
     /// Een stem laten klinken (en bewaren als er een sessie opgenomen wordt).
@@ -891,6 +919,7 @@ impl Game {
 
     /// Al het geluid stoppen (en dat bewaren in de sessie).
     fn stop_sound(&mut self) {
+        self.covered_to = None;
         if let Some(a) = &self.audio {
             a.stop_all();
         }
@@ -1107,8 +1136,17 @@ impl Game {
         let pad = song.map.groups[g].pad;
         let color = song.map.groups[g].color;
         let total = song.map.slices.len();
-        self.play_slice(i, now, true);
-        self.anchor = Some((now, slice.start));
+        // Een stukje dat vanzelf speelt en al in de doorlopende stem van een eerder stukje zit,
+        // niet opnieuw starten; de klok volgt wel het geplande moment.
+        let covered = !placed && self.covered_to.is_some_and(|c| c >= i);
+        if covered {
+            let exp = self.expected_time(i).unwrap_or(now);
+            self.anchor = Some((exp, slice.start));
+        } else {
+            let last = self.auto_run_end(i);
+            self.play_slices(i, last, now, true);
+            self.anchor = Some((now, slice.start));
+        }
         self.played_until = slice.end;
         if placed {
             self.effect_for_group(g, now, vel);
@@ -2064,6 +2102,32 @@ mod tests {
             press(g, pad, now);
         }
         now
+    }
+
+    #[test]
+    fn the_tail_after_the_last_pad_plays_as_one_voice() {
+        // Een eigen opname: na de laatste druk staan de stukjes op geen pad en speelt het liedje
+        // vanzelf door. Dat moet één doorlopende stem zijn, niet een herstart per stukje.
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        {
+            let m = &mut g.song.as_mut().unwrap().map;
+            for i in 6..m.slices.len() {
+                m.groups.push(crate::song::map::Group { page: crate::song::map::UNPLACED, pad: Pad::grid(0, 0), color: crate::song::map::PLAIN, lights: Vec::new(), label: 0 });
+                m.slices[i].group = m.groups.len() - 1;
+            }
+        }
+        let slices = g.song.as_ref().unwrap().map.slices.clone();
+        assert!(slices.windows(2).all(|w| (w[1].start - w[0].end).abs() < 0.02), "aaneengesloten stukjes verwacht");
+        let t0 = 10.0;
+        let mut now = play_to(&mut g, 5, t0);
+        let end = t0 + (slices.last().unwrap().end - slices[0].start) + 1.0;
+        while now < end && !g.finished {
+            now += 1.0 / 60.0;
+            g.update(now);
+        }
+        assert!(g.finished, "het liedje speelt vanzelf uit");
+        // Het laatst gestarte stukje is de laatste druk: daarna is geen stem meer opnieuw begonnen.
+        assert_eq!(g.last_slice.map(|(i, _)| i), Some(5), "het einde zit in de stem van de laatste druk");
     }
 
     #[test]

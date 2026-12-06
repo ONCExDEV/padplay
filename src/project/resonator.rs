@@ -42,6 +42,8 @@ pub enum Shape {
     Single,
     /// Lijn vanaf de pad naar links en rechts.
     Lines,
+    /// Eén horizontale pijl. Links = aflopende kolomnummers.
+    Horizontal { left: bool },
     /// Kruis (rij en kolom van de pad).
     Cross,
 }
@@ -683,6 +685,8 @@ pub fn shape(patch: &str, blob: &Value) -> Result<Shape, &'static str> {
         obj.keys().filter_map(|k| k.strip_prefix("pictctrl[")?.strip_suffix(']')?.parse::<u32>().ok()).filter(|i| num(&format!("pictctrl[{i}]")).is_some_and(|v| v >= 0.5)).collect();
     on.sort_unstable();
     match on.as_slice() {
+        [8] => Ok(Shape::Horizontal { left: true }),
+        [9] => Ok(Shape::Horizontal { left: false }),
         [8, 9] => Ok(Shape::Lines),
         [8, 9, 10, 11] => Ok(Shape::Cross),
         [] => Ok(Shape::Single),
@@ -764,9 +768,14 @@ fn hits(shape: Shape, origin: Pad, family: Family) -> Vec<(Pad, u32)> {
     let mut out = Vec::new();
     match shape {
         Shape::Single => out.push((origin, 0)),
-        Shape::Lines => {
+        Shape::Lines | Shape::Horizontal { .. } => {
             let step = look(shape, family).step;
-            for x in 1..=8u8 {
+            let range = match shape {
+                Shape::Horizontal { left: true } => 1..=origin.x,
+                Shape::Horizontal { left: false } => origin.x..=8,
+                _ => 1..=8,
+            };
+            for x in range {
                 out.push((Pad::new(x, origin.y), x.abs_diff(origin.x) as u32 * step));
             }
         }
@@ -810,6 +819,8 @@ pub fn clip(shape: Shape, note: u8) -> Option<LightClip> {
     let name = match shape {
         Shape::Single => "puls",
         Shape::Lines => "lijn",
+        Shape::Horizontal { left: true } => "naar links",
+        Shape::Horizontal { left: false } => "naar rechts",
         Shape::Cross => "kruis",
     };
     Some(LightClip { name: format!("Resonator {name} {note}"), ticks_per_beat: TPB, events, ..LightClip::default() })
@@ -859,6 +870,17 @@ mod tests {
         // Zonder standaardtabellen: nooit nabootsen.
         assert!(shape("Resonator v3.0", &blob(&[8, 9])).is_err());
         assert_eq!(tables_hash(&blob(&[8, 9])), tables_hash(&blob(&[8, 9, 10, 11])));
+    }
+
+    #[test]
+    fn one_horizontal_direction_is_the_matching_half_of_the_line() {
+        let note = pad_to_note(Pad::new(4, 4)).unwrap();
+        let full = starts(&clip(Shape::Lines, note).unwrap());
+        for left in [true, false] {
+            let half = starts(&clip(Shape::Horizontal { left }, note).unwrap());
+            let expected = full.iter().filter(|((x, _), _)| if left { *x <= 4 } else { *x >= 4 }).map(|(&pad, &at)| (pad, at)).collect();
+            assert_eq!(half, expected);
+        }
     }
 
     #[test]

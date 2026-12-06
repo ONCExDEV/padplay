@@ -9,7 +9,7 @@ use super::theme::{self, icon};
 use super::{App, Tab};
 use crate::device::palette::palette_rgb;
 use crate::device::{Frame, LinkState, Pad, PadEvent, PaletteLayer};
-use crate::project::importer::{self, ImportJob, Msg};
+use crate::project::importer::{self, ImportJob, Msg, Request};
 use crate::project::model::{Compat, Level, Origin, Project, Severity, Support, TimelineKind};
 use crate::project::runtime::{LearnOptions, Mode, Player, View};
 use crate::project::store::{self, Summary};
@@ -27,7 +27,7 @@ pub struct ProjectsState {
     import: Option<ImportJob>,
     /// Nog te importeren bronnen. Eén import tegelijk: twee imports van hetzelfde project
     /// zouden in dezelfde projectmap schrijven.
-    queue: std::collections::VecDeque<PathBuf>,
+    queue: std::collections::VecDeque<Request>,
     /// Lopende reeks van meer dan één import (voor één samenvatting aan het eind).
     batch: Option<Batch>,
     import_error: Option<String>,
@@ -37,6 +37,9 @@ pub struct ProjectsState {
     pad_state: PadState,
     show_diag: bool,
     confirm_delete: Option<String>,
+    confirm_delete_all: bool,
+    deleting: Option<crossbeam_channel::Receiver<Vec<String>>>,
+    search_folder: Option<PathBuf>,
     hw: Option<HwTest>,
     /// Krijgt de speler de knoppen nu rechtstreeks?
     tapped: bool,
@@ -49,6 +52,7 @@ pub struct ProjectsState {
 /// Een reeks imports: hoeveel er in totaal zijn, wat lukte en wat niet.
 #[derive(Default)]
 struct Batch {
+    refreshing: bool,
     total: usize,
     imported: usize,
     already: usize,
@@ -58,18 +62,14 @@ struct Batch {
 }
 
 /// Bronnen zonder dubbele en zonder bronnen die al wachten of lopen.
-fn new_sources(paths: Vec<PathBuf>, queued: &std::collections::VecDeque<PathBuf>, running: Option<&PathBuf>) -> Vec<PathBuf> {
+fn new_sources(paths: Vec<PathBuf>, queued: &std::collections::VecDeque<Request>, running: Option<&PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for p in paths {
-        if !out.contains(&p) && !queued.contains(&p) && running != Some(&p) {
+        if !out.contains(&p) && !queued.iter().any(|r| r.import_source() == Some(&p)) && running != Some(&p) {
             out.push(p);
         }
     }
     out
-}
-
-fn file_name(p: &std::path::Path) -> String {
-    p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
 /// Hardwaretest: welke knoppen de gebruiker heeft ingedrukt, en de paletkleuren.
@@ -109,6 +109,26 @@ impl App {
 
     /// Elke frame: import volgen, knoppen naar de speler leiden, hardwaretest tekenen.
     pub(super) fn projects_tick(&mut self) {
+        if let Some(rx) = &self.projects.deleting {
+            match rx.try_recv() {
+                Ok(failed) => {
+                    self.projects.deleting = None;
+                    self.projects.list = None;
+                    if failed.is_empty() {
+                        self.toast_info("Alle projecten verwijderd");
+                    } else {
+                        self.toast_bad("Sommige projecten konden niet worden verwijderd");
+                        self.projects.import_error = Some(failed.join("\n"));
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.projects.deleting = None;
+                    self.projects.list = None;
+                    self.toast_bad("Verwijderen is onderbroken");
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
         let mut done: Option<Result<importer::Outcome, String>> = None;
         if let Some(job) = &mut self.projects.import {
             for m in job.rx.try_iter() {
@@ -122,10 +142,10 @@ impl App {
             }
         }
         if let Some(r) = done {
-            let source = self.projects.import.take().map(|j| j.source).unwrap_or_default();
+            let label = self.projects.import.take().map(|j| j.request.label()).unwrap_or_default();
             self.projects.list = None;
             if self.projects.batch.is_some() {
-                self.batch_result(&source, r);
+                self.batch_result(&label, r);
                 return;
             }
             match r {
@@ -194,8 +214,13 @@ impl App {
     /// Eén of meer projecten importeren, na elkaar. Komt er tijdens een import iets bij, dan
     /// sluit het achter in de rij aan.
     pub(super) fn import_projects(&mut self, paths: Vec<PathBuf>) {
+        if self.projects.deleting.is_some() || self.projects.batch.as_ref().is_some_and(|b| b.refreshing) {
+            self.toast_info("Wacht tot de huidige projectbewerking klaar is");
+            return;
+        }
+        self.projects.confirm_delete_all = false;
         let st = &mut self.projects;
-        let new = new_sources(paths, &st.queue, st.import.as_ref().map(|j| &j.source));
+        let new = new_sources(paths, &st.queue, st.import.as_ref().and_then(|j| j.request.import_source()));
         if new.is_empty() {
             return;
         }
@@ -206,7 +231,7 @@ impl App {
             let batch = st.batch.get_or_insert_with(|| Batch { total: usize::from(running), ..Batch::default() });
             batch.total += new.len();
         }
-        st.queue.extend(new);
+        st.queue.extend(new.into_iter().map(Request::Import));
         if !running {
             st.import_error = None;
             st.import_kept = None;
@@ -221,21 +246,22 @@ impl App {
     }
 
     /// Uitkomst van één import in een reeks; daarna de volgende, of de samenvatting.
-    fn batch_result(&mut self, source: &std::path::Path, r: Result<importer::Outcome, String>) {
+    fn batch_result(&mut self, label: &str, r: Result<importer::Outcome, String>) {
         let Some(batch) = self.projects.batch.as_mut() else { return };
         match r {
             Ok(o) if !o.kept_previous.is_empty() => batch.kept.push(o.title),
             Ok(o) if o.already => batch.already += 1,
             Ok(_) => batch.imported += 1,
             Err(e) if e == "geannuleerd" => batch.cancelled += 1,
-            Err(e) => batch.failed.push(format!("{}: {e}", file_name(source))),
+            Err(e) => batch.failed.push(format!("{label}: {e}")),
         }
         if !self.projects.queue.is_empty() {
             self.start_next_import();
             return;
         }
         let Some(b) = self.projects.batch.take() else { return };
-        let mut parts = vec![format!("{} van {} geïmporteerd", b.imported, b.total)];
+        let operation = if b.refreshing { "opnieuw omgezet" } else { "geïmporteerd" };
+        let mut parts = vec![format!("{} van {} {operation}", b.imported, b.total)];
         if b.already > 0 {
             parts.push(format!("{} al aanwezig", b.already));
         }
@@ -262,6 +288,41 @@ impl App {
 
     pub(super) fn import_project(&mut self, path: PathBuf) {
         self.import_projects(vec![path]);
+    }
+
+    fn refresh_projects(&mut self, list: Vec<Summary>) {
+        let search = if list.iter().any(|s| !s.meta.source_path.as_ref().is_some_and(|p| p.exists())) {
+            let mut dialog = rfd::FileDialog::new().set_title("Kies de map met je oorspronkelijke Launchpad-projecten");
+            if let Some(dir) = &self.projects.search_folder {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(folder) = dialog.pick_folder() else { return };
+            self.projects.search_folder = Some(folder.clone());
+            Some(folder)
+        } else {
+            None
+        };
+        self.projects.batch = Some(Batch { refreshing: true, total: list.len(), ..Batch::default() });
+        self.projects.import_error = None;
+        self.projects.import_kept = None;
+        self.projects.confirm_delete = None;
+        self.projects.queue.extend(list.into_iter().map(|project| Request::Refresh { project: Box::new(project), search: search.clone() }));
+        self.start_next_import();
+    }
+
+    fn delete_all_projects(&mut self, list: Vec<Summary>) {
+        self.projects.confirm_delete = None;
+        self.projects.import_error = None;
+        self.projects.import_kept = None;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let spawned = std::thread::Builder::new().name("project-delete".into()).spawn(move || {
+            let failed = list.into_iter().filter_map(|s| store::delete(&s.id).err().map(|e| format!("{}: {e}", s.meta.title))).collect();
+            let _ = tx.send(failed);
+        });
+        match spawned {
+            Ok(_) => self.projects.deleting = Some(rx),
+            Err(e) => self.toast_bad(format!("Kan verwijderen niet starten: {e}")),
+        }
     }
 
     fn open_project(&mut self, id: &str) {
@@ -318,10 +379,11 @@ impl App {
             1 => "1 project".into(),
             n => format!("{n} projecten"),
         };
-        let busy = self.projects.import.is_some();
+        let busy = self.projects.import.is_some() || self.projects.deleting.is_some();
         let mut pick_file = false;
         let mut pick_dir = false;
         let mut hw = false;
+        let mut refresh = false;
         theme::page_header(ui, "Projecten", &subtitle, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if theme::primary_button(ui, icon::IMPORT, "Project importeren").on_hover_text("ZIP of .als van een Launchpad-project; meerdere tegelijk kiezen kan").clicked() {
@@ -335,6 +397,40 @@ impl App {
                 hw = true;
             }
         });
+        if !list.is_empty() {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    refresh = theme::button(ui, icon::SYNC, "Alles opnieuw omzetten").on_hover_text("Gebruik je originele bestanden met de huidige PadPlay-omzetter").clicked();
+                    if theme::button(ui, icon::DELETE, "Alles verwijderen").clicked() {
+                        self.projects.confirm_delete_all = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+        }
+        if self.projects.confirm_delete_all {
+            let mut confirm = false;
+            let mut cancel = false;
+            let resp = egui::Modal::new(egui::Id::unique("projects_delete_all")).show(ui.ctx(), |ui| {
+                ui.label(theme::title("Alle projecten verwijderen?"));
+                ui.label(theme::dim("Hiermee verwijder je de geïmporteerde kopieën uit PadPlay. Je originele bestanden blijven staan."));
+                ui.horizontal(|ui| {
+                    cancel = theme::button(ui, icon::CLOSE, "Annuleren").clicked();
+                    confirm = theme::button(ui, icon::DELETE, "Alles verwijderen").clicked();
+                });
+            });
+            if confirm || cancel || resp.should_close() {
+                self.projects.confirm_delete_all = false;
+            }
+            if confirm && !busy {
+                self.delete_all_projects(list);
+            }
+            return;
+        }
+        if refresh {
+            self.refresh_projects(list);
+            return;
+        }
         if pick_file && let Some(files) = rfd::FileDialog::new().set_title("Launchpad-projecten importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_files() {
             self.import_projects(files);
         }
@@ -347,6 +443,13 @@ impl App {
             return;
         }
 
+        if self.projects.deleting.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(theme::dim("Projecten verwijderen…"));
+            });
+            return;
+        }
         if let Some(job) = &self.projects.import {
             let mut cancel = false;
             // In een reeks: welke van hoeveel.
@@ -355,8 +458,8 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
-                    let name = file_name(&job.source);
-                    ui.label(theme::strong(format!("Importeren{position}: {name}")));
+                    let operation = if self.projects.batch.as_ref().is_some_and(|b| b.refreshing) { "Opnieuw omzetten" } else { "Importeren" };
+                    ui.label(theme::strong(format!("{operation}{position}: {}", job.request.label())));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::button(ui, icon::CLOSE, "Annuleren").clicked() {
                             cancel = true;
@@ -384,7 +487,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::WARNING).color(theme::BAD));
-                    ui.label(theme::strong("Importeren lukte niet"));
+                    ui.label(theme::strong("Projectbewerking mislukt"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, icon::CLOSE, "Sluiten").clicked() {
                             close = true;
@@ -448,28 +551,30 @@ impl App {
                             });
                             if s.meta.converter < crate::project::model::CONVERTER_VERSION {
                                 ui.add_space(4.0);
-                                ui.label(theme::small_label("Omgezet met een oudere PadPlay. Importeer het project opnieuw voor de verbeterde omzetting."));
+                                ui.label(theme::small_label("Omgezet met een oudere PadPlay. Gebruik ‘Alles opnieuw omzetten’ om dit bij te werken."));
                             }
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let confirming = self.projects.confirm_delete.as_deref() == Some(s.id.as_str());
-                            if confirming {
-                                if theme::button(ui, icon::DELETE, "Echt verwijderen").clicked() {
-                                    delete = Some(s.id.clone());
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let confirming = self.projects.confirm_delete.as_deref() == Some(s.id.as_str());
+                                if confirming {
+                                    if theme::button(ui, icon::DELETE, "Echt verwijderen").clicked() {
+                                        delete = Some(s.id.clone());
+                                    }
+                                    if theme::button(ui, icon::CLOSE, "Nee").clicked() {
+                                        self.projects.confirm_delete = None;
+                                    }
+                                } else {
+                                    if theme::icon_button(ui, icon::DELETE, "Verwijderen uit PadPlay (het origineel blijft staan)").clicked() {
+                                        self.projects.confirm_delete = Some(s.id.clone());
+                                    }
+                                    let r = ui.add_enabled_ui(s.status.can_play(), |ui| theme::primary_button(ui, icon::PLAY, "Openen")).inner;
+                                    let r = if s.status.can_play() { r } else { r.on_disabled_hover_text(format!("Kan niet spelen: {}", s.status.label())) };
+                                    if r.clicked() {
+                                        open = Some(s.id.clone());
+                                    }
                                 }
-                                if theme::button(ui, icon::CLOSE, "Nee").clicked() {
-                                    self.projects.confirm_delete = None;
-                                }
-                            } else {
-                                if theme::icon_button(ui, icon::DELETE, "Verwijderen uit PadPlay (het origineel blijft staan)").clicked() {
-                                    self.projects.confirm_delete = Some(s.id.clone());
-                                }
-                                let r = ui.add_enabled_ui(s.status.can_play(), |ui| theme::primary_button(ui, icon::PLAY, "Openen")).inner;
-                                let r = if s.status.can_play() { r } else { r.on_disabled_hover_text(format!("Kan niet spelen: {}", s.status.label())) };
-                                if r.clicked() {
-                                    open = Some(s.id.clone());
-                                }
-                            }
+                            })
                         });
                     });
                 });
@@ -926,7 +1031,7 @@ mod tests {
     #[test]
     fn new_sources_skip_duplicates_and_running_imports() {
         let p = |s: &str| PathBuf::from(s);
-        let queued: std::collections::VecDeque<PathBuf> = [p("b.zip")].into();
+        let queued = [Request::Import(p("b.zip"))].into();
         let running = p("a.zip");
         let new = new_sources(vec![p("a.zip"), p("b.zip"), p("c.als"), p("c.als"), p("d.zip")], &queued, Some(&running));
         assert_eq!(new, [p("c.als"), p("d.zip")]);
