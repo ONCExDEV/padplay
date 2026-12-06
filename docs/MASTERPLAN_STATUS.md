@@ -5,6 +5,30 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Losse notendevices na een lichtbestand en lichtsporen voor andere Launchpads (omzetversie 35)
+
+- **Losse devices:** niet alleen een notenrack, maar ook een losse Note Length, Arpeggiator,
+  Pitch, Scale of Chord direct na een lichtbestand bewerkt nu de noten van die lichtclips
+  (`device_notes`, gedeeld met `rack_notes`). Een losse Velocity houdt de bestaande omkleuring.
+  - Samuel Robinson: "MidiPitcher (transponeert)" niet nagebootst 9 → 0 (6 extra verschoven lichtclips).
+  - Save Yourself: 4 → 3.
+- **Somebody:** de 16 resterende Note Length-devices staan niet op een onbekende plek. Ze staan op
+  de sporen "Lights MR" en "Lights ML", die hun lichten naar een tweede en derde Launchpad Pro
+  sturen (uitgangen "Launchpad Pro 3" en "2- Launchpad Pro 2"). Het project is voor meerdere
+  Launchpads gemaakt; PadPlay speelt er één.
+  - Het rapport noemt zulke sporen nu per spoor ("Lichtspoor Lights MR", Niet ondersteund, met
+    poort en het aantal devices), in plaats van hun devices los als "niet nagebootst" of zelfs
+    "benaderd" te tellen. In de samenvatting van de lichten staat het als "4 lichtsporen voor
+    andere Launchpads of MIDI-apparaten niet getoond".
+  - Een spoor telt alleen als het een lichtbron heeft, niet in de gekozen lichtsporen zit, en
+    naar een andere externe MIDI-poort stuurt dan het hoofdlichtspoor (`other_controller_tracks`).
+  - De onbekende Flip-devices van Somebody stonden ook op die sporen; de totaalstatus wordt
+    daardoor "Speelbaar" in plaats van "Gedeeltelijk ondersteund". De lichten voor de andere
+    Launchpads worden bewust niet op de ene Launchpad samengevoegd (dat zou een niet-originele
+    lichtshow zijn).
+- **Regressie:** corpus en JY zonder regressie tegen `target/v34-verified*`; lichtgebeurtenissen
+  alleen in Samuel Robinson gewijzigd (26616 → 27288). Niet in Ableton gemeten.
+
 ## Notenrack na een lichtbestand (omzetversie 34)
 
 - **Patroon in het corpus:**
