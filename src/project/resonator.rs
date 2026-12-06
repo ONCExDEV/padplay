@@ -20,6 +20,7 @@
 //! Voor v3.0 blijven andere richtingscombinaties en afwijkende tabellen open. Het aparte
 //! v3.0.1-profiel gebruikt de opgeslagen kleuren, richtingen en gesynchroniseerde snelheden.
 
+use super::executor::PaletteSequence;
 use super::kaskobi;
 use super::layout::{note_to_pad, pad_to_note};
 use super::model::{LightClip, LightEvent};
@@ -49,6 +50,364 @@ pub enum Shape {
 pub enum Resonator {
     V30(Shape),
     V301(SyncedGradient),
+    V1(Ripple),
+    V2(Sweep),
+}
+
+/// Resonator v1.0 (ook "Resonator+v1.0"): een golf van noten met aanslag 127. Statisch uit de
+/// patch gelezen, niet uitgevoerd:
+///
+/// - `notein` → `stripnote` → `table` (noot → Programmer-code rij·10+kolom) → `split 11 88`.
+/// - De pad zelf gaat direct naar `makenote` (aanslag 127, lengte = `live.dial` in ms).
+/// - Per richting een keten `pipe` (vertraging = `live.dial[1]` in ms) → `if`-grens → stap ±1,
+///   ±10, ±9 of ±11; elke stap gaat naar `makenote` en terug in de `pipe`. De eerste uitvoer van
+///   een keten is de pad zelf, daarna één stap per vertraging tot de rand.
+/// - Vierkant (`pictctrl[12]`): de horizontale en verticale ketens starten bij elke stap twee
+///   diagonalen, dus elke pad op Chebyshev-afstand k licht op na k vertragingen.
+/// - Ruit (`pictctrl[15]`): de horizontale ketens starten bij elke stap een keten omhoog en
+///   omlaag, dus Manhattan-afstand.
+/// - "Include edge buttons" (`live.text`) verschuift de grenzen van kolom/rij 1–8 naar 0–9.
+/// - `makenote` → `table[2]` (code → noot) → `midiout`. De hoeken geven noot 0 en vallen weg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Ripple {
+    /// Bits in de volgorde van [`RIPPLE_LINES`].
+    lines: u8,
+    square: bool,
+    diamond: bool,
+    edges: bool,
+    delay_us: u32,
+    length_us: u32,
+}
+
+/// Losse richtingen van v1.0: opgeslagen naam en stap (dx, dy).
+const RIPPLE_LINES: [(&str, i16, i16); 8] =
+    [("pictctrl[8]", -1, 0), ("pictctrl[9]", 1, 0), ("pictctrl[10]", 0, -1), ("pictctrl[11]", 0, 1), ("pictctrl[3]", -1, 1), ("pictctrl[4]", 1, -1), ("pictctrl[5]", 1, 1), ("pictctrl[6]", -1, -1)];
+
+/// Programmer-code (rij·10+kolom) van een noot zoals `table` in v1.0, of 0.
+fn ripple_code(note: u8) -> u8 {
+    match note_to_pad(note) {
+        Some(p) if note != 26 => p.y * 10 + p.x,
+        _ => 0,
+    }
+}
+
+/// Noot voor een Programmer-code zoals `table[2]` in v1.0 (de hoeken vallen weg).
+fn ripple_note(code: i16) -> Option<u8> {
+    let (x, y) = (code.rem_euclid(10) as u8, (code / 10) as u8);
+    if !(0..100).contains(&code) || (x == 0 || x == 9) && (y == 0 || y == 9) {
+        return None;
+    }
+    pad_to_note(Pad::new(x, y))
+}
+
+impl Ripple {
+    fn from_device(blob: &Value, device: Node<'_>) -> Option<Self> {
+        let saved = |name: &str| kaskobi::blob_num(blob, name);
+        let switch = |n: Option<f64>| match n? {
+            0.0 => Some(false),
+            1.0 => Some(true),
+            _ => None,
+        };
+        // Alleen de standaardtabellen: een andere indeling wordt niet geraden.
+        let table = |name: &str| blob.get(name)?.as_array()?.iter().map(|v| v.as_f64()).collect::<Option<Vec<f64>>>();
+        let input: Vec<f64> = (0..128u8).map(|n| f64::from(ripple_code(n))).collect();
+        let output: Vec<f64> = (0..128i16).map(|c| f64::from(ripple_note(c).unwrap_or(0))).collect();
+        if table("table")? != input || table("table[2]")? != output {
+            return None;
+        }
+        let mut lines = 0;
+        for (i, (name, _, _)) in RIPPLE_LINES.iter().enumerate() {
+            if switch(saved(name))? {
+                lines |= 1 << i;
+            }
+        }
+        let ms = |name: &str, max: f64| saved(name).filter(|v| (10.0..=max).contains(v)).map(|v| (v * 1000.0).round() as u32);
+        Some(Self {
+            lines,
+            square: switch(saved("pictctrl[12]"))?,
+            diamond: switch(saved("pictctrl[15]"))?,
+            edges: switch(kaskobi::param(device, "live.text"))?,
+            delay_us: ms("live.dial[1]", 500.0)?,
+            length_us: ms("live.dial", 2000.0)?,
+        })
+    }
+
+    /// Mag een keten met stap (dx, dy) van `code` verder? De `if`-grenzen van de patch
+    /// (`t 1 8 30 90`, met randknoppen `t 0 9 20 100`) werken op code + 10.
+    fn allows(self, code: i16, (dx, dy): (i16, i16)) -> bool {
+        let (low, high, bottom, top) = if self.edges { (0, 9, 20, 100) } else { (1, 8, 30, 90) };
+        let v = code + 10;
+        (dx >= 0 || v.rem_euclid(10) > low) && (dx <= 0 || v.rem_euclid(10) < high) && (dy >= 0 || v > bottom) && (dy <= 0 || v < top)
+    }
+
+    /// Eén keten: de eerste uitvoer is de startcode zelf (als de ingang hem doorlaat), daarna
+    /// één stap per vertraging. `spawn`: ketens die bij elke uitvoer starten.
+    fn walk(self, code: i16, step: (i16, i16), k: u32, spawn: &[(i16, i16)], out: &mut Vec<(u32, i16)>) {
+        let d = step.1 * 10 + step.0;
+        if !self.allows(code - d, step) {
+            return;
+        }
+        let (mut code, mut k) = (code, k);
+        loop {
+            out.push((k, code));
+            for &s in spawn {
+                self.walk(code, s, k, &[], out);
+            }
+            if !self.allows(code, step) {
+                break;
+            }
+            code += d;
+            k += 1;
+        }
+    }
+
+    /// (stap, noot) van alle noten die een druk op `note` uitstuurt, zonder dubbele.
+    pub fn notes(self, note: u8) -> Vec<(u32, u8)> {
+        let origin = i16::from(ripple_code(note));
+        if !(11..=88).contains(&origin) {
+            return Vec::new();
+        }
+        let mut out = vec![(0, origin)];
+        for (i, &(_, dx, dy)) in RIPPLE_LINES.iter().enumerate() {
+            if self.lines & (1 << i) != 0 {
+                self.walk(origin, (dx, dy), 0, &[], &mut out);
+            }
+        }
+        if self.square {
+            self.walk(origin, (1, 0), 0, &[(1, 1), (1, -1)], &mut out);
+            self.walk(origin, (-1, 0), 0, &[(-1, -1), (-1, 1)], &mut out);
+            self.walk(origin, (0, -1), 0, &[(-1, -1), (1, -1)], &mut out);
+            self.walk(origin, (0, 1), 0, &[(1, 1), (-1, 1)], &mut out);
+        }
+        if self.diamond {
+            self.walk(origin, (-1, 0), 0, &[(0, 1), (0, -1)], &mut out);
+            self.walk(origin, (1, 0), 0, &[(0, 1), (0, -1)], &mut out);
+        }
+        let mut notes: Vec<(u32, u8)> = out.into_iter().filter_map(|(k, code)| Some((k, ripple_note(code)?))).collect();
+        notes.sort_unstable();
+        notes.dedup();
+        notes
+    }
+
+    /// De lichtclip van één druk. Zonder `iris` geeft elke noot kleur 127 tot zijn `makenote`-
+    /// einde; een nieuwe noot op dezelfde pad zet hem opnieuw aan, het eerste einde zet hem uit.
+    /// Met een Iris erna start elke noot diens kleurreeks; aangehouden reeksen stoppen bij het
+    /// einde van de noot, eenmalige lopen af tot de volgende noot op die pad.
+    pub(super) fn clip(self, note: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        let delay = f64::from(self.delay_us) / 1000.0;
+        let length = f64::from(self.length_us) / 1000.0;
+        let marks = self.notes(note).into_iter().flat_map(|(k, n)| {
+            let at = f64::from(k) * delay;
+            [(n, at, 127), (n, at + length, 0)]
+        });
+        render(format!("Resonator v1.0 {note}"), marks, bpm, iris)
+    }
+}
+
+/// Lichtclip uit de noten die een Resonator uitstuurt: (noot, ms, aanslag; 0 = noot-uit).
+///
+/// Zonder `iris` is de aanslag de kleur, zoals op de Launchpad. Met een Iris erna start elke
+/// noot-aan diens kleurreeks; een aangehouden reeks stopt bij een noot-uit, een eenmalige loopt
+/// af tot de volgende noot-aan op die pad. Gelijktijdig gaat een noot-uit vóór een noot-aan.
+fn render(name: String, marks: impl IntoIterator<Item = (u8, f64, u8)>, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+    const TPB: u16 = 960;
+    if !(bpm.is_finite() && bpm > 0.0) {
+        return None;
+    }
+    let tick = |ms: f64| (ms * bpm / 60_000.0 * f64::from(TPB)).round() as u32;
+    let mut per_note: std::collections::BTreeMap<u8, Vec<(f64, u8)>> = Default::default();
+    for (n, at, velocity) in marks {
+        per_note.entry(n).or_default().push((at, velocity));
+    }
+    let mut events = Vec::new();
+    for (n, mut marks) in per_note {
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1 != 0).cmp(&(b.1 != 0))));
+        marks.dedup();
+        let mut push = |ms: f64, color: u8| events.push(LightEvent { tick: tick(ms), note: n, color, ..Default::default() });
+        match iris {
+            None => {
+                for &(at, velocity) in &marks {
+                    push(at, velocity);
+                }
+            }
+            Some(seq) => {
+                let step = (seq.interval.seconds(bpm) * 1000.0).max(1.0);
+                let len = seq.colors.len();
+                for (i, &(at, velocity)) in marks.iter().enumerate() {
+                    if velocity == 0 {
+                        if seq.repeat_while_held {
+                            push(at, 0);
+                        }
+                        continue;
+                    }
+                    // Tot de volgende gebeurtenis die deze reeks onderbreekt.
+                    let until = marks[i + 1..].iter().find(|&&(_, next)| next != 0 || seq.repeat_while_held).map_or(f64::INFINITY, |m| m.0);
+                    for j in 0..4096 {
+                        let t = at + j as f64 * step;
+                        if t >= until {
+                            break;
+                        }
+                        if j >= len && !seq.repeat_while_held {
+                            push(t, 0);
+                            break;
+                        }
+                        push(t, seq.colors[j % len]);
+                    }
+                }
+            }
+        }
+    }
+    events.sort_by_key(|e| e.tick);
+    (!events.is_empty()).then(|| LightClip { name, ticks_per_beat: TPB, events, ..LightClip::default() })
+}
+
+/// Resonator v2.0 (ook "Resonator+v2.0"), statisch uit de patch gelezen. Alleen de stand die de
+/// projecten gebruiken: menu "First", geen Inverse, "Time" (geen Hold), Gradients aan, losse
+/// richtingen links/rechts/omhoog/omlaag.
+///
+/// - De pad zelf (via `live.menu` en `Inverse`) en per richting een keten in een subpatch
+///   (`p Left`, `p Right`, `p Up`, `p Down`): de eerste uitvoer is de pad zelf, dan één stap per
+///   `Step Delay` (`live.dial`), zolang de stap binnen `live.numbox` stappen van de start blijft
+///   (`if $i1 > $i2 …` met start − stappen) en niet over de rand van de rij springt
+///   (`% 10` → `sel 9`/`sel 0`; omhoog/omlaag `> 100`/`< 0`).
+/// - Gradients: elke uitgestuurde noot start de kleurtabel (`live.numbox[26]` kleuren uit de
+///   twaalf kleurvakken, in `funnel`-volgorde), om de `Time Between Colors` (`live.dial[2]`) een
+///   stap, daarna kleur 0. Elke start loopt los van de andere (`pipe`), ook op dezelfde pad.
+/// - "8 x 8" (`live.text` 0) laat alleen padnoten 36–99 door (`split 36 99`, `table[4]`);
+///   "10 x 10" ook de randknoppen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sweep {
+    /// Bits: links, rechts, omlaag, omhoog.
+    directions: u8,
+    steps: u8,
+    full: bool,
+    step_us: u32,
+    color_us: u32,
+    colors: [u8; 12],
+    color_count: u8,
+}
+
+/// Kleurvakken van v2.0 in de volgorde van de `funnel` (opgeslagen naam per invoer 0–11).
+const SWEEP_COLORS: [&str; 12] = [
+    "live.numbox[9]",
+    "live.numbox[11]",
+    "live.numbox[12]",
+    "live.numbox[13]",
+    "live.numbox[10]",
+    "live.numbox[16]",
+    "live.numbox[15]",
+    "live.numbox[14]",
+    "live.numbox[25]",
+    "live.numbox[24]",
+    "live.numbox[23]",
+    "live.numbox[22]",
+];
+
+/// Ingang van v2.0 (`table`): als v1.0, plus noot 18–25 → 1–8, 26 → 90 en 27 → 99.
+fn sweep_code(note: u8) -> u8 {
+    match note {
+        18..=25 => note - 17,
+        26 => 90,
+        27 => 99,
+        _ => ripple_code(note),
+    }
+}
+
+/// Uitgang van v2.0 (`table[3]`): als v1.0, plus 90 → 26 en 99 → 27.
+fn sweep_note(code: i16) -> u8 {
+    match code {
+        90 => 26,
+        99 => 27,
+        _ => ripple_note(code).unwrap_or(0),
+    }
+}
+
+impl Sweep {
+    fn from_device(blob: &Value, device: Node<'_>) -> Option<Self> {
+        let param = |name: &str| kaskobi::param(device, name);
+        let switch = |n: Option<f64>| match n? {
+            0.0 => Some(false),
+            1.0 => Some(true),
+            _ => None,
+        };
+        // Menu "First", geen Inverse, "Time", Gradients aan.
+        if param("live.menu") != Some(0.0) || switch(param("live.text[2]"))? || switch(param("live.text[1]"))? || !switch(param("live.text[4]"))? {
+            return None;
+        }
+        let table = |name: &str| blob.get(name)?.as_array()?.iter().map(|v| v.as_f64()).collect::<Option<Vec<f64>>>();
+        let input: Vec<f64> = (0..128u8).map(|n| f64::from(sweep_code(n))).collect();
+        let output: Vec<f64> = (0..128i16).map(|c| f64::from(sweep_note(c))).collect();
+        let pads: Vec<f64> = (0..128u8).map(|n| if (36..=99).contains(&n) { f64::from(n) } else { 0.0 }).collect();
+        if table("table")? != input || table("table[3]")? != output || table("table[4]")? != pads {
+            return None;
+        }
+        let saved = |name: &str| switch(kaskobi::blob_num(blob, name));
+        // Diagonalen hebben een eigen opbouw in de patch; die is nog niet nagebootst.
+        if ["pictctrl[3]", "pictctrl[4]", "pictctrl[5]", "pictctrl[6]"].iter().any(|name| saved(name) != Some(false)) {
+            return None;
+        }
+        let mut directions = 0;
+        for (i, name) in ["pictctrl[8]", "pictctrl[9]", "pictctrl[10]", "pictctrl[11]"].iter().enumerate() {
+            if saved(name)? {
+                directions |= 1 << i;
+            }
+        }
+        let integer = |n: f64, low: f64, high: f64| (n.fract() == 0.0 && (low..=high).contains(&n)).then_some(n as u8);
+        let ms = |name: &str| param(name).filter(|v| (10.0..=2000.0).contains(v)).map(|v| (v * 1000.0).round() as u32);
+        let color_count = integer(param("live.numbox[26]")?, 1.0, 12.0)?;
+        let mut colors = [0; 12];
+        for (color, name) in colors.iter_mut().zip(SWEEP_COLORS).take(usize::from(color_count)) {
+            *color = integer(param(name)?, 1.0, 127.0)?;
+        }
+        Some(Self { directions, steps: integer(param("live.numbox")?, 1.0, 10.0)?, full: switch(param("live.text"))?, step_us: ms("live.dial")?, color_us: ms("live.dial[2]")?, colors, color_count })
+    }
+
+    /// (stap, noot) van alle noten die een druk op `note` uitstuurt.
+    pub fn notes(self, note: u8) -> Vec<(u32, u8)> {
+        if !self.full && !(36..=99).contains(&note) {
+            return Vec::new();
+        }
+        let origin = i16::from(sweep_code(note));
+        let steps = i16::from(self.steps);
+        let mut out = vec![(0, note)];
+        // (stap per keer, mag de volgende code nog?)
+        type Allowed = fn(i16, i16, i16) -> bool;
+        let rules: [(i16, Allowed); 4] = [
+            (-1, |next, origin, steps| next > origin - steps && next.rem_euclid(10) != 9),
+            (1, |next, origin, steps| next < origin + steps && next.rem_euclid(10) != 0),
+            (-10, |next, origin, steps| next > origin - steps * 10 && next >= 0),
+            (10, |next, origin, steps| next < origin + steps * 10 && next <= 100),
+        ];
+        for (i, (d, allowed)) in rules.into_iter().enumerate() {
+            if self.directions & (1 << i) == 0 {
+                continue;
+            }
+            let (mut code, mut k) = (origin, 0);
+            loop {
+                out.push((k, sweep_note(code)));
+                if !allowed(code + d, origin, steps) {
+                    break;
+                }
+                code += d;
+                k += 1;
+            }
+        }
+        out.retain(|&(_, n)| n != 0 && (self.full || (36..=99).contains(&n)) && note_to_pad(n).is_some());
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    pub(super) fn clip(self, note: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        let step = f64::from(self.step_us) / 1000.0;
+        let gap = f64::from(self.color_us) / 1000.0;
+        let colors = &self.colors[..usize::from(self.color_count)];
+        let marks = self.notes(note).into_iter().flat_map(|(k, n)| {
+            let at = f64::from(k) * step;
+            colors.iter().enumerate().map(move |(i, &c)| (n, at + i as f64 * gap, c)).chain([(n, at + colors.len() as f64 * gap, 0)])
+        });
+        render(format!("Resonator v2.0 {note}"), marks, bpm, iris)
+    }
 }
 
 /// v3.0.1-patronen op één Launchpad: richtingen, ruit en cirkel, naar buiten of naar binnen,
@@ -108,6 +467,13 @@ impl Resonator {
         if name.eq_ignore_ascii_case("Resonator v3.0.1") {
             return SyncedGradient::from_device(&b, device).map(Self::V301);
         }
+        let plain = name.replace('+', " ");
+        if plain.eq_ignore_ascii_case("Resonator v1.0") {
+            return Ripple::from_device(&b, device).map(Self::V1);
+        }
+        if plain.eq_ignore_ascii_case("Resonator v2.0") {
+            return Sweep::from_device(&b, device).map(Self::V2);
+        }
         shape(name, &b).ok().map(Self::V30)
     }
 
@@ -117,7 +483,22 @@ impl Resonator {
         match self {
             Self::V30(shape) => clip(shape, note).into_iter().collect(),
             Self::V301(config) => config.make_clips(note, bpm),
+            Self::V1(_) | Self::V2(_) => self.note_clip(note, bpm, None).into_iter().collect(),
         }
+    }
+
+    /// v1.0 en v2.0 sturen noten uit: een Iris erna kleurt ze. `None` voor de andere versies.
+    pub(super) fn note_clip(self, note: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        match self {
+            Self::V1(ripple) => ripple.clip(note, bpm, iris),
+            Self::V2(sweep) => sweep.clip(note, bpm, iris),
+            _ => None,
+        }
+    }
+
+    /// Stuurt deze Resonator noten uit (die een Iris of Velocity erna nog kan omvormen)?
+    pub fn sends_notes(self) -> bool {
+        matches!(self, Self::V1(_) | Self::V2(_))
     }
 }
 
@@ -631,6 +1012,162 @@ mod tests {
         // Korter dan één ronde: eenmalig.
         let short = SyncedGradient { repeat: Repeat::For(Timing::Ticks(5)), ..gradient() }.make_clips(pad, 120.0);
         assert_eq!(seq(&short[0], pad), vec![(0, 5), (4, 9), (8, 0)]);
+    }
+
+    fn ripple(lines: &[usize]) -> Ripple {
+        Ripple { lines: lines.iter().fold(0, |m, &i| m | 1 << i), square: false, diamond: false, edges: false, delay_us: 50_000, length_us: 100_000 }
+    }
+
+    /// Stap per pad (x, y) van de golf vanaf (x, y).
+    fn wave(r: Ripple, x: u8, y: u8) -> std::collections::BTreeMap<(u8, u8), Vec<u32>> {
+        let mut m: std::collections::BTreeMap<(u8, u8), Vec<u32>> = Default::default();
+        for (k, note) in r.notes(n(x, y)) {
+            let p = note_to_pad(note).unwrap();
+            m.entry((p.x, p.y)).or_default().push(k);
+        }
+        m
+    }
+
+    #[test]
+    fn ripple_tables_match_the_patch() {
+        // Uit de opgeslagen `table`/`table[2]` van Resonator v1.0.
+        assert_eq!(ripple_code(28), 91);
+        assert_eq!(ripple_code(36), 11);
+        assert_eq!(ripple_code(68), 15);
+        assert_eq!(ripple_code(100), 89);
+        assert_eq!(ripple_code(108), 80);
+        assert_eq!(ripple_code(116), 1);
+        assert_eq!(ripple_code(26), 0);
+        assert_eq!(ripple_code(12), 0);
+        assert_eq!(ripple_note(19), Some(107));
+        assert_eq!(ripple_note(98), Some(35));
+        assert_eq!(ripple_note(10), Some(115));
+        for corner in [0, 9, 90, 99] {
+            assert_eq!(ripple_note(corner), None);
+        }
+    }
+
+    #[test]
+    fn ripple_line_runs_to_the_edge() {
+        // Omhoog (pictctrl[11]) vanaf (4,4): de pad op stap 0, dan één rij per vertraging tot rij 8.
+        let up = ripple(&[3]);
+        let w = wave(up, 4, 4);
+        assert_eq!(w.len(), 5);
+        assert_eq!(w[&(4, 4)], vec![0]);
+        assert_eq!(w[&(4, 8)], vec![4]);
+        // Met randknoppen tot de bovenste rij (noot 28–35).
+        let w = wave(Ripple { edges: true, ..up }, 4, 4);
+        assert_eq!(w[&(4, 9)], vec![5]);
+        // Naar rechts met randknoppen: de rechterkolom (noot 100–107).
+        let w = wave(Ripple { edges: true, ..ripple(&[1]) }, 8, 1);
+        assert_eq!(w[&(9, 1)], vec![1]);
+        // Linksonder (pictctrl[6]) vanaf de hoek: alleen de pad zelf.
+        assert_eq!(wave(ripple(&[7]), 1, 1).len(), 1);
+    }
+
+    #[test]
+    fn ripple_square_and_diamond_reach_every_pad_by_distance() {
+        let square = wave(Ripple { square: true, ..ripple(&[]) }, 3, 5);
+        assert_eq!(square.len(), 64);
+        for (&(x, y), ks) in &square {
+            assert_eq!(ks, &vec![u32::from(x.abs_diff(3).max(y.abs_diff(5)))], "({x},{y})");
+        }
+        let diamond = wave(Ripple { diamond: true, ..ripple(&[]) }, 3, 5);
+        assert_eq!(diamond.len(), 64);
+        for (&(x, y), ks) in &diamond {
+            assert_eq!(ks, &vec![u32::from(x.abs_diff(3) + y.abs_diff(5))], "({x},{y})");
+        }
+    }
+
+    #[test]
+    fn ripple_clip_without_iris_is_velocity_127_for_the_note_length() {
+        // 60 BPM: 1 ms = 0,96 tick bij 960 per tel. Omhoog vanaf (4,7): (4,7) op 0, (4,8) op 50 ms.
+        let c = ripple(&[3]).clip(n(4, 7), 60.0, None).unwrap();
+        assert_eq!(seq(&c, n(4, 7)), vec![(0, 127), (96, 0)]);
+        assert_eq!(seq(&c, n(4, 8)), vec![(48, 127), (144, 0)]);
+        // Langer dan de vertraging: het eerste einde zet de pad uit, ook als hij opnieuw startte.
+        let long = Ripple { length_us: 200_000, delay_us: 100_000, ..ripple(&[0, 1]) };
+        let c = long.clip(n(2, 1), 60.0, None).unwrap();
+        // (1,1) via links op stap 1; (2,1) alleen op stap 0 (beide ketens geven hem op stap 0).
+        assert_eq!(seq(&c, n(2, 1)), vec![(0, 127), (192, 0)]);
+        assert_eq!(seq(&c, n(1, 1)), vec![(96, 127), (288, 0)]);
+    }
+
+    #[test]
+    fn ripple_with_iris_plays_its_sequence_per_note() {
+        use super::super::model::Delay;
+        let r = ripple(&[3]);
+        let once = PaletteSequence { colors: vec![5, 9, 13], interval: Delay::Ms(20.0), repeat_while_held: false };
+        let c = r.clip(n(4, 7), 60.0, Some(&once)).unwrap();
+        // 20 ms = 19,2 tick: 5, 9, 13, uit.
+        assert_eq!(seq(&c, n(4, 7)), vec![(0, 5), (19, 9), (38, 13), (58, 0)]);
+        let held = PaletteSequence { colors: vec![5, 9], interval: Delay::Ms(30.0), repeat_while_held: true };
+        let c = r.clip(n(4, 7), 60.0, Some(&held)).unwrap();
+        // Herhaalt tot het einde van de noot (100 ms = 96 tick).
+        assert_eq!(seq(&c, n(4, 7)), vec![(0, 5), (29, 9), (58, 5), (86, 9), (96, 0)]);
+    }
+
+    fn sweep(directions: u8, steps: u8) -> Sweep {
+        let mut colors = [0; 12];
+        colors[..3].copy_from_slice(&[3, 4, 5]);
+        Sweep { directions, steps, full: false, step_us: 50_000, color_us: 100_000, colors, color_count: 3 }
+    }
+
+    fn sweep_wave(s: Sweep, x: u8, y: u8) -> std::collections::BTreeMap<(u8, u8), Vec<u32>> {
+        let mut m: std::collections::BTreeMap<(u8, u8), Vec<u32>> = Default::default();
+        for (k, note) in s.notes(n(x, y)) {
+            let p = note_to_pad(note).unwrap();
+            m.entry((p.x, p.y)).or_default().push(k);
+        }
+        m
+    }
+
+    #[test]
+    fn sweep_tables_match_the_patch() {
+        // `table` en `table[3]` uit Resonator v2.0 (Among Us Theme).
+        assert_eq!(sweep_code(18), 1);
+        assert_eq!(sweep_code(26), 90);
+        assert_eq!(sweep_code(27), 99);
+        assert_eq!(sweep_code(116), 1);
+        assert_eq!(sweep_code(36), 11);
+        assert_eq!(sweep_note(90), 26);
+        assert_eq!(sweep_note(99), 27);
+        assert_eq!(sweep_note(19), 107);
+        assert_eq!(sweep_note(0), 0);
+        assert_eq!(sweep_note(9), 0);
+    }
+
+    #[test]
+    fn sweep_lines_take_the_saved_number_of_steps() {
+        // Alle vier richtingen, 10 stappen, vanaf (4,4) op 8×8: tot de rand van het veld.
+        let w = sweep_wave(sweep(0b1111, 10), 4, 4);
+        assert_eq!(w.len(), 1 + 3 + 4 + 3 + 4);
+        assert_eq!(w[&(4, 4)], vec![0]);
+        assert_eq!(w[&(1, 4)], vec![3]);
+        assert_eq!(w[&(8, 4)], vec![4]);
+        assert_eq!(w[&(4, 1)], vec![3]);
+        assert_eq!(w[&(4, 8)], vec![4]);
+        // Drie stappen naar rechts: de pad en twee buren.
+        let w = sweep_wave(sweep(0b0010, 3), 4, 4);
+        assert_eq!(w.keys().copied().collect::<Vec<_>>(), vec![(4, 4), (5, 4), (6, 4)]);
+        // Eén stap: alleen de pad.
+        assert_eq!(sweep_wave(sweep(0b1000, 1), 4, 4).len(), 1);
+        // 10×10: omhoog tot in de bovenste rij (noot 28–35), links tot de linkerkolom.
+        let full = Sweep { full: true, ..sweep(0b1001, 10) };
+        let w = sweep_wave(full, 4, 8);
+        assert_eq!(w[&(4, 9)], vec![1]);
+        assert_eq!(w[&(0, 8)], vec![4]);
+        // 8×8: een noot buiten het veld start niets.
+        assert!(sweep(0b1111, 10).notes(28).is_empty());
+    }
+
+    #[test]
+    fn sweep_runs_the_gradient_on_every_note() {
+        // 60 BPM: 0,96 tick per ms. Kleuren 3, 4, 5 om de 100 ms, dan uit.
+        let c = sweep(0b1000, 2).clip(n(4, 7), 60.0, None).unwrap();
+        assert_eq!(seq(&c, n(4, 7)), vec![(0, 3), (96, 4), (192, 5), (288, 0)]);
+        // De buur boven een stap (50 ms) later.
+        assert_eq!(seq(&c, n(4, 8)), vec![(48, 3), (144, 4), (240, 5), (336, 0)]);
     }
 
     #[test]

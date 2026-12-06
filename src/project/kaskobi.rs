@@ -26,7 +26,8 @@ pub enum Kind {
     Lightweight,
     /// Lagen van lichteffecten (benaderd: laatste kleur wint).
     Depths,
-    /// Gegenereerde rimpel-/golfeffecten; alleen bekende v3.0-vormen worden benaderd (zie `resonator`).
+    /// Gegenereerde rimpel-/golfeffecten; bekende instellingen van v1.0, v2.0, v3.0 en v3.0.1
+    /// worden benaderd (zie `resonator`).
     Resonator,
     /// Iris: gegenereerde kleureffecten uit kleurtabellen; niet nagebootst.
     Iris,

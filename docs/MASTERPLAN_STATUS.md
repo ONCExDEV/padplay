@@ -760,6 +760,47 @@ staat Top Lights in geen enkel project meer als onbekend. Bring Me Joy, Samuel R
 Everybody Hates Me gaan van "Gedeeltelijk ondersteund" naar "Speelbaar"; geen enkel project
 ging achteruit (gesimuleerd rapport, zonder hardware). De MK2-indeling (`router`) is niet nagebootst: de Mini MK3 gebruikt CC 91–98.
 
+## Resonator v1.0 en v2.0 (omzetversie 27)
+
+Beide patches zijn statisch gelezen (JSON uit het `.amxd`-bestand; niets uitgevoerd). De
+exemplaren in de projecten gebruiken het projectbestand van het device zelf, met dezelfde
+inhoud in Virtual Riot en Vize (v1.0) en in Among Us en Vize (v2.0).
+
+- **v1.0** (Virtual Riot 13×, Vize 1×): een golf van noten met aanslag 127. Per richting een
+  keten `pipe` → `if`-grens → stap; de eerste uitvoer is de pad zelf, daarna één stap per
+  vertraging (`live.dial[1]`). Vierkant: de horizontale en verticale ketens starten bij elke
+  stap twee diagonalen (Chebyshev-afstand); ruit: de horizontale ketens starten een keten omhoog
+  en omlaag (Manhattan-afstand). "Include edge buttons" schuift de grenzen naar kolom/rij 0–9.
+  Elke noot duurt `live.dial` ms (`makenote`). De tabellen (noot ↔ Programmer-code) worden
+  gecontroleerd; andere tabellen worden niet nagebootst.
+- **v2.0** (Among Us 3×, Vize 2×): per richting een lijn van `live.numbox` pads (de pad zelf
+  meegeteld) met `Step Delay` per stap, en elke uitgestuurde noot loopt het kleurverloop af
+  (Gradients: tot twaalf kleuren, `Time Between Colors` per stap, daarna uit). 8×8 laat alleen
+  het speelveld door, 10×10 ook de randknoppen. Nagebootst voor de stand die de projecten
+  gebruiken; diagonalen, Hold, Inverse, Gradients uit en de menustanden Second/Third worden
+  niet nagebootst en blijven gemeld.
+- **Iris erna.** In Virtual Riot en Vize staat een Iris direct achter de Resonator. De
+  uitgestuurde noten starten dan de Iris-kleurreeks: een aangehouden reeks stopt bij het einde
+  van de noot, een eenmalige loopt af tot de volgende noot op die pad. Zo'n Iris telt als
+  "Iris (direct)". Met onbekende Iris-instellingen wordt de golf niet gemaakt (geen golf in een
+  verkeerde kleur).
+
+Gemeten met `--compat-report` (gesimuleerd, zonder hardware), tegen het rapport van Top Lights:
+
+| Project | Lichtclips | Lichtgebeurtenissen | Iris niet nagebootst |
+|---|---|---|---|
+| Among Us Theme | 9 → 52 | 36 982 → 39 049 | – |
+| Virtual Riot - Save Yourself | 138 → 298 | 50 440 → 69 632 | 19 → 8 |
+| Vize - Stars | 51 → 185 | 69 892 → 74 660 | 4 → 1 |
+
+Geen statuswijzigingen of achteruitgang in de andere projecten; 0 lampjes na Stop. De
+overgebleven Iris-exemplaren zitten op andere routes (zie "Iris-routes"). Tests: 283 geslaagd,
+3 genegeerd; nieuw onder meer `ripple_square_and_diamond_reach_every_pad_by_distance`,
+`ripple_with_iris_plays_its_sequence_per_note`, `sweep_lines_take_the_saved_number_of_steps` en
+`sweep_runs_the_gradient_on_every_note`. Niet nagemeten in Ableton en niet op de Launchpad
+bekeken: kleur 127 zonder Iris, de volgorde bij gelijktijdige noot-uit en noot-aan, en het
+gedrag van Iris bij een tweede noot op dezelfde pad zijn aannames.
+
 ## Historische samenvatting bij commit 22d74a5
 
 | Status | Aantal onderdelen |

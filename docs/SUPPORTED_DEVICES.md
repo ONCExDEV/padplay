@@ -38,6 +38,8 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Multi Effect, MultiMIDI 4.0 | Benaderd (round-robin) |
 | Resonator v3.0 (puls, lijn, kruis) | Benaderd (vormen gemeten in Ableton) |
 | Resonator v3.0.1 | Benaderd voor eenmalige gesynchroniseerde pulsen, richtingen en ruiten |
+| Resonator v1.0 | Benaderd: losse richtingen, vierkant en ruit, met opgeslagen vertraging, notenlengte en randknoppen; aanslag 127, of de kleurreeks van een Iris direct erna. Statisch uit de patch afgeleid, niet gemeten |
+| Resonator v2.0 | Benaderd voor menu "First", zonder Inverse, "Time", Gradients aan, losse richtingen links/rechts/omhoog/omlaag, 8×8 en 10×10; eventueel met een Iris erna. Diagonalen, Hold, Inverse, Gradients uit en de andere menustanden blijven gemeld |
 | Grid Filter | Vaste Filter-stand voor MIDI-noten in lichtketens, ook na een Iris-reeks. Toggle en overige routes ontbreken |
 | Iris | Benaderd voor eenmalige en aangehouden reeksen, ook in lichtketens met statische Pitch, Scale en Chord. Overige routes blijven gemeld |
 | Depths Mixer / Selector | Benaderd (lagen nagebootst, afgeleid uit de patch, niet gemeten) |

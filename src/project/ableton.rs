@@ -11,6 +11,7 @@
 //! Wat niet herkend of niet nagebootst wordt, komt in het compatibiliteitsrapport.
 
 use super::archive::{rel_path, resolve_inside};
+use super::executor::PaletteSequence;
 use super::kaskobi::{self, Kind};
 use super::layout::note_to_pad;
 use super::limits::Limits;
@@ -629,7 +630,7 @@ struct Builder<'r> {
     midiext_shifted: usize,
     midiext_other: usize,
     /// Gegenereerde Resonator-clips per (vorm, noot) en het aantal pads dat er een start.
-    resonator_clips: HashMap<(resonator::Resonator, u8), Vec<usize>>,
+    resonator_clips: HashMap<(resonator::Resonator, Option<u32>, u8), Vec<usize>>,
     resonator_pads: usize,
     iris_clips: std::collections::BTreeSet<usize>,
     iris_compiled: std::collections::BTreeSet<u32>,
@@ -1314,19 +1315,23 @@ impl Builder<'_> {
         i
     }
 
-    /// Gegenereerde Resonator-clips voor één pad (één keer per vorm en noot).
-    fn resonator_clips(&mut self, config: resonator::Resonator, note: u8) -> Vec<usize> {
-        if let Some(clips) = self.resonator_clips.get(&(config, note)) {
+    /// Gegenereerde Resonator-clips voor één pad (één keer per vorm, Iris erna en noot).
+    fn resonator_clips(&mut self, config: resonator::Resonator, iris: Option<(u32, &PaletteSequence)>, note: u8) -> Vec<usize> {
+        let key = (config, iris.map(|(index, _)| index), note);
+        if let Some(clips) = self.resonator_clips.get(&key) {
             return clips.clone();
         }
-        let clips = config.make_clips(note, self.project.bpm);
+        let clips = match iris {
+            Some((_, seq)) => config.note_clip(note, self.project.bpm, Some(seq)).into_iter().collect(),
+            None => config.make_clips(note, self.project.bpm),
+        };
         if clips.is_empty() || self.project.lights.len() + clips.len() > self.limits.max_light_clips {
             return Vec::new();
         }
         let first = self.project.lights.len();
         self.project.lights.extend(clips);
         let indices: Vec<usize> = (first..self.project.lights.len()).collect();
-        self.resonator_clips.insert((config, note), indices.clone());
+        self.resonator_clips.insert(key, indices.clone());
         indices
     }
 
@@ -1660,14 +1665,31 @@ impl Builder<'_> {
                         }
                         Kind::Resonator => match resonator::Resonator::from_device(&name, d) {
                             Some(config) => {
-                                for note in playable() {
-                                    for pitch in notes_in(route.mask(note)) {
-                                        let clips = self.resonator_clips(config, pitch);
-                                        if !clips.is_empty() {
-                                            self.resonator_pads += 1;
-                                        }
-                                        for clip in clips {
-                                            self.binding(page, note).press.push(Action::StartLight { clip });
+                                // v1.0/v2.0 sturen noten uit; een Iris direct erna kleurt die (Virtual Riot, Vize).
+                                let next_iris = config.sends_notes().then(|| devices.peek().copied()).flatten().filter(|n| kaskobi::identify(&device_name(*n)).kind == Kind::Iris);
+                                let iris = next_iris.and_then(|n| Some((n.document_index(), kaskobi::iris(n)?)));
+                                if next_iris.is_some() && iris.is_none() {
+                                    // Onbekende Iris-instellingen: geen golf in een verkeerde kleur.
+                                    self.flags.resonator = true;
+                                } else {
+                                    if let Some((index, _)) = &iris {
+                                        devices.next();
+                                        self.iris_compiled.insert(*index);
+                                    }
+                                    for note in playable() {
+                                        for pitch in notes_in(route.mask(note)) {
+                                            let clips = self.resonator_clips(config, iris.as_ref().map(|(i, s)| (*i, s)), pitch);
+                                            if !clips.is_empty() {
+                                                self.resonator_pads += 1;
+                                            }
+                                            for clip in clips {
+                                                let b = self.binding(page, note);
+                                                b.press.push(Action::StartLight { clip });
+                                                // Een Velocity na v1.0/v2.0 kleurt de golf om.
+                                                if config.sends_notes() && iris.is_none() {
+                                                    generated.push((note, b.press.len() - 1));
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2101,6 +2123,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         Resonator::V301(g) if g.repeats() => (
                             "herhalend",
                             "richtingen, ruit en cirkel met opgeslagen palet en tijden; de kleurreeks van de pad zelf herhaalt zoals NoteOnLoop, maar stopt bij loslaten meteen (Max maakt de ronde af) en de uit-golf bij loslaten wordt niet nagebootst; niet gemeten in Ableton",
+                        ),
+                        Resonator::V2(_) => (
+                            "lijnen",
+                            "losse richtingen met opgeslagen stappen, vertraging en kleurverloop (Gradients, statisch uit de patch afgeleid), of de kleurreeks van een Iris erna; niet gemeten in Ableton",
+                        ),
+                        Resonator::V1(_) => (
+                            "golf",
+                            "lijnen, vierkant en ruit met opgeslagen vertraging, lengte en randknoppen (statisch uit de patch afgeleid); aanslag 127, of de kleurreeks van een Iris erna; niet gemeten in Ableton",
                         ),
                         Resonator::V301(_) => (
                             "eenmalig",
