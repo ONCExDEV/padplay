@@ -721,6 +721,32 @@ weggooien. Slepen pakte eerst de streep niet (egui begint een sleep pas na een p
 hersteld en opnieuw getest. Niet getest: Toepassen en "Opslaan als versie" op het scherm (wel door de
 bestaande opnametests gedekt), "Voegt toe", en alles op de Mini MK3.
 
+## Paginawissels in Automatisch (omzetversie 26)
+
+Het compatibiliteitsrapport over de 16 lokale projecten gaf drie projecten waar Automatisch
+drukken speelde op een pagina waar die pad niet bestaat. Alle drie zijn statisch uit de Live Set
+onderzocht; daarna speelt Automatisch in alle 16 projecten geen enkele druk zonder knop meer.
+
+| Project | Oorzaak in de Set | Oplossing | Zonder knop |
+|---|---|---|---|
+| Vize - Stars | De opname (spoor "Audio") bevat alleen padnoten; de paginaknoppen gaan via een MIDI-mapping (noten 100–107 op macro 1) buiten de opname om. Het spoor "Tutorial" drukt 100–107 wel, op dezelfde tellen. | Paginawissels van Automatisch overgenomen uit de tutorial als de opname zelf er geen heeft (melding in het rapport). | 345 → 0 (14 wissels) |
+| Disciple - Get Lemon | Zelfde MIDI-mapping (kanaal 5), maar geen tutorial en geen automatisering: de Set bewaart de paginawissels nergens. In Ableton blijft Automatisch daardoor ook op één pagina. | Afgeleid: per druk een pagina waar die pad klinkt, met zo min mogelijk wissels (`Project::infer_page_changes`). Gemeld als afgeleid en niet nagemeten. | 102 → 0 (5 wissels), klanken 540 → 643 |
+| Bring Me Joy | Automatisering van de paginamacro met waarden 1,25 / 2,815 / 3 / 2,50. Tel 320–448 (waarde 3) geeft pagina 4, maar 26 van de 37 drukken bestaan daar niet en op pagina 3 allemaal; geen enkele oplopende omrekening van de waarden verklaart dat. | Per stuk tussen twee automatiseringspunten nakijken (`Project::correct_page_segments`): alleen als een andere pagina minstens de helft minder drukken zonder knop geeft. Wisseltijden blijven gelijk; gemeld in het rapport. | 26 → 0, klanken 448 → 474 |
+
+De controle telt zoals de diagnose: lichtsporen met een eigen paginaplanning en pads die in het
+origineel leeg zijn, gelden niet als fout. Een eerdere versie paste daardoor ten onrechte Virtual
+Riot aan; dat is gevonden in de meting en hersteld (Virtual Riot is nu ongewijzigd). De afleiding
+voor Disciple kijkt alleen naar pads met klank: een eerste versie koos een pagina met alleen licht
+(klanken 540 → 246) en is daarop aangepast.
+
+Vize start in Automatisch nu 788 in plaats van 814 klanken: drukken op pagina 2–8 raken ook pads
+met alleen licht. Dat is geen verlies; voorheen klonk op die momenten de verkeerde pagina of niets.
+
+Tests (`cargo test`: 275 geslaagd, 3 genegeerd), nieuw: `tutorial_page_buttons_give_page_changes_for_autoplay`,
+`page_changes_are_inferred_only_when_presses_need_them`,
+`a_page_segment_that_leaves_presses_silent_follows_the_page_where_they_sound`. Gemeten met
+`--compat-report` (gesimuleerd, zonder hardware). Niet in Ableton nagemeten en niet beluisterd.
+
 ## Historische samenvatting bij commit 22d74a5
 
 | Status | Aantal onderdelen |

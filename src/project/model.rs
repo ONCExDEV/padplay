@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 25;
+pub const CONVERTER_VERSION: u32 = 26;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -732,6 +732,129 @@ impl Project {
         self.all_bindings().any(|b| b.page == page && b.note == note)
     }
 
+    /// Paginawissels uit de Set nakijken: per stuk tussen twee wissels de pagina waar de drukken
+    /// van dat stuk een knop hebben. De tijden blijven zoals ze zijn; alleen een stuk waar een andere
+    /// pagina minstens de helft minder drukken zonder knop geeft, krijgt die pagina (Bring Me Joy:
+    /// tel 320–448 staat op "pagina 4", maar 26 van de 37 drukken bestaan daar niet en op pagina 3
+    /// allemaal). Geeft de nieuwe wissels en het aantal aangepaste stukken, of `None`.
+    pub fn correct_page_segments(&self, notes: &[TimelineNote], start: usize, changes: &[PageChange]) -> Option<(usize, Vec<PageChange>, usize)> {
+        let pages = self.pages.len();
+        if pages < 2 || start >= pages {
+            return None;
+        }
+        let mut bounds: Vec<(f64, usize)> = vec![(f64::NEG_INFINITY, start)];
+        bounds.extend(changes.iter().map(|c| (c.beat, c.page)));
+        let mut fixed = 0usize;
+        let mut pages_out: Vec<usize> = Vec::with_capacity(bounds.len());
+        for (k, &(from, page)) in bounds.iter().enumerate() {
+            let until = bounds.get(k + 1).map(|b| b.0).unwrap_or(f64::INFINITY);
+            // Een druk die een spoor met een eigen paginaplanning op zijn pagina van dat moment
+            // opvangt, heeft hoe dan ook een knop (zoals Automatisch het ook telt).
+            let by_group = |n: &TimelineNote| {
+                self.page_groups.iter().any(|g| {
+                    let page = g.page_changes.iter().take_while(|c| c.beat <= n.beat + 1e-9).last().map(|c| c.page).unwrap_or(g.start_page);
+                    g.bindings.iter().any(|b| b.note == n.note && b.page == page)
+                })
+            };
+            let seg: Vec<u8> = notes.iter().filter(|n| n.beat >= from && n.beat < until && !self.page_buttons.iter().any(|b| b.note == n.note) && !by_group(n)).map(|n| n.note).collect();
+            // Een druk zonder knop in de gedeelde knoppen. Een pad die in het origineel leeg is,
+            // telt niet als fout: die is daar ook stil (Virtual Riot).
+            let silent = |p: usize| seg.iter().filter(|&&n| self.group_binding(0, p, n).is_none() && !self.empty_pads.iter().any(|e| e.page == p && e.note == n)).count();
+            let here = silent(page.min(pages - 1));
+            let best = (0..pages).min_by_key(|&p| (silent(p), p != page, p)).unwrap_or(page);
+            let better = silent(best);
+            // Alleen bij een duidelijk verschil, en niet voor één losse druk.
+            if best != page && here >= 2 && better * 2 <= here {
+                pages_out.push(best);
+                fixed += 1;
+            } else {
+                pages_out.push(page);
+            }
+        }
+        if fixed == 0 {
+            return None;
+        }
+        let new_start = pages_out[0];
+        let mut out = Vec::new();
+        let mut cur = new_start;
+        for (k, &p) in pages_out.iter().enumerate().skip(1) {
+            if p != cur {
+                out.push(PageChange { beat: bounds[k].0, page: p });
+                cur = p;
+            }
+        }
+        Some((new_start, out, fixed))
+    }
+
+    /// Klinkt er iets als je (pagina, noot) indrukt?
+    pub fn has_sound(&self, page: usize, note: u8) -> bool {
+        self.all_bindings().any(|b| b.page == page && b.note == note && b.press_actions().any(|a| matches!(a, Action::PlaySample { .. })))
+    }
+
+    /// Paginawissels afleiden voor een opname die er zelf geen bevat (de paginaknoppen gingen
+    /// buiten de opname om, bijvoorbeeld via een MIDI-mapping op de macro). De opname komt van
+    /// het klankspoor, dus per druk een pagina waar die pad klinkt, met zo min mogelijk wissels.
+    /// Alleen als dat stille drukken oplost; anders `None`. Begint op `start`.
+    pub fn infer_page_changes(&self, notes: &[TimelineNote], start: usize) -> Option<(usize, Vec<PageChange>)> {
+        const MISS: u32 = 10_000;
+        const SWITCH: u32 = 10;
+        // Wisselen tussen twee drukken op (bijna) dezelfde tel kan met de hand niet.
+        const SWITCH_SAME_BEAT: u32 = 500;
+        let pages = self.pages.len();
+        if pages < 2 || start >= pages {
+            return None;
+        }
+        let mut presses: Vec<(f64, u8)> = notes.iter().filter(|n| !self.page_buttons.iter().any(|b| b.note == n.note)).map(|n| (n.beat, n.note)).collect();
+        presses.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if presses.is_empty() {
+            return None;
+        }
+        let bound: Vec<Vec<bool>> = presses.iter().map(|&(_, n)| (0..pages).map(|p| self.has_sound(p, n)).collect()).collect();
+        let misses_staying = bound.iter().filter(|b| !b[start]).count();
+        if misses_staying == 0 {
+            return None;
+        }
+        let miss = |i: usize, p: usize| if bound[i][p] { 0 } else { MISS };
+        let mut cost: Vec<u32> = (0..pages).map(|p| miss(0, p) + if p == start { 0 } else { SWITCH }).collect();
+        let mut from: Vec<Vec<usize>> = vec![(0..pages).collect()];
+        for i in 1..presses.len() {
+            let switch = if presses[i].0 - presses[i - 1].0 < 0.05 { SWITCH_SAME_BEAT } else { SWITCH };
+            let mut next = vec![u32::MAX; pages];
+            let mut back = vec![0usize; pages];
+            for p in 0..pages {
+                // Blijven gaat voor; daarna de laagste pagina.
+                let (q, c) = (0..pages).map(|q| (q, cost[q].saturating_add(if q == p { 0 } else { switch }))).min_by_key(|&(q, c)| (c, q != p, q)).unwrap();
+                next[p] = c.saturating_add(miss(i, p));
+                back[p] = q;
+            }
+            cost = next;
+            from.push(back);
+        }
+        let mut p = (0..pages).min_by_key(|&p| (cost[p], p)).unwrap();
+        let mut path = vec![0usize; presses.len()];
+        for i in (0..presses.len()).rev() {
+            path[i] = p;
+            p = from[i][p];
+        }
+        let misses = (0..presses.len()).filter(|&i| !bound[i][path[i]]).count();
+        if misses >= misses_staying {
+            return None;
+        }
+        let mut changes = Vec::new();
+        let mut cur = start;
+        for (i, &pg) in path.iter().enumerate() {
+            if pg != cur {
+                let beat = presses[i].0;
+                let prev = if i > 0 { presses[i - 1].0 } else { beat - 1.0 };
+                // Halverwege de vorige druk, maar hooguit een tel van tevoren.
+                let at = ((prev + beat) / 2.0).max(beat - 1.0).max(0.0).min(beat);
+                changes.push(PageChange { beat: at, page: pg });
+                cur = pg;
+            }
+        }
+        Some((start, changes))
+    }
+
     /// De knop voor (pagina, noot) in groep `group` (0 = gedeeld, n = `page_groups[n - 1]`).
     pub fn group_binding(&self, group: usize, page: usize, note: u8) -> Option<&Binding> {
         let list = if group == 0 { &self.bindings } else { &self.page_groups.get(group - 1)?.bindings };
@@ -777,6 +900,44 @@ mod tests {
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn page_changes_are_inferred_only_when_presses_need_them() {
+        let mut p = tiny();
+        p.pages = vec![Page { name: "1".into() }, Page { name: "2".into() }, Page { name: "3".into() }];
+        p.page_buttons = vec![PageButton { note: 100, page: 0 }, PageButton { note: 101, page: 1 }];
+        let pad = |page: usize, note: u8| Binding { page, note, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] };
+        // Noot 36 op pagina 1 en 3, 45 alleen op pagina 2, 51 alleen op pagina 3.
+        p.bindings = vec![pad(0, 36), pad(1, 45), pad(2, 36), pad(2, 51)];
+        let n = |beat: f64, note: u8| TimelineNote { beat, len: 0.25, note, velocity: 127 };
+        // Alles op pagina 1: niets af te leiden.
+        assert_eq!(p.infer_page_changes(&[n(0.0, 36), n(1.0, 36)], 0), None);
+        let (start, changes) = p.infer_page_changes(&[n(0.0, 36), n(4.0, 45), n(5.0, 45), n(8.0, 36), n(9.0, 51)], 0).unwrap();
+        assert_eq!(start, 0);
+        // Naar 2 voor 45; daarna 36 en 51 samen op pagina 3 (één wissel in plaats van twee).
+        assert_eq!(changes, vec![PageChange { beat: 3.0, page: 1 }, PageChange { beat: 7.0, page: 2 }]);
+        // Een noot die nergens klinkt dwingt geen wissel af, ook niet naar een pad met alleen licht.
+        p.bindings.push(Binding { page: 1, note: 77, choke: 0, press: vec![], release: vec![] });
+        assert_eq!(p.infer_page_changes(&[n(0.0, 36), n(1.0, 77)], 0), None);
+    }
+
+    #[test]
+    fn a_page_segment_that_leaves_presses_silent_follows_the_page_where_they_sound() {
+        let mut p = tiny();
+        p.pages = (0..4).map(|i| Page { name: format!("{}", i + 1) }).collect();
+        let pad = |page: usize, note: u8| Binding { page, note, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] };
+        p.bindings = vec![pad(0, 36), pad(3, 50), pad(3, 51), pad(2, 60), pad(2, 61), pad(3, 60)];
+        let n = |beat: f64, note: u8| TimelineNote { beat, len: 0.25, note, velocity: 127 };
+        let notes = [n(0.0, 36), n(10.0, 50), n(11.0, 51), n(20.0, 60), n(21.0, 61), n(22.0, 61), n(30.0, 50)];
+        // Automatisering: 0 → 3 op tel 8, 3 → 3 (blijft) op 16, terug naar 3 op 28.
+        let changes = [PageChange { beat: 8.0, page: 3 }, PageChange { beat: 16.0, page: 3 }, PageChange { beat: 28.0, page: 3 }];
+        let (start, out, fixed) = p.correct_page_segments(&notes, 0, &changes).unwrap();
+        assert_eq!((start, fixed), (0, 1));
+        // Tel 16–28: 61 bestaat alleen op pagina 3 (index 2); de tijden blijven gelijk.
+        assert_eq!(out, vec![PageChange { beat: 8.0, page: 3 }, PageChange { beat: 16.0, page: 2 }, PageChange { beat: 28.0, page: 3 }]);
+        // Klopt alles al, dan verandert er niets.
+        assert_eq!(p.correct_page_segments(&notes[..3], 0, &changes[..1]), None);
     }
 
     #[test]

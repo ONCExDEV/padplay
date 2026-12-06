@@ -1857,6 +1857,23 @@ fn read_envelope_events(events: Node<'_>) -> Envelope {
 }
 
 /// Paginawissels uit ketenkiezer-automatisering (alleen echte wissels, in tijdsvolgorde).
+/// Paginawissels uit de paginaknoppen die de tutorial drukt (tellen vóór het verschuiven naar
+/// `origin`). Begint op pagina 1; dezelfde pagina twee keer achter elkaar telt één keer.
+fn tutorial_page_changes(tutorial: &[TimelineNote], buttons: &[PageButton], origin: f64) -> (usize, Vec<PageChange>) {
+    let mut notes: Vec<&TimelineNote> = tutorial.iter().filter(|n| buttons.iter().any(|b| b.note == n.note)).collect();
+    notes.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    let mut cur = 0usize;
+    let mut out = Vec::new();
+    for n in notes {
+        let Some(page) = buttons.iter().find(|b| b.note == n.note).map(|b| b.page) else { continue };
+        if page != cur {
+            out.push(PageChange { beat: (n.beat - origin).max(0.0), page });
+            cur = page;
+        }
+    }
+    (0, out)
+}
+
 fn page_changes(initial: Option<f64>, points: &[(f64, f64)], pages: usize) -> (usize, Vec<PageChange>) {
     let to_page = |v: f64| (v.round().max(0.0) as usize).min(pages.saturating_sub(1));
     let start = initial.map(to_page).unwrap_or(0);
@@ -2343,6 +2360,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     // Paginawissels in het arrangement (automatisering van de ketenkiezer van het audiorack).
     let mut handled: Vec<String> = b.selected_automations.keys().chain(&b.cycled_automations).cloned().collect();
     let mut auto_pages: Option<(usize, Vec<PageChange>)> = None;
+    // Dezelfde wissels, maar elk punt waar de waarde verandert apart (ook als het op dezelfde
+    // pagina uitkomt): de grenzen voor het nakijken van de stukken.
+    let mut auto_raw: Option<(usize, Vec<PageChange>)> = None;
     for (t, rack) in &page_racks {
         if let Some(ca) = chain_automation(*t, *rack) {
             handled.push(ca.id);
@@ -2352,6 +2372,17 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             }
             if auto_pages.is_none() {
                 auto_pages = Some((start, changes));
+                let to_page = |v: f64| (v.round().max(0.0) as usize).min(n_pages.saturating_sub(1));
+                let mut prev = ca.initial;
+                let mut raw = Vec::new();
+                for &(beat, v) in &ca.points {
+                    if prev.is_some_and(|p| p == v) {
+                        continue;
+                    }
+                    prev = Some(v);
+                    raw.push(PageChange { beat: (beat - origin).max(0.0), page: to_page(v) });
+                }
+                auto_raw = Some((start, raw));
             }
         }
     }
@@ -2380,8 +2411,16 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             ),
         );
     }
+    // Zonder automatisering en zonder paginaknoppen in de opname zelf: de paginaknoppen uit de
+    // tutorial van dezelfde Set (Vize: de opname bevat alleen padnoten, de tutorial drukt 100–107
+    // op dezelfde tellen van het arrangement).
+    let perf_has_page_notes = perf.iter().any(|n| b.project.page_buttons.iter().any(|p| p.note == n.note));
+    let tutorial_pages = (auto_pages.is_none() && !perf.is_empty() && !perf_has_page_notes).then(|| tutorial_page_changes(&tut, &b.project.page_buttons, origin)).filter(|(_, c)| !c.is_empty());
+    if tutorial_pages.is_some() {
+        b.project.report.issue(Severity::Info, "Paginawissels van Automatisch overgenomen uit de tutorial: de opname zelf bevat geen paginaknoppen");
+    }
     if !perf.is_empty() || !audio.is_empty() {
-        let (start_page, page_changes) = auto_pages.clone().unwrap_or((0, Vec::new()));
+        let (start_page, page_changes) = auto_pages.clone().or(tutorial_pages).unwrap_or((0, Vec::new()));
         b.project.timelines.push(Timeline {
             name: "Uitvoering (arrangement)".into(),
             kind: TimelineKind::Performance,
@@ -2434,6 +2473,39 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     empty.sort_by_key(|e| (e.page, e.note));
     empty.dedup();
     b.project.empty_pads = empty;
+    // Opname zonder paginawissels terwijl drukken op een andere pagina horen (Disciple): de
+    // paginaknoppen gingen buiten de opname om. Afleiden, en dat duidelijk melden.
+    if b.project.page_groups.is_empty()
+        && let Some(i) = b.project.timelines.iter().position(|t| t.kind == TimelineKind::Performance && t.page_changes.is_empty())
+        && let Some((start, changes)) = b.project.infer_page_changes(&b.project.timelines[i].notes, b.project.timelines[i].start_page)
+    {
+        let n = changes.len();
+        let t = &mut b.project.timelines[i];
+        t.start_page = start;
+        t.page_changes = changes;
+        b.project.report.issue(
+            Severity::Warning,
+            format!(
+                "Paginawissels in Automatisch afgeleid ({n}): de Live Set bewaart ze niet, want de paginaknoppen gaan buiten de opname om. PadPlay kiest per druk een pagina waar die pad bestaat, met zo min mogelijk wissels; niet in Ableton nagemeten"
+            ),
+        );
+    } else if let Some(i) = b.project.timelines.iter().position(|t| t.kind == TimelineKind::Performance && !t.page_changes.is_empty())
+        && let Some((start, changes, fixed)) = {
+            let t = &b.project.timelines[i];
+            let (start, raw) = auto_raw.as_ref().map(|(s, r)| (*s, r.as_slice())).unwrap_or((t.start_page, t.page_changes.as_slice()));
+            b.project.correct_page_segments(&t.notes, start, raw)
+        }
+    {
+        let t = &mut b.project.timelines[i];
+        t.start_page = start;
+        t.page_changes = changes;
+        b.project.report.issue(
+            Severity::Warning,
+            format!(
+                "Paginawissels in Automatisch: {fixed} stuk(ken) volgen een andere pagina dan de automatisering, omdat de drukken daar op de pagina van de automatisering niet bestaan. Wisseltijden ongewijzigd; niet in Ableton nagemeten"
+            ),
+        );
+    }
     let mut assets: Vec<Asset> = b.assets.iter().map(|(s, d)| Asset { source: s.clone(), dest: d.clone() }).collect();
     assets.sort_by(|a, c| a.dest.cmp(&c.dest));
     let title = als_name.trim_end_matches(".als").trim().to_string();
@@ -3626,6 +3698,18 @@ pub(crate) mod tests {
         assert_eq!(automation.id, "10");
         assert_eq!(page_changes(automation.initial, &automation.points, 2), (0, vec![PageChange { beat: 4.0, page: 1 }]));
         assert_eq!(legacy_page_buttons(rack, 2).unwrap(), [PageButton { note: 100, page: 0 }, PageButton { note: 101, page: 1 }]);
+    }
+
+    #[test]
+    fn tutorial_page_buttons_give_page_changes_for_autoplay() {
+        let n = |beat: f64, note: u8| TimelineNote { beat, len: 0.25, note, velocity: 127 };
+        let buttons = [PageButton { note: 100, page: 0 }, PageButton { note: 101, page: 1 }, PageButton { note: 102, page: 2 }];
+        // Vize: pagina 1 aan het begin (geen wissel), dan 2, nog eens 2 (telt niet), 3 en terug naar 1.
+        let tut = [n(4.0, 100), n(10.0, 45), n(34.5, 101), n(40.0, 101), n(84.0, 102), n(180.0, 100)];
+        let (start, changes) = tutorial_page_changes(&tut, &buttons, 4.0);
+        assert_eq!(start, 0);
+        assert_eq!(changes, vec![PageChange { beat: 30.5, page: 1 }, PageChange { beat: 80.0, page: 2 }, PageChange { beat: 176.0, page: 0 }]);
+        assert!(tutorial_page_changes(&[n(1.0, 45)], &buttons, 0.0).1.is_empty());
     }
 
     fn pitch_branch(lo: u8, hi: u8, pitch: i32) -> String {
