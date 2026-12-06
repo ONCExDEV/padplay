@@ -2451,10 +2451,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         if automated {
                             controls.clear();
                             support = Support::Unsupported;
-                            note = "geautomatiseerde Project Control-instellingen worden niet gevolgd";
+                            note = "geautomatiseerde Project Control-instellingen worden niet gevolgd".to_string();
                         }
                         b.project.controls.extend(controls);
-                        b.project.report.device(&name, support, note);
+                        b.project.report.device(&name, support, &note);
                     }
                     return;
                 }
