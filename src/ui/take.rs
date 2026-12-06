@@ -1,0 +1,850 @@
+//! Studio: een opname nakijken en verbeteren voordat hij in de indeling komt.
+//!
+//! Na het stoppen staat elke druk in een tijdlijn en een lijst. Per druk hoor je het stukje dat
+//! hij laat klinken en zie je het licht van de pad. Je kunt een druk naar een andere pad zetten,
+//! eerder of later leggen, weghalen, een vergeten druk toevoegen of vanaf een druk opnieuw
+//! inspelen (de rest erna blijft staan). Alles is ongedaan te maken; pas bij Toepassen verandert
+//! de indeling.
+
+use super::App;
+use super::pad_view::{self, PadOptions};
+use super::theme::{self, icon};
+use crate::device::{Frame, Pad, Rgb};
+use crate::game::record::{self, Press, RecQuantize, Recording, Take};
+use crate::lights::{LightFx, Shape};
+use crate::song::map;
+use crate::util::fmt_time;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+
+/// Wat een klik op een pad doet tijdens het nakijken.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum PadMode {
+    /// De gekozen druk naar deze pad zetten.
+    #[default]
+    Replace,
+    /// De (volgende) druk op deze pad kiezen en beluisteren.
+    Find,
+    /// Een nieuwe druk toevoegen op de plek van de afspeelkop.
+    Add,
+}
+
+/// Een opname die nagekeken wordt.
+pub(super) struct TakeReview {
+    pub take: Take,
+    /// Komt van een lege Launchpad: toepassen maakt een nieuwe versie.
+    pub blank: bool,
+    /// Afspelen: (klokstand bij `from`, from, tot).
+    play: Option<(f64, f64, f64)>,
+    /// Druk waarvan het licht het laatst is getoond tijdens afspelen.
+    lit: Option<usize>,
+    /// Songtijd van de afspeelkop (waar "toevoegen" een druk neerzet).
+    cursor: f64,
+    confirm_discard: bool,
+    pad_mode: PadMode,
+    /// Slepen in de tijdlijn: (druk, songtijd onder de muis).
+    drag: Option<(usize, f64)>,
+    /// De lijst naar de gekozen druk laten scrollen.
+    scroll_to: bool,
+}
+
+impl TakeReview {
+    pub fn new(take: Take, blank: bool) -> Self {
+        let cursor = take.from;
+        Self { take, blank, play: None, lit: None, cursor, confirm_discard: false, pad_mode: PadMode::default(), drag: None, scroll_to: true }
+    }
+}
+
+/// Tijd tot op honderdsten: 1:23.45
+fn fmt_precise(t: f64) -> String {
+    let t = t.max(0.0);
+    let m = (t / 60.0).floor();
+    format!("{}:{:05.2}", m as u64, t - m * 60.0)
+}
+
+/// Afstand in pixels waarbinnen je een druk in de tijdlijn pakt.
+const GRAB_PX: f32 = 7.0;
+
+impl App {
+    /// Kleur en lichtlagen die een druk straks krijgt: de bestaande pad als die er al is,
+    /// anders zoals nieuwe pads bij het opnemen worden.
+    fn take_look(&self, blank: bool, p: &Press) -> (Rgb, Vec<LightFx>, bool) {
+        let Some(s) = &self.game.song else { return (map::PLAIN, Vec::new(), true) };
+        if !blank && let Some(g) = s.map.group_at(p.1, p.2) {
+            let g = &s.map.groups[g];
+            return (g.color, g.lights.clone(), false);
+        }
+        let label = s.analysis.section_at_bar(s.analysis.bar_at(p.0.max(0.0))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.label);
+        let label_color = label.and_then(|l| s.map.label_colors.get(l).copied());
+        (super::studio::rec_color(self.cfg.rec_style, label_color), Vec::new(), true)
+    }
+
+    fn take_section_name(&self, t: f64) -> String {
+        let Some(s) = &self.game.song else { return String::new() };
+        s.analysis.section_at_bar(s.analysis.bar_at(t.max(0.0))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.name.clone()).unwrap_or_default()
+    }
+
+    /// Het licht van druk `i` op het scherm (en de Launchpad) laten zien.
+    fn take_flash(&mut self, i: usize, now: f64) {
+        let Some(rv) = &self.editor.take else { return };
+        let Some(p) = rv.take.presses.get(i).copied() else { return };
+        let (color, layers, _) = self.take_look(rv.blank, &p);
+        self.editor.rec_page = p.1;
+        if layers.is_empty() {
+            let fx = LightFx::new(Shape::Ripple, if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color });
+            self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
+        } else {
+            self.editor.fx_engine.trigger_layers(&layers, p.2, now, 1.0);
+        }
+    }
+
+    fn take_stop_play(&mut self) {
+        let Some(rv) = &mut self.editor.take else { return };
+        if rv.play.take().is_some()
+            && let Some(a) = &self.game.audio
+        {
+            a.stop_all();
+        }
+        rv.lit = None;
+    }
+
+    /// Van `from` tot `until` afspelen; de lichten en de keuze lopen mee.
+    fn take_play_range(&mut self, from: f64, until: f64, now: f64) {
+        let Some(rv) = &mut self.editor.take else { return };
+        if until <= from + 1e-3 {
+            return;
+        }
+        rv.play = Some((now, from, until));
+        rv.lit = None;
+        rv.cursor = from;
+        if let Some(a) = &self.game.audio {
+            a.play_seconds(from, until, true);
+        }
+    }
+
+    /// Een druk kiezen en (desgewenst) meteen het stukje met zijn licht laten horen.
+    fn take_select(&mut self, i: usize, listen: bool, now: f64) {
+        let Some(rv) = &mut self.editor.take else { return };
+        if i >= rv.take.presses.len() {
+            return;
+        }
+        rv.take.selected = Some(i);
+        rv.scroll_to = true;
+        rv.confirm_discard = false;
+        rv.cursor = rv.take.presses[i].0;
+        self.editor.rec_page = rv.take.presses[i].1;
+        if listen {
+            self.take_listen(i, now);
+        }
+    }
+
+    /// Het stukje van druk `i` beluisteren, met zijn licht.
+    fn take_listen(&mut self, i: usize, now: f64) {
+        let Some(seg) = self.editor.take.as_ref().and_then(|rv| rv.take.segment(i)) else { return };
+        self.take_stop_play();
+        self.take_play_range(seg.0, seg.1, now);
+    }
+
+    /// Alles vanaf de gekozen druk (of het begin) afspelen, of stoppen.
+    fn take_toggle_play(&mut self, now: f64) {
+        let Some(rv) = &self.editor.take else { return };
+        if rv.play.is_some() {
+            self.take_stop_play();
+            return;
+        }
+        let from = rv.take.selected.and_then(|i| rv.take.presses.get(i)).map(|p| p.0).unwrap_or(rv.take.from);
+        let end = rv.take.end;
+        self.take_play_range(from, end, now);
+    }
+
+    fn take_update(&mut self, now: f64) {
+        let Some(rv) = &mut self.editor.take else { return };
+        let Some((clock, from, until)) = rv.play else { return };
+        let t = from + (now - clock);
+        rv.cursor = t.min(until);
+        if t >= until {
+            rv.play = None;
+            rv.lit = None;
+            if let Some(a) = &self.game.audio {
+                a.stop_all();
+            }
+            return;
+        }
+        let idx = rv.take.at_time(t);
+        if idx != rv.lit {
+            rv.lit = idx;
+            if let Some(i) = idx {
+                rv.take.selected = Some(i);
+                rv.scroll_to = true;
+                self.take_flash(i, now);
+            }
+        }
+    }
+
+    /// Een pad gedrukt (op het scherm of op de Launchpad).
+    fn take_pad(&mut self, pad: Pad, now: f64) {
+        if let Some(i) = pad.right_index() {
+            self.editor.rec_page = i.min(map::MAX_PAGES - 1);
+            return;
+        }
+        if !pad.is_grid() {
+            return;
+        }
+        let page = self.editor.rec_page;
+        let blank = self.editor.take.as_ref().is_some_and(|rv| rv.blank);
+        // Drums klinken gewoon mee, maar horen niet bij de opname.
+        if !blank && let Some((k, layers)) = self.game.song.as_ref().and_then(|s| Some((s.map.kit_pad_at(pad)?, s.map.kit.as_ref()?.pads.get(s.map.kit_pad_at(pad)?)?.lights.clone()))) {
+            self.game.play_kit_sound(k, 0.9);
+            self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
+            return;
+        }
+        if !blank && self.game.song.as_ref().is_some_and(|s| s.map.in_kit_zone(pad)) {
+            return;
+        }
+        let Some(rv) = &mut self.editor.take else { return };
+        match (rv.pad_mode, rv.take.selected) {
+            (PadMode::Replace, Some(i)) => {
+                // Zelfde pad = niets veranderd; je hoort hem in beide gevallen.
+                rv.take.set_pad(i, page, pad);
+                self.take_listen(i, now);
+            }
+            (PadMode::Add, _) => {
+                let t = rv.cursor;
+                match rv.take.insert(t, page, pad) {
+                    Some(i) => {
+                        rv.scroll_to = true;
+                        self.take_listen(i, now);
+                    }
+                    None => self.toast_info("Hier kan geen druk bij: te dicht op een andere druk of buiten de opname"),
+                }
+            }
+            _ => match rv.take.next_on_pad(page, pad, rv.take.selected) {
+                Some(i) => self.take_select(i, true, now),
+                None => self.toast_info(format!("Geen druk op {} (pagina {})", pad_view::pad_name(pad), page + 1)),
+            },
+        }
+    }
+
+    fn take_nudge(&mut self, forward: bool, now: f64) {
+        let q = self.cfg.rec_quantize;
+        let Some(s) = &self.game.song else { return };
+        let Some(rv) = &mut self.editor.take else { return };
+        let Some(i) = rv.take.selected else { return };
+        let t = rv.take.presses[i].0;
+        let to = record::grid_step(&s.analysis, t, q, forward);
+        if rv.take.move_to(i, to).is_some() {
+            self.take_listen(i, now);
+        } else {
+            self.toast_info(if forward { "Verder kan niet: de volgende druk zit ervoor" } else { "Eerder kan niet: de vorige druk zit ervoor" });
+        }
+    }
+
+    fn take_step(&mut self, forward: bool, now: f64) {
+        let Some(rv) = &self.editor.take else { return };
+        let n = rv.take.presses.len();
+        if n == 0 {
+            return;
+        }
+        let i = match rv.take.selected {
+            Some(i) if forward => (i + 1).min(n - 1),
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        };
+        self.take_select(i, true, now);
+    }
+
+    fn take_remove(&mut self) {
+        let Some(rv) = &mut self.editor.take else { return };
+        let Some(i) = rv.take.selected else { return };
+        let p = rv.take.presses[i];
+        if rv.take.remove(i) {
+            rv.scroll_to = true;
+            self.take_stop_play();
+            self.toast_info(format!("Druk op {} ({}) weggehaald", pad_view::pad_name(p.2), fmt_precise(p.0)));
+        }
+    }
+
+    fn take_undo(&mut self, redo: bool) {
+        let Some(rv) = &mut self.editor.take else { return };
+        let ok = if redo { rv.take.redo() } else { rv.take.undo() };
+        rv.scroll_to = true;
+        if ok {
+            self.take_stop_play();
+            self.toast_info(if redo { "Opnieuw gedaan" } else { "Ongedaan gemaakt" });
+        }
+    }
+
+    /// Opnieuw inspelen vanaf druk `i` (of verder na het einde als `i` None is). Het liedje
+    /// begint een paar tellen ervoor; wat je na het stoppen niet opnieuw speelde, blijft staan.
+    fn take_punch(&mut self, i: Option<usize>, now: f64) {
+        let Some(s) = &self.game.song else { return };
+        let dur = s.analysis.duration;
+        let lead = (s.analysis.beat_period() * 2.0).max(0.8);
+        let count_in = if self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
+        let Some(rv) = self.editor.take.take() else { return };
+        let from = match i {
+            Some(i) => rv.take.punch_start(i, lead),
+            None => rv.take.end,
+        };
+        if from >= dur - 0.25 {
+            self.editor.take = Some(rv);
+            self.toast_info("Het liedje is daar al afgelopen");
+            return;
+        }
+        if let Some(a) = &self.game.audio {
+            a.stop_all();
+        }
+        let page = i.or(rv.take.presses.len().checked_sub(1)).and_then(|k| rv.take.presses.get(k)).map(|p| p.1).unwrap_or(0);
+        self.editor.rec_blank = rv.blank;
+        self.editor.rec_page = page;
+        self.editor.rec_last_beat = None;
+        self.editor.fx_engine.clear();
+        self.game.stop();
+        self.editor.rec = Some(Recording::punch_in(rv.take, from, now, count_in));
+        self.toast_info(format!("Opnieuw inspelen vanaf {} · Esc of Stop = terug naar nakijken", fmt_time(from)));
+    }
+
+    fn take_discard(&mut self) {
+        let Some(rv) = &mut self.editor.take else { return };
+        if !rv.confirm_discard {
+            rv.confirm_discard = true;
+            return;
+        }
+        self.take_stop_play();
+        self.editor.take = None;
+        self.editor.fx_engine.clear();
+        self.toast_info("Opname weggegooid · de indeling is niet veranderd");
+    }
+
+    /// Toetsen tijdens het nakijken. Geeft true als de toets gebruikt is.
+    pub(super) fn take_key(&mut self, key: egui::Key, m: egui::Modifiers, now: f64) -> bool {
+        use egui::Key;
+        if self.editor.rec.is_some() || self.editor.take.is_none() {
+            return false;
+        }
+        match key {
+            Key::Z if m.command => self.take_undo(m.shift),
+            Key::Y if m.command => self.take_undo(true),
+            Key::Delete | Key::Backspace => self.take_remove(),
+            _ if m.command => return false,
+            Key::ArrowLeft if m.shift => self.take_nudge(false, now),
+            Key::ArrowRight if m.shift => self.take_nudge(true, now),
+            Key::ArrowLeft | Key::ArrowUp => self.take_step(false, now),
+            Key::ArrowRight | Key::ArrowDown => self.take_step(true, now),
+            Key::Enter => {
+                if let Some(i) = self.editor.take.as_ref().and_then(|rv| rv.take.selected) {
+                    self.take_listen(i, now);
+                }
+            }
+            Key::Space => self.take_toggle_play(now),
+            Key::Escape => {
+                let playing = self.editor.take.as_ref().is_some_and(|rv| rv.play.is_some());
+                if playing {
+                    self.take_stop_play();
+                } else if let Some(rv) = &mut self.editor.take {
+                    rv.confirm_discard = false;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // =====================================================================
+    // Scherm
+    // =====================================================================
+
+    pub(super) fn take_view(&mut self, ui: &mut egui::Ui, now: f64) {
+        for ev in std::mem::take(&mut self.studio_events).into_iter().filter(|e| e.pressed) {
+            self.take_pad(ev.pad, now);
+        }
+        self.take_update(now);
+        let Some(rv) = &self.editor.take else { return };
+        let blank = rv.blank;
+        let n = rv.take.presses.len();
+        let playing = rv.play.is_some();
+        let (can_undo, can_redo) = (rv.take.can_undo(), rv.take.can_redo());
+        let selected = rv.take.selected;
+        let confirm = rv.confirm_discard;
+        let mut pad_mode = rv.pad_mode;
+
+        // ---- Kop ----
+        #[derive(PartialEq)]
+        enum Act {
+            None,
+            Apply,
+            Discard,
+            Play,
+            Undo,
+            Redo,
+            More,
+        }
+        let mut act = Act::None;
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(theme::strong("Opname nakijken").size(17.0));
+                ui.add_space(6.0);
+                theme::chip(ui, if blank { theme::ACCENT() } else { theme::MUTED() }, if blank { "Wordt een nieuwe versie" } else { "Over je huidige indeling" });
+                ui.add_space(6.0);
+                let (from, end) = self.editor.take.as_ref().map(|rv| (rv.take.from, rv.take.end)).unwrap_or_default();
+                ui.label(theme::dim(format!("{n} drukken · {} – {}", fmt_time(from), fmt_time(end))));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(n > 0, |ui| {
+                        if theme::primary_button(ui, icon::CHECK, if blank { "Opslaan als versie" } else { "Toepassen" })
+                            .on_hover_text("Zet de opname zoals hij nu is in de indeling. Ook daarna nog ongedaan te maken.")
+                            .clicked()
+                        {
+                            act = Act::Apply;
+                        }
+                    });
+                    let label = if confirm { "Echt weggooien?" } else { "Weggooien" };
+                    if theme::button(ui, icon::DELETE, label).on_hover_text("De opname laten vallen; de indeling blijft zoals hij was").clicked() {
+                        act = Act::Discard;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, if playing { icon::STOP } else { icon::PLAY }, if playing { "Stop" } else { "Afspelen" })
+                    .on_hover_text("Speelt vanaf de gekozen druk met de lichten mee (spatie)")
+                    .clicked()
+                {
+                    act = Act::Play;
+                }
+                ui.add_enabled_ui(can_undo, |ui| {
+                    if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
+                        act = Act::Undo;
+                    }
+                });
+                ui.add_enabled_ui(can_redo, |ui| {
+                    if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
+                        act = Act::Redo;
+                    }
+                });
+                ui.add_space(8.0);
+                if theme::button(ui, icon::RECORD, "Verder opnemen").on_hover_text("Na het einde van deze opname verder inspelen").clicked() {
+                    act = Act::More;
+                }
+                ui.add_space(12.0);
+                ui.label(theme::overline("Schuiven per"));
+                let names: Vec<&str> = RecQuantize::ALL.iter().map(|q| q.name()).collect();
+                let cur = RecQuantize::ALL.iter().position(|q| *q == self.cfg.rec_quantize).unwrap_or(0);
+                if let Some(i) = theme::segmented(ui, &names, cur, &["Kleine stapjes van 20 ms", "Naar de vorige/volgende halve tel", "Naar de vorige/volgende tel"]) {
+                    self.cfg.rec_quantize = RecQuantize::ALL[i];
+                }
+                ui.add_space(12.0);
+                ui.label(theme::overline("Klik op een pad"));
+                let cur = match pad_mode {
+                    PadMode::Replace => 0,
+                    PadMode::Find => 1,
+                    PadMode::Add => 2,
+                };
+                if let Some(i) = theme::segmented(
+                    ui,
+                    &["Vervangt", "Zoekt", "Voegt toe"],
+                    cur,
+                    &["De gekozen druk gaat naar de pad die je klikt", "Kiest de druk die op die pad staat (nog eens klikken = de volgende)", "Zet een nieuwe druk op de plek van de afspeelkop"],
+                ) {
+                    pad_mode = [PadMode::Replace, PadMode::Find, PadMode::Add][i];
+                }
+                theme::info(
+                    ui,
+                    "Niets is al veranderd: pas bij Toepassen komt de opname in de indeling.\n\
+                     ←/→ = vorige/volgende druk · Shift+←/→ = eerder/later\n\
+                     Enter = beluisteren · Spatie = afspelen · Delete = weghalen\n\
+                     Ctrl+Z / Ctrl+Y = ongedaan maken / opnieuw",
+                );
+            });
+        });
+        if let Some(rv) = &mut self.editor.take {
+            rv.pad_mode = pad_mode;
+        }
+        match act {
+            Act::Apply => {
+                self.apply_take();
+                return;
+            }
+            Act::Discard => {
+                self.take_discard();
+                if self.editor.take.is_none() {
+                    return;
+                }
+            }
+            Act::Play => self.take_toggle_play(now),
+            Act::Undo => self.take_undo(false),
+            Act::Redo => self.take_undo(true),
+            Act::More => {
+                self.take_punch(None, now);
+                return;
+            }
+            Act::None => {}
+        }
+        ui.add_space(12.0);
+
+        // ---- Raster ----
+        let avail = ui.available_size();
+        let grid = (avail.y - 40.0).min(avail.x * 0.42).clamp(240.0, 520.0);
+        let page = self.editor.rec_page;
+        let Some(rv) = &self.editor.take else { return };
+        let presses = rv.take.presses.clone();
+        let looks: Vec<(Rgb, Vec<LightFx>, bool)> = presses.iter().map(|p| self.take_look(blank, p)).collect();
+        let mut frame = Frame::default();
+        let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
+        let mut counts: Vec<(Pad, usize)> = Vec::new();
+        for (k, p) in presses.iter().enumerate() {
+            if p.1 != page {
+                continue;
+            }
+            let c = if looks[k].0 == map::PLAIN { Rgb::new(150, 150, 160) } else { looks[k].0 };
+            let c = c.scale(if selected == Some(k) { 0.9 } else { 0.4 });
+            frame.set(p.2, c);
+            dev_extra.push((p.2, c));
+            match counts.iter_mut().find(|(q, _)| *q == p.2) {
+                Some(e) => e.1 += 1,
+                None => counts.push((p.2, 1)),
+            }
+        }
+        if !blank
+            && let Some(s) = &self.game.song
+            && let Some(kit) = &s.map.kit
+        {
+            for kp in &kit.pads {
+                frame.set(kp.pad, kp.color.scale(0.25));
+                dev_extra.push((kp.pad, kp.color.scale(0.25)));
+            }
+        }
+        self.editor.fx_engine.render(&mut frame, now, None);
+        let used_pages = presses.iter().map(|p| p.1 + 1).max().unwrap_or(1);
+        for pg in 0..8u8 {
+            let on = presses.iter().any(|p| p.1 == pg);
+            frame.set(
+                Pad::right(pg),
+                if pg == page {
+                    Rgb::new(255, 255, 255).scale(0.7)
+                } else if on {
+                    Rgb::new(90, 90, 104)
+                } else if pg < used_pages.max(page + 1) {
+                    Rgb::new(30, 30, 36)
+                } else {
+                    Rgb::new(14, 14, 18)
+                },
+            );
+        }
+        let sel_pad: Vec<Pad> = selected.and_then(|i| presses.get(i)).filter(|p| p.1 == page).map(|p| vec![p.2]).unwrap_or_default();
+        let text_fn = |p: Pad| -> Option<String> { counts.iter().find(|(q, c)| *q == p && *c > 1).map(|(_, c)| format!("{c}×")) };
+        let opts = PadOptions { selected: &sel_pad, pad_text: Some(&text_fn), ..Default::default() };
+        self.studio_frame = Some(self.studio_device(&frame, page, !blank, &dev_extra, now));
+        let mut clicked: Vec<Pad> = Vec::new();
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
+                clicked = r.pressed;
+                ui.add_space(6.0);
+                ui.label(theme::small_label(match pad_mode {
+                    PadMode::Replace => "Klik een pad: de gekozen druk gaat daarheen. Rechterknoppen = pagina.",
+                    PadMode::Find => "Klik een pad om zijn druk te kiezen en te horen. Rechterknoppen = pagina.",
+                    PadMode::Add => "Klik een pad: nieuwe druk op de plek van de afspeelkop. Rechterknoppen = pagina.",
+                }));
+            });
+            ui.add_space(20.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                self.take_details(ui, &presses, &looks, now);
+                ui.add_space(12.0);
+                self.take_timeline(ui, &presses, &looks, now);
+                ui.add_space(12.0);
+                self.take_list(ui, &presses, &looks, now);
+            });
+        });
+        for p in clicked {
+            self.take_pad(p, now);
+        }
+    }
+
+    fn take_details(&mut self, ui: &mut egui::Ui, presses: &[Press], looks: &[(Rgb, Vec<LightFx>, bool)], now: f64) {
+        let Some(rv) = &self.editor.take else { return };
+        let sel = rv.take.selected.filter(|i| *i < presses.len());
+        let seg = sel.and_then(|i| rv.take.segment(i));
+        let step_name = match self.cfg.rec_quantize {
+            RecQuantize::Off => "20 ms",
+            RecQuantize::Half => "½ tel",
+            RecQuantize::Beat => "1 tel",
+        };
+        #[derive(PartialEq)]
+        enum Act {
+            None,
+            Prev,
+            Next,
+            Listen,
+            Earlier,
+            Later,
+            Remove,
+            Punch,
+        }
+        let mut act = Act::None;
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(i) = sel else {
+                ui.label(theme::strong("Geen druk gekozen"));
+                ui.label(theme::small_label("Kies een druk in de tijdlijn of de lijst, of klik een pad met 'Zoekt'."));
+                return;
+            };
+            let p = presses[i];
+            let (color, layers, new) = &looks[i];
+            ui.horizontal(|ui| {
+                ui.label(theme::overline(&format!("Druk {} van {}", i + 1, presses.len())));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(i + 1 < presses.len(), |ui| {
+                        if theme::icon_button(ui, icon::NEXT, "Volgende druk (→)").clicked() {
+                            act = Act::Next;
+                        }
+                    });
+                    ui.add_enabled_ui(i > 0, |ui| {
+                        if theme::icon_button(ui, icon::PREV, "Vorige druk (←)").clicked() {
+                            act = Act::Prev;
+                        }
+                    });
+                });
+            });
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                let c = if *color == map::PLAIN { Color32::from_gray(120) } else { theme::led(*color) };
+                ui.painter().rect_filled(r, CornerRadius::same(6), c);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(fmt_precise(p.0)).size(26.0).family(theme::semibold()).color(theme::TEXT()));
+                    ui.label(theme::dim(format!("{} · pagina {} · {}", pad_view::pad_name(p.2), p.1 + 1, self.take_section_name(p.0))));
+                });
+            });
+            ui.add_space(4.0);
+            if let Some((a, b)) = seg {
+                ui.label(theme::small_label(format!("Geluid: {:.2} s, tot {}", b - a, fmt_precise(b))));
+            }
+            let light = if layers.is_empty() {
+                if *new { "Licht: nieuwe pad, nog zonder effect (kies het later in Lichten)".to_string() } else { "Licht: alleen de padkleur".to_string() }
+            } else {
+                format!("Licht: {}", layers.iter().map(|l| l.summary()).collect::<Vec<_>>().join(" + "))
+            };
+            ui.label(theme::small_label(light));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, icon::SPEAKER, "Beluisteren").on_hover_text("Het stukje van deze druk, met zijn licht (Enter)").clicked() {
+                    act = Act::Listen;
+                }
+                if theme::button(ui, icon::PREV, "Eerder").on_hover_text(format!("{step_name} eerder (Shift+←)")).clicked() {
+                    act = Act::Earlier;
+                }
+                if theme::button(ui, icon::NEXT, "Later").on_hover_text(format!("{step_name} later (Shift+→)")).clicked() {
+                    act = Act::Later;
+                }
+                if theme::button(ui, icon::DELETE, "Weghalen").on_hover_text("Deze druk weg: het stukje ervoor klinkt dan door (Delete)").clicked() {
+                    act = Act::Remove;
+                }
+                if theme::button(ui, icon::RECORD, "Opnieuw vanaf hier")
+                    .on_hover_text("Speel vanaf deze druk opnieuw in. Het liedje begint een paar tellen ervoor;\nwat na je stop nog kwam, blijft staan.")
+                    .clicked()
+                {
+                    act = Act::Punch;
+                }
+            });
+        });
+        match (act, sel) {
+            (Act::Prev, _) => self.take_step(false, now),
+            (Act::Next, _) => self.take_step(true, now),
+            (Act::Listen, Some(i)) => self.take_listen(i, now),
+            (Act::Earlier, _) => self.take_nudge(false, now),
+            (Act::Later, _) => self.take_nudge(true, now),
+            (Act::Remove, _) => self.take_remove(),
+            (Act::Punch, Some(i)) => self.take_punch(Some(i), now),
+            _ => {}
+        }
+    }
+
+    /// Tijdlijn van de opname: elk gekleurd blok is het stukje dat een druk laat klinken.
+    /// Klik = kiezen en horen, slepen = verplaatsen.
+    fn take_timeline(&mut self, ui: &mut egui::Ui, presses: &[Press], looks: &[(Rgb, Vec<LightFx>, bool)], now: f64) {
+        let Some(s) = &self.game.song else { return };
+        let Some(rv) = &self.editor.take else { return };
+        let (from, end) = (rv.take.from, rv.take.end.max(rv.take.from + 0.1));
+        let pad = ((end - from) * 0.01).max(0.05);
+        let (v0, v1) = (from - pad, end + pad);
+        let sel = rv.take.selected;
+        let drag = rv.drag;
+        let cursor = rv.cursor;
+        let playing = rv.play.is_some();
+        let bands: Vec<(f64, f64, Color32)> = s
+            .analysis
+            .sections
+            .iter()
+            .map(|sec| {
+                let a = s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0);
+                let b = s.analysis.bar_end(sec.end_bar.saturating_sub(1));
+                (a, b, theme::led(s.map.label_colors.get(sec.label).copied().unwrap_or_default()))
+            })
+            .collect();
+        let q = self.cfg.rec_quantize;
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 92.0), Sense::click_and_drag());
+        let inner = rect.shrink2(Vec2::new(12.0, 12.0));
+        let x_of = |t: f64| inner.left() + ((t - v0) / (v1 - v0)) as f32 * inner.width();
+        let t_of = |x: f32| v0 + ((x - inner.left()) / inner.width()) as f64 * (v1 - v0);
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
+        let lane = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + 14.0), Pos2::new(inner.right(), inner.bottom() - 10.0));
+        for &(a, b, c) in &bands {
+            if b < v0 || a > v1 {
+                continue;
+            }
+            p.rect_filled(Rect::from_min_max(Pos2::new(x_of(a.max(v0)), inner.bottom() - 3.0), Pos2::new(x_of(b.min(v1)) - 1.0, inner.bottom())), 1.0, c.gamma_multiply(0.7));
+        }
+        // Tellen als fijne streepjes (alleen als ze niet te dicht op elkaar zitten).
+        let beat_px = (s.analysis.beat_period() / (v1 - v0)) as f32 * inner.width();
+        if beat_px > 5.0 {
+            for &b in s.analysis.beats.iter().filter(|b| **b >= v0 && **b <= v1) {
+                p.line_segment([Pos2::new(x_of(b), lane.bottom()), Pos2::new(x_of(b), lane.bottom() + 4.0)], Stroke::new(1.0, theme::line(0.25)));
+            }
+        }
+        for (k, pr) in presses.iter().enumerate() {
+            let next = presses.get(k + 1).map(|n| n.0).unwrap_or(end);
+            let x0 = x_of(pr.0);
+            let x1 = x_of(next).max(x0 + 1.0);
+            let c = if looks[k].0 == map::PLAIN { Color32::from_gray(150) } else { theme::led(looks[k].0) };
+            let is_sel = sel == Some(k);
+            let block = Rect::from_min_max(Pos2::new(x0, lane.top()), Pos2::new(x1 - 1.0, lane.bottom()));
+            p.rect_filled(block, 3.0, c.gamma_multiply(if is_sel { 0.55 } else { 0.22 }));
+            if is_sel {
+                p.rect_stroke(block, 3.0, Stroke::new(1.5, theme::TEXT()), StrokeKind::Inside);
+            }
+            p.line_segment([Pos2::new(x0, lane.top() - 4.0), Pos2::new(x0, lane.bottom())], Stroke::new(if is_sel { 2.5 } else { 1.5 }, c));
+            if x1 - x0 > 26.0 {
+                p.text(Pos2::new(x0 + 4.0, lane.top() + 3.0), Align2::LEFT_TOP, format!("{}", k + 1), FontId::proportional(10.0), theme::TEXT().gamma_multiply(if is_sel { 1.0 } else { 0.6 }));
+            }
+        }
+        if let Some((k, t)) = drag {
+            let tq = record::quantize_time(&s.analysis, t, q);
+            let x = x_of(tq);
+            p.line_segment([Pos2::new(x, inner.top()), Pos2::new(x, lane.bottom())], Stroke::new(2.0, theme::ACCENT()));
+            p.text(Pos2::new(x + 4.0, inner.top()), Align2::LEFT_TOP, format!("{} → {}", k + 1, fmt_precise(tq)), FontId::proportional(10.5), theme::ACCENT());
+        }
+        let xc = x_of(cursor.clamp(v0, v1));
+        p.line_segment(
+            [Pos2::new(xc, rect.top() + 4.0), Pos2::new(xc, rect.bottom() - 4.0)],
+            Stroke::new(if playing { 2.0 } else { 1.0 }, theme::TEXT().gamma_multiply(if playing { 1.0 } else { 0.5 })),
+        );
+        p.text(Pos2::new(inner.left(), rect.top() + 6.0), Align2::LEFT_TOP, fmt_time(from), FontId::proportional(10.5), theme::FAINT());
+        p.text(Pos2::new(inner.right(), rect.top() + 6.0), Align2::RIGHT_TOP, fmt_time(end), FontId::proportional(10.5), theme::FAINT());
+
+        // ---- Bediening ----
+        let near = |pos: Pos2| -> Option<usize> {
+            presses.iter().enumerate().map(|(k, pr)| (k, (x_of(pr.0) - pos.x).abs())).filter(|(_, d)| *d <= GRAB_PX).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+        };
+        let hover = resp.hover_pos();
+        if let Some(h) = hover
+            && (near(h).is_some() || drag.is_some())
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        resp.clone().on_hover_text("Klik = druk kiezen en horen · sleep een streep = druk verplaatsen (volgt 'Schuiven per')");
+        let mut select: Option<usize> = None;
+        let mut set_cursor: Option<f64> = None;
+        let mut new_drag = drag;
+        let mut drop: Option<(usize, f64)> = None;
+        // Pakken op de plek waar de muis werd ingedrukt: slepen begint pas na een paar pixels.
+        if resp.drag_started()
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
+            && let Some(k) = near(pos)
+        {
+            new_drag = Some((k, presses[k].0));
+        }
+        if resp.dragged()
+            && let (Some((k, _)), Some(pos)) = (new_drag, resp.interact_pointer_pos())
+        {
+            new_drag = Some((k, t_of(pos.x).clamp(from, end)));
+        }
+        if resp.drag_stopped()
+            && let Some(d) = new_drag.take()
+        {
+            drop = Some(d);
+        }
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let t = t_of(pos.x).clamp(from, end);
+            match near(pos) {
+                Some(k) => select = Some(k),
+                None => {
+                    set_cursor = Some(t);
+                    select = rv.take.at_time(t);
+                }
+            }
+        }
+        let drop = drop.map(|(k, t)| (k, record::quantize_time(&s.analysis, t, q)));
+        if let Some(rv) = &mut self.editor.take {
+            rv.drag = new_drag;
+            if let Some(t) = set_cursor {
+                rv.cursor = t;
+            }
+        }
+        if let Some((k, t)) = drop {
+            let moved = self.editor.take.as_mut().and_then(|rv| rv.take.move_to(k, t));
+            if moved.is_some() {
+                self.take_listen(k, now);
+            }
+        } else if let Some(k) = select {
+            let keep_cursor = set_cursor;
+            self.take_select(k, true, now);
+            if let (Some(t), Some(rv)) = (keep_cursor, &mut self.editor.take) {
+                rv.cursor = t;
+            }
+        }
+    }
+
+    /// Alle drukken onder elkaar.
+    fn take_list(&mut self, ui: &mut egui::Ui, presses: &[Press], looks: &[(Rgb, Vec<LightFx>, bool)], now: f64) {
+        let sections: Vec<String> = presses.iter().map(|p| self.take_section_name(p.0)).collect();
+        let Some(rv) = &mut self.editor.take else { return };
+        let sel = rv.take.selected;
+        let scroll_to = std::mem::take(&mut rv.scroll_to);
+        let end = rv.take.end;
+        let mut pick: Option<usize> = None;
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if presses.is_empty() {
+                ui.label(theme::strong("Geen drukken meer"));
+                ui.label(theme::small_label("Voeg er een toe (klik op een pad met 'Voegt toe'), speel opnieuw in of maak ongedaan."));
+                return;
+            }
+            egui::ScrollArea::vertical().id_salt("take_list").auto_shrink([false, true]).max_height(ui.available_height().max(140.0)).show(ui, |ui| {
+                for (k, p) in presses.iter().enumerate() {
+                    let next = presses.get(k + 1).map(|n| n.0).unwrap_or(end);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                    let is_sel = sel == Some(k);
+                    let painter = ui.painter();
+                    if is_sel {
+                        painter.rect_filled(r, 6.0, theme::ACCENT_DIM());
+                    } else if resp.hovered() {
+                        painter.rect_filled(r, 6.0, theme::HOVER());
+                    }
+                    let c = if looks[k].0 == map::PLAIN { Color32::from_gray(150) } else { theme::led(looks[k].0) };
+                    let y = r.center().y;
+                    let txt = if is_sel { theme::TEXT() } else { theme::MUTED() };
+                    painter.text(Pos2::new(r.left() + 10.0, y), Align2::LEFT_CENTER, format!("{}", k + 1), FontId::monospace(11.0), theme::FAINT());
+                    painter.text(Pos2::new(r.left() + 42.0, y), Align2::LEFT_CENTER, fmt_precise(p.0), FontId::monospace(12.0), txt);
+                    painter.circle_filled(Pos2::new(r.left() + 124.0, y), 5.0, c);
+                    painter.text(Pos2::new(r.left() + 136.0, y), Align2::LEFT_CENTER, format!("{} · p{}", pad_view::pad_name(p.2), p.1 + 1), FontId::proportional(12.5), txt);
+                    painter.text(Pos2::new(r.left() + 250.0, y), Align2::LEFT_CENTER, &sections[k], FontId::proportional(12.0), theme::FAINT());
+                    painter.text(Pos2::new(r.right() - 10.0, y), Align2::RIGHT_CENTER, format!("{:.2} s", next - p.0), FontId::monospace(11.0), theme::FAINT());
+                    if resp.clicked() {
+                        pick = Some(k);
+                    }
+                    if is_sel && scroll_to {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
+            });
+        });
+        if let Some(k) = pick {
+            self.take_select(k, true, now);
+        }
+    }
+}

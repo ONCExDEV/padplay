@@ -13,6 +13,7 @@ mod profiles;
 mod projects;
 mod settings;
 mod studio;
+mod take;
 mod theme;
 mod versions;
 
@@ -494,6 +495,9 @@ impl App {
             let job = self.load_job.take().unwrap();
             match res {
                 Ok(song) => {
+                    // Een opname die nog nagekeken werd gaat eerst in het vorige liedje.
+                    let now = self.now();
+                    self.settle_recording(now);
                     // Versies van dit liedje (de loader zette de actieve versie al klaar).
                     if self.versions_dirty
                         && let Some(old) = &self.game.song
@@ -948,6 +952,8 @@ impl App {
             let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
             use egui::Key;
             match key {
+                // Opname nakijken: eigen sneltoetsen (ongedaan maken, weghalen, schuiven, afspelen).
+                _ if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Record && self.take_key(key, modifiers, now) => {}
                 // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
                 Key::Backspace | Key::Z if self.tab == Tab::Studio && self.editor.rec.is_some() && (key == Key::Backspace || (modifiers.command && !modifiers.shift)) => self.rec_back(now),
                 Key::Z if modifiers.command && self.tab == Tab::Studio && self.editor.rec.is_none() => {

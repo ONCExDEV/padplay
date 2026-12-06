@@ -56,10 +56,8 @@ impl App {
 
     /// Een versie gaan spelen (None = automatisch gemaakt).
     pub(super) fn activate_version(&mut self, i: Option<usize>) {
-        if self.editor.rec.is_some() {
-            let now = self.now();
-            self.stop_recording(now);
-        }
+        let now = self.now();
+        self.settle_recording(now);
         self.protect_unsaved();
         let Some(s) = &self.game.song else { return };
         let m = match i.and_then(|i| self.versions.list.get(i)) {
@@ -88,10 +86,8 @@ impl App {
 
     /// Nieuwe versie vanaf een lege Launchpad: naar Opnemen, klaar om vanaf het begin in te spelen.
     pub(super) fn new_blank_version(&mut self) {
-        if self.editor.rec.is_some() {
-            let now = self.now();
-            self.stop_recording(now);
-        }
+        let now = self.now();
+        self.settle_recording(now);
         self.protect_unsaved();
         self.save_versions();
         self.game.stop();

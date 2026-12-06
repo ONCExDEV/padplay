@@ -107,6 +107,8 @@ pub struct EditorState {
     pub rec_page: u8,
     /// Opnemen vanaf een lege Launchpad: wordt een nieuwe versie.
     pub rec_blank: bool,
+    /// Afgeronde opname die nog nagekeken wordt (nog niet in de indeling).
+    pub take: Option<super::take::TakeReview>,
     // ---- Kopiëren / slepen ----
     /// Gekopieerde stijl: padkleur + lichtlagen.
     clip: Option<(Rgb, Vec<LightFx>)>,
@@ -154,6 +156,7 @@ impl Default for EditorState {
             rec_last_beat: None,
             rec_page: 0,
             rec_blank: false,
+            take: None,
             clip: None,
             grid_hover: None,
             menu_pad: None,

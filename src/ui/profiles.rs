@@ -88,10 +88,8 @@ impl App {
 
     /// Lege Launchpad voor het geladen liedje: alle stukjes liggen klaar, nog op geen enkele pad.
     pub(super) fn new_blank_profile(&mut self) {
-        if self.editor.rec.is_some() {
-            let now = self.now();
-            self.stop_recording(now);
-        }
+        let now = self.now();
+        self.settle_recording(now);
         self.protect_unsaved();
         let Some(s) = &self.game.song else { return };
         let m = SongMap::blank(&s.analysis, self.cfg.difficulty);

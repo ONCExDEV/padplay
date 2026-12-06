@@ -686,6 +686,41 @@ Niet getest: het venster zelf (alleen gebouwd, niet op het scherm bekeken) en te
 Beperking: een tekening in een preset-combinatie of in de lichten van geïmporteerde projecten kan nog
 niet.
 
+## Opname nakijken (Studio → Opnemen)
+
+Na het stoppen gaat een opname niet meer direct in de indeling, maar eerst naar een nakijkscherm
+(`Take` in `src/game/record.rs`, scherm in `src/ui/take.rs`).
+
+- **Per druk**: tijd tot op honderdsten, pad en pagina, deel van het liedje, hoe lang het geluid
+  klinkt en welk licht de pad krijgt (bestaande pad: zijn kleur en lichtlagen; nieuwe pad: zoals
+  nieuwe pads bij het opnemen). Beluisteren speelt precies het stukje van die druk met zijn licht.
+- **Verbeteren**: een pad klikken zet de gekozen druk op die pad ("Vervangt"), of kiest de druk op
+  die pad ("Zoekt"), of voegt een druk toe op de afspeelkop ("Voegt toe"). Eerder/later schuiven
+  per 20 ms, halve tel of tel; slepen in de tijdlijn (klikt vast op hetzelfde raster). Een druk
+  blijft altijd tussen zijn buren. Weghalen.
+- **Opnieuw vanaf hier**: speelt vanaf een druk opnieuw in, met een paar tellen aanloop. Wat je
+  inspeelt vervangt alleen het stuk tot je stopt; wat erna kwam blijft staan. "Verder opnemen" gaat
+  na het einde verder. Stoppen tijdens het aftellen laat de opname zoals hij was.
+- **Ongedaan maken/opnieuw** (200 stappen, ook opnieuw inspelen is één stap). Toepassen is daarna
+  nog met Ctrl+Z in de Studio terug te draaien. Weggooien vraagt een tweede klik.
+- **Sneltoetsen**: ←/→ vorige/volgende druk, Shift+←/→ eerder/later, Enter beluisteren, Spatie
+  afspelen, Delete weghalen, Ctrl+Z/Ctrl+Y. De Launchpad werkt mee: pads en rechterknoppen doen
+  hetzelfde als op het scherm.
+- **Niets kwijt**: wisselen van liedje, versie of profiel past een opname die nog nagekeken wordt
+  eerst toe. Naar een ander tabblad gaan laat hem gewoon klaarstaan.
+
+Tests (`cargo test`: 272 geslaagd, 3 genegeerd), nieuw: `take_cleans_and_finds_segments`,
+`take_edits_can_be_undone_and_redone`, `moving_keeps_the_order_of_cuts`, `grid_steps_follow_beats`,
+`punching_in_replaces_only_the_part_you_play_again`, `a_fresh_recording_becomes_a_take`. Clippy en
+fmt schoon, release gebouwd.
+
+Op het scherm getest met de muis (release-build, liedje "#thatPOWER", alleen testopnames die daarna
+zijn weggegooid; de indeling is niet veranderd): opnemen en stoppen, druk kiezen in de lijst, druk op
+een andere pad zetten, Ctrl+Z, Delete, opnieuw inspelen vanaf een druk, slepen in de tijdlijn en
+weggooien. Slepen pakte eerst de streep niet (egui begint een sleep pas na een paar pixels); dat is
+hersteld en opnieuw getest. Niet getest: Toepassen en "Opslaan als versie" op het scherm (wel door de
+bestaande opnametests gedekt), "Voegt toe", en alles op de Mini MK3.
+
 ## Historische samenvatting bij commit 22d74a5
 
 | Status | Aantal onderdelen |
