@@ -536,6 +536,8 @@ pub struct Rt {
     /// Er is met de hand van pagina gewisseld: in Ableton overschrijft dat de automatisering, dus
     /// volgen de groepen tot de volgende start de gedeelde pagina.
     pages_overridden: bool,
+    /// Bezig met een Project Control-gebeurtenis (geen nieuwe gebeurtenis daarbinnen).
+    in_control_event: bool,
     /// Drukken waarbij een paginagroep op een andere pagina stond dan de gedeelde (diagnose).
     own_page_presses: u32,
     groups: Groups,
@@ -604,6 +606,7 @@ impl Rt {
             selected: HashMap::new(),
             group_pages,
             pages_overridden: false,
+            in_control_event: false,
             own_page_presses: 0,
             groups: Groups::new(),
             run_start: None,
@@ -796,16 +799,17 @@ impl Rt {
         }
     }
 
-    fn press_binding(&mut self, note: u8, velocity: u8, at: Instant) {
-        let mut controlled = false;
-        let mut stop_lights = false;
-        let mut reset_cycles = false;
-        let mut stop_transport = false;
-        for control in self.project.controls.iter().filter(|c| c.note == note) {
-            controlled = true;
+    /// Project Control-acties uitvoeren die bij deze knop of gebeurtenis horen. Geeft `true` als er
+    /// minstens één was.
+    fn run_controls(&mut self, hit: impl Fn(&ProjectControl) -> bool, at: Instant, allow_transport: bool) -> bool {
+        let mut any = false;
+        let (mut stop_lights, mut reset_cycles, mut stop_transport, mut page) = (false, false, false, None);
+        for control in self.project.controls.iter().filter(|c| hit(c)) {
+            any = true;
             stop_lights |= control.stop_lights;
             reset_cycles |= control.reset_cycles;
-            stop_transport |= control.stop_transport;
+            stop_transport |= control.stop_transport && allow_transport;
+            page = control.reset_page.or(page);
         }
         if stop_transport {
             self.stop_transport(at);
@@ -816,6 +820,33 @@ impl Rt {
         if reset_cycles {
             self.cycles.clear();
         }
+        // "Reset To Page" vóór de gewone binding: de knop speelt daarna op de nieuwe pagina
+        // (aanname; de volgorde in Ableton is niet gemeten).
+        if let Some(p) = page {
+            self.set_page_all(p);
+        }
+        any
+    }
+
+    /// Acties van Project Control die bij een gebeurtenis horen (afspelen, paginawissel).
+    fn control_event(&mut self, event: ControlEvent, at: Instant) {
+        if self.in_control_event || !self.project.controls.iter().any(|c| c.event.is_some()) {
+            return;
+        }
+        // Een paginasprong uit een paginawissel-actie mag niet opnieuw een paginawissel-actie starten.
+        self.in_control_event = true;
+        let matches = |e: Option<ControlEvent>| match (e, event) {
+            (Some(ControlEvent::PlaybackStartStop), ControlEvent::PlaybackStart | ControlEvent::PlaybackStop) => true,
+            (Some(e), ev) => e == ev,
+            (None, _) => false,
+        };
+        // Afspelen stoppen bij het starten of stoppen zelf zou zichzelf opheffen: alleen bij paginawissels.
+        self.run_controls(|c| matches(c.event), at, event == ControlEvent::PageChange);
+        self.in_control_event = false;
+    }
+
+    fn press_binding(&mut self, note: u8, velocity: u8, at: Instant) {
+        let controlled = self.run_controls(|c| c.event.is_none() && c.note == note, at, true);
         if let Some(&page) = self.page_notes.get(&note) {
             self.set_page_all(page);
             return;
@@ -997,6 +1028,7 @@ impl Rt {
         if page < self.project.pages.len() && page != self.page {
             self.page = page;
             self.dirty = true;
+            self.control_event(ControlEvent::PageChange, Instant::now());
         }
     }
 
@@ -1089,6 +1121,9 @@ impl Rt {
                 }
             }
         }
+        if self.run_start.is_some() || self.wait {
+            self.control_event(ControlEvent::PlaybackStart, t0);
+        }
         self.dirty = true;
     }
 
@@ -1102,7 +1137,7 @@ impl Rt {
     }
 
     fn transport_stop_note(&self, note: u8) -> bool {
-        self.project.controls.iter().any(|c| c.note == note && c.stop_transport)
+        self.project.controls.iter().any(|c| c.event.is_none() && c.note == note && c.stop_transport)
     }
 
     fn can_schedule_early(&self, what: What) -> bool {
@@ -1132,7 +1167,11 @@ impl Rt {
         self.steps.clear();
         self.step_hits.clear();
         self.wrong.fill(None);
+        let was_running = self.run_start.is_some() || self.wait;
         self.end_run();
+        if was_running {
+            self.control_event(ControlEvent::PlaybackStop, at);
+        }
     }
 
     /// Alles stil en uit. `reset` zet ook de pagina terug naar het begin.
@@ -1760,6 +1799,30 @@ mod tests {
         rt.press(36, 127, t + Duration::from_secs(2));
         rt.process(t + Duration::from_secs(2));
         assert_eq!(rt.leds[36], 5);
+    }
+
+    #[test]
+    fn project_control_reset_to_page_and_page_change_event() {
+        let mut p = project();
+        p.controls.push(ProjectControl { note: 29, reset_page: Some(0), ..Default::default() });
+        p.controls.push(ProjectControl { stop_lights: true, event: Some(ControlEvent::PageChange), ..Default::default() });
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.press(36, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds[36], 5);
+        // Paginaknop: de pagina wisselt en de gebeurtenis "bij paginawissel" wist het effectlicht.
+        rt.press(101, 127, t);
+        assert_eq!(rt.page, 1);
+        assert!(rt.leds.iter().all(|&led| led == 0));
+        // "Naar pagina" met knop 29, en die knop telt niet als knop zonder functie.
+        rt.press(29, 127, t);
+        assert_eq!(rt.page, 0);
+        assert!(rt.unbound().is_empty());
+        // Een gebeurtenis-actie hoort niet bij een knop (noot 0 is geen trigger).
+        rt.press(101, 127, t);
+        rt.press(0, 127, t);
+        assert_eq!(rt.page, 1);
     }
 
     #[test]

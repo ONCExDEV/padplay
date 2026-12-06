@@ -5,6 +5,31 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Project Control volledig per functie (omzetversie 33)
+
+- `kaskobi::project_controls` leest alle acht functies en meldt ze afzonderlijk: nagebootst, niet nodig in PadPlay, of ontbrekend.
+- **Nieuw nagebootst:**
+  - "Reset To Page" (`live.text[33]`, pagina `live.dial[3]`, trigger `umenu[8]`) wordt `ProjectControl.reset_page`;
+  - de gebeurtenistriggers bij afspeelstart, afspeelstop, beide en paginawissel (`ProjectControl.event`).
+- **Runtime:**
+  - `Rt::run_controls` voert knopacties uit vóór de gewone binding;
+  - `Rt::control_event` reageert op `set_page`, `start` en `stop_transport`;
+  - binnen een gebeurtenis start geen nieuwe gebeurtenis;
+  - "afspelen stoppen" werkt bij een afspeelgebeurtenis niet.
+- **Niet nodig, met reden in het rapport:**
+  - automatisering weer aan: PadPlay volgt de automatisering altijd;
+  - opnemen in Ableton;
+  - tempo terugzetten: het tempo staat vast;
+  - kleurtabel voor Video Palette.
+- **Ontbreekt nog:**
+  - afspelen starten of omschakelen vanaf een knop;
+  - triggers bij spoorkeuze in Ableton.
+- **Corpus:** in alle 9 sets staan "Reset To Page" en "Reset Tempo" uit. De gebruikte functies (lichten stoppen, tellers resetten, afspelen stoppen) waren al nagebootst. Het rapport zegt dat nu precies, in plaats van "overige functies ontbreken".
+- **Controle:**
+  - 322 unit-tests;
+  - corpus- en JY-rapport (`target/v33pc-verified*`) zonder regressie tegenover v32;
+  - de volgorde "pagina eerst, dan de binding" is een aanname, niet gemeten in Ableton.
+
 ## Kleuren, verlopen, presets bewerken en randlicht (2026-12-06, ongewijzigde omzetversie 32)
 
 - **Eigen kleuren**: een rechtsklik haalt een zelf gekozen kleur uit de rij met recente kleuren. De kleurkiezer (`editor::custom_color_button`) laat je slepen in het kleurvlak en de tintbalk, toont oud en nieuw naast elkaar en past de kleur pas toe na **Toepassen**. Deze kiezer wordt nu overal gebruikt: padkleur, kleurenlijsten, sectiekleuren, opnamekleur en drumpads.

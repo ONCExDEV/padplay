@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 32;
+pub const CONVERTER_VERSION: u32 = 33;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -53,11 +53,39 @@ pub struct Project {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectControl {
+    /// Knop die de actie start (genegeerd als `event` gezet is).
     pub note: u8,
     pub stop_lights: bool,
     pub reset_cycles: bool,
     #[serde(default)]
     pub stop_transport: bool,
+    /// Naar deze pagina (0-gebaseerd) springen ("Reset To Page").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_page: Option<usize>,
+    /// Geen knop maar een gebeurtenis start de actie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<ControlEvent>,
+}
+
+/// Gebeurtenissen die een Project Control-actie kunnen starten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlEvent {
+    PlaybackStart,
+    PlaybackStop,
+    /// Zowel bij starten als bij stoppen.
+    PlaybackStartStop,
+    PageChange,
+}
+
+impl ControlEvent {
+    pub fn name(self) -> &'static str {
+        match self {
+            ControlEvent::PlaybackStart => "bij afspeelstart",
+            ControlEvent::PlaybackStop => "bij afspeelstop",
+            ControlEvent::PlaybackStartStop => "bij afspeelstart en -stop",
+            ControlEvent::PageChange => "bij paginawissel",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

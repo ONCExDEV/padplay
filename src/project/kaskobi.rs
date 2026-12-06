@@ -6,7 +6,7 @@
 
 use super::executor::PaletteSequence;
 use super::layout::{note_to_pad, pad_to_note};
-use super::model::{Delay, Depth, ProjectControl, Support};
+use super::model::{ControlEvent, Delay, Depth, ProjectControl, Support};
 use super::xml::Node;
 use crate::device::Pad;
 use serde_json::Value;
@@ -341,7 +341,35 @@ const PROJECT_CONTROL_SWITCHES: [&str; 8] = ["live.text[8]", "live.text[27]", "l
 const PROJECT_CONTROL_RESETS: [(&str, &str, bool); 2] = [("live.text[27]", "umenu[5]", true), ("live.text[29]", "umenu[6]", false)];
 
 pub(super) fn project_control_action_parameter(name: &str) -> bool {
-    matches!(name, "live.text[8]" | "umenu" | "umenu[1]") || PROJECT_CONTROL_RESETS.iter().any(|&(switch, menu, _)| switch == name || menu == name)
+    matches!(name, "live.text[8]" | "umenu" | "umenu[1]" | "live.text[33]" | "umenu[8]" | "live.dial[3]") || PROJECT_CONTROL_RESETS.iter().any(|&(switch, menu, _)| switch == name || menu == name)
+}
+
+/// Wat een triggermenu van Project Control kiest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Note(u8),
+    Event(ControlEvent),
+    /// "On Select Track": een spoor kiezen in Ableton; bestaat niet in PadPlay.
+    SelectTrack,
+    /// Een noot of CC zonder plek op de Launchpad.
+    Unknown,
+}
+
+/// Menu's met offset 5 beginnen met vijf gebeurtenissen, menu's met offset 2 met twee.
+fn project_control_trigger(menu: f64, offset: u16) -> Trigger {
+    if menu.fract() != 0.0 || menu < 0.0 {
+        return Trigger::Unknown;
+    }
+    let events: &[Option<ControlEvent>] = if offset == 5 {
+        &[Some(ControlEvent::PlaybackStart), Some(ControlEvent::PlaybackStop), Some(ControlEvent::PlaybackStartStop), Some(ControlEvent::PageChange), None]
+    } else {
+        &[Some(ControlEvent::PageChange), None]
+    };
+    match events.get(menu as usize) {
+        Some(Some(e)) => Trigger::Event(*e),
+        Some(None) => Trigger::SelectTrack,
+        None => project_control_note(menu, offset).map_or(Trigger::Unknown, Trigger::Note),
+    }
 }
 
 /// Na de gebeurtenis-items volgen 128 noten en 128 CC's.
@@ -360,45 +388,116 @@ fn project_control_note(menu: f64, offset: u16) -> Option<u8> {
     (!pad.is_grid()).then(|| pad_to_note(pad)).flatten()
 }
 
-/// Lees de opgeslagen resetfuncties. Een ontbrekend profiel blijft zichtbaar als niet nagebootst.
-pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Support, &'static str) {
+/// Lees de opgeslagen functies van Project Control en meld per functie wat ermee gebeurt:
+/// nagebootst, niet nodig in PadPlay of ontbrekend.
+pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Support, String) {
     let b = blob(device);
-    let setting = |key| param(device, key).or_else(|| blob_num(&b, key));
-    let enabled = |key| setting(key) == Some(1.0);
-    if PROJECT_CONTROL_SWITCHES.iter().all(|key| setting(key) == Some(0.0)) {
-        return (Vec::new(), Support::NotNeeded, "alle opgeslagen functies staan uit");
+    let setting = |key: &str| param(device, key).or_else(|| blob_num(&b, key));
+    let enabled = |key: &str| setting(key) == Some(1.0);
+    if PROJECT_CONTROL_SWITCHES.iter().all(|key| setting(key).is_none()) {
+        return (Vec::new(), Support::Unsupported, "opgeslagen instellingen niet gevonden; functies niet nagebootst".to_string());
     }
-    let mut controls: Vec<ProjectControl> = Vec::new();
+    if PROJECT_CONTROL_SWITCHES.iter().all(|key| setting(key) == Some(0.0)) {
+        return (Vec::new(), Support::NotNeeded, "alle opgeslagen functies staan uit".to_string());
+    }
+    #[derive(Default)]
+    struct Acc {
+        controls: Vec<ProjectControl>,
+        done: Vec<String>,
+        missing: Vec<String>,
+    }
+    impl Acc {
+        /// Een functie aan haar trigger hangen; `what` voor de melding.
+        fn add(&mut self, what: &str, trigger: Trigger, set: &dyn Fn(&mut ProjectControl)) {
+            let key = match trigger {
+                Trigger::Note(n) => (n, None),
+                Trigger::Event(e) => (0, Some(e)),
+                Trigger::SelectTrack => {
+                    self.missing.push(format!("{what} (bij spoorkeuze in Ableton)"));
+                    return;
+                }
+                Trigger::Unknown => {
+                    self.missing.push(format!("{what} (knop zonder plek op de Launchpad)"));
+                    return;
+                }
+            };
+            let i = match self.controls.iter().position(|c| (c.note, c.event) == key) {
+                Some(i) => i,
+                None => {
+                    self.controls.push(ProjectControl { note: key.0, event: key.1, ..Default::default() });
+                    self.controls.len() - 1
+                }
+            };
+            set(&mut self.controls[i]);
+            self.done.push(match key {
+                (n, None) => format!("{what} (noot {n})"),
+                (_, Some(e)) => format!("{what} ({})", e.name()),
+            });
+        }
+    }
+    let mut acc = Acc::default();
+    let mut not_needed: Vec<&str> = Vec::new();
+    let trigger = |menu: &str, offset| setting(menu).map_or(Trigger::Unknown, |v| project_control_trigger(v, offset));
     for (switch, menu, stop_lights) in PROJECT_CONTROL_RESETS {
-        if enabled(switch)
-            && let Some(note) = setting(menu).and_then(|v| project_control_note(v, 5))
-        {
-            if let Some(c) = controls.iter_mut().find(|c| c.note == note) {
+        if enabled(switch) {
+            let what = if stop_lights { "lichten stoppen" } else { "tellers resetten" };
+            acc.add(what, trigger(menu, 5), &|c| {
                 c.stop_lights |= stop_lights;
                 c.reset_cycles |= !stop_lights;
-            } else {
-                controls.push(ProjectControl { note, stop_lights, reset_cycles: !stop_lights, ..Default::default() });
+            });
+        }
+    }
+    if enabled("live.text[8]") {
+        match setting("umenu[1]") {
+            Some(1.0) => acc.add("afspelen stoppen", trigger("umenu", 2), &|c| c.stop_transport = true),
+            Some(0.0) => acc.missing.push("afspelen starten".to_string()),
+            _ => acc.missing.push("afspelen aan/uit".to_string()),
+        }
+    }
+    if enabled("live.text[33]") {
+        match setting("live.dial[3]").filter(|p| p.fract() == 0.0 && (1.0..=64.0).contains(p)) {
+            Some(p) => {
+                let page = p as usize - 1;
+                acc.add(&format!("naar pagina {}", page + 1), trigger("umenu[8]", 5), &|c| c.reset_page = Some(page));
             }
+            None => acc.missing.push("naar pagina (onbekende pagina)".to_string()),
         }
     }
-    if enabled("live.text[8]")
-        && setting("umenu[1]") == Some(1.0)
-        && let Some(note) = setting("umenu").and_then(|v| project_control_note(v, 2))
-    {
-        if let Some(control) = controls.iter_mut().find(|c| c.note == note) {
-            control.stop_transport = true;
-        } else {
-            controls.push(ProjectControl { note, stop_transport: true, ..Default::default() });
-        }
+    let Acc { controls, done, missing } = acc;
+    if enabled("live.text[35]") {
+        not_needed.push("automatisering weer aan (PadPlay volgt de automatisering altijd)");
     }
-    if controls.is_empty() {
-        return (controls, Support::Unsupported, "geen ondersteunde knoptrigger voor transportstop, licht- of tellerreset; overige functies niet nagebootst");
+    if enabled("live.text[25]") {
+        not_needed.push("opnemen in Ableton");
     }
-    (
-        controls,
-        Support::Approximated,
-        "opgeslagen knoptriggers voeren transportstop, lichtreset en/of tellerreset uit; transport starten, omschakelen, gebeurtenistriggers en overige functies ontbreken",
-    )
+    if enabled("live.text[31]") {
+        not_needed.push("tempo terugzetten (het tempo staat vast in PadPlay)");
+    }
+    if enabled("live.text[10]") {
+        not_needed.push("kleurtabel voor Video Palette (niet voor de Launchpad)");
+    }
+    let mut parts = Vec::new();
+    if !done.is_empty() {
+        parts.push(format!("nagebootst: {}", done.join(", ")));
+    }
+    if !not_needed.is_empty() {
+        parts.push(format!("niet nodig: {}", not_needed.join(", ")));
+    }
+    if !missing.is_empty() {
+        parts.push(format!("ontbreekt: {}", missing.join(", ")));
+    }
+    let support = if !missing.is_empty() && controls.is_empty() {
+        Support::Unsupported
+    } else if !controls.is_empty() {
+        // De resets zijn nagebootst zoals de patch ze beschrijft, maar niet tegen Ableton gemeten.
+        Support::Approximated
+    } else {
+        Support::NotNeeded
+    };
+    if parts.is_empty() {
+        parts.push("geen bekende functie aan".to_string());
+    }
+    (controls, support, parts.join("; "))
 }
 
 /// Auto-Page: doelpagina (0-gebaseerd) en vertraging.
@@ -502,17 +601,86 @@ mod tests {
             );
             project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root())
         };
-        assert_eq!(read(saved, 33, 224).0, [ProjectControl { note: 28, stop_lights: true, reset_cycles: true, stop_transport: true }]);
+        let (controls, support, note) = read(saved, 33, 224);
+        assert_eq!(controls, [ProjectControl { note: 28, stop_lights: true, reset_cycles: true, stop_transport: true, ..Default::default() }]);
+        assert_eq!(support, Support::Approximated);
+        assert!(note.contains("nagebootst: lichten stoppen (noot 28)"), "{note}");
+        assert!(!note.contains("ontbreekt"), "{note}");
+        // Afspelen aan/uit ontbreekt; menu 3 = bij paginawissel, menu 34 = noot 29.
         let toggle = saved.replace(r#""umenu[1]":[1]"#, r#""umenu[1]":[2]"#);
-        assert_eq!(read(&toggle, 3, 34).0, [ProjectControl { note: 29, reset_cycles: true, ..Default::default() }]);
-        assert_eq!(read(&toggle, 3, 0).1, Support::Unsupported);
+        let (controls, support, note) = read(&toggle, 3, 34);
+        assert_eq!(
+            controls,
+            [ProjectControl { stop_lights: true, event: Some(ControlEvent::PageChange), ..Default::default() }, ProjectControl { note: 29, reset_cycles: true, ..Default::default() }]
+        );
+        assert_eq!(support, Support::Approximated);
+        assert!(note.contains("ontbreekt: afspelen aan/uit"), "{note}");
+        // Menu 4 = bij spoorkeuze in Ableton: bestaat niet in PadPlay.
+        let (controls, support, _) = read(&toggle, 4, 4);
+        assert!(controls.is_empty());
+        assert_eq!(support, Support::Unsupported);
         assert_eq!(read(&saved.replace("[1]", "[0]"), 33, 33).1, Support::NotNeeded);
         assert_eq!(read("{}", 33, 33).1, Support::Unsupported);
+    }
+
+    #[test]
+    fn project_control_reset_to_page_and_functions_that_are_not_needed() {
+        use crate::project::{limits::Limits, xml::Doc};
+        let saved =
+            r#"{"live.text[8]":[0],"live.text[27]":[0],"live.text[29]":[0],"live.text[33]":[1],"live.dial[3]":[3],"live.text[35]":[1],"live.text[25]":[0],"live.text[31]":[1],"live.text[10]":[1]}"#;
+        let hex = saved.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let xml = format!(
+            r#"<MxDeviceMidiEffect><ParameterList><ParameterList><MxDIntParameter><Name Value="umenu[8]"/><Timeable><Manual Value="34"/></Timeable></MxDIntParameter></ParameterList></ParameterList><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>"#
+        );
+        let (controls, support, note) = project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root());
+        assert_eq!(controls, [ProjectControl { note: 29, reset_page: Some(2), ..Default::default() }]);
+        assert_eq!(support, Support::Approximated);
+        assert!(note.contains("naar pagina 3 (noot 29)"), "{note}");
+        assert!(note.contains("niet nodig: automatisering weer aan"), "{note}");
+        assert!(note.contains("tempo terugzetten"), "{note}");
+        assert!(note.contains("kleurtabel"), "{note}");
     }
 
     use super::*;
     use crate::project::limits::Limits;
     use crate::project::xml::Doc;
+
+    /// Handmatig: Project Control-instellingen uit uitgepakte Live Sets (pad in PADPLAY_PC_DIR).
+    #[test]
+    #[ignore]
+    fn dump_project_control_settings() {
+        let Ok(dir) = std::env::var("PADPLAY_PC_DIR") else { return };
+        let keys = [
+            "live.text[8]",
+            "umenu",
+            "umenu[1]",
+            "live.text[27]",
+            "umenu[5]",
+            "live.text[29]",
+            "umenu[6]",
+            "live.text[35]",
+            "umenu[9]",
+            "live.text[33]",
+            "umenu[8]",
+            "live.dial[3]",
+            "live.text[25]",
+            "umenu[3]",
+            "live.text[31]",
+            "umenu[7]",
+            "live.dial[2]",
+            "live.text[10]",
+            "umenu[10]",
+        ];
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let Ok(bytes) = std::fs::read(f.path()) else { continue };
+            let Ok(doc) = Doc::parse(&bytes, &Limits::default()) else { continue };
+            for d in doc.root().subtree().filter(|n| n.tag().starts_with("MxDevice") && crate::project::ableton::device_name(*n).starts_with("Project Control")) {
+                let b = blob(d);
+                let vals: Vec<String> = keys.iter().map(|k| format!("{k}={:?}", param(d, k).or_else(|| blob_num(&b, k)))).collect();
+                println!("{}: {}", f.file_name().to_string_lossy(), vals.join(" "));
+            }
+        }
+    }
 
     fn hex(s: &str) -> String {
         s.bytes().map(|b| format!("{b:02X}")).collect::<String>() + "00"
