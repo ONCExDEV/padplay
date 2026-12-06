@@ -3,12 +3,14 @@
 //! project. Alleen voor gebruik binnen PadPlay; de projectbestanden zelf blijven waar ze zijn.
 //!
 //! Beperkingen (zichtbaar in de beschrijving van de tekening): knipperen en pulseren worden vaste
-//! kleuren, Depths-lagen worden niet gemengd, en alleen de 8×8 pads worden overgenomen.
+//! kleuren en Depths-lagen worden niet gemengd. De 8×8 pads, de knoppen boven en rechts en het logo
+//! worden overgenomen (de linkerkolom en onderrij bestaan niet op de Mini MK3).
 
 use super::model::{LightClip, Project};
 use crate::device::Rgb;
 use crate::device::palette::palette_rgb;
 use crate::lights::drawing::{DrawFrame, Drawing, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
+use crate::lights::edge::{self, EDGE_COUNT};
 use std::collections::HashSet;
 
 /// Een lichtclip van een project, omgezet naar een tekening (naam: "project · clip").
@@ -45,22 +47,26 @@ fn stable_id(project: &str, clip: usize) -> u32 {
 pub fn clip_to_drawing(clip: &LightClip, bpm: f64, name: String, id: u32) -> Option<Drawing> {
     let tpb = clip.ticks_per_beat.max(1) as f64;
     let ms_per_tick = 60_000.0 / bpm.max(1.0) / tpb;
-    let mut events: Vec<_> = clip.events.iter().filter(|e| super::layout::note_to_pad(e.note).is_some_and(|p| p.is_grid())).collect();
+    let mut events: Vec<_> = clip.events.iter().filter(|e| super::layout::note_to_pad(e.note).is_some_and(|p| p.is_grid() || edge::slot(p).is_some())).collect();
     if events.is_empty() {
         return None;
     }
     events.sort_by_key(|e| e.tick);
     let first = if clip.skip_silence { events[0].tick } else { 0 };
-    // Stand na elk tijdstip met gebeurtenissen: (moment in ms, 64 kleuren).
-    let mut cells = vec![Rgb::BLACK; 64];
+    // Stand na elk tijdstip met gebeurtenissen: (moment in ms, 64 pads + 17 randknoppen).
+    let mut cells = vec![Rgb::BLACK; 64 + EDGE_COUNT];
     let mut states: Vec<(f64, Vec<Rgb>)> = Vec::new();
     let mut i = 0;
     while i < events.len() {
         let tick = events[i].tick;
         while i < events.len() && events[i].tick == tick {
             let e = events[i];
-            if let Some((c, r)) = super::layout::note_to_pad(e.note).and_then(|p| p.grid_pos()) {
-                cells[r as usize * 8 + c as usize] = event_color(e);
+            if let Some(p) = super::layout::note_to_pad(e.note) {
+                if let Some((c, r)) = p.grid_pos() {
+                    cells[r as usize * 8 + c as usize] = event_color(e);
+                } else if let Some(s) = edge::slot(p) {
+                    cells[64 + s] = event_color(e);
+                }
             }
             i += 1;
         }
@@ -69,6 +75,11 @@ pub fn clip_to_drawing(clip: &LightClip, bpm: f64, name: String, id: u32) -> Opt
     if states.iter().all(|(_, s)| s.iter().all(|c| c.is_off())) {
         return None;
     }
+    // Een stand als beeldje: de randknoppen alleen bewaren als er eentje brandt.
+    let frame = |cells: &[Rgb], ms: u32| {
+        let edge = if cells[64..].iter().any(|c| !c.is_off()) { cells[64..].to_vec() } else { Vec::new() };
+        DrawFrame { cells: cells[..64].to_vec(), ms, edge }
+    };
     // Beeldjes: elke stand duurt tot de volgende. Te korte standen schuiven op naar de volgende
     // (de laatste stand wint), en bij te veel beeldjes wordt gelijkmatig bemonsterd.
     let total = states.last().map(|s| s.0).unwrap_or(0.0);
@@ -76,7 +87,7 @@ pub fn clip_to_drawing(clip: &LightClip, bpm: f64, name: String, id: u32) -> Opt
     let mut frames: Vec<DrawFrame> = Vec::new();
     // Een clip die niet op 0 begint (zonder stilte overslaan): eerst een donker beeldje.
     if states[0].0 >= MIN_FRAME_MS as f64 {
-        frames.push(DrawFrame { cells: vec![Rgb::BLACK; 64], ms: (states[0].0.round() as u32).clamp(MIN_FRAME_MS, MAX_FRAME_MS) });
+        frames.push(DrawFrame { ms: (states[0].0.round() as u32).clamp(MIN_FRAME_MS, MAX_FRAME_MS), ..Default::default() });
     }
     let mut k = 0;
     while k < states.len() {
@@ -93,11 +104,11 @@ pub fn clip_to_drawing(clip: &LightClip, bpm: f64, name: String, id: u32) -> Opt
             None if states[j].1.iter().all(|c| c.is_off()) => MIN_FRAME_MS,
             None => 400,
         };
-        frames.push(DrawFrame { cells: states[j].1.clone(), ms });
+        frames.push(frame(&states[j].1, ms));
         k = j + 1;
     }
     if frames.last().is_some_and(|f| !f.is_empty()) && frames.len() < MAX_FRAMES {
-        frames.push(DrawFrame { cells: vec![Rgb::BLACK; 64], ms: MIN_FRAME_MS });
+        frames.push(DrawFrame { ms: MIN_FRAME_MS, ..Default::default() });
     }
     frames.truncate(MAX_FRAMES);
     Some(Drawing { id, name, frames, smooth: false, follow_pad: false, anchor: (3, 3), fit_space: false })
@@ -164,9 +175,18 @@ mod tests {
         assert_eq!(d.frames[0].get(2, 3), palette_rgb(5));
         assert_eq!(d.frames[0].ms, 500);
         assert!(d.frames[1].is_empty(), "daarna uit");
-        // Een gebeurtenis op een randknop alleen: niets op de pads.
-        let edge = LightClip { ticks_per_beat: 96, events: vec![ev(0, 28, 5)], ..Default::default() };
-        assert!(clip_to_drawing(&edge, 120.0, "y".into(), 8).is_none());
+        // Alleen een randknop: geen pad brandt, maar de knop en zijn kleur komen wel mee.
+        let top = super::super::layout::pad_to_note(crate::device::Pad::top(2)).unwrap();
+        let edge = LightClip { ticks_per_beat: 96, events: vec![ev(0, top, 5), ev(96, top, 0)], ..Default::default() };
+        let d = clip_to_drawing(&edge, 120.0, "y".into(), 8).expect("randlicht wordt een tekening");
+        assert!(d.has_edge());
+        assert!(d.frames[0].cells.iter().all(|c| c.is_off()));
+        assert_eq!(d.frames[0].edge_get(2), palette_rgb(5));
+        // Op de plek van die knop (rij -1, kolom 2) geeft de tekening de kleur.
+        assert_eq!(d.color(2.0, -1.0, 0.1, (0.0, 0.0)), palette_rgb(5));
+        // Een noot die nergens op de Launchpad zit: niets.
+        let none = LightClip { ticks_per_beat: 96, events: vec![ev(0, 0, 5)], ..Default::default() };
+        assert!(clip_to_drawing(&none, 120.0, "z".into(), 9).is_none());
     }
 
     #[test]

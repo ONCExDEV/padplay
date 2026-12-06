@@ -1246,6 +1246,12 @@ impl eframe::App for App {
             self.cfg.folds = folds;
             self.cfg.save();
         }
+        // Eigen kleuren die met rechtsklik uit de rij zijn gehaald.
+        let removed = editor::take_removed_recent();
+        if !removed.is_empty() {
+            self.cfg.recent_colors.retain(|c| !removed.contains(c));
+            self.cfg.save();
+        }
         const GAP: i8 = 12;
         // Het menu klapt vloeiend in en uit (alleen pictogrammen geeft meer ruimte aan de rest).
         let target = if self.cfg.nav_compact { 84.0 } else { 260.0 };

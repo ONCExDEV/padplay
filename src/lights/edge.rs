@@ -330,8 +330,86 @@ pub fn presets() -> Vec<(&'static str, EdgeLook)> {
         ("Volume", mk(EdgeAnim::Volume, &[rgb(0, 255, 60), rgb(255, 220, 0), rgb(255, 0, 0)], 1.0, 0.04)),
         ("Kleur van het deel", mk(EdgeAnim::Section, &[], 1.0, 0.2)),
         ("Bij indrukken", mk(EdgeAnim::Press, &[Rgb::WHITE], 1.0, 0.0)),
+        // ---- Rustig ----
+        ("Zacht wit", EdgeLook { brightness: 0.35, ..mk(EdgeAnim::Steady, &[Rgb::WHITE], 1.0, 0.0) }),
+        ("Warm wit", mk(EdgeAnim::Steady, &[rgb(255, 190, 120)], 1.0, 0.0)),
+        ("IJsblauw", mk(EdgeAnim::Steady, &[rgb(120, 220, 255)], 1.0, 0.0)),
+        ("Rood", mk(EdgeAnim::Steady, &[rgb(255, 0, 0)], 1.0, 0.0)),
+        ("Groen", mk(EdgeAnim::Steady, &[rgb(0, 255, 40)], 1.0, 0.0)),
+        ("Paars", mk(EdgeAnim::Steady, &[rgb(150, 0, 255)], 1.0, 0.0)),
+        ("Roze", mk(EdgeAnim::Steady, &[rgb(255, 40, 160)], 1.0, 0.0)),
+        ("Goud", mk(EdgeAnim::Steady, &[rgb(255, 170, 0)], 1.0, 0.0)),
+        ("Verloop blauw-roze", mk(EdgeAnim::Steady, &[rgb(0, 80, 255), rgb(255, 0, 150)], 1.0, 0.0)),
+        ("Verloop groen-blauw", mk(EdgeAnim::Steady, &[rgb(0, 255, 80), rgb(0, 100, 255)], 1.0, 0.0)),
+        ("Verloop vuur", mk(EdgeAnim::Steady, &[rgb(255, 0, 0), rgb(255, 120, 0), rgb(255, 220, 0)], 1.0, 0.0)),
+        ("Blokken", EdgeLook { hard: true, ..mk(EdgeAnim::Steady, &[rgb(255, 0, 80), rgb(0, 200, 255), rgb(255, 200, 0), rgb(120, 0, 255)], 1.0, 0.0) }),
+        ("Ademend wit", mk(EdgeAnim::Breathe, &[Rgb::WHITE], 0.5, 0.05)),
+        ("Ademend rood", mk(EdgeAnim::Breathe, &[rgb(255, 0, 20)], 0.4, 0.08)),
+        ("Ademend paars", mk(EdgeAnim::Breathe, &[rgb(140, 0, 255)], 0.5, 0.1)),
+        ("Ademend groen", mk(EdgeAnim::Breathe, &[rgb(0, 255, 90)], 0.5, 0.1)),
+        ("Ademend wisselend", mk(EdgeAnim::Breathe, &[rgb(0, 120, 255), rgb(255, 0, 140), rgb(0, 255, 160)], 0.5, 0.0)),
+        ("Langzaam ademen", mk(EdgeAnim::Breathe, &[rgb(0, 180, 255)], 0.2, 0.15)),
+        ("Aurora", mk(EdgeAnim::Flow, &[rgb(0, 255, 120), rgb(0, 160, 255), rgb(140, 0, 255)], 0.6, 0.0)),
+        ("Lava", mk(EdgeAnim::Flow, &[rgb(255, 0, 0), rgb(255, 80, 0), rgb(160, 0, 0)], 0.8, 0.0)),
+        ("Bos", mk(EdgeAnim::Flow, &[rgb(0, 120, 0), rgb(80, 255, 0), rgb(0, 200, 90)], 0.7, 0.0)),
+        ("Snoep", mk(EdgeAnim::Flow, &[rgb(255, 80, 200), rgb(120, 200, 255), rgb(255, 240, 120)], 1.2, 0.0)),
+        ("IJs", mk(EdgeAnim::Flow, &[Rgb::WHITE, rgb(80, 200, 255), rgb(0, 60, 255)], 0.8, 0.0)),
+        ("Neon-stroom", EdgeLook { hard: true, ..mk(EdgeAnim::Flow, &[rgb(255, 20, 147), rgb(0, 255, 255), rgb(57, 255, 20)], 1.5, 0.0) }),
+        ("Snelle regenboog", mk(EdgeAnim::Rainbow, &[], 3.0, 0.0)),
+        ("Trage regenboog", mk(EdgeAnim::Rainbow, &[], 0.3, 0.0)),
+        ("Zachte regenboog", EdgeLook { brightness: 0.4, ..mk(EdgeAnim::Rainbow, &[], 1.0, 0.0) }),
+        // ---- Op de muziek ----
+        ("Op de tel blauw", mk(EdgeAnim::Beat, &[rgb(0, 90, 255)], 1.0, 0.05)),
+        ("Op de tel wisselend", mk(EdgeAnim::Beat, &[rgb(255, 0, 80), rgb(0, 200, 255), rgb(255, 200, 0), rgb(0, 255, 90)], 1.0, 0.03)),
+        ("Dubbel tempo", mk(EdgeAnim::Beat, &[Rgb::WHITE], 2.0, 0.0)),
+        ("Halve tel", mk(EdgeAnim::Beat, &[rgb(170, 0, 255)], 0.5, 0.06)),
+        ("Stroboscoop", mk(EdgeAnim::Blink, &[Rgb::WHITE], 4.0, 0.0)),
+        ("Knipper rood", mk(EdgeAnim::Blink, &[rgb(255, 0, 0)], 1.0, 0.0)),
+        ("Knipper wisselend", mk(EdgeAnim::Blink, &[rgb(0, 255, 255), rgb(255, 0, 200)], 1.0, 0.05)),
+        ("Op de maat wit", mk(EdgeAnim::Bar, &[Rgb::WHITE], 1.0, 0.04)),
+        ("Op de maat wisselend", mk(EdgeAnim::Bar, &[rgb(0, 160, 255), rgb(255, 0, 120), rgb(255, 180, 0)], 1.0, 0.04)),
+        ("Verkeerslicht", EdgeLook { hard: true, ..mk(EdgeAnim::Cycle, &[rgb(255, 0, 0), rgb(255, 170, 0), rgb(0, 255, 0)], 1.0, 0.0) }),
+        ("Kleur per tel zacht", mk(EdgeAnim::Cycle, &[rgb(0, 120, 255), rgb(150, 0, 255), rgb(255, 0, 120)], 1.0, 0.0)),
+        ("Feest", EdgeLook { hard: true, ..mk(EdgeAnim::Cycle, &[rgb(255, 0, 0), rgb(255, 200, 0), rgb(0, 255, 0), rgb(0, 200, 255), rgb(170, 0, 255)], 2.0, 0.0) }),
+        ("Ambulance", EdgeLook { hard: true, ..mk(EdgeAnim::Cycle, &[rgb(0, 60, 255), Rgb::WHITE], 4.0, 0.0) }),
+        ("Volume blauw", mk(EdgeAnim::Volume, &[rgb(0, 40, 255), rgb(0, 220, 255)], 1.0, 0.03)),
+        ("Volume vuur", mk(EdgeAnim::Volume, &[rgb(255, 0, 0), rgb(255, 200, 0)], 1.0, 0.05)),
+        ("Deel, rustig", mk(EdgeAnim::Section, &[], 1.0, 0.6)),
+        ("Deel, hard kloppend", mk(EdgeAnim::Section, &[], 1.0, 0.0)),
+        // ---- Bewegend ----
+        ("Golf blauw", mk(EdgeAnim::Wave, &[rgb(0, 80, 255), rgb(0, 220, 255)], 0.6, 0.02)),
+        ("Golf vuur", mk(EdgeAnim::Wave, &[rgb(255, 0, 0), rgb(255, 140, 0)], 0.8, 0.03)),
+        ("Snelle golf", mk(EdgeAnim::Wave, &[Rgb::WHITE], 1.6, 0.0)),
+        ("Looplicht rood", mk(EdgeAnim::Chase, &[rgb(255, 0, 0)], 1.0, 0.0)),
+        ("Looplicht wit", mk(EdgeAnim::Chase, &[Rgb::WHITE], 1.0, 0.0)),
+        ("Snel looplicht", mk(EdgeAnim::Chase, &[rgb(0, 255, 120)], 2.5, 0.0)),
+        ("Komeet", mk(EdgeAnim::Chase, &[rgb(255, 255, 255), rgb(0, 120, 255), rgb(120, 0, 255)], 0.8, 0.02)),
+        ("Regenboog-looplicht", mk(EdgeAnim::Chase, &[rgb(255, 0, 0), rgb(255, 200, 0), rgb(0, 255, 60), rgb(0, 160, 255), rgb(170, 0, 255)], 1.0, 0.0)),
+        ("Twinkel wit", mk(EdgeAnim::Sparkle, &[Rgb::WHITE], 1.0, 0.0)),
+        ("Twinkel kleur", mk(EdgeAnim::Sparkle, &[rgb(255, 0, 120), rgb(0, 200, 255), rgb(255, 220, 0), rgb(0, 255, 90)], 1.0, 0.02)),
+        ("Vuurvliegjes", mk(EdgeAnim::Sparkle, &[rgb(200, 255, 0), rgb(255, 200, 0)], 0.5, 0.0)),
+        ("Onweer", mk(EdgeAnim::Sparkle, &[Rgb::WHITE, rgb(120, 120, 255)], 2.5, 0.02)),
+        ("Matrix", mk(EdgeAnim::Sparkle, &[rgb(0, 255, 40), rgb(0, 120, 20)], 1.5, 0.04)),
+        // ---- Bij indrukken ----
+        ("Indrukken blauw", mk(EdgeAnim::Press, &[rgb(0, 120, 255)], 1.0, 0.0)),
+        ("Indrukken rood", mk(EdgeAnim::Press, &[rgb(255, 0, 30)], 1.0, 0.0)),
+        ("Indrukken lang", mk(EdgeAnim::Press, &[Rgb::WHITE], 0.3, 0.0)),
+        ("Indrukken met gloed", mk(EdgeAnim::Press, &[rgb(255, 120, 0)], 1.0, 0.12)),
     ]
 }
+
+/// Indeling van de presets in het randlicht-paneel.
+pub fn preset_group(anim: EdgeAnim) -> &'static str {
+    match anim {
+        EdgeAnim::Steady | EdgeAnim::Breathe | EdgeAnim::Flow | EdgeAnim::Rainbow => "Rustig",
+        EdgeAnim::Beat | EdgeAnim::Bar | EdgeAnim::Blink | EdgeAnim::Cycle | EdgeAnim::Volume | EdgeAnim::Section => "Op de muziek",
+        EdgeAnim::Wave | EdgeAnim::Chase | EdgeAnim::Sparkle => "Bewegend",
+        EdgeAnim::Press => "Bij indrukken",
+    }
+}
+
+/// Volgorde van de groepen in `preset_group`.
+pub const PRESET_GROUPS: [&str; 4] = ["Rustig", "Op de muziek", "Bewegend", "Bij indrukken"];
 
 #[cfg(test)]
 mod tests {
@@ -367,6 +445,17 @@ mod tests {
             assert!(lit, "{anim:?} geeft nooit licht");
             let dark = EdgeLook { brightness: 0.0, ..look };
             assert!(dark.color(3, &EdgeCtx::free(1.0)).is_off(), "{anim:?} negeert helderheid");
+        }
+    }
+
+    #[test]
+    fn many_presets_with_unique_names_in_every_group() {
+        let p = presets();
+        assert!(p.len() >= 70, "veel presets ({})", p.len());
+        let names: std::collections::HashSet<_> = p.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), p.len(), "geen dubbele namen");
+        for g in PRESET_GROUPS {
+            assert!(p.iter().any(|(_, l)| preset_group(l.anim) == g), "groep {g} is leeg");
         }
     }
 

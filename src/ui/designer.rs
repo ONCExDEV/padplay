@@ -523,9 +523,8 @@ pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut
     for (i, color) in list.colors.iter_mut().enumerate().take(n) {
         ui.horizontal(|ui| {
             ui.label(theme::small_label(format!("{:>2}", i + 1)));
-            let mut arr = [color.r, color.g, color.b];
-            if egui::color_picker::color_edit_button_srgb(ui, &mut arr).changed() {
-                *color = Rgb::new(arr[0], arr[1], arr[2]);
+            if let Some(c) = super::editor::custom_color_button(ui, *color, true) {
+                *color = c;
             }
             ui.label(RichText::new(color.to_hex()).size(12.0).color(theme::FAINT()).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

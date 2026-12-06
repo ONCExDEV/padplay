@@ -383,11 +383,10 @@ impl App {
                             _ => RecColor::Sections,
                         };
                     }
-                    if let RecColor::Own(c) = &mut st.color {
-                        let mut arr = [c.r, c.g, c.b];
-                        if egui::color_picker::color_edit_button_srgb(ui, &mut arr).changed() {
-                            *c = Rgb::new(arr[0], arr[1], arr[2]);
-                        }
+                    if let RecColor::Own(c) = &mut st.color
+                        && let Some(n) = super::editor::custom_color_button(ui, *c, true)
+                    {
+                        *c = n;
                     }
                     if theme::pill(ui, "Lichteffecten", st.lights).on_hover_text("Elke nieuwe pad meteen een lichteffect geven (anders kies je ze zelf)").clicked() {
                         st.lights = !st.lights;
@@ -819,9 +818,8 @@ impl App {
                             save = true;
                         }
                     }
-                    let mut arr = [kp.color.r, kp.color.g, kp.color.b];
-                    if egui::color_picker::color_edit_button_srgb(ui, &mut arr).changed() {
-                        kp.color = Rgb::new(arr[0], arr[1], arr[2]);
+                    if let Some(n) = super::editor::custom_color_button(ui, kp.color, true) {
+                        kp.color = n;
                         save = true;
                     }
                 });

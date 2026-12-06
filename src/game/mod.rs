@@ -1603,6 +1603,12 @@ impl Game {
                 lights::draw_vu(&mut screen, level);
             }
         }
+        // Tekeningen met eigen randlicht (lichtclips uit projecten): randknoppen en logo doen mee.
+        let spill = self.song.as_ref().is_some_and(|s| s.map.edge.spill);
+        if !spill {
+            self.lights.render_drawn_edges(&mut device, now);
+            self.lights.render_drawn_edges(&mut screen, now);
+        }
         // Eigen randlicht uit de Studio: over de knoppenkleuren heen.
         if let Some(song) = &self.song
             && !song.map.edge.is_empty()
