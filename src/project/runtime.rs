@@ -261,8 +261,9 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
         // Encode the pitch into the buffer once. Playback remains at the device rate, so
         // trim positions scale with the buffer and pad triggers need no real-time resampler.
         let render_rate = (f64::from(rate) * 2.0_f64.powf(-f64::from(s.transpose.clamp(-49.0, 49.0)) / 12.0)).round().max(1.0) as u32;
-        let trim = (render_rate != rate).then_some((s.start, s.end, s.source_rate));
-        let key = (s.file.clone(), s.pan.to_bits(), render_rate, trim, if eq.is_empty() { String::new() } else { format!("{eq:?}") });
+        // Met galm wordt alleen het fragment zelf bewerkt: de staart komt na het eind ervan.
+        let trim = (render_rate != rate || !s.reverb.is_empty()).then_some((s.start, s.end, s.source_rate));
+        let key = (s.file.clone(), s.pan.to_bits(), render_rate, trim, if eq.is_empty() && s.reverb.is_empty() { String::new() } else { format!("{eq:?}{:?}", s.reverb) });
         if !files.contains_key(&key) {
             let decode = || {
                 let path = super::archive::resolve_inside(dir, &s.file).ok_or_else(|| anyhow::anyhow!("ongeldig pad"))?;
@@ -312,6 +313,10 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                     // EQ Eight uit de keten: vooraf toegepast (lineair, dus gelijk aan live).
                     for e in &eq {
                         e.apply(&mut data, rate);
+                    }
+                    // Reverb uit de keten: vooraf berekend, de staart klinkt na het fragment uit.
+                    for r in &s.reverb {
+                        data = crate::audio::mastering::apply_reverb(&data, rate, r);
                     }
                     bytes += data.len() as u64 * 4;
                     Some(Arc::new(data))
@@ -1509,6 +1514,7 @@ mod tests {
             gate,
             looped: false,
             eq: Vec::new(),
+            reverb: Vec::new(),
         }
     }
 

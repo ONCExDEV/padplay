@@ -22,6 +22,7 @@ pub mod importer;
 pub mod kaskobi;
 pub mod layout;
 pub mod learn;
+pub mod light_presets;
 pub mod limits;
 pub mod midifile;
 pub mod model;

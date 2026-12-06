@@ -67,7 +67,7 @@ impl App {
         let from = section.and_then(|i| s.analysis.sections.get(i)).and_then(|sec| s.analysis.bars.get(sec.start_bar)).copied().unwrap_or(0.0);
         let count_in = if self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
         self.game.stop();
-        self.editor.rec = Some(Recording::new(from, now, count_in));
+        self.editor.rec = Some(if self.cfg.rec_start_on_pad { Recording::on_first_pad(from) } else { Recording::new(from, now, count_in) });
         self.editor.rec_last_beat = None;
         self.editor.rec_page = 0;
         self.editor.fx_engine.clear();
@@ -189,8 +189,9 @@ impl App {
         let dur = s.analysis.duration;
         let beat = s.analysis.beat_period().max(0.1);
         let Some(rec) = &mut self.editor.rec else { return };
-        // Aftellen met tikken, daarna het liedje starten.
-        if !rec.started {
+        // Aftellen met tikken, daarna het liedje starten. Bij "Start bij eerste pad" wacht het
+        // liedje op de eerste druk (zie `rec_press`).
+        if !rec.started && !rec.wait_pad {
             let bi = ((now - rec.play_at) / beat).floor() as i64;
             if bi < 0 && self.editor.rec_last_beat != Some(bi) {
                 self.editor.rec_last_beat = Some(bi);
@@ -260,6 +261,13 @@ impl App {
         let Some(s) = &self.game.song else { return };
         if (!blank && s.map.in_kit_zone(pad)) || !pad.is_grid() {
             return;
+        }
+        // Start bij eerste pad: deze druk start het liedje en is zelf de eerste opgenomen druk.
+        if let Some(rec) = &mut self.editor.rec
+            && rec.start_at_pad(now)
+            && let Some(a) = &self.game.audio
+        {
+            a.play_seconds(rec.from, s.analysis.duration, true);
         }
         let Some(t) = self.rec_time(now) else { return };
         let page = self.editor.rec_page;
@@ -346,8 +354,15 @@ impl App {
                         self.cfg.rec_quantize = RecQuantize::ALL[i];
                     }
                     ui.add_space(8.0);
-                    if theme::pill(ui, "Aftellen", self.cfg.rec_count_in).on_hover_text("Eén maat tikken voordat het liedje begint").clicked() {
-                        self.cfg.rec_count_in = !self.cfg.rec_count_in;
+                    if theme::pill(ui, "Aftellen", self.cfg.rec_count_in && !self.cfg.rec_start_on_pad).on_hover_text("Eén maat tikken voordat het liedje begint").clicked() {
+                        self.cfg.rec_count_in = !self.cfg.rec_count_in || self.cfg.rec_start_on_pad;
+                        self.cfg.rec_start_on_pad = false;
+                    }
+                    if theme::pill(ui, "Start bij eerste pad", self.cfg.rec_start_on_pad)
+                        .on_hover_text("Geen aftellen: het liedje begint pas als je de eerste pad indrukt,\nen die druk is meteen de eerste van de opname")
+                        .clicked()
+                    {
+                        self.cfg.rec_start_on_pad = !self.cfg.rec_start_on_pad;
                     }
                     ui.add_space(8.0);
                     // Kleur en lichten van nieuwe pads: standaard niets automatisch.
@@ -481,7 +496,12 @@ impl App {
                 ui.set_width(ui.available_width());
                 theme::card(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let waiting_pad = self.editor.rec.as_ref().is_some_and(|r| r.wait_pad);
                     match (t, started) {
+                        (Some(_), false) if waiting_pad => {
+                            ui.label(RichText::new("Klaar").size(40.0).family(theme::semibold()).color(theme::REC));
+                            ui.label(theme::dim("Druk op een pad: het liedje begint bij je eerste druk"));
+                        }
                         (Some(tt), false) => {
                             let left = ((-(tt - self.editor.rec.as_ref().map(|r| r.from).unwrap_or(0.0))) / beat).ceil().max(1.0);
                             ui.label(RichText::new(format!("{left:.0}")).size(64.0).family(theme::semibold()).color(theme::REC));

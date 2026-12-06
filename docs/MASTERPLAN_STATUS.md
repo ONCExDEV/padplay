@@ -1106,7 +1106,7 @@ Niet in Ableton nagemeten.
 
 ## Gebruikersronde 6 december 2026 (zie OPDRACHT_UPGRADE.md)
 
-Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md). In deze ronde opgelost
+Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md). Eerste deel van deze ronde
 (geen omzetversie nodig, importuitvoer ongewijzigd):
 
 | Punt | Wat | Bewijs |
@@ -1117,13 +1117,27 @@ Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md).
 | D1 haperen | Stukjes zonder pad na de laatste druk klinken als één doorlopende stem in plaats van een herstart per stukje (een beeldje te laat). | Test `the_tail_after_the_last_pad_plays_as_one_voice`; niet beluisterd |
 | F1 dubbel profiel | Een opname op een leeg profiel vult dat profiel in plaats van een extra "Versie 1" te maken. | Test `a_recording_fills_the_blank_profile_instead_of_adding_a_second` |
 
-Nog open uit deze ronde: B2, B4, B5, C2, D2, E1, E2 en de engine-punten A1 tot en met A8.
-- B2: helderheid bij het tekenen.
-- B4: het xenogenesis-effect uit de video, met varianten.
-- B5: alle lichtpresets uit de projecten.
-- C2: inklappen en verschuiven in de UI.
-- D2: starten bij de eerste pad.
-- E1 en E2: Spelen volgt het nummer, met lichten.
+Tweede deel van deze ronde (details en bewijs in de afvinklijst van OPDRACHT_UPGRADE.md):
+
+| Punt | Wat | Bewijs |
+|---|---|---|
+| D2 start bij eerste pad | Optie naast Aftellen; opname en liedje beginnen bij de eerste druk. | Unittest; niet visueel |
+| B2 helderheid | Tekeningen niet meer geschaald met de aanslag en bovenop andere effecten. Gamma tussen scherm en LED niet gecorrigeerd. | Unittest; meting op de Mini MK3 open |
+| B4 xenogenesis | Vorm "Armen naar de pad" met 13 presets. | Unittest; vergeleken met videoframes |
+| B5 projectlichten | Presetfilter "Uit projecten": alle lichtclips uit de bibliotheek als tekeningen. | Unittests; 2529 lichten uit 16 projecten |
+| E1/E2 Spelen | Doelen volgen onsets en secties met ritmepatronen; combo- en reekslichten (gegenereerd, alleen Spelen). | Unittest; niet gespeeld |
+| C2 UI | Inklapbaar linkermenu en verschuifbare scheiding in Studio Licht, beide onthouden. | Gebouwd; niet visueel |
+
+### Audio-effecten, omzetversie 31
+
+| Onderdeel | Wat | Bewijs |
+|---|---|---|
+| Reverb in een padketen | `ReverbParams` uit Ableton's Reverb (galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter, high shelf, breedte); vooraf berekend in de klank met een eigen galmnetwerk (8 lijnen), de staart klinkt na het fragment. Geen vroege reflecties, chorus of Freeze; loslaten en afknijpen breken de staart af. | Tests `reverb_rings_out_for_about_its_decay_time`, `reverb_dry_wet_keeps_the_dry_sound`, `pad_reverb_and_nested_drum_racks_reach_the_sound`; alle 7 rack-Reverbs in het corpus (Among Us, Virtual Riot, Vize ×4) nu Benaderd; niet gemeten tegen Ableton |
+| Drum Rack in een pad | De pad geeft zijn noot door aan de binnenste Drum Rack; een pad op "All Notes" laat elke noot door. | Test `all_notes_drum_pad_passes_through_to_the_inner_rack`; Vize: 263 i.p.v. 247 pads met geluid, Automatisch 1066 i.p.v. 788 gestarte klanken |
+| Returns | In alle 16 sets staan alle sends op −70 dB: returneffecten worden als "Niet nodig (return)" gemeld in plaats van niet ondersteund. Hoorbare sends blijven niet nagebootst. | Corpus |
+| Regressie | `target/v31-verified` tegen `target/v30-verified`, JY `target/v31-verified-jy` tegen `target/v30-verified-jy`: geen regressies (exitcode 0); statussen gelijk (12 van 16 Speelbaar, JY Gedeeltelijk). Gesimuleerd, geen hardware. | Rapporten |
+
+Nog open: echte parallelle sends/returns bij hoorbare sends, Delay/CrossDelay, Reverb op spoor- of groepniveau, automatisering van effecten, A3–A8, de rest van C2 en de LED-gamma van B2.
 
 ## 25. Documentatie
 

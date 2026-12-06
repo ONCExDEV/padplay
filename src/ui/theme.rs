@@ -616,6 +616,27 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
     resp
 }
 
+/// Menu-item als alleen een pictogram (ingeklapt menu); de naam staat in de tooltip.
+pub fn nav_icon(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(10), HOVER());
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), RAISED());
+    }
+    let col = if selected {
+        ACCENT()
+    } else if resp.hovered() {
+        TEXT()
+    } else {
+        MUTED()
+    };
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), col);
+    resp.on_hover_text(text)
+}
+
 /// Klein label met een gekleurde stip (status, delen van een liedje).
 pub fn dot_label(ui: &mut egui::Ui, color: Color32, text: impl Into<String>) {
     ui.horizontal(|ui| {

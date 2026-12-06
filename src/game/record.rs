@@ -264,18 +264,36 @@ pub struct Recording {
     pub end: Option<f64>,
     /// Opnieuw inspelen in een bestaande opname: die opname (de rest erna blijft staan).
     pub punch: Option<Take>,
+    /// Wacht op de eerste druk op een pad: dan pas begint het liedje (op `from`).
+    pub wait_pad: bool,
 }
 
 impl Recording {
     pub fn new(from: f64, now: f64, count_in: f64) -> Self {
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None, wait_pad: false }
+    }
+
+    /// Een opname die pas begint bij de eerste druk op een pad.
+    pub fn on_first_pad(from: f64) -> Self {
+        Self { wait_pad: true, ..Self::new(from, f64::INFINITY, 0.0) }
+    }
+
+    /// De eerste druk: het liedje begint nu, op `from`. Geeft true als het hiermee begon.
+    pub fn start_at_pad(&mut self, now: f64) -> bool {
+        if !self.wait_pad || self.started {
+            return false;
+        }
+        self.wait_pad = false;
+        self.play_at = now;
+        self.started = true;
+        true
     }
 
     /// Opnieuw inspelen vanaf `from` in een opname die je aan het nakijken bent. De drukken
     /// ervoor blijven staan en zijn meteen zichtbaar.
     pub fn punch_in(take: Take, from: f64, now: f64, count_in: f64) -> Self {
         let kept = take.kept_before(from);
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take) }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), wait_pad: false }
     }
 
     /// Opname klaar: een opname om na te kijken. `stop` = songtijd waar gestopt is.
@@ -443,6 +461,18 @@ mod tests {
         assert!(take.undo());
         assert_eq!(take.presses.len(), 4);
         assert_eq!(take.presses[2].2, Pad::grid(2, 0));
+    }
+
+    #[test]
+    fn start_on_first_pad_waits_and_begins_with_that_press() {
+        let mut r = Recording::on_first_pad(12.0);
+        assert!(r.wait_pad && !r.started);
+        assert!(r.start_at_pad(100.0), "eerste druk start het liedje");
+        assert!(r.started && !r.wait_pad);
+        assert_eq!(r.from + (100.0 - r.play_at), 12.0, "die druk valt op het begin");
+        assert!(!r.start_at_pad(101.0), "maar één keer");
+        let mut normal = Recording::new(0.0, 5.0, 2.0);
+        assert!(!normal.start_at_pad(6.0), "gewone opname telt af");
     }
 
     #[test]

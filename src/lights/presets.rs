@@ -242,6 +242,31 @@ fn movement_presets() -> Vec<Preset> {
     ];
     let mut out: Vec<_> = starters.iter().map(|&(name, shape, dir)| p(name, c, shape).dir(dir).0).collect();
     out.insert(0, p("Xenogenesis · Sweep naar het midden", c, CenterSweep).0);
+    // Het effect uit de xenogenesis-opname van 6 december: armen met een witte kop en een staart in
+    // de padkleur komen over de rij en kolom van de pad binnen, daarna dooft het kruis uit.
+    let arms = || l(ArmsIn).fade_to_pad(Rgb::WHITE).pal(Palette::Gradient).size(2.0);
+    let arm_presets: Vec<(&str, B)> = vec![
+        ("Xenogenesis · Armen naar de pad", arms()),
+        ("Armen naar de pad · links en rechts", arms().dir(Horizontal)),
+        ("Armen naar de pad · boven en onder", arms().dir(Vertical)),
+        ("Armen naar de pad · diagonaal", arms().dir(UpLeft)),
+        ("Armen naar de pad · snel", arms().speed(1.6)),
+        ("Armen naar de pad · rustig", arms().speed(0.6)),
+        ("Armen naar de pad · lange staart", arms().size(3.5)),
+        ("Armen naar de pad · korte staart", arms().size(0.8)),
+        ("Armen naar de pad · ijs", l(ArmsIn).cols(Rgb::WHITE, ICE_A).pal(Palette::Gradient).size(2.0)),
+        ("Armen naar de pad · vuur", l(ArmsIn).cols(FIRE_B, FIRE_A).pal(Palette::Gradient).size(2.0)),
+    ];
+    for (i, (name, b)) in arm_presets.into_iter().enumerate() {
+        let mut preset = b.0;
+        preset.name = name.into();
+        preset.category = c;
+        out.insert(1 + i, preset);
+    }
+    let end = ArmsIn.base_duration() as f32;
+    out.push(combo("Armen naar de pad · twee keer", c, vec![arms(), arms().wait(end)]).0);
+    out.push(combo("Armen naar de pad · daarna uit elkaar", c, vec![arms(), l(Plus).wait(end * 0.6).bright(0.8)]).0);
+    out.push(combo("Armen naar de pad · recht en diagonaal", c, vec![arms(), arms().dir(UpLeft).wait(end * 0.5)]).0);
     let corners = [UpLeft, UpRight, DownRight, DownLeft];
     out.push(combo("Sweep naar alle vier hoeken", c, corners.map(|dir| l(CornerSweep).dir(dir)).into()).0);
     out.push(combo("Sweep vanaf alle vier hoeken", c, corners.map(|dir| l(CornerReturn).dir(dir)).into()).0);

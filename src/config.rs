@@ -136,6 +136,12 @@ pub struct Config {
     pub rec_quantize: RecQuantize,
     /// Eén maat aftellen voor het opnemen.
     pub rec_count_in: bool,
+    /// Linkermenu ingeklapt (alleen pictogrammen), voor meer ruimte.
+    pub nav_compact: bool,
+    /// Breedte van de instellingenkolom in Studio Licht (verschuifbaar, onthouden).
+    pub studio_inspector_w: f32,
+    /// Opnemen: het liedje begint pas bij de eerste druk op een pad (geen aftellen).
+    pub rec_start_on_pad: bool,
     /// Kleur en lichten van nieuwe pads bij het inspelen.
     pub rec_style: crate::song::map::RecordStyle,
     /// Waar een nieuwe drumkit komt.
@@ -176,6 +182,9 @@ impl Default for Config {
             loop_quantize: Quantize::default(),
             rec_quantize: RecQuantize::default(),
             rec_count_in: true,
+            rec_start_on_pad: false,
+            nav_compact: false,
+            studio_inspector_w: 300.0,
             rec_style: Default::default(),
             kit_zone: Zone::default(),
             learn: Default::default(),

@@ -147,6 +147,152 @@ pub fn apply_eq(data: &mut [f32], rate: u32, bands: &[EqBand], scale: f32, out_d
     }
 }
 
+/// Instellingen van Ableton's Reverb, zoals ze in de set staan.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReverbParams {
+    /// Voorvertraging in ms.
+    pub predelay_ms: f32,
+    /// Galmtijd (RT60) in ms.
+    pub decay_ms: f32,
+    /// Ruimtegrootte (Ableton 0,22..500; 100 = standaard).
+    pub size: f32,
+    /// Dry/Wet 0..1.
+    pub wet: f32,
+    /// Lage tonen eruit vóór de galm (Hz), als Lo Cut aan staat.
+    pub in_lowcut: Option<f32>,
+    /// Hoge tonen eruit vóór de galm (Hz), als Hi Cut aan staat.
+    pub in_hicut: Option<f32>,
+    /// High shelf in de terugkoppeling: (frequentie, versterking 0..1 per rondgang).
+    pub hi_shelf: Option<(f32, f32)>,
+    /// Stereobreedte 0..1 (Ableton 0..120 %, hier begrensd op 100 %).
+    pub width: f32,
+}
+
+/// Aantal vertragingslijnen in het galmnetwerk.
+const FDN: usize = 8;
+/// Lengtes (in ms bij grootte 100) van de lijnen: onderling ondeelbaar, zodat de galm niet zingt.
+const FDN_MS: [f32; FDN] = [29.7, 37.1, 41.1, 43.7, 53.3, 59.9, 67.1, 73.9];
+
+/// Galmnetwerk met acht teruggekoppelde vertragingslijnen (Householder-menging). Elke lijn
+/// verzwakt zo dat het geheel na `decay_ms` 60 dB zachter is; een eenpolig filter maakt elke
+/// rondgang boven de shelf-frequentie zachter, zoals de High-shelf van Ableton.
+struct Fdn {
+    lines: Vec<Vec<f32>>,
+    pos: [usize; FDN],
+    gain: [f32; FDN],
+    lp: [f32; FDN],
+    shelf: Option<(f32, f32)>,
+}
+
+impl Fdn {
+    fn new(p: &ReverbParams, rate: u32) -> Self {
+        let scale = (p.size.clamp(0.22, 500.0) / 100.0).powf(0.5);
+        let rt = (p.decay_ms.clamp(200.0, 60_000.0) / 1000.0) as f64;
+        let mut gain = [0.0; FDN];
+        let lines: Vec<Vec<f32>> = FDN_MS
+            .iter()
+            .enumerate()
+            .map(|(i, ms)| {
+                let n = ((ms * scale / 1000.0 * rate as f32) as usize).max(8);
+                gain[i] = 10f64.powf(-3.0 * n as f64 / (rt * rate as f64)) as f32;
+                vec![0.0; n]
+            })
+            .collect();
+        let shelf = p.hi_shelf.map(|(f, g)| ((-2.0 * std::f32::consts::PI * f.clamp(20.0, 20_000.0) / rate as f32).exp(), g.clamp(0.05, 1.0)));
+        Self { lines, pos: [0; FDN], gain, lp: [0.0; FDN], shelf }
+    }
+
+    /// Eén frame: mono in, stereo uit.
+    #[inline]
+    fn run(&mut self, x: f32) -> (f32, f32) {
+        let mut out = [0.0f32; FDN];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = self.lines[i][self.pos[i]];
+        }
+        let sum: f32 = out.iter().sum::<f32>() * (2.0 / FDN as f32);
+        for i in 0..FDN {
+            let mut v = (out[i] - sum) * self.gain[i];
+            if let Some((a, g)) = self.shelf {
+                // Laag deel blijft, hoog deel × g: een eenvoudige high shelf.
+                self.lp[i] = v + a * (self.lp[i] - v);
+                v = self.lp[i] + g * (v - self.lp[i]);
+            }
+            let line = &mut self.lines[i];
+            line[self.pos[i]] = v + x;
+            self.pos[i] += 1;
+            if self.pos[i] >= line.len() {
+                self.pos[i] = 0;
+            }
+        }
+        let l = out[0] - out[2] + out[4] - out[6] + out[1] * 0.5;
+        let r = out[1] - out[3] + out[5] - out[7] + out[0] * 0.5;
+        (l, r)
+    }
+}
+
+/// Ableton's Reverb vooraf toepassen op een stereobuffer (L, R afwisselend). Het resultaat is
+/// langer dan de invoer: de galmstaart klinkt uit. Benadering: geen vroege reflecties, chorus of
+/// Freeze; het galmnetwerk is een eigen ontwerp, niet gemeten tegen Ableton.
+pub fn apply_reverb(data: &[f32], rate: u32, p: &ReverbParams) -> Vec<f32> {
+    let frames = data.len() / 2;
+    let pre = (p.predelay_ms.clamp(0.0, 250.0) / 1000.0 * rate as f32) as usize;
+    let tail = ((p.decay_ms.clamp(200.0, 20_000.0) / 1000.0 * 1.1 * rate as f32) as usize).min(rate as usize * 12) + pre;
+    let filters = |p: &ReverbParams| -> Vec<Biquad> {
+        let mut f = Vec::new();
+        if let Some(lo) = p.in_lowcut {
+            f.push(Biquad::design(0, lo.clamp(20.0, 18_000.0) as f64, 0.0, 0.707, rate as f64));
+        }
+        if let Some(hi) = p.in_hicut {
+            f.push(Biquad::design(1, hi.clamp(40.0, 20_000.0) as f64, 0.0, 0.707, rate as f64));
+        }
+        f
+    };
+    // Uitgangsniveau: zo dat de galm van ruis even luid is als de ruis zelf (energie van de
+    // impulsrespons = 1), vóór de Dry/Wet-knop.
+    let norm = {
+        let mut fdn = Fdn::new(p, rate);
+        let mut e = 0.0f64;
+        for i in 0..tail {
+            let (l, r) = fdn.run(if i == 0 { 1.0 } else { 0.0 });
+            e += (l as f64 * l as f64 + r as f64 * r as f64) * 0.5;
+        }
+        if e > 1e-12 { (1.0 / e.sqrt()) as f32 } else { 0.0 }
+    };
+    let mut fdn = Fdn::new(p, rate);
+    let mut flt = filters(p);
+    let wet = p.wet.clamp(0.0, 1.0);
+    let width = p.width.clamp(0.0, 1.0);
+    let total = frames + tail;
+    let mut delay = vec![0.0f32; pre.max(1)];
+    let mut dpos = 0;
+    let mut out = Vec::with_capacity(total * 2);
+    for i in 0..total {
+        let (dl, dr) = if i < frames { (data[i * 2], data[i * 2 + 1]) } else { (0.0, 0.0) };
+        let mut x = (0.5 * (dl + dr)) as f64;
+        for f in &mut flt {
+            x = f.run(0, x);
+        }
+        let x = if pre > 0 {
+            let y = delay[dpos];
+            delay[dpos] = x as f32;
+            dpos = (dpos + 1) % pre;
+            y
+        } else {
+            x as f32
+        };
+        let (wl, wr) = fdn.run(x);
+        let (wl, wr) = (wl * norm, wr * norm);
+        let mid = 0.5 * (wl + wr);
+        let (wl, wr) = (mid + (wl - mid) * width, mid + (wr - mid) * width);
+        out.push(dl * (1.0 - wet) + wl * wet);
+        out.push(dr * (1.0 - wet) + wr * wet);
+    }
+    // Stille staart afknippen.
+    let last = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-4).map_or(frames, |i| (i + 1).max(frames));
+    out.truncate(last * 2);
+    out
+}
+
 /// Instellingen van Ableton's Limiter (de Gain-knop zit in [`BusStage::gain`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LimiterParams {
@@ -360,6 +506,46 @@ mod tests {
         }
         let (l, _) = lim.process(0.1, 0.1);
         assert!((l - 0.1).abs() < 0.002, "{l}");
+    }
+
+    fn reverb(decay_ms: f32, wet: f32) -> ReverbParams {
+        ReverbParams { predelay_ms: 10.0, decay_ms, size: 100.0, wet, in_lowcut: None, in_hicut: None, hi_shelf: Some((4500.0, 0.7)), width: 1.0 }
+    }
+
+    #[test]
+    fn reverb_rings_out_for_about_its_decay_time() {
+        let mut input = vec![0.0f32; 2 * 4800];
+        input[0] = 1.0;
+        input[1] = 1.0;
+        let out = apply_reverb(&input, RATE, &reverb(2000.0, 1.0));
+        assert!(out.len() > input.len(), "de staart komt erbij");
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() < 1.5));
+        let level = |a: f32, b: f32| -> f32 {
+            let s = &out[(a * RATE as f32) as usize * 2..((b * RATE as f32) as usize * 2).min(out.len())];
+            (s.iter().map(|x| (x * x) as f64).sum::<f64>() / s.len().max(1) as f64).sqrt() as f32
+        };
+        let early = level(0.1, 0.2);
+        let late = level(1.0, 1.1);
+        // In 0,9 s zakt een galm van 2 s ongeveer 27 dB; ruime marge voor de vorm van het netwerk.
+        let drop = 20.0 * (late / early).log10();
+        assert!((-40.0..-15.0).contains(&drop), "{drop} dB");
+        // Voorvertraging: de eerste 10 ms is stil.
+        assert!(out[..(RATE as usize / 200) * 2].iter().all(|x| x.abs() < 1e-6));
+    }
+
+    #[test]
+    fn reverb_dry_wet_keeps_the_dry_sound() {
+        let input = sine(440.0, 4800, 0.5);
+        let dry = apply_reverb(&input, RATE, &reverb(1000.0, 0.0));
+        for (a, b) in input.iter().zip(&dry) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        // Met een beetje galm blijft het droge signaal het grootste deel, en is de galm even luid
+        // als het origineel (genormaliseerd) bij 100 % nat.
+        let all_wet = apply_reverb(&input, RATE, &reverb(1000.0, 1.0));
+        let rms = |v: &[f32]| (v.iter().map(|x| (x * x) as f64).sum::<f64>() / v.len() as f64).sqrt();
+        let ratio = rms(&all_wet[2400 * 2..4800 * 2]) / rms(&input[2400 * 2..]);
+        assert!((0.3..3.0).contains(&ratio), "{ratio}");
     }
 
     #[test]

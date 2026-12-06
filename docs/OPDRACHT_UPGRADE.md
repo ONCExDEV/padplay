@@ -139,4 +139,12 @@ Draai na elk blok de tests, vergelijk het corpus en de JY-set met het laatste ra
 | C1 | Gedaan | Gebouwd; niet visueel gecontroleerd |
 | D1 | Gedaan: het einde als één stem | Unittest; niet beluisterd |
 | F1 | Gedaan: opname vult het lege profiel | Unittest |
-| Overige | Open | 305 tests geslaagd, clippy schoon, release gebouwd op 6-12 om 21.30 |
+| D2 | Gedaan: pil "Start bij eerste pad" (sluit aftellen uit), opname en liedje beginnen bij de eerste druk | Unittest `start_on_first_pad_waits_and_begins_with_that_press`; niet visueel of op hardware |
+| B2 | Deels: tekeningen schalen niet meer met de aanslag en liggen bovenop andere effecten in plaats van opgeteld (werden lichter) | Unittest `a_drawing_shows_its_own_colour_on_top`; gamma scherm/LED vraagt een meting op de Mini MK3 (open) |
+| B4 | Gedaan: nieuwe vorm "Armen naar de pad" (koppen vanaf de randen over rij en kolom naar de ingedrukte pad, daarna uitdoven) met 13 presets (richtingen, snelheid, staart, kleuren, combinaties) | Unittest `arms_come_in_along_the_row_and_column_then_fade`; vergeleken met de videoframes, niet op hardware |
+| B5 | Gedaan: filter "Uit projecten" in de presetlijst leest de lichtclips van alle geïmporteerde projecten als tekeningen (2529 lichten uit 16 projecten, 0,4 s) | Unittests in `project::light_presets`; alleen de geïmporteerde projecten in de bibliotheek |
+| E1 | Gedaan: doelen per maat uit 11 ritmepatronen, gekozen op de onsets van het nummer, per sectie en moeilijkheid, met loopjes aan het eind van een sectie en zonder 3× hetzelfde | Unittest `rhythm_targets_follow_the_onsets_of_the_music`; niet gespeeld |
+| E2 | Gedaan: combo per 8 = armen naar de pad, per 16 = sweep, komeet naar het volgende doel bij snelle reeksen (gegenereerd licht, alleen in Spelen) | Gebouwd; niet visueel of op hardware |
+| C2 | Deels: inklapbaar linkermenu (alleen pictogrammen, vloeiend, onthouden) en verschuifbare scheiding in Studio Licht (onthouden, dubbelklik = standaard) | Gebouwd; niet visueel gecontroleerd (schermtoegang tot PadPlay niet beschikbaar). Verdere panelen open |
+| A1/A2 | Deels (omzetversie 31): Reverb in de keten van een pad vooraf in de klank (met staart); Drum Rack in een pad en "All Notes"-pads gevolgd; returneffecten met alle sends ≤ −60 dB als niet hoorbaar gemeld | Unittests; corpus en JY zonder regressie (`target/v31-verified`, `target/v31-verified-jy`); niet beluisterd of gemeten tegen Ableton |
+| Overige | Open: A1 echte sends/returns bij hoorbare sends, Delay/CrossDelay, Reverb op spoor/groep, automatisering; A3–A8 | 316 tests geslaagd, clippy schoon, release gebouwd op 6-12 |

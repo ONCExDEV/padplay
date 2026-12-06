@@ -356,6 +356,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
                         gate: looped,
                         looped,
                         eq: Vec::new(),
+                        reverb: Vec::new(),
                     });
                     project.samples.len() - 1
                 });

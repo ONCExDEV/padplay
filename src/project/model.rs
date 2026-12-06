@@ -4,7 +4,7 @@
 //! model; de speler kent alleen dit model. Alles is serialiseerbaar, zodat een geïmporteerd
 //! project zonder het origineel opnieuw geopend kan worden.
 
-pub use crate::audio::mastering::{BusStage, EqBand, EqDevice, LimiterParams};
+pub use crate::audio::mastering::{BusStage, EqBand, EqDevice, LimiterParams, ReverbParams};
 use serde::{Deserialize, Serialize};
 
 /// Versie van het opgeslagen formaat (`project.json`).
@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 30;
+pub const CONVERTER_VERSION: u32 = 31;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -145,6 +145,9 @@ pub struct Sample {
     /// EQ Eight-devices in de keten van deze klank (vooraf toegepast bij het laden).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eq: Vec<EqDevice>,
+    /// Reverb-devices in de keten van deze klank (na de EQ vooraf toegepast, met staart).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverb: Vec<ReverbParams>,
 }
 
 /// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
@@ -911,6 +914,7 @@ mod tests {
                 gate: false,
                 looped: false,
                 eq: Vec::new(),
+                reverb: Vec::new(),
             }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()
