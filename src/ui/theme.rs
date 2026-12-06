@@ -382,11 +382,34 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(18)).show(ui, add).inner
 }
 
+/// Bewaarde open/dicht-standen van [`fold`], per id.
+static FOLDS: std::sync::Mutex<std::collections::BTreeMap<String, bool>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static FOLDS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bij het starten: de bewaarde standen uit de instellingen.
+pub fn load_folds(saved: &std::collections::BTreeMap<String, bool>) {
+    if let Ok(mut m) = FOLDS.lock() {
+        *m = saved.clone();
+    }
+}
+
+/// Gewijzigde standen om te bewaren (alleen na een klik).
+pub fn take_folds() -> Option<std::collections::BTreeMap<String, bool>> {
+    if !FOLDS_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    FOLDS.lock().ok().map(|m| m.clone())
+}
+
 /// Uitklapbare categorie: een rond vlak met een kop (pijltje, titel, optioneel een korte
 /// samenvatting rechts) en daaronder de inhoud. Onthoudt open/dicht per `id`.
 pub fn fold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, heading: &str, summary: &str, default_open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    // Open/dicht blijft ook na herstarten bewaard (zie `load_folds` / `take_folds`).
+    let key = format!("{id:?}");
+    let default_open = FOLDS.lock().ok().and_then(|m| m.get(&key).copied()).unwrap_or(default_open);
     let id = ui.make_persistent_id(id);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let was_open = state.is_open();
     let mut out = None;
     egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::symmetric(16, 4)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -394,6 +417,10 @@ pub fn fold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, he
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
         if resp.clicked() {
             state.toggle(ui);
+            if let Ok(mut m) = FOLDS.lock() {
+                m.insert(key.clone(), !was_open);
+                FOLDS_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         let p = ui.painter();
         let col = if resp.hovered() { TEXT() } else { MUTED() };

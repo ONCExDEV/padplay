@@ -1137,7 +1137,19 @@ Tweede deel van deze ronde (details en bewijs in de afvinklijst van OPDRACHT_UPG
 | Returns | In alle 16 sets staan alle sends op −70 dB: returneffecten worden als "Niet nodig (return)" gemeld in plaats van niet ondersteund. Hoorbare sends blijven niet nagebootst. | Corpus |
 | Regressie | `target/v31-verified` tegen `target/v30-verified`, JY `target/v31-verified-jy` tegen `target/v30-verified-jy`: geen regressies (exitcode 0); statussen gelijk (12 van 16 Speelbaar, JY Gedeeltelijk). Gesimuleerd, geen hardware. | Rapporten |
 
-Nog open: echte parallelle sends/returns bij hoorbare sends, Delay/CrossDelay, Reverb op spoor- of groepniveau, automatisering van effecten, A3–A8, de rest van C2 en de LED-gamma van B2.
+### Omzetversie 32
+
+| Onderdeel | Wat | Bewijs |
+|---|---|---|
+| Auto Filter in een padketen | Vaste laag- of hoogdoorlaat (geen LFO, envelop, drive, automatisering; Clean) als EQ-stappen vooraf in de klank: 12 dB = één stap, 24 dB = twee (Butterworth); frequentie uit de nootwaarde (69 = 440 Hz); resonantie benaderd. | Test `static_auto_filter_becomes_a_filter_in_the_sound`; Everybody Hates Me ×2 nu Benaderd; niet gemeten tegen Ableton |
+| Uitgezette audio-effecten | Gemeld als "(uit) · Niet nodig" in plaats van niet ondersteund (Disciple: Compressor2). | Zelfde test |
+| C2 categorieën | Open/dicht van uitklapbare categorieën blijft bewaard na herstarten (`Config.folds`). | Gebouwd; niet visueel |
+| Studio-zoekbalk | Rij met vaste hoogte; stond sinds C1 midden in de kolom met de categorieknoppen onderaan (door de gebruiker gemeld). | Commit d77d2da |
+| Regressie | `target/v32-verified` tegen v31 en `target/v32-verified-jy` tegen v31-jy: geen regressies (exitcode 0). Gesimuleerd. | Rapporten |
+
+Bewust niet gedaan: de modale vensters (Licht tekenen, Licht-ontwerper) zijn niet verschuifbaar of vergrootbaar gemaakt; ze schalen al met het venster mee (tot 1160×800). Delay/CrossDelay en effecten op spoorniveau komen in geen van de 17 sets hoorbaar voor (alleen op returns met sends op −70 dB).
+
+Nog open: echte parallelle sends/returns bij hoorbare sends, Delay/CrossDelay, Reverb op spoor- of groepniveau, automatisering van effecten, A3–A8 en de LED-gamma van B2.
 
 ## 25. Documentatie
 

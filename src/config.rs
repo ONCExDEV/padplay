@@ -140,6 +140,8 @@ pub struct Config {
     pub nav_compact: bool,
     /// Breedte van de instellingenkolom in Studio Licht (verschuifbaar, onthouden).
     pub studio_inspector_w: f32,
+    /// Open/dicht van uitklapbare categorieën, per id (onthouden na herstarten).
+    pub folds: std::collections::BTreeMap<String, bool>,
     /// Opnemen: het liedje begint pas bij de eerste druk op een pad (geen aftellen).
     pub rec_start_on_pad: bool,
     /// Kleur en lichten van nieuwe pads bij het inspelen.
@@ -185,6 +187,7 @@ impl Default for Config {
             rec_start_on_pad: false,
             nav_compact: false,
             studio_inspector_w: 300.0,
+            folds: Default::default(),
             rec_style: Default::default(),
             kit_zone: Zone::default(),
             learn: Default::default(),
