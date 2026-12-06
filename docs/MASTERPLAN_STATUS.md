@@ -5,6 +5,41 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Notenrack na een lichtbestand (omzetversie 34)
+
+- **Patroon in het corpus:**
+  - een lichtbestand (Lightweight of MIDI Launcher) speelt noten af;
+  - een MIDI Effect Rack erachter bewerkt die noten met Velocity, Note Length en keyranges per keten;
+  - de bewerkte noten gaan als licht naar de Launchpad.
+- **Eerder:** dat rack werd overgeslagen. De gevormde noten werden teruggedraaid, zodat de devices als "niet nagebootst" in het rapport stonden.
+- **Nu stuurt `rack_on_light_clips` de noten van die lichtclips door het rack:**
+  - kleur = aanslag; een nieuwe kleur of uit = noot-uit (`notefx::clip_notes`);
+  - per keten keyrange en aanslagbereik;
+  - Velocity, Note Length, Arpeggiator, vaste toonhoogte-effecten en geneste racks (`rack_notes`);
+  - de uitkomst wordt een nieuwe clip (`notefx::notes_clip`).
+- **Racks met lichtbestanden in hun ketens** geven de lichtclips die ze maken door aan het volgende device (`tail_generated`).
+- **Niet nagebootst** (de clip blijft dan zoals hij was):
+  - RGB-, knipper- en pulslichten;
+  - clips in een Depths-laag;
+  - geautomatiseerde ketenkiezers;
+  - devices die geen vaste notenbewerking zijn.
+- **Resultaat in het rapport:** "MidiNoteLength niet nagebootst" daalt van 5 naar 2 projecten:
+
+  | Project | Voor | Na |
+  |---|---|---|
+  | Samuel Robinson | 24 | 0 |
+  | Bring Me Joy | 8 | 0 |
+  | Everybody Hates Me | 8 | 0 |
+  | Somebody | 56 | 16 |
+
+- **Verandering in Fork Funeral:**
+  - er zijn minder lichtgebeurtenissen (88.810 → 73.150);
+  - oorzaak: een rack met één keten (MidiPitcher op 0, keyrange 36–99) na een lichtbestand. Dat rack laat in Ableton alleen de pad-noten door. Het randlicht uit dat lichtbestand brandde in v33 ten onrechte;
+  - de regressievergelijking meldt dit als daling. Het is een bewuste correctie, niet gemeten in Ableton.
+- **Controle:**
+  - unittests `a_note_rack_after_a_light_file_reshapes_its_notes` en `light_clips_become_notes_and_back`, 324 tests in totaal;
+  - JY zonder regressie.
+
 ## Project Control volledig per functie (omzetversie 33)
 
 - `kaskobi::project_controls` leest alle acht functies en meldt ze afzonderlijk: nagebootst, niet nodig in PadPlay, of ontbrekend.
