@@ -5,7 +5,7 @@
 use super::model::{LightClip, LightEvent};
 
 /// Meer noten per fysieke knop volgt de importer niet (akkoorden in geneste racks).
-pub(super) const MAX_NOTES_PER_KEY: usize = 64;
+pub(super) const MAX_NOTES_PER_KEY: usize = 1024;
 
 const TICKS_PER_BEAT: u16 = 960;
 
@@ -98,6 +98,69 @@ impl Length {
     pub fn apply(&self, n: Timed) -> Timed {
         let start = if self.on_release { n.end } else { n.start };
         Timed { start, end: start.after(self.beats), shaped: true, ..n }
+    }
+}
+
+/// Ableton's Arpeggiator, alleen de stand die lichtprojecten gebruiken: stijl Up of Down, vrije
+/// snelheid in ms, geen Retrigger, Hold of aanslagverloop, en een eindig aantal Repeats.
+///
+/// Uit de Ableton-handleiding: Gate is de nootlengte als percentage van de Rate (boven 100%
+/// overlappen de noten); het patroon speelt eerst op de oorspronkelijke toonhoogte en daarna
+/// `steps` keer telkens `distance` halve tonen hoger (Steps 2 = drie niveaus). Aanname, niet
+/// gemeten: één Repeat is één doorgang door alle transpositieniveaus (lichtprojecten zetten
+/// Repeats 1 met Steps 3 voor een lijn van vier pads), en elke binnenkomende noot (of groep
+/// noten met dezelfde start en hetzelfde einde) speelt een eigen patroon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Arpeggiator {
+    pub down: bool,
+    /// Tijd tussen twee noten in tellen.
+    pub rate: f64,
+    /// Nootlengte als fractie van `rate`.
+    pub gate: f64,
+    pub repeats: u32,
+    pub steps: u8,
+    pub distance: i16,
+}
+
+impl Arpeggiator {
+    /// De noten die het patroon van deze noten (één knop) uitstuurt. `None` als een noot pas na
+    /// loslaten begint: dat volgt de importer niet.
+    pub fn apply(&self, notes: &[Timed]) -> Option<Vec<Timed>> {
+        let mut groups: Vec<(Moment, Moment, Vec<Timed>)> = Vec::new();
+        for n in notes {
+            match groups.iter_mut().find(|g| g.0 == n.start && g.1 == n.end) {
+                Some(g) => g.2.push(*n),
+                None => groups.push((n.start, n.end, vec![*n])),
+            }
+        }
+        let mut out = Vec::new();
+        for (start, end, mut chord) in groups {
+            let Moment::Press(s) = start else { return None };
+            // Een noot die tot het loslaten duurt: aangenomen dat de knop lang genoeg vast blijft.
+            let until = match end {
+                Moment::Press(e) => e,
+                Moment::Release(_) => f64::INFINITY,
+            };
+            chord.sort_by_key(|n| n.pitch);
+            if self.down {
+                chord.reverse();
+            }
+            let levels = u32::from(self.steps) + 1;
+            let total = (self.repeats.saturating_mul(levels).saturating_mul(chord.len() as u32)).min(4096);
+            for i in 0..total {
+                let at = s + f64::from(i) * self.rate;
+                if at >= until {
+                    break;
+                }
+                let n = chord[i as usize % chord.len()];
+                let level = (i / chord.len() as u32) % levels;
+                let pitch = i32::from(n.pitch) + i32::from(self.distance) * level as i32;
+                if (0..=127).contains(&pitch) {
+                    out.push(Timed { pitch: pitch as u8, start: Moment::Press(at), end: Moment::Press(at + self.rate * self.gate), shaped: true, ..n });
+                }
+            }
+        }
+        Some(out)
     }
 }
 
@@ -200,6 +263,51 @@ mod tests {
         // Op een noot met vaste lengte: noot-uit start na die lengte (kleurenreeks).
         let next = Length { on_release: true, beats: 0.5 }.apply(press);
         assert_eq!((next.start, next.end), (Moment::Press(0.5), Moment::Press(1.0)));
+    }
+
+    fn arp(repeats: u32, steps: u8, distance: i16) -> Arpeggiator {
+        Arpeggiator { down: false, rate: 0.25, gate: 2.0, repeats, steps, distance }
+    }
+
+    fn starts(notes: &[Timed]) -> Vec<(u8, f64)> {
+        notes
+            .iter()
+            .map(|n| match n.start {
+                Moment::Press(t) => (n.pitch, t),
+                Moment::Release(t) => (n.pitch, -t),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn arpeggiator_transposes_one_note_into_a_line() {
+        // Steps 3, Distance +1, Repeats 1 (Virtual Riot): vier noten naast elkaar, om de Rate.
+        let out = arp(1, 3, 1).apply(&[Timed::held(36)]).unwrap();
+        assert_eq!(starts(&out), vec![(36, 0.0), (37, 0.25), (38, 0.5), (39, 0.75)]);
+        // Gate 200%: elke noot duurt twee keer de Rate en is licht (gevormd).
+        assert!(out.iter().all(|n| n.shaped && n.end == n.start.after(0.5)));
+        // Twee Repeats: de hele transpositiereeks nog eens.
+        let out = arp(2, 1, -4).apply(&[Timed::held(60)]).unwrap();
+        assert_eq!(out.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60, 56, 60, 56]);
+    }
+
+    #[test]
+    fn arpeggiator_stops_at_the_end_of_the_input_note() {
+        let input = Length { on_release: false, beats: 0.6 }.apply(Timed::held(40));
+        let out = arp(10, 7, 4).apply(&[input]).unwrap();
+        assert_eq!(starts(&out), vec![(40, 0.0), (44, 0.25), (48, 0.5)]);
+    }
+
+    #[test]
+    fn arpeggiator_plays_a_chord_up_or_down() {
+        let chord = [Timed::held(43), Timed::held(36), Timed::held(40)];
+        let up = arp(1, 0, 0).apply(&chord).unwrap();
+        assert_eq!(up.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![36, 40, 43]);
+        let down = Arpeggiator { down: true, ..arp(1, 0, 0) }.apply(&chord).unwrap();
+        assert_eq!(down.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![43, 40, 36]);
+        // Een noot die pas bij loslaten begint, volgt de importer niet.
+        let late = Length { on_release: true, beats: 0.5 }.apply(Timed::held(36));
+        assert_eq!(arp(1, 0, 0).apply(&[late]), None);
     }
 
     #[test]

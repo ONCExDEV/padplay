@@ -801,6 +801,37 @@ overgebleven Iris-exemplaren zitten op andere routes (zie "Iris-routes"). Tests:
 bekeken: kleur 127 zonder Iris, de volgorde bij gelijktijdige noot-uit en noot-aan, en het
 gedrag van Iris bij een tweede noot op dezelfde pad zijn aannames.
 
+## Iris-routes en Arpeggiator in lichtketens (omzetversie 28)
+
+Na Resonator v1.0/v2.0 bleven 8 Iris in Virtual Riot en 1 in Vize over. Statisch uit de Live
+Sets gelezen:
+
+- **Virtual Riot.** Keten Pitch (−20) → Note Length (4352 ms) → Arpeggiator (22 ms, Gate 200%,
+  Steps 7, Distance ±4, Repeats 15) → Note Length (400 ms) → rack met acht ketens op één
+  toets elk (36, 40, …, 64), elk met een Arpeggiator (Steps 3, Distance +1, Repeats 1) → Iris.
+  De eerste Arpeggiator loopt de kolom op of af, de tweede maakt per rij een lijn van vier pads;
+  Iris kleurt elke noot.
+- **Arpeggiator** (`notefx::Arpeggiator`) volgt nu noten in lichtketens en in racks met alleen
+  notenbewerkingen: stijl Up/Down, vrije snelheid (ms), Gate als percentage van de Rate (Ableton-
+  handleiding) en transpositie (eerst de oorspronkelijke toonhoogte, dan Steps keer Distance
+  hoger, uit de handleiding). Aangenomen en niet gemeten: één Repeat = één doorgang door alle
+  transposities (lichtprojecten gebruiken Repeats 1 met Steps 3 voor een lijn), een eigen patroon
+  per binnenkomende noot, en een knop die tot het loslaten duurt als lang genoeg vastgehouden.
+  Andere stijlen, gesynchroniseerde snelheid, Retrigger, Hold en toonladders blijven gemeld
+  (Somebody: 8× stijl 7).
+- **Iris op getimede noten.** Na een Arpeggiator of Note Length start elke noot-aan de
+  Iris-kleurreeks (dezelfde regel als na een Resonator). Na de Iris mogen behalve vaste
+  notenbewerkingen ook Depths-devices volgen; die zetten de Iris-lichten in hun laag (Vize).
+- **Rapport.** Iris in een keten die uit staat of die de vaste ketenkiezer niet kiest, staat nu
+  als "niet nodig" (4× in Virtual Riot, in dezelfde ketens als 35 Arpeggiators).
+
+Gemeten met `--compat-report` (gesimuleerd): Iris niet nagebootst Virtual Riot 8 → 0, Vize
+1 → 0; Arpeggiator in Virtual Riot 37× benaderd en 35× niet nodig. Lichtclips Virtual Riot
+298 → 310, Vize 185 → 193; geen statuswijzigingen of achteruitgang, 0 lampjes na Stop.
+Tests: 286 geslaagd, 3 genegeerd; nieuw `arpeggiator_transposes_one_note_into_a_line`,
+`arpeggiator_stops_at_the_end_of_the_input_note`, `arpeggiator_plays_a_chord_up_or_down`.
+Niet in Ableton nagemeten.
+
 ## Historische samenvatting bij commit 22d74a5
 
 | Status | Aantal onderdelen |

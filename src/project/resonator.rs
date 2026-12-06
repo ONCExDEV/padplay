@@ -209,7 +209,7 @@ impl Ripple {
 /// Zonder `iris` is de aanslag de kleur, zoals op de Launchpad. Met een Iris erna start elke
 /// noot-aan diens kleurreeks; een aangehouden reeks stopt bij een noot-uit, een eenmalige loopt
 /// af tot de volgende noot-aan op die pad. Gelijktijdig gaat een noot-uit vóór een noot-aan.
-fn render(name: String, marks: impl IntoIterator<Item = (u8, f64, u8)>, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+pub(super) fn render(name: String, marks: impl IntoIterator<Item = (u8, f64, u8)>, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
     const TPB: u16 = 960;
     if !(bpm.is_finite() && bpm > 0.0) {
         return None;

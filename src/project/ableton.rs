@@ -17,7 +17,7 @@ use super::layout::note_to_pad;
 use super::limits::Limits;
 use super::midifile::{self, MidiFile};
 use super::model::*;
-use super::notefx::{self, Timed};
+use super::notefx::{self, Moment, Timed};
 use super::resonator;
 use super::xml::{Doc, Node};
 use std::collections::{HashMap, HashSet};
@@ -500,6 +500,21 @@ impl NoteRoute {
         }
     }
 
+    /// Arpeggiator per knop. `false` (route ongewijzigd) als hij een noot niet kan volgen.
+    fn arpeggiate(&mut self, arp: &notefx::Arpeggiator) -> bool {
+        let mut next = Vec::with_capacity(self.notes.len());
+        for list in &self.notes {
+            let Some(out) = arp.apply(list) else { return false };
+            let mut kept = Vec::new();
+            for n in out {
+                add_note(&mut kept, n);
+            }
+            next.push(kept);
+        }
+        self.notes = next;
+        true
+    }
+
     fn merge(&mut self, other: NoteRoute) {
         for (list, more) in self.notes.iter_mut().zip(other.notes) {
             for n in more {
@@ -521,6 +536,11 @@ impl NoteRoute {
     /// Alle noten beginnen bij het indrukken (geen vertraging door Note Length).
     fn at_press(&self) -> bool {
         self.notes.iter().flatten().all(Timed::at_press)
+    }
+
+    /// Alle noten hebben een vaste start en een vast einde na het indrukken.
+    fn timed(&self) -> bool {
+        self.notes.iter().flatten().all(|n| matches!((n.start, n.end), (Moment::Press(_), Moment::Press(_))))
     }
 }
 
@@ -1420,9 +1440,36 @@ impl Builder<'_> {
         (beats > 0.0 && gate > 0.0).then_some(notefx::Length { on_release, beats: beats * gate })
     }
 
-    /// Velocity of Note Length op de noten van een lichtketen. `false` als het niet lukt.
+    /// Ableton's Arpeggiator met vaste instellingen (zie [`notefx::Arpeggiator`]).
+    fn arp_fx(&self, d: Node<'_>) -> Option<notefx::Arpeggiator> {
+        let value = |name, default| self.device_value(d, name, default);
+        let integer = |v: f64| (v.fract() == 0.0).then_some(v);
+        // Stijl Up (0) of Down (1), vrije snelheid, geen Retrigger, Hold, aanslagverloop,
+        // patroonverschuiving, groove of toonladder.
+        let down = match value("Mode", 0.0)? {
+            0.0 => false,
+            1.0 => true,
+            _ => return None,
+        };
+        let off = |name| value(name, 0.0).is_some_and(|v| v == 0.0);
+        if !["SyncState", "Retrigger", "Hold", "VelocitySwitch", "PatternOffset", "Groove", "TransposeMode"].into_iter().all(off) || d.val_bool("UseCurrentScale/Manual") == Some(true) {
+            return None;
+        }
+        let ms = value("FreeRate", 0.0).filter(|v| *v > 0.0)?;
+        let gate = value("Gate", 100.0).filter(|v| *v > 0.0)? / 100.0;
+        let repeats = integer(value("RepeatCount", 0.0)?).filter(|v| (1.0..=64.0).contains(v))? as u32;
+        let steps = integer(value("TransposeSteps", 0.0)?).filter(|v| (0.0..=16.0).contains(v))? as u8;
+        let distance = integer(value("TransposeDistance", 0.0)?).filter(|v| (-48.0..=48.0).contains(v))? as i16;
+        Some(notefx::Arpeggiator { down, rate: ms / 1000.0 * self.project.bpm.max(1.0) / 60.0, gate, repeats, steps, distance })
+    }
+
+    /// Velocity, Note Length of Arpeggiator op de noten van een lichtketen. `false` als het niet lukt.
     fn shape_route(&self, d: Node<'_>, route: &mut NoteRoute) -> bool {
         match d.tag() {
+            "MidiArpeggiator" => match self.arp_fx(d) {
+                Some(arp) => return route.arpeggiate(&arp),
+                None => return false,
+            },
             "MidiVelocity" => match self.velocity_fx(d) {
                 Some(v) => route.shape(|n| v.apply(n.velocity).map(|velocity| Timed { velocity, ..n })),
                 None => return false,
@@ -1513,7 +1560,7 @@ impl Builder<'_> {
             let devices = branch_devices(branch)?;
             for d in devices.children().filter(|d| is_on(*d)) {
                 match d.tag() {
-                    "MidiVelocity" | "MidiNoteLength" => {
+                    "MidiVelocity" | "MidiNoteLength" | "MidiArpeggiator" => {
                         if !self.shape_route(d, &mut branch_route) {
                             return None;
                         }
@@ -1568,7 +1615,7 @@ impl Builder<'_> {
                     }
                     None => direct = false,
                 },
-                "MidiVelocity" | "MidiNoteLength" if direct => {
+                "MidiVelocity" | "MidiNoteLength" | "MidiArpeggiator" if direct => {
                     if self.shape_route(d, &mut route) {
                         self.shape_compiled.insert(d.document_index());
                     } else {
@@ -1705,34 +1752,68 @@ impl Builder<'_> {
                             }
                         }
                         Kind::Iris => {
+                            // Na de Iris: vaste notenbewerkingen, eventueel gevolgd door Depths-devices
+                            // (die zetten de Iris-lichten daarna in hun laag).
+                            let rest: Vec<Node<'_>> = devices.clone().collect();
+                            let transforms: Vec<(u32, NoteTransform)> = rest.iter().map_while(|n| Some((n.document_index(), NoteTransform::read(*n, &self.automated_targets)?))).collect();
+                            let depths_only = rest[transforms.len()..].iter().all(|n| kaskobi::identify(&device_name(*n)).kind == Kind::Depths);
                             if direct
-                                && route.at_press()
+                                && (route.at_press() || route.timed())
+                                && depths_only
                                 && let Some(program) = kaskobi::iris(d)
-                                && let Some(tail) = devices.clone().map(|d| Some((d.document_index(), NoteTransform::read(d, &self.automated_targets)?))).collect::<Option<Vec<_>>>()
                             {
                                 let mut output = route.clone();
-                                for (_, transform) in &tail {
+                                for (_, transform) in &transforms {
                                     output.transform(|note| transform.outputs(note));
                                 }
-                                for note in playable() {
-                                    let targets = notes_in(output.mask(note)).filter(|&pitch| note_to_pad(pitch).is_some());
-                                    for pitch in targets {
-                                        if self.project.lights.len() >= self.limits.max_light_clips {
-                                            self.flags.iris = true;
-                                            break;
+                                let bpm = self.project.bpm.max(1.0);
+                                let keys: Vec<u8> = playable().collect();
+                                for note in keys {
+                                    if self.project.lights.len() >= self.limits.max_light_clips {
+                                        self.flags.iris = true;
+                                        break;
+                                    }
+                                    if route.at_press() {
+                                        let targets: Vec<u8> = notes_in(output.mask(note)).filter(|&pitch| note_to_pad(pitch).is_some()).collect();
+                                        for pitch in targets {
+                                            let clip = self.project.lights.len();
+                                            self.project.lights.push(program.compile(format!("Iris {pitch}"), pitch, self.project.bpm));
+                                            self.binding(page, note).press.push(Action::StartLight { clip });
+                                            self.iris_clips.insert(clip);
+                                            self.iris_compiled.insert(d.document_index());
                                         }
-                                        let clip = self.project.lights.len();
-                                        self.project.lights.push(program.compile(format!("Iris {pitch}"), pitch, self.project.bpm));
-                                        self.binding(page, note).press.push(Action::StartLight { clip });
-                                        self.iris_clips.insert(clip);
+                                        continue;
+                                    }
+                                    // Noten met een eigen start en einde (Arpeggiator, Note Length): elke
+                                    // noot-aan start de kleurreeks, zoals bij een Resonator ervoor.
+                                    let ms = |m: Moment| match m {
+                                        Moment::Press(beats) | Moment::Release(beats) => beats * 60_000.0 / bpm,
+                                    };
+                                    let marks: Vec<(u8, f64, u8)> = output.notes[usize::from(note)]
+                                        .iter()
+                                        .filter(|n| note_to_pad(n.pitch).is_some())
+                                        .flat_map(|n| [(n.pitch, ms(n.start), n.velocity), (n.pitch, ms(n.end), 0)])
+                                        .collect();
+                                    if let Some(clip) = resonator::render(format!("Iris {note}"), marks, self.project.bpm, Some(&program)) {
+                                        let index = self.project.lights.len();
+                                        self.project.lights.push(clip);
+                                        self.binding(page, note).press.push(Action::StartLight { clip: index });
+                                        self.iris_clips.insert(index);
                                         self.iris_compiled.insert(d.document_index());
                                     }
                                 }
                                 if self.iris_compiled.contains(&d.document_index()) {
-                                    self.note_transforms_compiled.extend(tail.into_iter().map(|(index, _)| index));
+                                    self.note_transforms_compiled.extend(transforms.iter().map(|(index, _)| *index));
                                 }
                                 route.drop_shaped();
-                                break;
+                                if transforms.len() == rest.len() {
+                                    break;
+                                }
+                                // De notenbewerkingen zijn verwerkt; de Depths-devices volgen nog.
+                                for _ in 0..transforms.len() {
+                                    devices.next();
+                                }
+                                direct = false;
                             } else {
                                 self.flags.iris = true;
                                 direct = false;
@@ -2068,7 +2149,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut iris_devices = Vec::new();
     let mut random_devices = Vec::new();
     let mut note_devices = Vec::new();
-    let mut shape_devices: Vec<(u32, String, bool)> = Vec::new();
+    let mut shape_devices: Vec<(u32, String, &'static str)> = Vec::new();
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
         let on_tutorial = is_tutorial(*t);
@@ -2145,8 +2226,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 // Velocity en Note Length worden na de lichtketens gemeld: dan is bekend of ze daar
                 // zijn nagebootst. Velocity op het tutorialspoor is de gidskleur (hieronder).
                 let tutorial_velocity = on_tutorial && d.tag() == "MidiVelocity" && velocity_fixed(d).is_some();
-                if matches!(d.tag(), "MidiVelocity" | "MidiNoteLength") && !tutorial_velocity {
-                    shape_devices.push((d.document_index(), name, d.tag() == "MidiVelocity"));
+                if matches!(d.tag(), "MidiVelocity" | "MidiNoteLength" | "MidiArpeggiator") && !tutorial_velocity {
+                    let tag = match d.tag() {
+                        "MidiVelocity" => "MidiVelocity",
+                        "MidiArpeggiator" => "MidiArpeggiator",
+                        _ => "MidiNoteLength",
+                    };
+                    shape_devices.push((d.document_index(), name, tag));
                     return;
                 }
                 let (support, note) = match d.tag() {
@@ -2317,25 +2403,32 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     for (index, name) in iris_devices {
         if b.iris_compiled.contains(&index) {
             b.project.report.device(&format!("{name} (direct)"), Support::Approximated, "paletstappen op gerouteerde noten; timing en loslaten afgeleid uit de patch");
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
         } else {
             b.flags.iris = true;
             b.project.report.device(&name, Support::Unsupported, "Iris vereist hier nog ontbrekende MIDI-routering, of gebruikt onbekende instellingen");
         }
     }
-    for (index, name, velocity) in shape_devices {
+    for (index, name, tag) in shape_devices {
         if b.shape_compiled.contains(&index) {
-            let note = if velocity {
-                "aanslag (lichtkleur) in een lichtketen, ook via rackmacro's; uitgaande noten worden licht. Invoer 127 aangenomen (Mini MK3); niet gemeten in Ableton"
-            } else {
-                "lengte en start bij indrukken of loslaten in een lichtketen, ook via rackmacro's; gesynchroniseerde lengtes afgeleid (alleen 1/16 bevestigd), niet gemeten in Ableton"
+            let note = match tag {
+                "MidiVelocity" => "aanslag (lichtkleur) in een lichtketen, ook via rackmacro's; uitgaande noten worden licht. Invoer 127 aangenomen (Mini MK3); niet gemeten in Ableton",
+                "MidiArpeggiator" => {
+                    "Up/Down met vrije snelheid, Gate en transpositie in een lichtketen (lijnen en golven); één Repeat = één doorgang door alle transposities en een eigen patroon per noot aangenomen, een vastgehouden knop als lang genoeg vast; niet gemeten in Ableton"
+                }
+                _ => "lengte en start bij indrukken of loslaten in een lichtketen, ook via rackmacro's; gesynchroniseerde lengtes afgeleid (alleen 1/16 bevestigd), niet gemeten in Ableton",
             };
             b.project.report.device(&format!("{name} (licht)"), Support::Approximated, note);
         } else if b.inactive_devices.contains(&index) {
             b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
-        } else if velocity {
-            b.project.report.device(&name, Support::Unsupported, "past de aanslag (de lichtkleur) aan; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)");
         } else {
-            b.project.report.device(&name, Support::Unsupported, "verandert de nootlengte; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)");
+            let note = match tag {
+                "MidiVelocity" => "past de aanslag (de lichtkleur) aan; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)",
+                "MidiArpeggiator" => "speelt noten na elkaar; deze stijl, gesynchroniseerde snelheid of plek in de keten wordt niet nagebootst",
+                _ => "verandert de nootlengte; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)",
+            };
+            b.project.report.device(&name, Support::Unsupported, note);
         }
     }
     for (index, name, neutral) in note_devices {

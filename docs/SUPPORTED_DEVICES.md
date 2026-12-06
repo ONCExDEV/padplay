@@ -23,6 +23,7 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Random (MidiRandom) | Benaderd / Niet nagebootst | Oplopende Alternate-stand, Chance 100%, Scale 1, 2–24 keuzes vóór ondersteunde racks. Andere modi, parameterautomatisering en geneste varianten blijven open. |
 | Velocity (MidiVelocity) | Nagebootst / Niet nagebootst | Nagebootst als vaste uitkomst (Fixed, of Clip met Out Low = Out Hi, Random 0) op het tutorialspoor: die waarde wordt de gidskleur. Elke andere instelling: niet nagebootst. |
 | Chord, Scale | Benaderd | Chord met ongewijzigde aanslag per interval en Scale met vaste opgeslagen matrix, zonder Fold of projecttoonladder. In ondersteunde lichtketens. |
+| Arpeggiator | Benaderd / Niet nagebootst | In lichtketens: stijl Up/Down, vrije snelheid, Gate en transpositie (lijnen en golven). Eén Repeat = één doorgang door alle transposities aangenomen. Andere stijlen, sync, Retrigger, Hold en toonladders: niet nagebootst. |
 | Note Length en overige | Niet nagebootst | |
 
 ## Kaskobi / Max for Live (selectie)
@@ -41,7 +42,7 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Resonator v1.0 | Benaderd: losse richtingen, vierkant en ruit, met opgeslagen vertraging, notenlengte en randknoppen; aanslag 127, of de kleurreeks van een Iris direct erna. Statisch uit de patch afgeleid, niet gemeten |
 | Resonator v2.0 | Benaderd voor menu "First", zonder Inverse, "Time", Gradients aan, losse richtingen links/rechts/omhoog/omlaag, 8×8 en 10×10; eventueel met een Iris erna. Diagonalen, Hold, Inverse, Gradients uit en de andere menustanden blijven gemeld |
 | Grid Filter | Vaste Filter-stand voor MIDI-noten in lichtketens, ook na een Iris-reeks. Toggle en overige routes ontbreken |
-| Iris | Benaderd voor eenmalige en aangehouden reeksen, ook in lichtketens met statische Pitch, Scale en Chord. Overige routes blijven gemeld |
+| Iris | Benaderd voor eenmalige en aangehouden reeksen, ook in lichtketens met statische Pitch, Scale en Chord, na een Resonator v1.0/v2.0, na Arpeggiator/Note Length (elke noot start de reeks) en gevolgd door Depths. Overige routes blijven gemeld |
 | Depths Mixer / Selector | Benaderd (lagen nagebootst, afgeleid uit de patch, niet gemeten) |
 | Top Lights (ook TopLights2.x) | Nagebootst: noten 28–35 komen op de bovenste rij (de patch maakt er CC 91–98 van), noten 36–123 gaan ongewijzigd door. Statisch uit de patch gelezen (`split 36 123`, `+ 63`) |
 | Project Control | Niet nagebootst |
