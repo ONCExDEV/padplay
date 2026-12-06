@@ -46,6 +46,9 @@ pub enum Kind {
     MultiMidi,
     /// Vóór een Instrument Rack: per druk de volgende keten (round-robin over samples).
     MultiEffect,
+    /// Kaskobi's Top Lights: lichtnoten buiten 36–123 worden CC's (+63, dus 28–35 → CC 91–98 = de
+    /// bovenste rij); 36–123 gaan ongewijzigd door. PadPlay zet 28–35 zelf op de bovenste rij.
+    TopLights,
     Unknown,
 }
 
@@ -109,6 +112,10 @@ pub fn identify(patch: &str) -> Adapter {
         (Kind::ProjectControl, Support::Unsupported, "Ableton-bediening (transport, opnemen, maskers) wordt niet uitgevoerd")
     } else if has("practice mode") {
         (Kind::PracticeMode, Support::Unknown, "oefenschakelaar; wat hij aan doet is onbekend")
+    } else if p.replace([' ', '_', '-'], "").starts_with("toplights") {
+        // Uit de opbouw van de patch (statisch gelezen, Pro-stand): `split 36 123` laat die noten
+        // ongewijzigd door; de rest gaat via `+ 63` naar ctlout, dus 28–35 → CC 91–98.
+        (Kind::TopLights, Support::Native, "lichtnoten 28–35 op de bovenste rij (de patch zet ze om naar CC 91–98), andere noten ongewijzigd door")
     } else if has("video palette") {
         (Kind::VideoPalette, Support::NotNeeded, "kleurtabel voor video-opnames; de Launchpad gebruikt zijn eigen palet")
     } else {
@@ -468,6 +475,9 @@ mod tests {
         assert_eq!(identify("Multi Effect").kind, Kind::MultiEffect);
         assert_eq!(identify("Irish Lights").kind, Kind::Unknown);
         assert_eq!(identify("Input Manager v8.2").kind, Kind::Routing);
+        assert_eq!(identify("Top Lights").kind, Kind::TopLights);
+        assert_eq!(identify("TopLights2.1.3").kind, Kind::TopLights);
+        assert_eq!(identify("Top Lights").support, Support::Native);
         assert_eq!(identify("Resonator v3.0.1").support, Support::Unsupported);
         assert_eq!(identify("Iets Anders").support, Support::Unknown);
     }

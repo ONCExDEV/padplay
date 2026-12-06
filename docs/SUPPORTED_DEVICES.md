@@ -41,6 +41,7 @@ Elk device komt in het projectrapport met een van deze niveaus:
 | Grid Filter | Vaste Filter-stand voor MIDI-noten in lichtketens, ook na een Iris-reeks. Toggle en overige routes ontbreken |
 | Iris | Benaderd voor eenmalige en aangehouden reeksen, ook in lichtketens met statische Pitch, Scale en Chord. Overige routes blijven gemeld |
 | Depths Mixer / Selector | Benaderd (lagen nagebootst, afgeleid uit de patch, niet gemeten) |
+| Top Lights (ook TopLights2.x) | Nagebootst: noten 28–35 komen op de bovenste rij (de patch maakt er CC 91–98 van), noten 36–123 gaan ongewijzigd door. Statisch uit de patch gelezen (`split 36 123`, `+ 63`) |
 | Project Control | Niet nagebootst |
 
 De volledige lijst met notities staat in `kaskobi.rs` (`adapter`).

@@ -1737,8 +1737,9 @@ impl Builder<'_> {
                         direct = false;
                     }
                     // Lichtdevices nemen de binnenkomende noten op; ze komen niet verder. Top
-                    // Lights zet alleen de bovenste rij om (Kaskobi), padnoten gaan door: aanname.
-                    let passes = matches!(kind, Kind::GridFilter | Kind::Depths | Kind::MultiEffect) || is_top_lights(&name);
+                    // Lights zet alleen de bovenste rij om; padnoten 36–123 gaan ongewijzigd door
+                    // (`split 36 123` in de patch).
+                    let passes = matches!(kind, Kind::GridFilter | Kind::Depths | Kind::MultiEffect | Kind::TopLights) || is_top_lights(&name);
                     if !passes {
                         route.drop_shaped();
                     }

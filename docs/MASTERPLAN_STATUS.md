@@ -253,7 +253,7 @@ Nieuwe module: `src/project/notefx.rs`. Wat er gebouwd is:
   - Een clip die bij loslaten stopt voor noten die zo lang duren als de knop.
   - Een clip bij loslaten voor noten die Note Length pas bij noot-uit start.
   - Lichtdevices nemen hun invoernoten op.
-  - Top Lights laat padnoten door. Dat is een aanname; het device blijft gemeld.
+  - Top Lights laat padnoten door (sinds 2026-12-06 bevestigd uit de patch, zie onder).
 - **Lightweight start alleen bij aanslag 127.** Statisch gecontroleerd in beide lokale
   patchversies: `notein` → `sel 127` → start, en de invoernoot gaat niet door. Een vaste
   Velocity vóór Lightweight met een andere waarde blokkeert hem dus. Een Velocity direct
@@ -746,6 +746,19 @@ Tests (`cargo test`: 275 geslaagd, 3 genegeerd), nieuw: `tutorial_page_buttons_g
 `page_changes_are_inferred_only_when_presses_need_them`,
 `a_page_segment_that_leaves_presses_silent_follows_the_page_where_they_sound`. Gemeten met
 `--compat-report` (gesimuleerd, zonder hardware). Niet in Ableton nagemeten en niet beluisterd.
+
+## Top Lights herkend (2026-12-06)
+
+Top Lights stond als "Onbekend device" in zes projecten (Disciple, Bella Ciao, Bring Me Joy,
+Samuel Robinson, Everybody Hates Me, Somebody). De opgeslagen patch is statisch gelezen, niet
+uitgevoerd: `p Mod_CC_Pro` splitst met `split 36 123`. Noten 36–123 gaan ongewijzigd door; de
+rest krijgt `+ 63` en gaat als CC naar buiten, dus 28–35 wordt CC 91–98 (de bovenste rij).
+`router 1 2` kiest tussen een Pro- en MK2-indeling. PadPlay zet noot 28–35 zelf al op de bovenste
+rij, dus het device is nu Nagebootst; de doorgave van padnoten was al zo en is nu bevestigd in
+plaats van aangenomen. Geen nieuwe omzetversie: alleen het rapport verandert. Na de wijziging
+staat Top Lights in geen enkel project meer als onbekend. Bring Me Joy, Samuel Robinson en
+Everybody Hates Me gaan van "Gedeeltelijk ondersteund" naar "Speelbaar"; geen enkel project
+ging achteruit (gesimuleerd rapport, zonder hardware). De MK2-indeling (`router`) is niet nagebootst: de Mini MK3 gebruikt CC 91–98.
 
 ## Historische samenvatting bij commit 22d74a5
 
