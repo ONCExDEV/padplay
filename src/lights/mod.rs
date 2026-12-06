@@ -1,6 +1,7 @@
 //! Light engine: effects when pads are pressed and an automatic light show on the music.
 //! Everything is recalculated every frame (60×/s) into a `Frame`.
 
+pub mod drawing;
 pub mod edge;
 pub mod fx;
 pub mod presets;

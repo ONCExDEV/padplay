@@ -301,6 +301,8 @@ enum PadAction {
     Preset(LightFx),
     /// De licht-ontwerper openen met het effect van deze pad.
     Designer,
+    /// De teken-editor openen voor deze pad.
+    Draw,
 }
 
 /// Wat het menu moet weten over de pad(s) waarop rechts geklikt is.
@@ -414,6 +416,9 @@ fn pad_menu(ui: &mut egui::Ui, info: &PadMenuInfo, act: &mut Option<PadAction>) 
         ui.add_space(6.0);
         if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Eigen effect maken: kleuren, timing, helderheid en meer").clicked() {
             pick(PadAction::Designer, ui, true);
+        }
+        if theme::button(ui, icon::EDIT, "Licht tekenen…").on_hover_text("Zelf een licht tekenen, beeldje voor beeldje").clicked() {
+            pick(PadAction::Draw, ui, true);
         }
     });
     ui.add_space(4.0);
@@ -792,6 +797,8 @@ impl App {
     pub(super) fn save_map(&mut self) {
         if let Some(s) = &mut self.game.song {
             s.map.edited = true;
+            // Gebruikte tekeningen gaan met de cover mee.
+            s.map.keep_drawings(&self.cfg.drawings);
             map::save(&s.key, &s.map);
         }
     }
@@ -1160,6 +1167,10 @@ impl App {
                 self.open_designer_for_selection();
                 return;
             }
+            PadAction::Draw => {
+                self.open_drawer_for_selection();
+                return;
+            }
             _ => {}
         }
         let Some(song) = self.game.song.as_mut() else { return };
@@ -1275,7 +1286,7 @@ impl App {
                 structure = true;
                 self.toast_good(format!("{extra} extra tikken op dezelfde pad"));
             }
-            PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx | PadAction::Designer => {}
+            PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx | PadAction::Designer | PadAction::Draw => {}
         }
         self.save_map();
         if structure {
@@ -1387,6 +1398,7 @@ impl App {
         let mut preview = false;
         let mut save_preset: Option<UserPreset> = None;
         let mut open_designer = false;
+        let mut open_drawer = false;
         let (mut copy, mut paste) = (false, false);
         let has_clip = self.editor.clip.is_some();
         {
@@ -1662,11 +1674,17 @@ impl App {
                     if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Meerdere kleuren, timing, kloppen, flikkeren en meer").clicked() {
                         open_designer = true;
                     }
+                    if theme::button(ui, icon::EDIT, "Licht tekenen…").on_hover_text("Zelf tekenen, beeldje voor beeldje (of dit effect omzetten naar beeldjes)").clicked() {
+                        open_drawer = true;
+                    }
                 });
             } else {
                 ui.add_space(10.0);
                 if theme::button(ui, icon::PALETTE, "Licht-ontwerper…").on_hover_text("Eigen effect maken en als preset bewaren").clicked() {
                     open_designer = true;
+                }
+                if theme::button(ui, icon::EDIT, "Licht tekenen…").on_hover_text("Zelf een licht tekenen, beeldje voor beeldje").clicked() {
+                    open_drawer = true;
                 }
             }
 
@@ -1711,6 +1729,9 @@ impl App {
         if open_designer {
             self.open_designer_for_selection();
         }
+        if open_drawer {
+            self.open_drawer_for_selection();
+        }
         if let Some(c) = remember_color {
             self.cfg.recent_colors.retain(|x| *x != c);
             self.cfg.recent_colors.insert(0, c);
@@ -1736,6 +1757,13 @@ impl App {
         if paste {
             self.studio_undoable(|a| a.studio_paste_style(None));
         }
+    }
+
+    /// De teken-editor openen voor de gekozen pads en laag.
+    pub(super) fn open_drawer_for_selection(&mut self) {
+        let groups = self.selected_groups();
+        let layer = self.editor.layer;
+        self.open_drawer(groups, layer);
     }
 
     /// De licht-ontwerper openen met het effect (en de plek) van de gekozen pad.
@@ -1775,8 +1803,9 @@ impl App {
     fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
         // Zoeken + filters, met de licht-ontwerper ernaast.
         let mut open_designer = false;
+        let mut open_drawer = false;
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 170.0;
+            let w = ui.available_width() - 330.0;
             egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
                 ui.set_width(w.max(120.0));
                 ui.horizontal(|ui| {
@@ -1790,9 +1819,15 @@ impl App {
             if theme::button(ui, icon::PALETTE, "Licht-ontwerper").on_hover_text("Eigen preset maken: meerdere kleuren, timing, helderheid en meer").clicked() {
                 open_designer = true;
             }
+            if theme::button(ui, icon::EDIT, "Licht tekenen").on_hover_text("Zelf een licht tekenen, beeldje voor beeldje").clicked() {
+                open_drawer = true;
+            }
         });
         if open_designer {
             self.open_designer_for_selection();
+        }
+        if open_drawer {
+            self.open_drawer_for_selection();
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -1828,6 +1863,12 @@ impl App {
             for u in &self.cfg.user_presets {
                 if q.is_empty() || u.name.to_lowercase().contains(&q) {
                     cards.push((u.name.clone(), vec![u.fx], true));
+                }
+            }
+            // Eigen tekeningen (verwijderen gaat in de teken-editor).
+            for d in &self.cfg.drawings {
+                if q.is_empty() || d.name.to_lowercase().contains(&q) || "tekening".contains(&q) {
+                    cards.push((d.name.clone(), vec![LightFx::drawn(d.id)], false));
                 }
             }
         }

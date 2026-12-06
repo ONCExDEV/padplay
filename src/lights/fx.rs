@@ -106,6 +106,8 @@ pub enum Shape {
     Curtain,
     Stack,
     Stripes,
+    /// Zelf getekend (zie `LightFx::drawing`). Staat niet in `ALL`: je kiest hem via de teken-editor.
+    Drawing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -308,6 +310,7 @@ impl Shape {
             Shape::Curtain => "Gordijn",
             Shape::Stack => "Stapelen",
             Shape::Stripes => "Strepen",
+            Shape::Drawing => "Tekening",
         }
     }
 
@@ -321,7 +324,7 @@ impl Shape {
             Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
             Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat => ShapeGroup::Motion,
             Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve | Stack => ShapeGroup::Full,
-            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow => ShapeGroup::Figures,
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Drawing => ShapeGroup::Figures,
             Countdown | Counter | Letter => ShapeGroup::Text,
         }
     }
@@ -420,6 +423,8 @@ impl Shape {
             Curtain => 1.2,
             Stack => 3.0,
             Stripes => 1.6,
+            // De echte duur komt uit de tekening (`LightFx::cycle`).
+            Drawing => 1.0,
         }
     }
 
@@ -749,6 +754,8 @@ pub struct LightFx {
     /// Blijven tot de volgende: 0 = uit, 1..=8 = groep. Het licht blijft doorgaan tot een pad met
     /// een effect in dezelfde groep wordt ingedrukt; die neemt het dan over.
     pub latch: u8,
+    /// Nummer van de eigen tekening (alleen voor de vorm Tekening; 0 = geen).
+    pub drawing: u32,
 }
 
 impl Default for LightFx {
@@ -776,6 +783,7 @@ impl Default for LightFx {
             saturation: 1.0,
             hue_drift: 0.0,
             latch: 0,
+            drawing: 0,
         }
     }
 }
@@ -796,7 +804,16 @@ impl LightFx {
 
     /// Eén keer de animatie (s).
     pub fn cycle(&self) -> f64 {
-        self.shape.base_duration() / self.speed.clamp(0.2, 5.0) as f64
+        let base = match self.shape {
+            Shape::Drawing => super::drawing::get(self.drawing).map(|d| d.length()).unwrap_or(0.5),
+            s => s.base_duration(),
+        };
+        base / self.speed.clamp(0.2, 5.0) as f64
+    }
+
+    /// Een effect met een eigen tekening.
+    pub fn drawn(id: u32) -> Self {
+        Self { shape: Shape::Drawing, drawing: id, color: Rgb::WHITE, ..Default::default() }
     }
 
     /// Blijft dit licht staan tot een ander in dezelfde groep het overneemt?
@@ -842,7 +859,12 @@ impl LightFx {
 
     /// Short description, e.g. "Sweep · Regenboog · ↙".
     pub fn summary(&self) -> String {
-        let mut s = format!("{} · {}", self.shape.name(), self.palette.name());
+        let mut s = if self.shape == Shape::Drawing {
+            let name = super::drawing::get(self.drawing).map(|d| d.name.clone()).unwrap_or_else(|| "ontbreekt".into());
+            format!("Tekening · {name}")
+        } else {
+            format!("{} · {}", self.shape.name(), self.palette.name())
+        };
         if self.shape.uses_direction() && self.direction != Direction::Auto {
             s.push_str(" · ");
             s.push_str(self.direction.arrow());
@@ -983,6 +1005,8 @@ pub struct Instance {
     pub n: u32,
     /// Random hue for "random per press".
     pub random_hue: f32,
+    /// De eigen tekening (vorm Tekening), opgezocht bij het starten.
+    drawn: Option<std::sync::Arc<super::drawing::Drawing>>,
 }
 
 impl Instance {
@@ -998,7 +1022,25 @@ impl Instance {
         }
         // Met een wachttijd begint het effect later (tot dan is het er wel, maar nog donker).
         let start = start + fx.wait();
-        Self { fx, origin, dir, mirror, prange, start, duration: fx.duration(), cycle: fx.cycle(), intensity: intensity.clamp(0.0, 1.5), seed, n, random_hue: Rng::new(seed ^ 0xC0FFEE).float() }
+        Self {
+            fx,
+            origin,
+            dir,
+            mirror,
+            prange,
+            start,
+            duration: fx.duration(),
+            cycle: fx.cycle(),
+            intensity: intensity.clamp(0.0, 1.5),
+            seed,
+            n,
+            random_hue: Rng::new(seed ^ 0xC0FFEE).float(),
+            drawn: Self::lookup(&fx),
+        }
+    }
+
+    fn lookup(fx: &LightFx) -> Option<std::sync::Arc<super::drawing::Drawing>> {
+        if fx.shape == Shape::Drawing { super::drawing::get(fx.drawing) } else { None }
     }
 
     /// Extra helderheid uit de licht-ontwerper: opkomen, uitdoven, kloppen en flikkeren.
@@ -1045,6 +1087,7 @@ impl Instance {
     /// Een lopend effect meteen aanpassen (licht-ontwerper: schuifjes werken live).
     pub fn retune(&mut self, fx: LightFx) {
         self.fx = fx;
+        self.drawn = Self::lookup(&fx);
         self.duration = fx.duration();
         self.cycle = fx.cycle();
     }
@@ -1105,8 +1148,23 @@ impl Instance {
     /// Colour of this effect at grid position (column, row from the top).
     pub fn sample(&self, col: f32, row: f32, now: f64) -> Rgb {
         let Some(ph) = self.phase(now) else { return Rgb::BLACK };
-        let (v, u) = self.shape_value(col, row, &ph);
         let e = now - self.start;
+        if self.fx.shape == Shape::Drawing {
+            // Eigen kleuren uit de tekening; helderheid, timing, kleurtoon en neon gelden wel.
+            let Some(d) = &self.drawn else { return Rgb::BLACK };
+            let c = d.color(col, row, ph.a as f64 * d.length(), self.origin);
+            let v = ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
+            if c.is_off() || v <= 0.004 {
+                return Rgb::BLACK;
+            }
+            let c = self.grade(c, e);
+            if self.fx.neon {
+                let (c, v) = neon(c, v.min(1.0));
+                return c.scale(v);
+            }
+            return c.scale(v.min(1.0));
+        }
+        let (v, u) = self.shape_value(col, row, &ph);
         let v = v * ph.tail * self.intensity * self.fx.brightness.clamp(0.0, 1.0) * self.timing_gain(e, col, row);
         if v <= 0.004 {
             return Rgb::BLACK;
@@ -1639,6 +1697,8 @@ impl Instance {
                 let v = smooth((a - t_on) / 0.06).min(smooth((t_off - a) / 0.06));
                 (v, hash(seed, ci + 3, ri + 3))
             }
+            // Wordt in `sample` zelf getekend.
+            Drawing => (0.0, 0.0),
             // ---- Eén knop ----
             Dot => {
                 // Precies de pad (groter = ook de buren), hard aan en aan het eind uit.
@@ -2279,6 +2339,34 @@ mod tests {
         let lit: usize = pic.iter().map(|r| r.matches('#').count()).sum();
         assert_eq!(lit, 1, "alleen de pad zelf: {pic:#?}");
         assert_eq!(&pic[2][5..6], "#");
+    }
+
+    #[test]
+    fn drawn_light_plays_its_frames_and_can_repeat() {
+        use super::super::drawing::{self, DrawFrame, Drawing};
+        let mut d = Drawing::new("pijltje");
+        d.frames[0].set(2, 2, Rgb::RED);
+        d.frames[0].ms = 200;
+        let mut f = DrawFrame { ms: 200, ..Default::default() };
+        f.set(5, 5, Rgb::GREEN);
+        d.frames.push(f);
+        drawing::register(&d);
+        let fx = LightFx::drawn(d.id);
+        assert!((fx.cycle() - 0.4).abs() < 1e-6, "duur = alle beeldjes samen");
+        assert!(fx.summary().contains("pijltje"));
+        let inst = Instance::new(fx, (0.0, 0.0), 0.0, 1.0, 1, 0);
+        assert_eq!(inst.sample(2.0, 2.0, 0.1), Rgb::RED);
+        assert!(inst.sample(5.0, 5.0, 0.1).is_off());
+        assert_eq!(inst.sample(5.0, 5.0, 0.3), Rgb::GREEN);
+        assert!(inst.sample(5.0, 5.0, 0.45).is_off(), "daarna klaar");
+        // Langer = opnieuw vanaf het eerste beeldje; zachter = minder fel.
+        let long = LightFx { length: 2.0, brightness: 0.5, ..fx };
+        let inst = Instance::new(long, (0.0, 0.0), 0.0, 1.0, 1, 0);
+        let c = inst.sample(2.0, 2.0, 0.9);
+        assert!(c.r > 100 && c.r < 140 && c.g == 0, "{c:?}");
+        // Onbekende tekening: niets, maar ook geen fout.
+        let missing = Instance::new(LightFx::drawn(12345), (0.0, 0.0), 0.0, 1.0, 1, 0);
+        assert!(missing.sample(0.0, 0.0, 0.1).is_off());
     }
 
     #[test]

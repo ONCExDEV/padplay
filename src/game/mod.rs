@@ -447,6 +447,8 @@ impl Game {
             upload_extra(a, &song);
         }
         self.session = None;
+        // Zelf getekende lichten van deze cover bekendmaken bij de lichtengine.
+        crate::lights::drawing::register_all(&song.map.drawings);
         let q = self.looper.quantize;
         self.looper = Looper::new(song.analysis.bpm);
         self.looper.quantize = q;
@@ -497,6 +499,7 @@ impl Game {
     pub fn set_map(&mut self, map: SongMap) {
         if let Some(s) = &mut self.song {
             self.difficulty = map.difficulty;
+            crate::lights::drawing::register_all(&map.drawings);
             s.map = map;
         }
         self.reset();

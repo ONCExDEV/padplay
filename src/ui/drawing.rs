@@ -1,0 +1,930 @@
+//! Teken-editor: zelf een licht maken, beeldje voor beeldje.
+//!
+//! Links het grote 8×8-canvas met gereedschap (penseel, gum, vullen, kleur oppakken, ankerpunt),
+//! rechts de beeldjes op een rij, de duur per beeldje, bewerkingen (schuiven, spiegelen, draaien)
+//! en de opties. Je kunt ook op de echte Launchpad tekenen: elke druk op een pad tekent met het
+//! gekozen gereedschap. Alles is ongedaan te maken (Ctrl+Z / Ctrl+Y).
+
+use super::App;
+use super::editor::color_row;
+use super::theme::{self, icon};
+use crate::device::{Frame, Pad, PadEvent, Rgb};
+use crate::lights::drawing::{DrawFrame, Drawing, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
+use crate::lights::{self, Instance, LightFx};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Vec2};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Brush,
+    Eraser,
+    Fill,
+    Picker,
+    Anchor,
+}
+
+impl Tool {
+    const ALL: [Tool; 5] = [Tool::Brush, Tool::Eraser, Tool::Fill, Tool::Picker, Tool::Anchor];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Brush => "Penseel",
+            Tool::Eraser => "Gum",
+            Tool::Fill => "Vullen",
+            Tool::Picker => "Kleur pakken",
+            Tool::Anchor => "Ankerpunt",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            Tool::Brush => "Klik of sleep om te tekenen (B). Rechts klikken = gum.",
+            Tool::Eraser => "Pads uitzetten (E)",
+            Tool::Fill => "Alle aangesloten pads met dezelfde kleur vullen (F)",
+            Tool::Picker => "Klik op een pad om zijn kleur te gebruiken (I)",
+            Tool::Anchor => "Het punt dat op de ingedrukte pad komt bij 'Vanaf de pad' (A)",
+        }
+    }
+}
+
+/// Hoeveel stappen terug kunnen.
+const UNDO_LIMIT: usize = 200;
+
+pub struct DrawEditor {
+    pub d: Drawing,
+    /// Het beeldje dat je bewerkt.
+    pub frame: usize,
+    pub color: Rgb,
+    pub tool: Tool,
+    /// Afspelen: sinds wanneer (None = stil op het gekozen beeldje).
+    playing: Option<f64>,
+    /// Het vorige beeldje doorschijnend laten zien.
+    pub onion: bool,
+    /// Ook op de echte Launchpad laten zien (en daar tekenen).
+    pub on_device: bool,
+    undo: Vec<(Drawing, usize)>,
+    redo: Vec<(Drawing, usize)>,
+    /// Pads die tijdens deze sleepbeweging al getekend zijn (één stap ongedaan maken per beweging).
+    stroke: bool,
+    /// Gekopieerd beeldje.
+    clip: Option<DrawFrame>,
+    /// Waar "Op pads zetten" naartoe gaat (groepen in de Studio) en welke laag.
+    pub targets: Vec<usize>,
+    pub layer: usize,
+    /// Effect van de gekozen pad, om om te zetten naar beeldjes.
+    pub source: Option<(LightFx, (f32, f32))>,
+    /// Is er iets veranderd sinds het bewaren?
+    pub dirty: bool,
+}
+
+impl DrawEditor {
+    pub fn new(d: Drawing, targets: Vec<usize>, layer: usize, source: Option<(LightFx, (f32, f32))>) -> Self {
+        Self {
+            d,
+            frame: 0,
+            color: Rgb::new(0, 220, 255),
+            tool: Tool::Brush,
+            playing: None,
+            onion: true,
+            on_device: true,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stroke: false,
+            clip: None,
+            targets,
+            layer,
+            source,
+            dirty: false,
+        }
+    }
+
+    fn cur(&self) -> &DrawFrame {
+        &self.d.frames[self.frame.min(self.d.frames.len() - 1)]
+    }
+
+    fn cur_mut(&mut self) -> &mut DrawFrame {
+        let i = self.frame.min(self.d.frames.len() - 1);
+        &mut self.d.frames[i]
+    }
+
+    /// Huidige toestand bewaren vóór een verandering.
+    pub fn snapshot(&mut self) {
+        self.undo.push((self.d.clone(), self.frame));
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some((d, f)) = self.undo.pop() {
+            self.redo.push((std::mem::replace(&mut self.d, d), self.frame));
+            self.frame = f.min(self.d.frames.len() - 1);
+            self.dirty = true;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some((d, f)) = self.redo.pop() {
+            self.undo.push((std::mem::replace(&mut self.d, d), self.frame));
+            self.frame = f.min(self.d.frames.len() - 1);
+            self.dirty = true;
+        }
+    }
+
+    /// Eén pad bewerken met het gekozen gereedschap. `erase` = rechtermuisknop.
+    pub fn apply_tool(&mut self, col: i32, row: i32, erase: bool) {
+        let tool = if erase { Tool::Eraser } else { self.tool };
+        match tool {
+            Tool::Brush | Tool::Eraser => {
+                let c = if tool == Tool::Brush { self.color } else { Rgb::BLACK };
+                if self.cur().get(col, row) != c {
+                    if !self.stroke {
+                        self.snapshot();
+                        self.stroke = true;
+                    }
+                    self.cur_mut().set(col, row, c);
+                }
+            }
+            Tool::Fill => {
+                if self.cur().get(col, row) != self.color {
+                    self.snapshot();
+                    let c = self.color;
+                    self.cur_mut().flood(col, row, c);
+                }
+            }
+            Tool::Picker => {
+                let c = self.cur().get(col, row);
+                if !c.is_off() {
+                    self.color = c;
+                    self.tool = Tool::Brush;
+                }
+            }
+            Tool::Anchor => {
+                self.snapshot();
+                self.d.anchor = (col.clamp(0, 7) as u8, row.clamp(0, 7) as u8);
+                self.d.follow_pad = true;
+            }
+        }
+    }
+
+    pub fn end_stroke(&mut self) {
+        self.stroke = false;
+    }
+
+    pub fn add_frame(&mut self, copy: bool) {
+        if self.d.frames.len() >= MAX_FRAMES {
+            return;
+        }
+        self.snapshot();
+        let f = if copy { self.cur().clone() } else { DrawFrame { ms: self.cur().ms, ..Default::default() } };
+        self.frame = (self.frame + 1).min(self.d.frames.len());
+        self.d.frames.insert(self.frame, f);
+    }
+
+    pub fn delete_frame(&mut self) {
+        self.snapshot();
+        if self.d.frames.len() <= 1 {
+            self.d.frames[0] = DrawFrame { ms: self.d.frames[0].ms, ..Default::default() };
+        } else {
+            self.d.frames.remove(self.frame);
+            self.frame = self.frame.min(self.d.frames.len() - 1);
+        }
+    }
+
+    pub fn move_frame(&mut self, right: bool) {
+        let j = if right { self.frame + 1 } else { self.frame.wrapping_sub(1) };
+        if j < self.d.frames.len() {
+            self.snapshot();
+            self.d.frames.swap(self.frame, j);
+            self.frame = j;
+        }
+    }
+
+    /// Wat er nu te zien is: tijdens afspelen het lopende beeldje, anders het gekozen beeldje.
+    fn shown(&self, now: f64) -> (usize, DrawFrame) {
+        let Some(t0) = self.playing else { return (self.frame, self.cur().clone()) };
+        let len = self.d.length();
+        let t = (now - t0).rem_euclid(len);
+        let (i, _) = self.d.frame_at(t).unwrap_or((0, 0.0));
+        let mut f = DrawFrame { ms: 0, ..Default::default() };
+        // Ook tijdens afspelen het zacht overlopen laten zien (ankerpunt hier niet: geen druk).
+        let mut still = self.d.clone();
+        still.follow_pad = false;
+        for r in 0..8 {
+            for c in 0..8 {
+                f.set(c, r, still.color(c as f32, r as f32, t, (0.0, 0.0)));
+            }
+        }
+        (i, f)
+    }
+
+    /// Beeld voor de echte Launchpad.
+    fn device_frame(&self, now: f64) -> Frame {
+        let (_, f) = self.shown(now);
+        let mut out = Frame::default();
+        for r in 0..8u8 {
+            for c in 0..8u8 {
+                out.set(Pad::grid(c, r), f.get(c as i32, r as i32));
+            }
+        }
+        out
+    }
+}
+
+/// Een lichteffect omzetten naar beeldjes (zodat je het daarna zelf kunt aanpassen).
+/// Maximaal 10 seconden, in stappen van `step_ms`.
+pub fn bake(fx: &LightFx, origin: (f32, f32), step_ms: u32) -> Vec<DrawFrame> {
+    let fx = LightFx { latch: 0, ..*fx };
+    let inst = Instance::new(fx, origin, 0.0, 1.0, 7, 0);
+    let total = (fx.wait() + fx.duration()).min(10.0);
+    let step = step_ms.clamp(MIN_FRAME_MS, 1000) as f64 / 1000.0;
+    let n = ((total / step).ceil() as usize).clamp(1, MAX_FRAMES);
+    (0..n)
+        .map(|k| {
+            let t = k as f64 * step;
+            let mut f = DrawFrame { ms: step_ms, ..Default::default() };
+            for r in 0..8 {
+                for c in 0..8 {
+                    f.set(c, r, inst.sample(c as f32, r as f32, t));
+                }
+            }
+            f
+        })
+        .collect()
+}
+
+/// Klein voorbeeld van één beeldje.
+fn paint_frame(p: &egui::Painter, rect: Rect, f: &DrawFrame, gap: f32) {
+    let cell = rect.width() / 8.0;
+    p.rect_filled(rect.expand(gap), CornerRadius::same((cell * 0.4) as u8), theme::DEVICE());
+    for r in 0..8 {
+        for c in 0..8 {
+            let col = f.get(c, r);
+            let fill = if col.is_off() { theme::DEVICE_PAD } else { theme::led(col) };
+            let rr = Rect::from_min_size(rect.min + Vec2::new(c as f32 * cell + gap / 2.0, r as f32 * cell + gap / 2.0), Vec2::splat(cell - gap));
+            p.rect_filled(rr, CornerRadius::same((cell * 0.18) as u8), fill);
+        }
+    }
+}
+
+impl App {
+    /// De teken-editor openen voor deze pads: met de tekening van de gekozen laag, of een nieuwe.
+    pub(super) fn open_drawer(&mut self, groups: Vec<usize>, layer: usize) {
+        let mut drawing = None;
+        let mut source = None;
+        if let (Some(&g), Some(s)) = (groups.first(), &self.game.song) {
+            let grp = &s.map.groups[g];
+            if let Some(fx) = grp.lights.get(layer.min(grp.lights.len().saturating_sub(1))) {
+                if fx.shape == lights::Shape::Drawing {
+                    drawing = lights::drawing::get(fx.drawing).map(|d| (*d).clone());
+                } else {
+                    source = Some((*fx, lights::pos(grp.pad)));
+                }
+            }
+        }
+        let d = drawing.unwrap_or_else(|| Drawing::new(format!("Tekening {}", self.cfg.drawings.len() + 1)));
+        let layer = groups.first().and_then(|&g| self.game.song.as_ref().map(|s| layer.min(s.map.groups[g].lights.len()))).unwrap_or(0);
+        self.drawer = Some(DrawEditor::new(d, groups, layer, source));
+        egui::Popup::close_all(&self.ctx);
+    }
+
+    /// Elk beeldje: wat de teken-editor op de Launchpad laat zien.
+    pub(super) fn drawer_frame(&mut self, now: f64) -> Option<Frame> {
+        let d = self.drawer.as_ref()?;
+        d.on_device.then(|| d.device_frame(now))
+    }
+
+    /// Een druk op de echte Launchpad tekent mee. Geeft true als de druk gebruikt is.
+    pub(super) fn drawer_event(&mut self, ev: PadEvent) -> bool {
+        let Some(d) = self.drawer.as_mut() else { return false };
+        if !d.on_device || !ev.pad.is_grid() {
+            return false;
+        }
+        if ev.pressed
+            && let Some((c, r)) = ev.pad.grid_pos()
+        {
+            d.playing = None;
+            d.end_stroke();
+            d.apply_tool(c as i32, r as i32, false);
+            d.end_stroke();
+        }
+        true
+    }
+
+    /// Een tekening bewaren in je eigen bibliotheek (en bij de lichtengine bekend maken).
+    fn store_drawing(&mut self, d: &Drawing) {
+        lights::drawing::register(d);
+        match self.cfg.drawings.iter_mut().find(|x| x.id == d.id) {
+            Some(x) => *x = d.clone(),
+            None => self.cfg.drawings.push(d.clone()),
+        }
+    }
+
+    pub(super) fn drawer_window(&mut self, ctx: &egui::Context) {
+        if self.drawer.is_none() {
+            return;
+        }
+        let now = self.now();
+        let screen = ctx.content_rect();
+        let size = Vec2::new((screen.width() - 80.0).min(1160.0), (screen.height() - 70.0).min(800.0));
+        let recent = self.cfg.recent_colors.clone();
+        let library = self.cfg.drawings.clone();
+        let mut close = false;
+        let mut save = false;
+        let mut apply = false;
+        let mut load: Option<Drawing> = None;
+        let mut delete: Option<u32> = None;
+        let mut new = false;
+        let has_targets = self.drawer.as_ref().is_some_and(|d| !d.targets.is_empty());
+        let frame = egui::Frame::new().fill(theme::PANEL()).corner_radius(CornerRadius::same(theme::PANEL_RADIUS)).inner_margin(Margin::same(24)).shadow(egui::epaint::Shadow {
+            offset: [0, 16],
+            blur: 48,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        });
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("drawer_dim"))).rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        egui::Window::new("Licht tekenen")
+            .id(egui::Id::unique("drawer_window"))
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(size)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(frame)
+            .show(ctx, |ui| {
+                let Some(d) = self.drawer.as_mut() else { return };
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+                // ---- Kop ----
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::EDIT).size(20.0).color(theme::ACCENT()));
+                    ui.vertical(|ui| {
+                        ui.label(theme::title("Licht tekenen"));
+                        let secs = d.d.length();
+                        ui.label(theme::dim(format!("{} beeldje{} · {}", d.d.frames.len(), if d.d.frames.len() == 1 { "" } else { "s" }, format!("{secs:.2} s").replace('.', ","))));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, icon::CLOSE, "Sluiten (Esc)").clicked() {
+                            close = true;
+                        }
+                        ui.add_enabled_ui(!d.redo.is_empty(), |ui| {
+                            if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
+                                d.redo();
+                            }
+                        });
+                        ui.add_enabled_ui(!d.undo.is_empty(), |ui| {
+                            if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
+                                d.undo();
+                            }
+                        });
+                    });
+                });
+                ui.add_space(10.0);
+                let body_h = ui.available_height();
+                ui.horizontal_top(|ui| {
+                    // ---- Links: canvas, gereedschap, kleur ----
+                    let left_w = (size.x * 0.44).clamp(340.0, 480.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        ui.set_max_height(body_h);
+                        canvas(ui, d, left_w, now);
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            for t in Tool::ALL {
+                                if theme::pill(ui, t.name(), d.tool == t).on_hover_text(t.tip()).clicked() {
+                                    d.tool = t;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(theme::overline("Kleur"));
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
+                            ui.painter().rect_filled(r, CornerRadius::same(5), theme::led(d.color));
+                        });
+                        color_row(ui, &mut d.color, &recent);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let playing = d.playing.is_some();
+                            if theme::primary_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { "Stoppen" } else { "Afspelen" }).on_hover_text("Spatie").clicked() {
+                                d.playing = if playing { None } else { Some(now) };
+                            }
+                            ui.add_space(6.0);
+                            ui.label(theme::small_label("Vorige doorschijnend"));
+                            theme::toggle(ui, &mut d.onion);
+                            ui.add_space(6.0);
+                            ui.label(theme::small_label("Op Launchpad"));
+                            theme::toggle(ui, &mut d.on_device).on_hover_text("Laat de tekening op je Launchpad zien; een druk op een pad tekent mee");
+                        });
+                    });
+                    ui.add_space(24.0);
+                    // ---- Rechts: beeldjes, bewerken, opties, bewaren ----
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical().id_salt("drawer_right").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.set_width(ui.available_width() - 8.0);
+                            frames_strip(ui, d, now);
+                            ui.add_space(6.0);
+                            frame_tools(ui, d);
+                            ui.add_space(10.0);
+                            options(ui, d);
+                            ui.add_space(10.0);
+                            theme::card(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(theme::overline("Bewaren"));
+                                ui.add_space(4.0);
+                                let before = d.d.name.clone();
+                                ui.add(egui::TextEdit::singleline(&mut d.d.name).hint_text("Naam van je tekening").desired_width(ui.available_width()));
+                                if d.d.name != before {
+                                    d.dirty = true;
+                                }
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    let ok = !d.d.name.trim().is_empty();
+                                    ui.add_enabled_ui(ok, |ui| {
+                                        if theme::primary_button(ui, icon::SAVE, "Bewaren").on_hover_text("In 'Mijn tekeningen' (Ctrl+S)").clicked() {
+                                            save = true;
+                                        }
+                                    });
+                                    ui.add_enabled_ui(ok && has_targets, |ui| {
+                                        if theme::button(ui, icon::CHECK, "Op gekozen pads zetten").on_hover_text("Bewaren en als lichteffect op de pads die je in de Studio gekozen had").clicked() {
+                                            apply = true;
+                                        }
+                                    });
+                                    if theme::button(ui, icon::ADD, "Nieuwe tekening").clicked() {
+                                        new = true;
+                                    }
+                                });
+                                if d.dirty {
+                                    ui.label(theme::small_label("Niet bewaarde veranderingen"));
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.label(theme::overline("Mijn tekeningen"));
+                            ui.add_space(4.0);
+                            if library.is_empty() {
+                                ui.label(theme::small_label("Nog geen tekeningen bewaard."));
+                            }
+                            for x in &library {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                                let sel = x.id == d.d.id;
+                                let p = ui.painter();
+                                if sel || resp.hovered() {
+                                    p.rect_filled(rect, CornerRadius::same(10), if sel { theme::PRESSED() } else { theme::HOVER() });
+                                }
+                                let pr = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::splat(32.0));
+                                let first = x.frames.iter().find(|f| !f.is_empty()).or(x.frames.first());
+                                if let Some(f) = first {
+                                    paint_frame(p, pr, f, 1.0);
+                                }
+                                p.text(rect.left_center() + Vec2::new(50.0, 0.0), egui::Align2::LEFT_CENTER, &x.name, egui::FontId::new(13.5, theme::semibold()), theme::TEXT());
+                                let del = Rect::from_center_size(rect.right_center() - Vec2::new(18.0, 0.0), Vec2::splat(26.0));
+                                let over_del = resp.hover_pos().is_some_and(|q| del.contains(q));
+                                if resp.hovered() {
+                                    p.text(del.center(), egui::Align2::CENTER_CENTER, icon::DELETE, egui::FontId::proportional(13.0), if over_del { theme::BAD } else { theme::MUTED() });
+                                }
+                                if resp.clicked() {
+                                    if over_del {
+                                        delete = Some(x.id);
+                                    } else {
+                                        load = Some(x.clone());
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        // ---- Sneltoetsen (niet tijdens typen) ----
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if !typing && let Some(d) = self.drawer.as_mut() {
+            ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
+                    d.undo();
+                }
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) {
+                    d.redo();
+                }
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
+                    save = !d.d.name.trim().is_empty();
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Space) {
+                    d.playing = if d.playing.is_some() { None } else { Some(now) };
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    d.frame = (d.frame + 1).min(d.d.frames.len() - 1);
+                    d.playing = None;
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    d.frame = d.frame.saturating_sub(1);
+                    d.playing = None;
+                }
+                for (k, t) in [(egui::Key::B, Tool::Brush), (egui::Key::E, Tool::Eraser), (egui::Key::F, Tool::Fill), (egui::Key::I, Tool::Picker), (egui::Key::A, Tool::Anchor)] {
+                    if i.consume_key(egui::Modifiers::NONE, k) {
+                        d.tool = t;
+                    }
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::N) {
+                    d.add_frame(true);
+                }
+            });
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if let Some(id) = delete {
+            self.cfg.drawings.retain(|x| x.id != id);
+            self.toast_info("Tekening verwijderd uit 'Mijn tekeningen' (pads die hem gebruiken houden hun kopie)");
+        }
+        if let Some(x) = load
+            && let Some(d) = self.drawer.as_mut()
+        {
+            let (targets, layer, source) = (d.targets.clone(), d.layer, d.source);
+            *d = DrawEditor::new(x, targets, layer, source);
+        }
+        if new && let Some(d) = self.drawer.as_mut() {
+            let (targets, layer, source) = (d.targets.clone(), d.layer, d.source);
+            *d = DrawEditor::new(Drawing::new(format!("Tekening {}", library.len() + 1)), targets, layer, source);
+        }
+        if (save || apply)
+            && let Some(d) = self.drawer.as_mut()
+        {
+            d.d.name = d.d.name.trim().to_string();
+            d.dirty = false;
+            let drawing = d.d.clone();
+            self.store_drawing(&drawing);
+            if !apply {
+                self.toast_good(format!("'{}' bewaard bij Mijn tekeningen", drawing.name));
+            }
+        }
+        if apply && let Some(d) = &self.drawer {
+            let (id, layer, targets) = (d.d.id, d.layer, d.targets.clone());
+            self.studio_undoable(|a| {
+                if let Some(s) = a.game.song.as_mut() {
+                    for &g in &targets {
+                        let Some(grp) = s.map.groups.get_mut(g) else { continue };
+                        // Lengte, blijven en helderheid van een bestaande tekening-laag houden.
+                        let fx = match grp.lights.get(layer) {
+                            Some(old) if old.shape == lights::Shape::Drawing => LightFx { drawing: id, ..*old },
+                            _ => LightFx::drawn(id),
+                        };
+                        if layer < grp.lights.len() {
+                            grp.lights[layer] = fx;
+                        } else {
+                            grp.lights.push(fx);
+                        }
+                    }
+                }
+                a.save_map();
+            });
+            let n = targets.len();
+            self.toast_good(format!("Tekening op {n} {} gezet", if n == 1 { "pad" } else { "pads" }));
+        }
+        if close {
+            if self.drawer.as_ref().is_some_and(|d| d.dirty) {
+                self.toast_info("Tekening gesloten zonder te bewaren");
+            }
+            self.drawer = None;
+        }
+    }
+}
+
+/// Het grote canvas: klik of sleep om te tekenen, rechts = gum.
+fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(w), Sense::click_and_drag());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(18), theme::DEVICE());
+    let inner = rect.shrink(16.0);
+    let cell = inner.width() / 8.0;
+    let gap = 5.0;
+    let (shown_i, shown) = d.shown(now);
+    let prev = (d.playing.is_none() && d.onion && d.frame > 0).then(|| d.d.frames[d.frame - 1].clone());
+    let hover = resp.hover_pos().filter(|q| inner.contains(*q)).map(|q| (((q.x - inner.left()) / cell).floor() as i32, ((q.y - inner.top()) / cell).floor() as i32));
+    for r in 0..8 {
+        for c in 0..8 {
+            let col = shown.get(c, r);
+            let mut fill = if col.is_off() { theme::DEVICE_PAD } else { theme::led(col) };
+            if col.is_off()
+                && let Some(pf) = &prev
+            {
+                let pc = pf.get(c, r);
+                if !pc.is_off() {
+                    fill = theme::DEVICE_PAD.lerp_to_gamma(theme::led(pc), 0.25);
+                }
+            }
+            let rr = Rect::from_min_size(inner.min + Vec2::new(c as f32 * cell + gap / 2.0, r as f32 * cell + gap / 2.0), Vec2::splat(cell - gap));
+            p.rect_filled(rr, CornerRadius::same(6), fill);
+            if hover == Some((c, r)) && d.playing.is_none() {
+                p.rect_stroke(rr, CornerRadius::same(6), Stroke::new(2.0, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
+            }
+        }
+    }
+    if d.d.follow_pad {
+        let (ac, ar) = d.d.anchor;
+        let o = inner.min + Vec2::new((ac as f32 + 0.5) * cell, (ar as f32 + 0.5) * cell);
+        p.circle_stroke(o, cell * 0.34, Stroke::new(2.0, Color32::from_white_alpha(200)));
+        p.circle_filled(o, 3.0, Color32::from_white_alpha(200));
+    }
+    if d.playing.is_some() {
+        p.text(rect.right_top() + Vec2::new(-14.0, 8.0), egui::Align2::RIGHT_TOP, format!("{}", shown_i + 1), egui::FontId::proportional(12.0), Color32::from_white_alpha(160));
+    }
+    // Tekenen.
+    let (down, erase) = ui.input(|i| (i.pointer.primary_down() || i.pointer.secondary_down(), i.pointer.secondary_down()));
+    let active = resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked() || resp.secondary_clicked();
+    if active
+        && let Some((c, r)) =
+            hover.or_else(|| resp.interact_pointer_pos().filter(|q| inner.contains(*q)).map(|q| (((q.x - inner.left()) / cell).floor() as i32, ((q.y - inner.top()) / cell).floor() as i32)))
+    {
+        d.playing = None;
+        let continuous = matches!(d.tool, Tool::Brush | Tool::Eraser) || erase;
+        if continuous {
+            if down || resp.clicked() || resp.secondary_clicked() {
+                d.apply_tool(c, r, erase || resp.secondary_clicked());
+            }
+        } else if resp.clicked() {
+            d.apply_tool(c, r, false);
+        }
+    }
+    if !down {
+        d.end_stroke();
+    }
+}
+
+/// De beeldjes op een rij: klik = kiezen.
+fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
+    ui.horizontal(|ui| {
+        ui.label(theme::overline("Beeldjes"));
+        theme::info(ui, "Klik om een beeldje te kiezen. ← en → bladeren, N = beeldje erbij (kopie), Spatie = afspelen.");
+    });
+    let playing_i = d.playing.map(|_| d.shown(now).0);
+    egui::ScrollArea::horizontal().id_salt("drawer_strip").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for i in 0..d.d.frames.len() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 84.0), Sense::click());
+                let p = ui.painter();
+                let sel = i == d.frame;
+                let fill = if sel {
+                    theme::ACCENT_DIM()
+                } else if resp.hovered() {
+                    theme::HOVER()
+                } else {
+                    theme::RAISED()
+                };
+                p.rect_filled(rect, CornerRadius::same(8), fill);
+                if playing_i == Some(i) {
+                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, theme::ACCENT()), egui::StrokeKind::Inside);
+                }
+                paint_frame(p, Rect::from_min_size(rect.min + Vec2::new(5.0, 5.0), Vec2::splat(56.0)), &d.d.frames[i], 1.0);
+                let ms = d.d.frames[i].ms;
+                p.text(egui::pos2(rect.center().x, rect.bottom() - 11.0), egui::Align2::CENTER_CENTER, format!("{} · {ms} ms", i + 1), egui::FontId::proportional(10.5), theme::MUTED());
+                if resp.clicked() {
+                    d.frame = i;
+                    d.playing = None;
+                }
+            }
+            if d.d.frames.len() < MAX_FRAMES && theme::add_button(ui, "Leeg beeldje erbij", 40.0).clicked() {
+                d.add_frame(false);
+            }
+        });
+    });
+}
+
+/// Knoppen voor het gekozen beeldje.
+fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        if theme::button(ui, icon::COPY, "Kopie erbij").on_hover_text("Dit beeldje nog een keer, erachter (N)").clicked() {
+            d.add_frame(true);
+        }
+        if theme::button(ui, icon::DELETE, "Weg").on_hover_text("Dit beeldje weghalen").clicked() {
+            d.delete_frame();
+        }
+        if theme::icon_button(ui, icon::PREV, "Naar links schuiven").clicked() {
+            d.move_frame(false);
+        }
+        if theme::icon_button(ui, icon::NEXT, "Naar rechts schuiven").clicked() {
+            d.move_frame(true);
+        }
+        if theme::icon_button(ui, icon::COPY, "Beeldje kopiëren").clicked() {
+            d.clip = Some(d.cur().clone());
+        }
+        ui.add_enabled_ui(d.clip.is_some(), |ui| {
+            if theme::icon_button(ui, icon::PASTE, "Plakken over dit beeldje").clicked()
+                && let Some(c) = d.clip.clone()
+            {
+                d.snapshot();
+                let ms = d.cur().ms;
+                *d.cur_mut() = DrawFrame { ms, ..c };
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(theme::small_label("Duur van dit beeldje"));
+        let mut ms = d.cur().ms as f32;
+        if theme::number(ui, &mut ms, MIN_FRAME_MS as f32..=MAX_FRAME_MS as f32, 0, " ms") {
+            d.snapshot();
+            d.cur_mut().ms = ms.round() as u32;
+        }
+        if theme::pill(ui, "Voor alle beeldjes", false).on_hover_text("Elk beeldje krijgt deze duur").clicked() {
+            d.snapshot();
+            let ms = d.cur().ms;
+            for f in &mut d.d.frames {
+                f.ms = ms;
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for (label, ms) in [("Snel", 60), ("Normaal", 150), ("Rustig", 400), ("1 s", 1000)] {
+            if theme::pill(ui, label, d.cur().ms == ms).clicked() {
+                d.snapshot();
+                d.cur_mut().ms = ms;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(theme::overline("Bewerken"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        let mut edit = |ui: &mut egui::Ui, label: &str, tip: &str, f: &dyn Fn(&mut DrawFrame)| {
+            if theme::pill(ui, label, false).on_hover_text(tip).clicked() {
+                d.snapshot();
+                f(d.cur_mut());
+            }
+        };
+        edit(ui, "↑", "Alles een pad omhoog", &|f| f.shift(0, -1));
+        edit(ui, "↓", "Alles een pad omlaag", &|f| f.shift(0, 1));
+        edit(ui, "←", "Alles een pad naar links", &|f| f.shift(-1, 0));
+        edit(ui, "→", "Alles een pad naar rechts", &|f| f.shift(1, 0));
+        edit(ui, "Spiegel ↔", "Links en rechts omwisselen", &|f| f.mirror(true));
+        edit(ui, "Spiegel ↕", "Boven en onder omwisselen", &|f| f.mirror(false));
+        edit(ui, "Draai", "Een kwartslag met de klok mee", &|f| f.rotate());
+        edit(ui, "Wissen", "Alle pads van dit beeldje uit", &|f| *f = DrawFrame { ms: f.ms, ..Default::default() });
+        let c = d.color;
+        if theme::pill(ui, "Alles kleur", false).on_hover_text("Alle pads van dit beeldje in de gekozen kleur").clicked() {
+            d.snapshot();
+            d.cur_mut().cells.fill(c);
+        }
+        if theme::pill(ui, "Kleur vervangen", false).on_hover_text("Elke aan-pad in dit beeldje krijgt de gekozen kleur").clicked() {
+            d.snapshot();
+            for x in &mut d.cur_mut().cells {
+                if !x.is_off() {
+                    *x = c;
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(theme::overline("Snel maken"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        let n = d.d.frames.len();
+        let can = n < MAX_FRAMES;
+        ui.add_enabled_ui(can, |ui| {
+            for (label, tip, dx, dy) in [
+                ("Laat lopen →", "Zeven kopieën die steeds een pad naar rechts schuiven", 1, 0),
+                ("Laat vallen ↓", "Zeven kopieën die steeds een pad zakken", 0, 1),
+                ("Laat stijgen ↑", "Zeven kopieën die steeds een pad stijgen", 0, -1),
+            ] {
+                if theme::pill(ui, label, false).on_hover_text(tip).clicked() {
+                    d.snapshot();
+                    let mut f = d.cur().clone();
+                    let at = d.frame + 1;
+                    for k in 0..7 {
+                        if d.d.frames.len() >= MAX_FRAMES {
+                            break;
+                        }
+                        f.shift(dx, dy);
+                        d.d.frames.insert(at + k, f.clone());
+                    }
+                }
+            }
+            if theme::pill(ui, "Uitdoven", false).on_hover_text("Vier kopieën die steeds donkerder worden").clicked() {
+                d.snapshot();
+                let base = d.cur().clone();
+                let at = d.frame + 1;
+                for k in 1..=4 {
+                    let mut f = base.clone();
+                    for x in &mut f.cells {
+                        *x = x.scale(1.0 - k as f32 / 5.0);
+                    }
+                    if d.d.frames.len() < MAX_FRAMES {
+                        d.d.frames.insert(at + k - 1, f);
+                    }
+                }
+            }
+            if theme::pill(ui, "Heen en terug", false).on_hover_text("Alle beeldjes nog eens achterstevoren erachter").clicked() && n > 1 {
+                d.snapshot();
+                let back: Vec<DrawFrame> = d.d.frames[1..n - 1].iter().rev().cloned().collect();
+                for f in back {
+                    if d.d.frames.len() < MAX_FRAMES {
+                        d.d.frames.push(f);
+                    }
+                }
+            }
+        });
+        let source = d.source;
+        ui.add_enabled_ui(source.is_some(), |ui| {
+            if theme::pill(ui, "Uit effect van de pad", false)
+                .on_hover_text("Het lichteffect van de gekozen pad omzetten naar beeldjes (50 ms per beeldje), om daarna zelf aan te passen. Vervangt alle beeldjes.")
+                .clicked()
+                && let Some((fx, origin)) = source
+            {
+                d.snapshot();
+                d.d.frames = bake(&fx, origin, 50);
+                d.frame = 0;
+            }
+        });
+    });
+}
+
+/// Opties van de hele tekening.
+fn options(ui: &mut egui::Ui, d: &mut DrawEditor) {
+    ui.label(theme::overline("Opties"));
+    let mut smooth = d.d.smooth;
+    theme::row(ui, "Zacht overlopen naar het volgende beeldje", |ui| {
+        if theme::toggle(ui, &mut smooth).changed() {
+            d.snapshot();
+            d.d.smooth = smooth;
+        }
+    });
+    let mut follow = d.d.follow_pad;
+    theme::row(ui, "Vanaf de pad (ankerpunt komt op de ingedrukte pad)", |ui| {
+        if theme::toggle(ui, &mut follow).changed() {
+            d.snapshot();
+            d.d.follow_pad = follow;
+        }
+    });
+    if d.d.follow_pad {
+        ui.label(theme::small_label(format!("Ankerpunt: kolom {}, rij {} · kies het met het gereedschap Ankerpunt", d.d.anchor.0 + 1, d.d.anchor.1 + 1)));
+    }
+    ui.label(theme::small_label("Herhalen, blijven tot de volgende, helderheid en neon stel je daarna in bij het lichteffect van de pad."));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lights::Shape;
+
+    #[test]
+    fn painting_is_one_undo_step_per_stroke_and_redo_works() {
+        let mut e = DrawEditor::new(Drawing::new("t"), vec![], 0, None);
+        e.color = Rgb::RED;
+        e.apply_tool(0, 0, false);
+        e.apply_tool(1, 0, false);
+        e.apply_tool(2, 0, false);
+        e.end_stroke();
+        assert_eq!(e.cur().get(2, 0), Rgb::RED);
+        e.apply_tool(2, 0, true);
+        e.end_stroke();
+        assert!(e.cur().get(2, 0).is_off(), "rechts = gum");
+        e.undo();
+        assert_eq!(e.cur().get(2, 0), Rgb::RED);
+        e.undo();
+        assert!(e.cur().is_empty(), "de hele streep in één stap terug");
+        e.redo();
+        assert_eq!(e.cur().get(1, 0), Rgb::RED);
+    }
+
+    #[test]
+    fn frames_add_copy_move_and_delete() {
+        let mut e = DrawEditor::new(Drawing::new("t"), vec![], 0, None);
+        e.color = Rgb::BLUE;
+        e.apply_tool(3, 3, false);
+        e.end_stroke();
+        e.add_frame(true);
+        assert_eq!(e.d.frames.len(), 2);
+        assert_eq!(e.frame, 1);
+        assert_eq!(e.cur().get(3, 3), Rgb::BLUE, "kopie van het vorige");
+        e.add_frame(false);
+        assert!(e.cur().is_empty());
+        e.move_frame(false);
+        assert_eq!(e.frame, 1);
+        assert!(e.d.frames[1].is_empty());
+        e.delete_frame();
+        assert_eq!(e.d.frames.len(), 2);
+        e.tool = Tool::Picker;
+        e.frame = 0;
+        e.color = Rgb::GREEN;
+        e.apply_tool(3, 3, false);
+        assert_eq!(e.color, Rgb::BLUE, "kleur pakken");
+        assert_eq!(e.tool, Tool::Brush);
+        e.tool = Tool::Anchor;
+        e.apply_tool(5, 6, false);
+        assert!(e.d.follow_pad);
+        assert_eq!(e.d.anchor, (5, 6));
+    }
+
+    #[test]
+    fn an_effect_can_be_baked_into_frames() {
+        let fx = LightFx::new(Shape::Ripple, Rgb::GREEN);
+        let frames = bake(&fx, (3.0, 3.0), 50);
+        assert!(frames.len() >= 10, "{} beeldjes", frames.len());
+        assert!(frames.iter().any(|f| !f.is_empty()));
+        assert!(frames.iter().all(|f| f.ms == 50));
+    }
+}

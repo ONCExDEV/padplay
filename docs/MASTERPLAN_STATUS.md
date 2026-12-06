@@ -650,6 +650,42 @@ Niet getest: hoe de nieuwe vormen er op de Mini MK3 uitzien en de nieuwe knoppen
 nog geen "nogmaals drukken = uit"; de lichten van geïmporteerde Ableton-projecten gebruiken deze
 vormen niet.
 
+## Licht tekenen (teken-editor, Studio)
+
+Een eigen licht maken, beeldje voor beeldje (`src/lights/drawing.rs`, `src/ui/drawing.rs`).
+
+- **Model**: een `Drawing` is een reeks beeldjes van 8×8 pads met elk een eigen duur (20 ms – 10 s,
+  tot 256 beeldjes), met optioneel zacht overlopen en "vanaf de pad" (een ankerpunt dat op de
+  ingedrukte pad komt). `LightFx` blijft `Copy`: de vorm `Tekening` bewaart alleen het nummer
+  (`LightFx::drawing`); de tekeningen staan in een gedeeld register. Helderheid, duur/herhalen,
+  blijven tot de volgende, wachten, opkomen/uitdoven, kloppen, flikkeren, kleurtoon en neon werken
+  ook op tekeningen.
+- **Opslag**: "Mijn tekeningen" in de instellingen (`Config::drawings`). Elke cover bewaart een kopie
+  van de tekeningen die zijn pads gebruiken (`SongMap::drawings`, `keep_drawings` bij elk opslaan),
+  zodat een geëxporteerde `.padplay` op zichzelf staat en verwijderen uit de bibliotheek de pads niet
+  leeg maakt.
+- **Editor**: groot canvas met penseel, gum (ook rechtermuisknop), vullen, kleur pakken en
+  ankerpunt; vorige beeldje doorschijnend; beeldjesrij; kopie/leeg erbij, weg, verschuiven,
+  kopiëren/plakken; duur per beeldje of voor allemaal; schuiven, spiegelen, draaien, wissen,
+  alles één kleur, kleur vervangen; snel maken: laten lopen/vallen/stijgen, uitdoven, heen en terug,
+  en het effect van de gekozen pad omzetten naar beeldjes (50 ms per beeldje, maximaal 10 s).
+  Ongedaan maken/opnieuw (200 stappen, één streep = één stap), sneltoetsen (Ctrl+Z/Y/S, Spatie,
+  ←/→, B/E/F/I/A, N). Met "Op Launchpad" staat de tekening op het apparaat en tekent een druk op een
+  pad mee.
+- **Openen**: knop "Licht tekenen" in de presetlijst, in het inspectiepaneel en in het
+  rechtsklikmenu van een pad. Bewaarde tekeningen staan ook als kaart bij "Mijn presets".
+
+Tests (`cargo test`: 266 geslaagd, 3 genegeerd), nieuw: `frames_play_in_order_with_their_own_duration`,
+`smooth_blends_and_follow_pad_moves_the_anchor`, `tools_shift_mirror_rotate_and_fill`,
+`registry_and_old_json`, `drawn_light_plays_its_frames_and_can_repeat`,
+`painting_is_one_undo_step_per_stroke_and_redo_works`, `frames_add_copy_move_and_delete`,
+`an_effect_can_be_baked_into_frames`, `used_drawings_travel_with_the_cover`. Clippy en fmt schoon,
+release gebouwd.
+
+Niet getest: het venster zelf (alleen gebouwd, niet op het scherm bekeken) en tekenen op de Mini MK3.
+Beperking: een tekening in een preset-combinatie of in de lichten van geïmporteerde projecten kan nog
+niet.
+
 ## Historische samenvatting bij commit 22d74a5
 
 | Status | Aantal onderdelen |

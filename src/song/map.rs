@@ -224,9 +224,26 @@ pub struct SongMap {
     /// Eigen lichtjes voor de randknoppen en het logo.
     #[serde(default)]
     pub edge: crate::lights::edge::EdgeLights,
+    /// Zelf getekende lichten die deze cover gebruikt (een kopie, zodat de cover op zichzelf staat).
+    #[serde(default)]
+    pub drawings: Vec<crate::lights::drawing::Drawing>,
 }
 
 impl SongMap {
+    /// Tekeningen die de pads gebruiken bij de cover bewaren, en ongebruikte weghalen.
+    /// `library` = de eigen tekeningen (nieuwste versie wint).
+    pub fn keep_drawings(&mut self, library: &[crate::lights::drawing::Drawing]) {
+        use crate::lights::Shape;
+        let used: std::collections::BTreeSet<u32> = self.groups.iter().flat_map(|g| g.lights.iter()).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing).collect();
+        let mut out = Vec::new();
+        for id in used {
+            if let Some(d) = library.iter().find(|d| d.id == id).or_else(|| self.drawings.iter().find(|d| d.id == id)) {
+                out.push(d.clone());
+            }
+        }
+        self.drawings = out;
+    }
+
     /// Waar een groep staat.
     pub fn group_at(&self, page: u8, pad: Pad) -> Option<usize> {
         self.groups.iter().position(|g| g.page == page && g.pad == pad)
@@ -1146,7 +1163,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         s.group = group_of_key[k];
     }
     let pages = groups.iter().map(|g| g.page + 1).max().unwrap_or(1);
-    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default() }
+    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default(), drawings: Vec::new() }
 }
 
 /// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.
@@ -1417,6 +1434,24 @@ mod tests {
         m.groups[0].color = Rgb::new(9, 9, 9);
         m.copy_style(0, &[1, 2]);
         assert!(m.groups[..3].iter().all(|g| g.color == Rgb::new(9, 9, 9) && g.lights == m.groups[0].lights));
+    }
+
+    #[test]
+    fn used_drawings_travel_with_the_cover() {
+        use crate::lights::drawing::Drawing;
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let used = Drawing::new("gebruikt");
+        let unused = Drawing::new("niet gebruikt");
+        m.groups[0].lights = vec![crate::lights::LightFx::drawn(used.id)];
+        m.keep_drawings(&[used.clone(), unused.clone()]);
+        assert_eq!(m.drawings, vec![used.clone()], "alleen wat de pads gebruiken");
+        // Uit de eigen bibliotheek verwijderd: de cover houdt zijn kopie.
+        m.keep_drawings(&[]);
+        assert_eq!(m.drawings, vec![used]);
+        m.groups[0].lights.clear();
+        m.keep_drawings(&[unused]);
+        assert!(m.drawings.is_empty());
     }
 
     #[test]

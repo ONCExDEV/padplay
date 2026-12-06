@@ -110,6 +110,8 @@ pub struct Config {
     pub keyboard_pads: bool,
     /// Eigen lichteffecten die de gebruiker als preset bewaard heeft.
     pub user_presets: Vec<UserPreset>,
+    /// Zelf getekende lichten (teken-editor).
+    pub drawings: Vec<crate::lights::drawing::Drawing>,
     /// Kleuren die de gebruiker onlangs gekozen heeft (Studio).
     pub recent_colors: Vec<crate::device::Rgb>,
     /// Hoe nieuwe indelingen gemaakt worden.
@@ -157,6 +159,7 @@ impl Default for Config {
             auto_next: false,
             keyboard_pads: true,
             user_presets: Vec::new(),
+            drawings: Vec::new(),
             recent_colors: Vec::new(),
             layout_style: LayoutStyle::default(),
             buttons: ButtonMap::default(),

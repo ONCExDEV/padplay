@@ -3,6 +3,7 @@
 
 mod covers;
 mod designer;
+mod drawing;
 mod edge_panel;
 mod editor;
 mod library;
@@ -166,6 +167,8 @@ pub struct App {
     pending_profile: Option<(PathBuf, profiles::ProfileAction)>,
     /// Licht-ontwerper: eigen presets maken (venster boven de Studio).
     designer: Option<designer::Designer>,
+    /// Teken-editor: zelf een licht tekenen, beeldje voor beeldje.
+    drawer: Option<drawing::DrawEditor>,
     /// Geïmporteerde Launchpad-projecten: bibliotheek, import, speler.
     projects: projects::ProjectsState,
 }
@@ -173,6 +176,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
+        crate::lights::drawing::register_all(&cfg.drawings);
         theme::apply(&cc.egui_ctx, theme::wants_dark(cfg.theme, &cc.egui_ctx));
         let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
@@ -196,6 +200,7 @@ impl App {
         let watcher = Watcher::start(library.folders.clone(), move || wake.request_repaint());
         let mut app = Self {
             designer: None,
+            drawer: None,
             covers: covers::Covers::new(ctx.clone()),
             ctx,
             saved_cfg: cfg.clone(),
@@ -664,6 +669,10 @@ impl App {
         let studio = self.studio_owns_device();
         self.projects_tick();
         for ev in self.device.poll_events() {
+            // Teken-editor open: pads op de Launchpad tekenen mee.
+            if self.drawer_event(ev) {
+                continue;
+            }
             if self.project_hw_event(ev) {
                 continue;
             }
@@ -682,6 +691,11 @@ impl App {
         if let Some(f) = self.designer_frame(now) {
             // De licht-ontwerper laat het effect ook op de echte Launchpad zien.
             dev = f;
+        } else if let Some(f) = self.drawer_frame(now) {
+            // De teken-editor laat de tekening op de Launchpad zien.
+            for p in Pad::all_grid() {
+                dev.set(p, f.get(p));
+            }
         } else if studio && let Some(f) = &self.studio_frame {
             // Bovenrij en logo van het spel houden, het speelveld uit de Studio.
             for p in Pad::all_grid() {
@@ -877,6 +891,7 @@ impl App {
         let had_kit = m.kit.is_some();
         self.cfg.difficulty = m.difficulty;
         self.game.difficulty = m.difficulty;
+        crate::lights::drawing::register_all(&m.drawings);
         s.map = m;
         map::save(&s.key, &s.map);
         s.samples = game::loader::load_kit_samples(&s.map, s.rate);
@@ -912,7 +927,7 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) || self.designer.is_some() {
+        if ctx.memory(|m| m.focused().is_some()) || self.designer.is_some() || self.drawer.is_some() {
             return;
         }
         let now = self.now();
@@ -1193,6 +1208,7 @@ impl eframe::App for App {
             });
         });
         self.designer_window(&ctx);
+        self.drawer_window(&ctx);
         self.toast_overlay(&ctx);
         self.drop_overlay(&ctx);
     }
