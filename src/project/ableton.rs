@@ -757,6 +757,12 @@ struct Builder<'r> {
     shaped_pads: usize,
     /// Kopieën van lichtclips met een Velocity erachter: (bronclip, device) → kopie.
     recolored: HashMap<(usize, u32), usize>,
+    /// Lichtclips door een notenrack gestuurd: (bronclip, rack) → nieuwe clip (`None` = lukt niet).
+    racked: HashMap<(usize, u32), Option<usize>>,
+    /// Lichtclips die het laatste device van de vorige `lights`-keten maakte (noot, actie-index).
+    tail_generated: Vec<(u8, usize)>,
+    /// Pads waar een lichtclip door een notenrack ging.
+    racked_pads: usize,
     /// Devices in een lichtketen die uit staat of die een vaste ketenkiezer niet kiest.
     inactive_devices: HashSet<u32>,
     multi_light_compiled: HashSet<u32>,
@@ -1694,6 +1700,123 @@ impl Builder<'_> {
         i
     }
 
+    /// Noten (aanslag = kleur) door een notenrack: keyrange en aanslagbereik per keten, Velocity,
+    /// Note Length, Arpeggiator, vaste notenbewerkingen en geneste racks. `None` als iets in het
+    /// rack niet statisch na te bootsen is.
+    fn rack_notes(&mut self, rack: Node<'_>, notes: &[Timed], shaped: &mut Vec<u32>, transforms: &mut Vec<u32>, inactive: &mut Vec<u32>) -> Option<Vec<Timed>> {
+        if selector_ids(rack).iter().any(|id| self.automated_targets.contains(id)) {
+            return None;
+        }
+        self.enter_rack(rack);
+        let out = self.rack_notes_inner(rack, notes, shaped, transforms, inactive);
+        self.leave_rack();
+        out
+    }
+
+    fn rack_notes_inner(&mut self, rack: Node<'_>, notes: &[Timed], shaped: &mut Vec<u32>, transforms: &mut Vec<u32>, inactive: &mut Vec<u32>) -> Option<Vec<Timed>> {
+        let chooser = rack.val_i64("ChainSelector/Manual").unwrap_or(0);
+        let active = |b: &Node<'_>| branch_audible(*b) && selector(*b).is_none_or(|(lo, hi)| (lo..=hi).contains(&chooser));
+        let mut out = Vec::new();
+        for branch in branches(rack) {
+            if !active(&branch) {
+                inactive.extend(branch.subtree().map(|n| n.document_index()));
+                continue;
+            }
+            let (klo, khi) = key_range(branch);
+            let (vlo, vhi) = velocity_range(branch);
+            let mut ns: Vec<Timed> = notes.iter().filter(|n| (klo..=khi).contains(&n.pitch) && (vlo..=vhi).contains(&n.velocity)).copied().collect();
+            let devices = branch_devices(branch)?;
+            for d in devices.children().filter(|d| is_on(*d)) {
+                match d.tag() {
+                    "MidiVelocity" => {
+                        let v = self.velocity_fx(d)?;
+                        ns = ns.into_iter().filter_map(|n| v.apply(n.velocity).map(|velocity| Timed { velocity, ..n })).collect();
+                        shaped.push(d.document_index());
+                    }
+                    "MidiNoteLength" => {
+                        let l = self.length_fx(d)?;
+                        ns = ns.into_iter().map(|n| l.apply(n)).collect();
+                        shaped.push(d.document_index());
+                    }
+                    "MidiArpeggiator" => {
+                        let a = self.arp_fx(d)?;
+                        let mut next = Vec::new();
+                        for n in &ns {
+                            next.extend(a.apply(std::slice::from_ref(n))?);
+                        }
+                        ns = next;
+                        shaped.push(d.document_index());
+                    }
+                    "MidiEffectGroupDevice" => ns = self.rack_notes(d, &ns, shaped, transforms, inactive)?,
+                    _ => {
+                        let effect = NoteTransform::read(d, &self.automated_targets)?;
+                        ns = ns.iter().flat_map(|n| notes_in(effect.outputs(n.pitch)).map(move |pitch| Timed { pitch, ..*n })).collect();
+                        transforms.push(d.document_index());
+                    }
+                }
+                if ns.len() > notefx::MAX_NOTES_PER_KEY * 8 {
+                    return None;
+                }
+            }
+            out.extend(ns);
+        }
+        Some(out)
+    }
+
+    /// Een lichtclip uit een lichtbestand door een notenrack (zie [`Self::rack_notes`]).
+    /// Alleen vaste paletkleuren: RGB-, knipper- en pulslichten blijven zoals ze zijn (`None`).
+    fn racked_clip(&mut self, clip: usize, rack: Node<'_>, shaped: &mut Vec<u32>, transforms: &mut Vec<u32>, inactive: &mut Vec<u32>) -> Option<usize> {
+        let key = (clip, rack.document_index());
+        if let Some(&done) = self.racked.get(&key) {
+            return done;
+        }
+        let result = (|| {
+            let source = self.project.lights.get(clip)?.clone();
+            if source.events.iter().any(|e| e.rgb.is_some() || !e.mode.is_static()) || source.depth.is_some() {
+                return None;
+            }
+            let notes = notefx::clip_notes(&source)?;
+            let out = self.rack_notes(rack, &notes, shaped, transforms, inactive)?;
+            let copy = notefx::notes_clip(&source, &out)?;
+            if self.project.lights.len() >= self.limits.max_light_clips {
+                return None;
+            }
+            self.project.lights.push(copy);
+            Some(self.project.lights.len() - 1)
+        })();
+        self.racked.insert(key, result);
+        result
+    }
+
+    /// Een notenrack direct na lichtclips uit een lichtbestand: de noten van die clips gaan door
+    /// het rack (zoals in Ableton) en de uitkomst vervangt de clips. `false` als het niet lukt;
+    /// dan verandert er niets.
+    fn rack_on_light_clips(&mut self, page: usize, rack: Node<'_>, generated: &[(u8, usize)]) -> bool {
+        let (mut shaped, mut transforms, mut inactive) = (Vec::new(), Vec::new(), Vec::new());
+        let mut replace = Vec::new();
+        for &(note, index) in generated {
+            let Some(&Action::StartLight { clip }) = self.bindings.get(&(page, note)).and_then(|b| b.press.get(index)) else { continue };
+            match self.racked_clip(clip, rack, &mut shaped, &mut transforms, &mut inactive) {
+                Some(copy) => replace.push((note, index, copy)),
+                None => return false,
+            }
+        }
+        if replace.is_empty() {
+            return false;
+        }
+        self.racked_pads += replace.len();
+        for (note, index, clip) in replace {
+            if let Some(b) = self.bindings.get_mut(&(page, note)) {
+                b.press[index] = Action::StartLight { clip };
+            }
+        }
+        // Cache-treffers geven geen devices terug: dan zijn ze bij de eerste keer al geteld.
+        self.shape_compiled.extend(shaped);
+        self.note_transforms_compiled.extend(transforms);
+        self.inactive_devices.extend(inactive);
+        true
+    }
+
     fn shaped_clip(&mut self, clip: LightClip) -> Option<usize> {
         let key: Vec<_> = clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect();
         if let Some(&i) = self.shaped_cache.get(&key) {
@@ -1789,6 +1912,13 @@ impl Builder<'_> {
         let mut generated: Vec<(u8, usize)> = Vec::new();
         while let Some(d) = devices.next() {
             let previous = std::mem::take(&mut generated);
+            // Een notenrack vlak na lichtclips uit een lichtbestand bewerkt de noten van die clips.
+            if d.tag() == "MidiEffectGroupDevice" && !previous.is_empty() && !cycle_next_rack && self.rack_on_light_clips(page, d, &previous) {
+                generated = previous;
+                route.drop_shaped();
+                direct = false;
+                continue;
+            }
             match d.tag() {
                 "MidiVelocity" if !previous.is_empty() => match self.velocity_fx(d) {
                     Some(v) => {
@@ -1846,6 +1976,9 @@ impl Builder<'_> {
                     }
                     // Gevormde noten uit de ketens gaan na het rack verder; de knoppen blijven.
                     let mut shaped = NoteRoute::new(0);
+                    // Lichtclips die de ketens als laatste maken (lichtbestanden): hun noten komen
+                    // uit het rack en kunnen door het volgende device bewerkt worden.
+                    let mut made = Vec::new();
                     self.enter_rack(d);
                     for b in branches(d).filter(|b| !branch_audible(*b)) {
                         self.inactive_devices.extend(b.subtree().map(|n| n.document_index()));
@@ -1857,12 +1990,14 @@ impl Builder<'_> {
                         }
                         if let Some(inner) = branch_devices(b) {
                             shaped.merge(self.lights(page, inner, inner_route, direct));
+                            made.extend(std::mem::take(&mut self.tail_generated));
                         }
                     }
                     self.leave_rack();
                     route.drop_shaped();
                     route.merge(shaped);
                     direct = false;
+                    generated = made;
                 }
                 t if t.starts_with("MxDevice") => {
                     let name = device_name(d);
@@ -2081,6 +2216,8 @@ impl Builder<'_> {
                 }
             }
         }
+        // Lichtclips van het laatste device: een rack eromheen geeft ze door aan het volgende device.
+        self.tail_generated = generated;
         route.shaped()
     }
 }
@@ -2359,6 +2496,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         shaped_cache: HashMap::new(),
         shaped_pads: 0,
         recolored: HashMap::new(),
+        racked: HashMap::new(),
+        tail_generated: Vec::new(),
+        racked_pads: 0,
         inactive_devices: HashSet::new(),
         multi_light_compiled: HashSet::new(),
         twist_pages: Vec::new(),
@@ -3059,7 +3199,13 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     }
     // Lichten
     // Kopieën in een Depths-laag tellen niet als eigen bestand.
-    let originals = p.lights.len() - b.resonator_clips.values().map(Vec::len).sum::<usize>() - b.iris_clips.len() - b.layered.len() - b.shaped_clips.len() - b.recolored.len();
+    let originals = p.lights.len()
+        - b.resonator_clips.values().map(Vec::len).sum::<usize>()
+        - b.iris_clips.len()
+        - b.layered.len()
+        - b.shaped_clips.len()
+        - b.recolored.len()
+        - b.racked.values().filter(|v| v.is_some()).count();
     if p.lights.is_empty() {
         r.area(AREA_LIGHTS, Level::Absent, "Geen originele lichtbestanden");
     } else {
@@ -3078,6 +3224,10 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
         }
         if b.shaped_pads > 0 {
             notes.push(format!("noten uit Velocity/Note Length als licht op {} pads ({} clips, timing afgeleid)", b.shaped_pads, b.shaped_clips.len()));
+        }
+        let racked = b.racked.values().filter(|v| v.is_some()).count();
+        if racked > 0 {
+            notes.push(format!("{racked} lichtclips uit lichtbestanden door een notenrack (Velocity, Note Length, toonhoogte) op {} pads, timing afgeleid", b.racked_pads));
         }
         if !b.recolored.is_empty() {
             notes.push(format!("{} lichtclips omgekleurd door een Velocity erachter", b.recolored.len()));
@@ -3456,6 +3606,50 @@ pub(crate) mod tests {
         assert_eq!(support("MidiNoteLength (licht)"), [Support::Approximated]);
         assert_eq!(support("MidiVelocity (licht)"), [Support::Approximated]);
         assert_eq!(support("MidiVelocity"), [Support::NotNeeded]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Zoals Samuel Robinson en Bring Me Joy: een lichtbestand, daarna een notenrack met Velocity
+    /// en Note Length. De noten van het lichtbestand gaan door het rack (keyrange per keten).
+    #[test]
+    fn a_note_rack_after_a_light_file_reshapes_its_notes() {
+        let root = std::env::temp_dir().join(format!("padplay-racked-{}", std::process::id()));
+        // Noot 28 (randknop) kleur 12 een tel lang, noot 36 (pad) kleur 5 een tel lang.
+        write(&root, "Lights/a.mid", &midifile::tests::build(&[(0, 0x90, 28, 12), (0, 0x90, 36, 5), (96, 0x80, 28, 0), (96, 0x80, 36, 0)]));
+        let on = r#"<On><Manual Value="true"/></On>"#;
+        let length = format!(
+            r#"<MidiNoteLength>{on}<Mode><Manual Value="false"/></Mode><SyncState><Manual Value="false"/></SyncState><TimeLength><Manual Value="250"/></TimeLength><Gate><Manual Value="100"/></Gate><DecayKeyScale><Manual Value="0"/></DecayKeyScale></MidiNoteLength>"#
+        );
+        let velocity = format!(
+            r#"<MidiVelocity>{on}<Random><Manual Value="0"/></Random><Mode><Manual Value="2"/></Mode><Operation><Manual Value="2"/></Operation><MaxOut><Manual Value="21"/></MaxOut><MinOut><Manual Value="1"/></MinOut><Range><Manual Value="127"/></Range><Lowest><Manual Value="1"/></Lowest></MidiVelocity>"#
+        );
+        let branch = |(lo, hi): (u8, u8), devices: &str| {
+            format!(
+                r#"<MidiEffectBranch><ZoneSettings><KeyRange><Min Value="{lo}"/><Max Value="{hi}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{devices}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let rack = |branches: &str| format!("<MidiEffectGroupDevice>{on}<Branches>{branches}</Branches></MidiEffectGroupDevice>");
+        let lightweight = mx("Lightweight", "", r#"{"umenu":[0]}"#)
+            .replace("<ParameterList>", r#"<MxDFullFileDrop><Name Value="live.drop[23]"/><FileRef><RelativePath Value="Lights/a.mid"/></FileRef></MxDFullFileDrop><ParameterList>"#);
+        // Alleen de pad-noten (36–99) gaan door het rack; daar wordt elke noot een halve tel en kleur 21.
+        let shaper = rack(&branch((36, 99), &format!("{length}{velocity}")));
+        let top = rack(&branch((38, 38), &format!("{lightweight}{shaper}")));
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks><MidiTrack><Name><EffectiveName Value="Lights Channel"/></Name><DeviceChain><DeviceChain><Devices>{top}</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Racked.als").unwrap().project;
+        let [Action::StartLight { clip }] = p.binding(0, 38).unwrap().press[..] else { panic!("{:?}", p.binding(0, 38)) };
+        let events: Vec<(u32, u8, u8)> = p.lights[clip].events.iter().map(|e| (e.tick, e.note, e.color)).collect();
+        // 250 ms bij 120 BPM = een halve tel = 48 tikken; de randknop (28) valt buiten de keyrange.
+        assert_eq!(events, [(0, 36, 21), (48, 36, 0)]);
+        let support = |name: &str| p.report.devices.iter().filter(|d| d.name == name).map(|d| d.support).collect::<Vec<_>>();
+        assert_eq!(support("MidiNoteLength (licht)"), [Support::Approximated]);
+        assert_eq!(support("MidiVelocity (licht)"), [Support::Approximated]);
+        let area = p.report.areas.iter().find(|a| a.name == AREA_LIGHTS).unwrap();
+        assert!(area.detail.starts_with("1 originele lichtbestanden"), "{}", area.detail);
+        assert!(area.detail.contains("door een notenrack"), "{}", area.detail);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -4324,5 +4518,65 @@ pub(crate) mod tests {
         assert_eq!(notes, [37, 39]);
         assert!(project.binding(0, 37).is_none_or(|b| !b.press.iter().any(|a| matches!(a, Action::StartLight { .. }))));
         assert!(project.report.devices.iter().any(|d| d.name == "MidiChord (statisch)" && d.support == Support::Approximated));
+    }
+
+    /// Handmatig: waar staan MIDI-effecten (PADPLAY_DUMP_TAG, standaard MidiNoteLength) in
+    /// uitgepakte Live Sets (map in PADPLAY_DUMP_DIR)? Telt per keten-handtekening.
+    #[test]
+    #[ignore]
+    fn dump_midi_effect_positions() {
+        let Ok(dir) = std::env::var("PADPLAY_DUMP_DIR") else { return };
+        let tag = std::env::var("PADPLAY_DUMP_TAG").unwrap_or_else(|_| "MidiNoteLength".into());
+        fn walk(n: Node<'_>, path: &mut Vec<String>, tag: &str, out: &mut std::collections::BTreeMap<String, usize>) {
+            if n.tag() == "Devices" {
+                let list: Vec<Node<'_>> = n.children().collect();
+                for (i, d) in list.iter().enumerate() {
+                    if d.tag() == tag {
+                        let after: Vec<String> = list[i + 1..].iter().map(|x| device_name(*x)).collect();
+                        let before: Vec<String> = list[..i].iter().map(|x| device_name(*x)).collect();
+                        let p = |k: &str| d.val(&format!("{k}/Manual")).unwrap_or("-").to_string();
+                        let automated = d.subtree().any(|x| x.tag() == "KeyMidi") || d.subtree().any(|x| x.tag() == "AutomationTarget" && x.attr("Id").is_some_and(|id| id != "0"));
+                        let key = format!(
+                            "{} | voor: [{}] | na: [{}] | on={} mode={} sync={} len={} synced={} gate={} map/auto={}",
+                            path.join(" > "),
+                            before.join(", "),
+                            after.join(", "),
+                            p("On"),
+                            p("Mode"),
+                            p("SyncState"),
+                            p("Length"),
+                            p("SyncedLength"),
+                            p("Gate"),
+                            automated
+                        );
+                        *out.entry(key).or_insert(0) += 1;
+                    }
+                }
+            }
+            let label = match n.tag() {
+                "MidiTrack" | "AudioTrack" | "GroupTrack" | "ReturnTrack" => Some(format!("{}:{}", n.tag(), n.val("Name/EffectiveName").unwrap_or("?"))),
+                "DrumGroupDevice" | "InstrumentGroupDevice" | "MidiEffectGroupDevice" | "AudioEffectGroupDevice" => Some(n.tag().replace("GroupDevice", "")),
+                "MxDeviceMidiEffect" | "MxDeviceInstrument" | "MxDeviceAudioEffect" => Some(device_name(n)),
+                _ => None,
+            };
+            if let Some(l) = &label {
+                path.push(l.clone());
+            }
+            for c in n.children() {
+                walk(c, path, tag, out);
+            }
+            if label.is_some() {
+                path.pop();
+            }
+        }
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let Ok(bytes) = std::fs::read(f.path()) else { continue };
+            let Ok(doc) = Doc::parse(&bytes, &Limits::default()) else { continue };
+            let mut out = std::collections::BTreeMap::new();
+            walk(doc.root(), &mut Vec::new(), &tag, &mut out);
+            for (k, n) in out {
+                println!("{} {n}× {k}", f.file_name().to_string_lossy());
+            }
+        }
     }
 }

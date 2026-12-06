@@ -231,9 +231,84 @@ pub(super) fn compile(name: &str, notes: &[Timed], pad: impl Fn(u8) -> bool) -> 
     Clips { press: clip(format!("{name} (druk)"), press), held: clip(format!("{name} (vast)"), held), release: clip(format!("{name} (los)"), release) }
 }
 
+/// De noten van een lichtclip (uit een lichtbestand): een kleur aan is een noot-aan met die kleur
+/// als aanslag, uit (of een nieuwe kleur op dezelfde noot) is de noot-uit. Een noot die tot het
+/// eind blijft branden heeft een oneindig einde. Tijden in tellen vanaf de start van de clip.
+pub(super) fn clip_notes(clip: &LightClip) -> Option<Vec<Timed>> {
+    let tpb = f64::from(clip.ticks_per_beat.max(1));
+    let mut events = clip.events.clone();
+    events.sort_by_key(|e| e.tick);
+    let mut open: [Option<(f64, u8)>; 128] = [None; 128];
+    let mut out = Vec::new();
+    for e in &events {
+        let at = f64::from(e.tick) / tpb;
+        let k = usize::from(e.note & 127);
+        if let Some((start, velocity)) = open[k].take() {
+            out.push(Timed { pitch: e.note & 127, velocity, start: Moment::Press(start), end: Moment::Press(at), shaped: true });
+        }
+        if e.color != 0 {
+            open[k] = Some((at, e.color.min(127)));
+        }
+        if out.len() > MAX_NOTES_PER_KEY * 64 {
+            return None;
+        }
+    }
+    for (k, o) in open.iter().enumerate() {
+        if let Some((start, velocity)) = *o {
+            out.push(Timed { pitch: k as u8, velocity, start: Moment::Press(start), end: Moment::Press(f64::INFINITY), shaped: true });
+        }
+    }
+    Some(out)
+}
+
+/// Noten terug naar een lichtclip met de instellingen van `source` (herhalen, overslaan van
+/// stilte). Noten die pas na loslaten zouden beginnen kan een lichtbestand niet: `None`.
+pub(super) fn notes_clip(source: &LightClip, notes: &[Timed]) -> Option<LightClip> {
+    let tpb = f64::from(source.ticks_per_beat.max(1));
+    let tick = |beats: f64| (beats.max(0.0) * tpb).round().min(f64::from(u32::MAX)) as u32;
+    let mut events = Vec::new();
+    for n in notes {
+        let (Moment::Press(s), Moment::Press(e)) = (n.start, n.end) else { return None };
+        if !s.is_finite() {
+            continue;
+        }
+        if e.is_finite() && tick(e) <= tick(s) {
+            continue;
+        }
+        events.push(LightEvent { tick: tick(s), note: n.pitch, color: n.velocity, ..Default::default() });
+        if e.is_finite() {
+            events.push(LightEvent { tick: tick(e), note: n.pitch, color: 0, ..Default::default() });
+        }
+    }
+    // Op dezelfde tik eerst uit, dan aan: een volgende noot neemt het lampje over.
+    events.sort_by_key(|e| (e.tick, e.color != 0));
+    Some(LightClip { name: format!("{} (rack)", source.name), events, ..source.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_clips_become_notes_and_back() {
+        let ev = |tick, note, color| LightEvent { tick, note, color, ..Default::default() };
+        let clip = LightClip { name: "a".into(), ticks_per_beat: 96, events: vec![ev(0, 36, 5), ev(48, 36, 9), ev(96, 36, 0), ev(0, 37, 3)], ..Default::default() };
+        let notes = clip_notes(&clip).unwrap();
+        // Kleur 5 tot de nieuwe kleur, kleur 9 tot uit, en 37 blijft branden.
+        assert!(notes.contains(&Timed { pitch: 36, velocity: 5, start: Moment::Press(0.0), end: Moment::Press(0.5), shaped: true }));
+        assert!(notes.contains(&Timed { pitch: 36, velocity: 9, start: Moment::Press(0.5), end: Moment::Press(1.0), shaped: true }));
+        assert!(notes.iter().any(|n| n.pitch == 37 && n.end == Moment::Press(f64::INFINITY)));
+        // Note Length 0,25 tel vanaf de noot-aan.
+        let short: Vec<Timed> = notes.iter().map(|n| Length { on_release: false, beats: 0.25 }.apply(*n)).collect();
+        let back = notes_clip(&clip, &short).unwrap();
+        let evs: Vec<(u32, u8, u8)> = back.events.iter().map(|e| (e.tick, e.note, e.color)).collect();
+        assert!(evs.contains(&(24, 36, 0)) && evs.contains(&(48, 36, 9)) && evs.contains(&(72, 36, 0)));
+        assert!(evs.contains(&(24, 37, 0)), "ook de blijvende noot krijgt de lengte");
+        // Zonder bewerking: dezelfde lichtjes.
+        let same = notes_clip(&clip, &notes).unwrap();
+        assert!(same.events.iter().any(|e| (e.tick, e.note, e.color) == (0, 37, 3)));
+        assert!(!same.events.iter().any(|e| e.note == 37 && e.color == 0), "blijft branden");
+    }
 
     fn clip_events(c: &Option<LightClip>) -> Vec<(u32, u8, u8)> {
         c.as_ref().map(|c| c.events.iter().map(|e| (e.tick, e.note, e.color)).collect()).unwrap_or_default()
