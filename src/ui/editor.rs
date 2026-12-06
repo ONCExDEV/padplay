@@ -60,6 +60,7 @@ enum PresetFilter {
     #[default]
     All,
     Mine,
+    Favorites,
     Cat(Category),
 }
 
@@ -515,6 +516,11 @@ fn pad_menu(ui: &mut egui::Ui, info: &PadMenuInfo, act: &mut Option<PadAction>) 
 }
 
 /// Getal zonder overbodige nullen, met een komma ("2,5", "4").
+pub(super) fn light_favorite_button(ui: &mut egui::Ui, saved: bool) -> bool {
+    let (icon, label) = if saved { (icon::HEART_FILL, "Uit favorieten") } else { (icon::HEART, "Favoriet maken") };
+    theme::button(ui, icon, label).clicked()
+}
+
 pub(super) fn fmt_num(v: f32) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -531,17 +537,17 @@ fn length_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
         for (len, label) in LENGTHS {
-            let on = if len == 0.0 { !fx.is_long() } else { fx.is_long() && (fx.length - len).abs() < 0.01 };
+            let on = (fx.length - len).abs() < 0.01;
             if theme::pill(ui, label, on).clicked() {
                 fx.length = len;
                 changed = true;
             }
         }
     });
-    let mut len = if fx.is_long() { fx.length } else { 0.0 };
+    let mut len = fx.length;
     let slider =
-        egui::Slider::new(&mut len, 0.0..=lights::fx::MAX_LENGTH).step_by(0.5).custom_formatter(move |v, _| if (v as f32) <= cycle { format!("normaal ({cycle:.1} s)") } else { format!("{v:.1} s") });
-    if ui.add(slider).on_hover_text("Hoe lang het licht doorgaat. Equalizer, plasma en vuur blijven bewegen; een rimpeling of sweep herhaalt zich.").changed() {
+        egui::Slider::new(&mut len, 0.0..=lights::fx::MAX_LENGTH).step_by(0.05).custom_formatter(move |v, _| if v == 0.0 { format!("automatisch ({cycle:.2} s)") } else { format!("{v:.2} s") });
+    if ui.add(slider).on_hover_text("De duur vanaf het moment dat het licht begint. Een kortere duur versnelt de animatie.").changed() {
         fx.length = len;
         changed = true;
     }
@@ -555,7 +561,7 @@ pub(super) fn latch_picker(ui: &mut egui::Ui, latch: &mut u8) -> bool {
         ui.label(theme::overline("Blijven tot de volgende"));
         theme::info(
             ui,
-            "Het licht blijft doorgaan tot je een pad indrukt met een effect in dezelfde groep; die neemt het dan over.\nGebruik verschillende groepen voor lichten die naast elkaar mogen blijven staan.",
+            "Het licht blijft doorgaan tot de volgende druk in dezelfde groep. Heeft het volgende effect een wachttijd, dan neemt het bij de start over. Uitdoven geldt vanaf die overname.\nGebruik verschillende groepen voor lichten die tegelijk mogen blijven staan.",
         );
     });
     ui.horizontal_wrapped(|ui| {
@@ -607,7 +613,19 @@ pub(super) fn paint_preview_layers(painter: &egui::Painter, rect: Rect, layers: 
 #[derive(Clone)]
 struct PresetDrag {
     layers: Vec<LightFx>,
-    base: Rgb,
+    base: Option<Rgb>,
+}
+
+impl PresetDrag {
+    fn apply(&self, lights: &mut Vec<LightFx>, layer: usize, color: Rgb) {
+        if let Some(base) = self.base {
+            let layers: Vec<_> = self.layers.iter().map(|&fx| adapt_fx(fx, base, color)).collect();
+            put_layers(lights, layer, &layers);
+        } else {
+            lights.clear();
+            put_layers(lights, 0, &self.layers);
+        }
+    }
 }
 
 /// Lagen van een preset vanaf laag `layer` op een pad zetten (vervangt wat daar stond),
@@ -679,7 +697,7 @@ fn preset_card(ui: &mut egui::Ui, name: &str, layers: &[LightFx], origin: (f32, 
     } else {
         layers.first().map(|f| f.summary()).unwrap_or_default()
     };
-    resp.on_hover_text(format!("{name}\n{what}\nKlik = op gekozen pads · sleep = naar een pad"))
+    resp.on_hover_text(format!("{name}\n{what}\nKlik = op gekozen pads · sleep = naar een pad\nRechtsklik voor favorieten"))
 }
 
 impl App {
@@ -1097,8 +1115,7 @@ impl App {
         };
         for t in targets {
             let col = s.map.groups[t].color;
-            let layers: Vec<LightFx> = d.layers.iter().map(|f| adapt_fx(*f, d.base, col)).collect();
-            put_layers(&mut s.map.groups[t].lights, layer, &layers);
+            d.apply(&mut s.map.groups[t].lights, layer, col);
         }
         self.save_map();
         self.preview_selection(now);
@@ -1134,7 +1151,7 @@ impl App {
             sub,
             multi: groups.len() > 1,
             neon: fx.is_some_and(|f| f.neon),
-            length: fx.filter(|f| f.is_long()).map(|f| f.length).unwrap_or(0.0),
+            length: fx.map(|f| f.length).unwrap_or(0.0),
             shape: fx.map(|f| f.shape),
             can_paste: self.editor.clip.is_some(),
             mine: self.cfg.user_presets.iter().map(|u| (u.name.clone(), u.fx)).collect(),
@@ -1400,6 +1417,7 @@ impl App {
         let mut remember_color: Option<Rgb> = None;
         let mut preview = false;
         let mut save_preset: Option<UserPreset> = None;
+        let mut favorite = None;
         let mut open_designer = false;
         let mut open_drawer = false;
         let (mut copy, mut paste) = (false, false);
@@ -1614,7 +1632,7 @@ impl App {
                     ui.label(theme::overline("Helderheid"));
                     ui.add(egui::Slider::new(&mut fx.brightness, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                     ui.label(theme::overline("Duur"));
-                    if length_picker(ui, &mut fx) {
+                    if ui.add_enabled_ui(!fx.latched(), |ui| length_picker(ui, &mut fx)).inner {
                         preview = true;
                     }
                     if latch_picker(ui, &mut fx.latch) {
@@ -1643,6 +1661,12 @@ impl App {
                         fx.color2 = QUICK_COLORS[rng.below(QUICK_COLORS.len())];
                         fx.speed = 0.7 + rng.float() * 0.8;
                         fx.size = 0.8 + rng.float() * 1.5;
+                    }
+                    let mut layers = m.groups[primary].lights.clone();
+                    layers[layer] = fx;
+                    if light_favorite_button(ui, self.cfg.is_light_favorite(&layers)) {
+                        let label = if layers.len() > 1 { format!("{} · {} lagen", layers[0].shape.name(), layers.len()) } else { format!("{} · {}×", fx.shape.name(), fmt_num(fx.speed)) };
+                        favorite = Some((label, layers));
                     }
                 });
                 if fx != before {
@@ -1740,6 +1764,9 @@ impl App {
             self.cfg.recent_colors.insert(0, c);
             self.cfg.recent_colors.truncate(12);
         }
+        if let Some((label, layers)) = favorite {
+            self.toggle_light_favorite(&label, layers);
+        }
         if let Some(p) = save_preset {
             self.cfg.user_presets.retain(|u| u.name != p.name);
             let name = p.name.clone();
@@ -1794,6 +1821,7 @@ impl App {
     /// Laat de effecten van de gekozen pads zien (zonder geluid).
     fn preview_selection(&mut self, now: f64) {
         let Some(s) = &self.game.song else { return };
+        self.editor.fx_engine.clear();
         let page = self.editor.page;
         for p in self.editor.sel_pads.clone() {
             if let Some(g) = s.map.group_at(page, p) {
@@ -1803,17 +1831,34 @@ impl App {
         }
     }
 
+    pub(super) fn toggle_light_favorite(&mut self, label: &str, layers: Vec<LightFx>) {
+        if self.cfg.toggle_light_favorite(label, layers) {
+            self.toast_good("Lichtvariant bewaard bij Favorieten");
+        } else {
+            self.toast_info("Lichtvariant uit Favorieten verwijderd");
+        }
+    }
+
     fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
         // Zoeken + filters, met de licht-ontwerper ernaast.
         let mut open_designer = false;
         let mut open_drawer = false;
-        ui.horizontal(|ui| {
+        // Alles op één middenlijn: de zoekbalk even hoog als de knoppen ernaast, tekst en pictogram
+        // verticaal gecentreerd.
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let w = ui.available_width() - 330.0;
-            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
                 ui.set_width(w.max(120.0));
-                ui.horizontal(|ui| {
+                ui.set_height(32.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-                    ui.add(egui::TextEdit::singleline(&mut self.editor.preset_search).hint_text("Zoeken").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.editor.preset_search)
+                            .hint_text("Zoeken")
+                            .frame(egui::Frame::NONE)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .desired_width(ui.available_width() - 30.0),
+                    );
                     if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
                         self.editor.preset_search.clear();
                     }
@@ -1843,6 +1888,7 @@ impl App {
             };
             chip(ui, PresetFilter::All, "Alles");
             chip(ui, PresetFilter::Mine, "Mijn presets");
+            chip(ui, PresetFilter::Favorites, "Favorieten");
             for c in Category::ALL {
                 chip(ui, PresetFilter::Cat(c), c.name());
             }
@@ -1854,14 +1900,20 @@ impl App {
         let (pad_color, origin, current) = match (primary, &self.game.song) {
             (Some(g), Some(s)) => {
                 let grp = &s.map.groups[g];
-                (grp.color, lights::pos(grp.pad), grp.lights.get(self.editor.layer).copied())
+                (grp.color, lights::pos(grp.pad), grp.lights.as_slice())
             }
-            _ => (Rgb::new(0, 200, 255), (7.0, 0.0), None),
+            _ => (Rgb::new(0, 200, 255), (3.0, 4.0), &[][..]),
         };
         let q = self.editor.preset_search.to_lowercase();
         let filter = self.editor.filter;
-        // Kaarten verzamelen: (naam, lagen, eigen preset?).
-        let mut cards: Vec<(String, Vec<LightFx>, bool)> = Vec::new();
+        let mut cards = Vec::new();
+        if filter == PresetFilter::Favorites {
+            for f in &self.cfg.light_favorites {
+                if f.name.to_lowercase().contains(&q) {
+                    cards.push((f.name.clone(), f.layers.clone(), false));
+                }
+            }
+        }
         if matches!(filter, PresetFilter::All | PresetFilter::Mine) {
             for u in &self.cfg.user_presets {
                 if q.is_empty() || u.name.to_lowercase().contains(&q) {
@@ -1875,14 +1927,15 @@ impl App {
                 }
             }
         }
-        if filter != PresetFilter::Mine {
+        if matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
             for p in presets::all() {
                 if let PresetFilter::Cat(c) = filter
                     && p.category != c
                 {
                     continue;
                 }
-                if !q.is_empty() && !p.name.to_lowercase().contains(&q) && !p.fx.shape.name().to_lowercase().contains(&q) && !p.category.name().to_lowercase().contains(&q) {
+                let corner_search = matches!(p.fx.shape, Shape::CornerSweep | Shape::CornerReturn) && "hoeksweep".contains(&q);
+                if !q.is_empty() && !corner_search && !p.name.to_lowercase().contains(&q) && !p.fx.shape.name().to_lowercase().contains(&q) && !p.category.name().to_lowercase().contains(&q) {
                     continue;
                 }
                 cards.push((p.name.to_string(), p.apply_all(pad_color), false));
@@ -1890,11 +1943,17 @@ impl App {
         }
         if cards.is_empty() {
             ui.add_space(20.0);
-            ui.label(theme::dim(if filter == PresetFilter::Mine { "Nog geen eigen presets" } else { "Niets gevonden" }));
+            ui.label(theme::dim(match filter {
+                PresetFilter::Favorites if q.is_empty() => "Bewaar een effect met het hartje of via het rechtermuisknopmenu van een preset.",
+                PresetFilter::Mine if q.is_empty() => "Nog geen eigen presets",
+                _ => "Niets gevonden",
+            }));
             return;
         }
-        let mut apply: Option<Vec<LightFx>> = None;
+        let mut apply = None;
         let mut delete: Option<String> = None;
+        let mut favorite = None;
+        let base = (filter != PresetFilter::Favorites).then_some(pad_color);
         let w = ui.available_width();
         let card_w = if w > 520.0 { 112.0 } else { 100.0 };
         let per_row = ((w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
@@ -1905,12 +1964,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (name, layers, mine) in chunk.iter() {
-                        let selected = current.is_some_and(|c| layers.first() == Some(&c));
+                        let selected = if filter == PresetFilter::Favorites { current == layers } else { current.get(self.editor.layer).is_some_and(|c| layers.first() == Some(c)) };
                         let r = preset_card(ui, name, layers, origin, now, selected, card_w);
+                        let r = if filter == PresetFilter::Favorites {
+                            let settings = layers.iter().map(|fx| format!("{} · {}× · {} s wachttijd", fx.color.to_hex(), fmt_num(fx.speed), fmt_num(fx.delay))).collect::<Vec<_>>().join("\n");
+                            r.on_hover_text(format!("{settings}\nEen favoriet zet de opgeslagen lagen en kleuren op de pad."))
+                        } else {
+                            r
+                        };
+                        let payload = || PresetDrag { layers: layers.clone(), base };
                         if r.clicked() {
-                            apply = Some(layers.clone());
+                            apply = Some(payload());
                         }
-                        r.dnd_set_drag_payload(PresetDrag { layers: layers.clone(), base: pad_color });
+                        r.dnd_set_drag_payload(payload());
                         if r.dragged()
                             && let Some(pos) = ui.ctx().pointer_interact_pos()
                         {
@@ -1921,14 +1987,16 @@ impl App {
                             painter.add(egui::epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(50) }.as_shape(rect, CornerRadius::same(10)));
                             paint_preview_layers(&painter, rect.shrink(4.0), layers, origin, now, 1);
                         }
-                        if *mine {
-                            r.context_menu(|ui| {
-                                if ui.button(theme::icon_text(icon::DELETE, "Preset verwijderen")).clicked() {
-                                    delete = Some(name.clone());
-                                    ui.close();
-                                }
-                            });
-                        }
+                        r.context_menu(|ui| {
+                            if light_favorite_button(ui, self.cfg.is_light_favorite(layers)) {
+                                favorite = Some((name.clone(), layers.clone()));
+                                ui.close();
+                            }
+                            if *mine && ui.button(theme::icon_text(icon::DELETE, "Preset verwijderen")).clicked() {
+                                delete = Some(name.clone());
+                                ui.close();
+                            }
+                        });
                     }
                 });
                 ui.add_space(8.0);
@@ -1937,7 +2005,10 @@ impl App {
         if let Some(n) = delete {
             self.cfg.user_presets.retain(|u| u.name != n);
         }
-        if let Some(layers) = apply {
+        if let Some((label, layers)) = favorite {
+            self.toggle_light_favorite(&label, layers);
+        }
+        if let Some(preset) = apply {
             if groups.is_empty() {
                 self.toast_info("Kies eerst een pad op de grid");
                 return;
@@ -1945,14 +2016,12 @@ impl App {
             let layer = self.editor.layer;
             if let Some(s) = self.game.song.as_mut() {
                 for &g in &groups {
-                    // Presets met de padkleur passen zich aan elke gekozen pad aan.
                     let col = s.map.groups[g].color;
-                    let fs: Vec<LightFx> = layers.iter().map(|f| adapt_fx(*f, pad_color, col)).collect();
-                    put_layers(&mut s.map.groups[g].lights, layer, &fs);
+                    preset.apply(&mut s.map.groups[g].lights, layer, col);
                 }
             }
-            if layers.len() > 1 {
-                self.toast_info(format!("Combinatie van {} lagen gezet vanaf laag {} (hoogstens {} lagen per pad)", layers.len(), layer + 1, presets::MAX_LAYERS));
+            if preset.layers.len() > 1 && preset.base.is_some() {
+                self.toast_info(format!("Combinatie van {} lagen gezet vanaf laag {} (hoogstens {} lagen per pad)", preset.layers.len(), layer + 1, presets::MAX_LAYERS));
             }
             self.save_map();
             self.preview_selection(now);
@@ -2524,6 +2593,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorite_application_preserves_exact_colors_and_all_saved_layers() {
+        let a = LightFx { delay: 0.3, ..LightFx::new(Shape::CenterSweep, Rgb::RED) };
+        let b = LightFx { speed: 1.01, ..LightFx::new(Shape::Pulse, Rgb::BLUE) };
+        let mut lights = vec![b; 4];
+        PresetDrag { layers: vec![a, b], base: None }.apply(&mut lights, 3, Rgb::GREEN);
+        assert_eq!(lights, [a, b]);
+        PresetDrag { layers: vec![a], base: Some(Rgb::RED) }.apply(&mut lights, 1, Rgb::GREEN);
+        assert_eq!(lights[1].color, Rgb::GREEN);
+    }
 
     #[test]
     fn combination_presets_fill_the_layers_from_the_chosen_one() {

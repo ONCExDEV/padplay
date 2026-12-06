@@ -2,7 +2,7 @@
 
 use super::capture::{Packet, Tap};
 use super::model::Project;
-use super::runtime::{Rt, View};
+use super::runtime::{Mode, Rt, View};
 use crate::device::grid::NO_PALETTE;
 use crate::device::{Model, Pad, Rgb, protocol::Protocol};
 use anyhow::{Context, bail, ensure};
@@ -35,6 +35,7 @@ struct Input {
 enum InputAction {
     Press { note: u8, velocity: u8 },
     Release { note: u8 },
+    Autoplay,
     Stop,
 }
 
@@ -143,7 +144,7 @@ fn run(project: Project, replay: &Replay) -> anyhow::Result<Vec<Change>> {
         match input.action {
             InputAction::Press { note, velocity } => ensure!(note <= 127 && (1..=127).contains(&velocity), "ongeldige noot of aanslagsterkte"),
             InputAction::Release { note } => ensure!(note <= 127, "ongeldige noot"),
-            InputAction::Stop => {}
+            InputAction::Autoplay | InputAction::Stop => {}
         }
     }
 
@@ -162,6 +163,7 @@ fn run(project: Project, replay: &Replay) -> anyhow::Result<Vec<Change>> {
             match input.action {
                 InputAction::Press { note, velocity } => rt.press(note, velocity, now),
                 InputAction::Release { note } => rt.release(note, now),
+                InputAction::Autoplay => rt.start(Mode::Autoplay, now),
                 InputAction::Stop => rt.stop(now, true),
             }
         }

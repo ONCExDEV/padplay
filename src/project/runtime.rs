@@ -535,6 +535,8 @@ pub struct Rt {
     own_page_presses: u32,
     groups: Groups,
     run_start: Option<Instant>,
+    stopped_beat: Option<f64>,
+    arrangement_held: [bool; 128],
     run_len: f64,
     page_notes: HashMap<u8, usize>,
     input: Latency,
@@ -600,6 +602,8 @@ impl Rt {
             own_page_presses: 0,
             groups: Groups::new(),
             run_start: None,
+            stopped_beat: None,
+            arrangement_held: [false; 128],
             run_len: 0.0,
             page_notes,
             input: Latency::default(),
@@ -771,6 +775,7 @@ impl Rt {
     }
 
     pub fn press(&mut self, note: u8, velocity: u8, at: Instant) {
+        self.arrangement_held[usize::from(note & 127)] = false;
         let waiting = self.mode == Mode::Learn && self.wait;
         if waiting {
             self.check_step(note, at);
@@ -787,6 +792,25 @@ impl Rt {
     }
 
     fn press_binding(&mut self, note: u8, velocity: u8, at: Instant) {
+        let mut controlled = false;
+        let mut stop_lights = false;
+        let mut reset_cycles = false;
+        let mut stop_transport = false;
+        for control in self.project.controls.iter().filter(|c| c.note == note) {
+            controlled = true;
+            stop_lights |= control.stop_lights;
+            reset_cycles |= control.reset_cycles;
+            stop_transport |= control.stop_transport;
+        }
+        if stop_transport {
+            self.stop_transport(at);
+        }
+        if stop_lights {
+            self.clear_effect_lights();
+        }
+        if reset_cycles {
+            self.cycles.clear();
+        }
         if let Some(&page) = self.page_notes.get(&note) {
             self.set_page_all(page);
             return;
@@ -804,7 +828,9 @@ impl Rt {
             }
         }
         if pressed.is_empty() {
-            *self.unbound.entry((self.page, note)).or_insert(0) += 1;
+            if !controlled {
+                *self.unbound.entry((self.page, note)).or_insert(0) += 1;
+            }
             return;
         }
         self.held.insert(note, pressed.iter().map(|(g, b)| (*g, b.page)).collect());
@@ -840,7 +866,7 @@ impl Rt {
         match self.run_start {
             // Een kleine marge: een wissel op precies de tel van de druk telt mee, ook met afronding.
             Some(start) => a.value_at(at.saturating_duration_since(start).as_secs_f64() / self.spb() + 1e-4),
-            None => a.initial,
+            None => self.stopped_beat.map_or(a.initial, |beat| a.value_at(beat + 1e-4)),
         }
     }
 
@@ -878,6 +904,7 @@ impl Rt {
     }
 
     pub fn release(&mut self, note: u8, at: Instant) {
+        self.arrangement_held[usize::from(note & 127)] = false;
         let project = self.project.clone();
         let repeats: Vec<_> = self.plays.iter().filter(|p| p.key.2 == note && project.lights[p.clip].repeat_ticks.is_some()).map(|p| p.key).collect();
         for key in repeats {
@@ -1060,6 +1087,49 @@ impl Rt {
         self.dirty = true;
     }
 
+    fn clear_effect_lights(&mut self) {
+        self.plays.clear();
+        self.leds.fill(0);
+        self.rgb.fill([0; 3]);
+        self.fx.fill(Fx::None);
+        self.layers.clear();
+        self.dirty = true;
+    }
+
+    fn transport_stop_note(&self, note: u8) -> bool {
+        self.project.controls.iter().any(|c| c.note == note && c.stop_transport)
+    }
+
+    fn can_schedule_early(&self, what: What) -> bool {
+        what.early() && !matches!(what, What::Press(note, _) if self.transport_stop_note(note))
+    }
+
+    /// Ableton's transportstop: haal de tijdlijn weg en laat het arrangement los. Vrij
+    /// gespeelde noten en de aparte resetfuncties voor effecten en tellers blijven onafhankelijk.
+    fn stop_transport(&mut self, at: Instant) {
+        if self.mode == Mode::Play {
+            return;
+        }
+        self.stopped_beat = self.run_start.map(|start| at.saturating_duration_since(start).as_secs_f64() / self.spb());
+        self.queue.clear();
+        if let Some(out) = &self.out
+            && self.mode == Mode::Autoplay
+        {
+            out.cancel();
+            out.release(at, crate::audio::engine::GROUP_PROJECT_ARRANGEMENT, 0.04);
+        }
+        for (note, held) in std::mem::replace(&mut self.arrangement_held, [false; 128]).into_iter().enumerate() {
+            if held {
+                self.release(note as u8, at);
+            }
+        }
+        self.guide.fill(0);
+        self.steps.clear();
+        self.step_hits.clear();
+        self.wrong.fill(None);
+        self.end_run();
+    }
+
     /// Alles stil en uit. `reset` zet ook de pagina terug naar het begin.
     pub fn stop(&mut self, now: Instant, reset: bool) {
         self.queue.clear();
@@ -1072,10 +1142,7 @@ impl Rt {
                 out.release(now, g, 0.04);
             }
         }
-        self.plays.clear();
-        self.leds = [0; 128];
-        self.fx = [Fx::None; 128];
-        self.layers.clear();
+        self.clear_effect_lights();
         self.guide = [0; 128];
         self.steps.clear();
         self.wait = false;
@@ -1083,6 +1150,8 @@ impl Rt {
         self.step_hits.clear();
         self.wrong = [None; 128];
         self.held.clear();
+        self.arrangement_held.fill(false);
+        self.stopped_beat = None;
         self.group_pages.fill(None);
         self.pages_overridden = false;
         if reset {
@@ -1101,15 +1170,22 @@ impl Rt {
     pub fn process(&mut self, now: Instant) {
         self.now = now;
         while let Some(top) = self.queue.peek().copied() {
-            let due = if top.what.early() { top.at <= now + LOOKAHEAD } else { top.at <= now };
+            let due = if self.can_schedule_early(top.what) { top.at <= now + LOOKAHEAD } else { top.at <= now };
             if !due {
                 break;
             }
             self.queue.pop();
             match top.what {
-                What::Press(n, v) => self.press(n, v, top.at),
+                What::Press(n, v) => {
+                    self.press(n, v, top.at);
+                    self.arrangement_held[usize::from(n & 127)] = self.mode == Mode::Autoplay && self.held.contains_key(&n);
+                }
                 What::Audio(sample) => self.play_arrangement_audio(sample, top.at),
-                What::Release(n) => self.release(n, top.at),
+                What::Release(n) => {
+                    if self.arrangement_held[usize::from(n & 127)] {
+                        self.release(n, top.at);
+                    }
+                }
                 What::Page(p) => self.set_page(p),
                 What::GroupPage(g, p) => self.set_group_page(g, p),
                 What::PageAll(p) => self.set_page_all(p),
@@ -1250,7 +1326,7 @@ impl Rt {
         let mut best: Option<Instant> = None;
         let mut take = |t: Instant| best = Some(best.map_or(t, |b: Instant| b.min(t)));
         if let Some(top) = self.queue.peek() {
-            take(if top.what.early() { top.at.checked_sub(LOOKAHEAD).unwrap_or(now) } else { top.at });
+            take(if self.can_schedule_early(top.what) { top.at.checked_sub(LOOKAHEAD).unwrap_or(now) } else { top.at });
         }
         for p in &self.plays {
             let clip = &self.project.lights[p.clip];
@@ -1653,6 +1729,61 @@ mod tests {
         rt.press(38, 127, t + Duration::from_millis(500));
         let starts: Vec<usize> = rec.plays.lock().unwrap().iter().map(|(_, o)| o.start).collect();
         assert_eq!(starts, vec![0, 200, 0, 200, 0]);
+    }
+
+    #[test]
+    fn project_control_resets_effects_and_cycles_on_any_page_without_clearing_guide() {
+        let mut p = project();
+        p.controls.push(ProjectControl { note: 28, stop_lights: true, reset_cycles: true, ..Default::default() });
+        p.bindings[0].press = vec![Action::Cycle { variants: vec![vec![Action::StartLight { clip: 0 }], vec![]] }];
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.press(36, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds[36], 5);
+        rt.guide[55] = 3;
+        rt.press(101, 127, t);
+        rt.press(28, 127, t);
+        assert_eq!(rt.page, 1);
+        assert!(rt.unbound().is_empty());
+        assert!(rt.leds.iter().all(|&led| led == 0));
+        assert_eq!(rt.guide[55], 3);
+        rt.process(t + Duration::from_secs(2));
+        assert_eq!(rt.leds[99], 0);
+        rt.press(100, 127, t + Duration::from_secs(2));
+        rt.press(36, 127, t + Duration::from_secs(2));
+        rt.process(t + Duration::from_secs(2));
+        assert_eq!(rt.leds[36], 5);
+    }
+
+    #[test]
+    fn project_control_stop_cancels_the_timeline_without_resetting_manual_effects_or_page() {
+        let mut p = project();
+        p.controls.push(ProjectControl { note: 28, stop_transport: true, ..Default::default() });
+        let rec = Arc::new(Rec::default());
+        let sounds = vec![Some(Sound { buf: Arc::new(vec![0.0; 400]), start: 0, end: 100 }); 2];
+        let mut rt = Rt::new(Arc::new(p), sounds, Some(Box::new(Out(rec.clone()))), None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.start(Mode::Autoplay, t);
+        let start = rt.run_start.unwrap();
+        rt.process(start);
+        rt.press(36, 127, start + Duration::from_millis(1));
+        rt.set_page_all(1);
+        let stop = start + Duration::from_millis(100);
+        rt.push(stop, What::Press(28, 127));
+        rt.process(stop - Duration::from_millis(1));
+        assert_eq!(rt.mode, Mode::Autoplay);
+        assert_eq!(rt.leds[36], 5);
+        rt.process(stop);
+        assert_eq!(rt.mode, Mode::Play);
+        assert_eq!(rt.page, 1);
+        assert_eq!(rt.leds[36], 5);
+        assert!(rt.held.contains_key(&36));
+        assert!(rec.releases.lock().unwrap().contains(&(stop, crate::audio::engine::GROUP_PROJECT_ARRANGEMENT)));
+        rt.process(stop + Duration::from_secs(5));
+        assert_eq!(rt.sounds_started, 2);
+        rt.press(36, 127, stop + Duration::from_secs(6));
+        assert_eq!(rt.sounds_started, 3);
     }
 
     /// Noten uit Velocity/Note Length (zie `notefx`): een reeks met vaste lengtes bij indrukken,

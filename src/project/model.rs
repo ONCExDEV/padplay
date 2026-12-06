@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 28;
+pub const CONVERTER_VERSION: u32 = 30;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -46,6 +46,18 @@ pub struct Project {
     /// en één gedeelde pagina.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_groups: Vec<PageGroup>,
+    /// Knopacties die op iedere pagina gelden, naast de gewone padbinding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ProjectControl>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectControl {
+    pub note: u8,
+    pub stop_lights: bool,
+    pub reset_cycles: bool,
+    #[serde(default)]
+    pub stop_transport: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +75,9 @@ pub struct Meta {
     pub source_format: SourceFormat,
     /// Bestandsnaam van wat er geïmporteerd werd (zip/als/mid).
     pub source_file: String,
+    /// Oorspronkelijk importpad voor opnieuw omzetten. Oudere imports hebben alleen de naam.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<std::path::PathBuf>,
     /// Unix-tijd (seconden) van de import.
     pub imported_at: u64,
     /// Totale grootte van de gekopieerde bestanden (bytes).

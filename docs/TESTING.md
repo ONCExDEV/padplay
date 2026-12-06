@@ -91,7 +91,8 @@ alle gemeten zichtbare veranderingen en de eerste afwijking met beide waarden.
 }
 ```
 
-Invoernoten gebruiken de interne Launchpad-indeling van PadPlay. De uitvoer is een genormaliseerde
+Gebruik `"action": "autoplay"` om tijdens een herhaling het oorspronkelijke arrangement
+te starten. Invoernoten gebruiken de interne Launchpad-indeling van PadPlay. De uitvoer is een genormaliseerde
 trace van het zichtbare bord. Voorbeelden van veranderingen zijn
 `{"at_us":1000,"event":"led","pad":11,"color":{"palette":3}}` en
 `{"at_us":12000,"event":"page","page":1}`. Pagina's beginnen bij 0. De padindex is

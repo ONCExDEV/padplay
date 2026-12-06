@@ -5,6 +5,136 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Projectbibliotheek vernieuwen en leegmaken
+
+- **Alles opnieuw omzetten** start de normale importstappen per project, ook als het project al met de huidige omzetter is omgezet. De import bewaart het oorspronkelijke pad. Bij oudere imports of verplaatste bronnen vraagt PadPlay om een bronmap en zoekt daar op de bewaarde naam. De bron moet dezelfde project-ID opleveren. Bij ontbrekende bestanden, een fout of annulering blijft de vorige versie behouden voor het betreffende project.
+- **Alles verwijderen** vraagt om bevestiging en verwijdert de geïmporteerde projectmappen. De oorspronkelijke bestanden en de muziekbibliotheek blijven beschikbaar.
+- De interface staat in `src/ui/projects.rs`. `src/project/importer.rs` behandelt de bronpaden, identificatie en vervanging. `src/project/store.rs` beperkt wissen tot geldige projectmappen. De omzetversie blijft 30.
+- De acceptatietest `refresh_library_acceptance` heeft kopieën van alle 16 lokale imports van versie 29 naar 30 omgezet, met behoud van hun project-ID. De echte bibliotheek is daarbij niet gewijzigd.
+
+## Lichtpresets en timing in Studio
+
+- **Xenogenesis · Sweep naar het midden** gebruikt de richting van de vier armen uit clip `b3` op pagina 2. In de geïmporteerde clip begint die beweging op tick 72 met noten 39, 67, 68 en 96. De Studio-vorm speelt de convergentie als een zelfstandig effect met bewerkbare timing en kleuren.
+- **Favorieten** onder Studio → Licht bewaart complete `LightFx`-instellingen in `Config.light_favorites`. De exacte waarden bepalen of twee varianten gelijk zijn. Klikken en slepen herstellen alle opgeslagen lagen en hun kleuren. Het hartje bij de padinstellingen bewaart de lagen van die pad. In de Licht-ontwerper bewaart het hartje het actieve ontwerp.
+- Tests verifiëren de gelijktijdige beweging op beide assen, het apart bewaren van een snelheidsverschil van 0,001, het teruglezen uit JSON en het toepassen van alle lagen met vaste kleuren. De volledige suite telt 302 geslaagde en vier genegeerde tests.
+
+- `src/lights/fx.rs` bevat negen extra animatievormen. De inkomende plus verplaatst
+  zich naar de ingedrukte pad. Hoeksweeps bewegen tussen die pad en een gekozen hoek,
+  in beide richtingen. `presets.rs` biedt onder Vormen & beweging 706 nieuwe
+  presets met de padkleur, inclusief gelijktijdige en opeenvolgende lagen.
+- `LightEngine` laat een blijvende groep pas overnemen als het volgende effect
+  start. Nieuwere drukken vervangen nog niet gestarte overnames. De vorige groep
+  gebruikt haar ingestelde uitfade. Blijvende effecten hebben geen tijdslimiet.
+- Een expliciete tijd is de totale duur vanaf de start na de ingestelde wachttijd.
+  Een duur korter dan één cyclus versnelt de animatie. De ontwerpweergave en
+  de miniaturen gebruiken een eindig voorbeeld bij blijvende effecten.
+- 2.646 presets in totaal, 90 animatievormen. De test controleert alle presets op
+  unieke namen en zichtbare uitvoer per laag. 293 tests geslaagd, drie genegeerd.
+  Formatter en Clippy slagen. Geen fysieke lichtmeting.
+
+## Compatibiliteit (omzetversie 30)
+
+- Project Control leest de opgeslagen transportstop uit `live.text[8]`, `umenu[1]`
+  en `umenu`. Stop gebruikt het gewone tijdstip van de knop, cancelt de resterende
+  tijdlijn, stopt arrangement-audio en laat tijdlijnnoten los. Handmatig gestarte
+  effecten blijven lopen zolang de betreffende lichtreset uit staat. De actuele pagina
+  en tellers blijven staan tenzij een aparte actie ze wijzigt.
+- Vijf van de lokale sets koppelen deze stop aan de bovenste linkerknop.
+  Release-replays met `action: autoplay` geven in alle vijf nul verdere
+  ledveranderingen na die druk. Carol en Fork Funeral hebben op dezelfde knop alleen
+  resets en blijven in de replay nieuwe lichteffecten starten. Een test met een
+  virtuele audio-uitgang controleert ook dat arrangement-audio wordt losgelaten.
+- Resonator v3.0 ondersteunt de enkele pijlen. In de lokale `.amxd`
+  (SHA-256 `c5c0c49c5d70e075f12aca2306fea0991644f17fbd34349359e227facd87df74`)
+  voedt `pictctrl[8]` de linkertakken en `pictctrl[9]` de rechtertakken.
+  De nieuwe lijnen gebruiken het reeds gemeten kleurverloop van de tweerichtingslijn.
+- Grid Filter gebruikt voor een vaste Toggle-stand een leeg uitvoermasker. In de patch
+  (SHA-256 `2d07d456a791fbc8fefaa97783e289e2bbb27cdd89fe2a2d85e8315b9e801a2e`)
+  gaat `gate 2` uitgang 2 via `route 0` naar `table ---Filters` en de matrix,
+  zonder aansluiting op `midiformat`. Schakelen en matrixbewerking tijdens afspelen
+  blijven open.
+- Diverge gebruikt de volgorde middenboven, middenonder, verder boven, verder onder
+  uit het vierstemmige diagram van de maker. Oneven akkoorden volgen dezelfde
+  uitbreiding vanuit het midden. Vaste rackmacro's gebruiken de opgeslagen
+  apparaatwaarde. Alle acht instanties in Somebody worden herkend en benaderd.
+  [Ableton Live 11](https://www.ableton.com/en/live-manual/11/live-midi-effect-reference/#arpeggiator)
+- Arrangement-audio gebruikt bestaande bandbegrensde resampling voor transpositie
+  zonder Warp en constante Re-Pitch. De verhouding van de warpmarkers bepaalt de
+  snelheid en het benodigde bronbereik. Verspringende markers, pitch-behoudend
+  tijdrekken, cliploops en fades blijven open. `WarpMode=3` bevestigd in
+  `plugins/input/r_ableton.py` en `plugins/output/ableton.py` van DawVert (GPL-3.0).
+  Alleen het formaatgegeven gebruikt. [Warp-modi van Ableton](https://www.ableton.com/en/live-manual/11/audio-clips-tempo-and-warping/#warp-modes)
+- In zeven lokale sets staan vertragingen en galm op returnsporen. De hoofdmixer-sends
+  staan er op `0.0003162277571` (circa −70 dB). In de gecontroleerde sends is geen
+  toegewezen tijdlijn- of MIDI-besturing gevonden. Galm in rackketens is een
+  afzonderlijke ontbrekende route. De diagnose vermeldt de plaatsing en behoudt de
+  waarschuwing voor beide gevallen.
+- Multi Light v3.0 gebruikt de opgeslagen lengte en slotposities van zijn
+  `counter → + 1 → sel 1 … 32`. Testfixture bevestigt dat een leeg slot de
+  teller wel verhoogt. De import gebruikt de bestaande variantspeler voor
+  één inkomende noot. De patch van Virtual Riot heeft vier ingevulde slots
+  (`BuildD1.mid` tot `BuildD4.mid`) op interne noot 38.
+- Twist gebruikt `table[13]` voor de actieve macro's, `table[7]` voor de vloeiende
+  stand en `table[1]` voor het doel. Alleen één directe opdracht naar macro 0 van
+  een herkend paginarack wordt als paginawissel omgezet. Referentie was
+  `conversion/ableton/adapters/outbreak/TwistAdapter.kt` in Amethyst (GPL-3.0),
+  vergeleken met lokale Live Sets. Geen broncode overgenomen.
+- Releaseverificatie in `target/v30-verified` en `target/v30-verified-jy`.
+  Alle 16 lokale sets en de JY-set zijn gesimuleerd. De lokale vergelijking met
+  versie 29 en de JY-vergelijking geven geen regressies. 4.176 lokale klanken
+  decoderen zonder fouten. Na Stop staan alle virtuele lampjes uit. Disciple
+  en Bella Ciao gaan naar Speelbaar (nu 12 van de 16 lokaal). Alle 23 Twist-
+  instanties in drie sets worden benaderd. Release-replays bevestigen een directe
+  wissel van pagina 1 naar 2 in Disciple en Vize.
+- Tegenover versie 29 telt Xenogenesis 142 in plaats van 126 lichtclips,
+  Virtual Riot 314 in plaats van 310 en Somebody 318 in plaats van 317.
+  296 tests geslaagd, drie genegeerd. Formatter en Clippy slagen.
+  `target/release/padplay.exe` is opnieuw gebouwd. De Mini MK3 MIDI-poorten
+  zijn zichtbaar. De replay verifieert de virtuele uitvoer.
+
+## Project Control (omzetversie 29)
+
+- `kaskobi.rs::project_controls` leest de aan-schakelaars en triggermenu's, zoals vastgelegd
+  in [de overdracht](HANDOFF_CODEX.md). De aan-schakelaars staan in `MxDBlob`, de menu's
+  in `ParameterList/ParameterList`. Menu 33 is interne noot 28 en menu 224 is CC 91.
+  Beide komen overeen met de linkerknop op de bovenste rij. De import gebruikt de
+  opgeslagen trigger per functie, dus de knop en de functies kunnen per Live Set verschillen.
+- Projectbrede knopacties draaien vóór een gewone binding op dezelfde knop en wissen
+  effectlicht of varianttellers op iedere pagina. Ze laten de tutorialgids en audio staan.
+  De lichtreset wist ook gegenereerde effecten en de tellerreset omvat ook andere
+  varianten dan Multi. Deze benaderingen zijn nog niet tegen Ableton gemeten.
+- Transport staat aan in vijf van de acht sets die de resetknop gebruiken. Die actie
+  wordt nog niet uitgevoerd. Racks met Project Control, geautomatiseerde instellingen,
+  gebeurtenistriggers en de overige functies blijven gemeld.
+- Baseline op commit `20f10ca`: 286 tests geslaagd, drie genegeerd. Met de nieuwe
+  regressietests voor Project Control en Arpeggiator: 289 geslaagd, nul mislukt en drie
+  genegeerd. Formatter en Clippy slagen.
+- Release `target/release/padplay.exe` gebouwd. `target/v29-final/compat-report.json`
+  vergelijkt 16 lokale sets met de eigen versie-28-nulmeting in `target/v28-project-control`.
+  Geen gerapporteerde regressies. Acht sets hebben een resetbinding. Virtual Riot heeft
+  alle Project Control-functies uit staan. In Xenogenesis verandert automatisering van
+  `umenu[10]` de videokleurtabel en laat de resettriggers ongemoeid. Release-replays
+  van Dash (interne noot als brontrigger) en Xenogenesis (CC 91 als brontrigger)
+  bevestigen dat knop 28 actief effectlicht onmiddellijk wist en dat de afgebroken
+  clip daarna geen licht meer stuurt.
+- De decodetest in `target/v29-audio-check` laadde 4.176 klanken zonder decodeerfouten.
+  Na Stop brandden er in de simulator nul leds. Hardware en Ableton zijn niet gebruikt
+  voor deze verificatie.
+
+## Arpeggiator Diverge (omzetversie 29)
+
+De acht Arpeggiators in Somebody met `Mode=7` staan op 20 ms, Gate 50%, één herhaling
+en nul transpositiestappen. `notefx.rs::Arpeggiator::apply` ondersteunt Diverge met één
+invoernoot en zonder transpositiestappen. Bij één invoernoot hoeft de stijl geen noten
+te herschikken. Akkoorden in Diverge en andere dynamische opties blijven gemeld.
+[Handleiding Ableton Live 11](https://www.ableton.com/en/live-manual/11/live-midi-effect-reference/#arpeggiator)
+
+De acht echte instanties in Somebody krijgen invoer na Pitch en twee Chord-devices in
+geneste racks. On, Mode en FreeRate zijn ook gemapt. De geslaagde eennoot-test dekt
+dat profiel niet. De corpusmeting blijft op 317 lichtclips en acht niet-nagebootste
+instanties. Voor Somebody zijn de akkoordvolgorde en de verwerking van die
+bedieningstoewijzingen nog open.
+
 ## Overdracht aan Codex
 
 De gedeelde chat en het 26-delige masterplan zijn gelezen. Werkbasis: `main` op
@@ -886,9 +1016,9 @@ Niet in Ableton nagemeten.
 | Kaskobi: Resonator v3.0 (puls, lijn, kruis) | Deels | Gemeten in Ableton, gesimuleerd | Kleur en tempo benaderd; herhalen bij vasthouden niet |
 | Kaskobi: Depths Mixer/Selector | Gebouwd | Tests + gesimuleerd | Afgeleid uit de patch, niet gemeten |
 | Kaskobi: Resonator v3.0.1 | Deels | Statisch uit de patch, importregressie en simulatie met Bilewater (45 van 45) | Richtingen, ruit, cirkel, naar binnen, NoteOnLoop (Time/Hold) en ms-timing. Uit-golf, Square, AutoStep, LPEdges, TriggerMode en referentiemeting staan open (omzetversie 25) |
-| Kaskobi: Grid Filter | Deels | Importregressie en 45 actieve instanties in Bilewater | Vaste Filter-stand voor MIDI-noten in lichtketens, ook op Iris-uitvoer. Toggle en overige downstream-routes staan open |
+| Kaskobi: Grid Filter | Deels | Importregressie en statische patchinspectie | Vaste Filter-stand volgt de matrix. Vaste Toggle-stand verbruikt noten. Wisselen en bewerken tijdens afspelen staan open |
 | Kaskobi: Iris | Deels | Import- en runtimetests | Paletstappen op oorspronkelijke of gerouteerde noten. Dynamische MIDI-apparaten en Ableton-referentiemetingen staan open |
-| Kaskobi: Project Control | Niet gebouwd | – | Geen invloed op klank of licht gevonden |
+| Kaskobi: Project Control | Deels | Import- en runtimetests, replay van vijf sets | Knoptriggers voor transportstop, licht- en tellerreset werken. Start, Toggle, gebeurtenistriggers en overige acties ontbreken |
 | Device-register (nieuwe devices los toevoegen) | Gebouwd | Tests | – |
 
 ## 8. Lichtengine
@@ -974,6 +1104,27 @@ Niet in Ableton nagemeten.
 | Offline werken, geen cloud | Gebouwd | – | – |
 | ZIP-, XML- en padbeveiliging, geen code uitvoeren | Gebouwd | Tests | – |
 
+## Gebruikersronde 6 december 2026 (zie OPDRACHT_UPGRADE.md)
+
+Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md). In deze ronde opgelost
+(geen omzetversie nodig, importuitvoer ongewijzigd):
+
+| Punt | Wat | Bewijs |
+|---|---|---|
+| B1 staart/anker | Tekening met ankerpunt spiegelt naar de vrije kant als anders een deel buiten de Launchpad valt (optie, standaard aan). Bepaald per druk. | Test `a_trail_drawn_on_the_left_turns_toward_the_free_side` |
+| B3 verticale knop | "Uit effect van de pad" op een eigen regel, zonder tekstomloop. | Gebouwd; niet visueel nagekeken in de app |
+| C1 zoekbalk | Zoekbalk in Studio even hoog als de knoppen, tekst verticaal gecentreerd. | Gebouwd; niet visueel nagekeken in de app |
+| D1 haperen | Stukjes zonder pad na de laatste druk klinken als één doorlopende stem in plaats van een herstart per stukje (een beeldje te laat). | Test `the_tail_after_the_last_pad_plays_as_one_voice`; niet beluisterd |
+| F1 dubbel profiel | Een opname op een leeg profiel vult dat profiel in plaats van een extra "Versie 1" te maken. | Test `a_recording_fills_the_blank_profile_instead_of_adding_a_second` |
+
+Nog open uit deze ronde: B2, B4, B5, C2, D2, E1, E2 en de engine-punten A1 tot en met A8.
+- B2: helderheid bij het tekenen.
+- B4: het xenogenesis-effect uit de video, met varianten.
+- B5: alle lichtpresets uit de projecten.
+- C2: inklappen en verschuiven in de UI.
+- D2: starten bij de eerste pad.
+- E1 en E2: Spelen volgt het nummer, met lichten.
+
 ## 25. Documentatie
 
 | Document | Status |
@@ -987,5 +1138,5 @@ De bestaande Xenogenesis-MIDI bevat gemeten kleurreeksen uit Ableton, beschreven
 daarbij niet afzonderlijk getijdstempeld. Voor v3.0.1 moet een geïsoleerde opname de aanvang,
 de laatste kleurstap en het overlapgedrag nog bevestigen. Iris staat in Senorita ook achter
 andere MIDI-processors en racks. Het huidige convertermodel geeft hun uitvoernoten en
-loslaatgedrag niet door aan Iris. Project Control verschijnt in alle vijf sets en vereist
-modellering van bedieningsacties en verificatie van de knoppen. De waarschuwingen blijven staan.
+loslaatgedrag alleen in de ondersteunde routes door aan Iris. Voor Project Control staan
+een hardwarecontrole van de resetknop en een vergelijking met Ableton nog open.

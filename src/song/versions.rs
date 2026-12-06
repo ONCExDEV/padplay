@@ -62,6 +62,22 @@ impl Versions {
         i
     }
 
+    /// Een opname op een lege Launchpad: staat de actieve versie nog helemaal leeg (zoals een net
+    /// gemaakt profiel), dan vult de opname die versie in plaats van er een tweede naast te zetten.
+    /// Anders komt er een nieuwe versie bij. Geeft de naam van de versie terug.
+    pub fn add_recording(&mut self, map: SongMap) -> String {
+        if let Some(v) = self.active.and_then(|i| self.list.get_mut(i))
+            && !v.map.groups.is_empty()
+            && v.map.groups.iter().all(|g| !g.placed())
+        {
+            v.map = map;
+            return v.name.clone();
+        }
+        let name = self.next_name();
+        self.add(name.clone(), map);
+        name
+    }
+
     pub fn duplicate(&mut self, i: usize) -> Option<usize> {
         let v = self.list.get(i)?.clone();
         let name = format!("{} (kopie)", v.name);
@@ -148,5 +164,20 @@ mod tests {
         v.remove(0);
         assert_eq!(v.active, None);
         assert!(v.list.is_empty());
+    }
+
+    #[test]
+    fn a_recording_fills_the_blank_profile_instead_of_adding_a_second() {
+        let a = analysis::analyze(&analysis::tests::synth_song(120.0, 16, 22050));
+        let blank = map::SongMap::blank(&a, Difficulty::Normal);
+        let rec = map::generate(&a, Difficulty::Normal);
+        let mut v = Versions::default();
+        v.add("Profiel 1", blank);
+        assert_eq!(v.add_recording(rec.clone()), "Profiel 1");
+        assert_eq!(v.list.len(), 1, "één profiel, geen extra 'Versie 1'");
+        assert_eq!(v.list[0].map, rec);
+        // Een tweede opname terwijl het profiel al ingevuld is: dat wordt wel een nieuwe versie.
+        assert_eq!(v.add_recording(rec), "Versie 1");
+        assert_eq!(v.list.len(), 2);
     }
 }

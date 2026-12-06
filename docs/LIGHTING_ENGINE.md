@@ -8,6 +8,13 @@
   animaties (Vast, Ademen, Tel, Maat, Knipper, Kleurwissel, Stroom, Regenboog, Golf, Achtervolging,
   Fonkel, Volume, Sectie, Druk) en 18 presets. Per knop in te stellen in de Studio.
 - Een frame heeft twee uitgangen: het apparaat en het scherm; beide krijgen hetzelfde resultaat.
+- In de Studio staan onder **Vormen & beweging** inkomende plussen, sweeps naar en vanaf
+  iedere hoek en combinaties die de kleur van de pad gebruiken. De laag, richting, grootte
+  en snelheid zijn in de licht-ontwerper aanpasbaar.
+- De ingestelde duur begint na **Wachten**. Opkomen en uitdoven passen binnen de ingestelde
+  duur. Bij **Blijven tot de volgende** neemt de eerst startende laag van de volgende
+  druk in dezelfde groep over. Een effect met wachttijd laat de bestaande groep doorlopen
+  tot het begint. Uitdoven geldt dan vanaf de overname.
 
 ## Geïmporteerde projecten (`src/project/runtime.rs`)
 

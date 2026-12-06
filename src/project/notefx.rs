@@ -101,7 +101,14 @@ impl Length {
     }
 }
 
-/// Ableton's Arpeggiator, alleen de stand die lichtprojecten gebruiken: stijl Up of Down, vrije
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ArpStyle {
+    Up,
+    Down,
+    Diverge,
+}
+
+/// Ableton's Arpeggiator: Up, Down of Diverge, vrije
 /// snelheid in ms, geen Retrigger, Hold of aanslagverloop, en een eindig aantal Repeats.
 ///
 /// Uit de Ableton-handleiding: Gate is de nootlengte als percentage van de Rate (boven 100%
@@ -112,7 +119,7 @@ impl Length {
 /// noten met dezelfde start en hetzelfde einde) speelt een eigen patroon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Arpeggiator {
-    pub down: bool,
+    pub style: ArpStyle,
     /// Tijd tussen twee noten in tellen.
     pub rate: f64,
     /// Nootlengte als fractie van `rate`.
@@ -142,7 +149,7 @@ impl Arpeggiator {
                 Moment::Release(_) => f64::INFINITY,
             };
             chord.sort_by_key(|n| n.pitch);
-            if self.down {
+            if self.style == ArpStyle::Down {
                 chord.reverse();
             }
             let levels = u32::from(self.steps) + 1;
@@ -152,7 +159,14 @@ impl Arpeggiator {
                 if at >= until {
                     break;
                 }
-                let n = chord[i as usize % chord.len()];
+                let mut index = i as usize % chord.len();
+                if self.style == ArpStyle::Diverge {
+                    // Het Live 11-diagram begint bij de bovenste middelste noot,
+                    // wisselt omlaag en omhoog en werkt naar buiten.
+                    let middle = chord.len() / 2;
+                    index = if index.is_multiple_of(2) { middle + index / 2 } else { middle - 1 - index / 2 };
+                }
+                let n = chord[index];
                 let level = (i / chord.len() as u32) % levels;
                 let pitch = i32::from(n.pitch) + i32::from(self.distance) * level as i32;
                 if (0..=127).contains(&pitch) {
@@ -266,7 +280,7 @@ mod tests {
     }
 
     fn arp(repeats: u32, steps: u8, distance: i16) -> Arpeggiator {
-        Arpeggiator { down: false, rate: 0.25, gate: 2.0, repeats, steps, distance }
+        Arpeggiator { style: ArpStyle::Up, rate: 0.25, gate: 2.0, repeats, steps, distance }
     }
 
     fn starts(notes: &[Timed]) -> Vec<(u8, f64)> {
@@ -303,11 +317,23 @@ mod tests {
         let chord = [Timed::held(43), Timed::held(36), Timed::held(40)];
         let up = arp(1, 0, 0).apply(&chord).unwrap();
         assert_eq!(up.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![36, 40, 43]);
-        let down = Arpeggiator { down: true, ..arp(1, 0, 0) }.apply(&chord).unwrap();
+        let down = Arpeggiator { style: ArpStyle::Down, ..arp(1, 0, 0) }.apply(&chord).unwrap();
         assert_eq!(down.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![43, 40, 36]);
         // Een noot die pas bij loslaten begint, volgt de importer niet.
         let late = Length { on_release: true, beats: 0.5 }.apply(Timed::held(36));
         assert_eq!(arp(1, 0, 0).apply(&[late]), None);
+    }
+
+    #[test]
+    fn arpeggiator_diverge_shapes_a_single_note() {
+        let arp = Arpeggiator { style: ArpStyle::Diverge, rate: 0.04, gate: 0.5, ..arp(1, 0, 0) };
+        let result = arp.apply(&[Timed::held(60)]).unwrap();
+        assert_eq!(starts(&result), vec![(60, 0.0)]);
+        assert_eq!(result[0].end, Moment::Press(0.02));
+        let four = [Timed::held(71), Timed::held(60), Timed::held(67), Timed::held(64)];
+        assert_eq!(arp.apply(&four).unwrap().iter().map(|n| n.pitch).collect::<Vec<_>>(), [67, 64, 71, 60]);
+        let five = [four.as_slice(), &[Timed::held(73)]].concat();
+        assert_eq!(arp.apply(&five).unwrap().iter().map(|n| n.pitch).collect::<Vec<_>>(), [67, 64, 71, 60, 73]);
     }
 
     #[test]

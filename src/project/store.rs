@@ -55,7 +55,11 @@ pub fn list() -> Vec<Summary> {
         .flatten()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().is_some_and(valid_id))
-        .filter_map(|e| crate::util::load_json::<Summary>(&e.path().join("summary.json")))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let s = crate::util::load_json::<Summary>(&e.path().join("summary.json"))?;
+            (e.file_name() == s.id.as_str()).then_some(s)
+        })
         .collect();
     out.sort_by(|a, b| b.meta.imported_at.cmp(&a.meta.imported_at).then(a.meta.title.cmp(&b.meta.title)));
     out
@@ -80,9 +84,42 @@ pub fn write(dir: &std::path::Path, p: &Project) -> anyhow::Result<()> {
 }
 
 pub fn delete(id: &str) -> anyhow::Result<()> {
-    let d = dir(id).context("ongeldig project")?;
-    if d.is_dir() {
-        std::fs::remove_dir_all(&d)?;
+    delete_at(&root(), id)
+}
+
+fn delete_at(root: &std::path::Path, id: &str) -> anyhow::Result<()> {
+    if !valid_id(id) {
+        bail!("ongeldig project");
+    }
+    let dir = root.join(id);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(dir)?,
+        Ok(_) => bail!("de opgeslagen projectmap is ongeldig"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deletion_is_limited_to_project_directories() {
+        let parent = std::env::temp_dir().join(format!("padplay-delete-test-{}", std::process::id()));
+        let root = parent.join("projects");
+        let original = parent.join("source.als");
+        std::fs::create_dir_all(root.join("a01/assets")).unwrap();
+        std::fs::create_dir_all(root.join("b02/assets")).unwrap();
+        std::fs::write(&original, b"source").unwrap();
+        for id in ["a01", "b02"] {
+            std::fs::write(root.join(id).join("assets/sample.wav"), b"copy").unwrap();
+            delete_at(&root, id).unwrap();
+            assert!(!root.join(id).exists());
+        }
+        assert!(delete_at(&root, "../source.als").is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"source");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 }

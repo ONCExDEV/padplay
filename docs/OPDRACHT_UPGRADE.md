@@ -1,0 +1,142 @@
+# Opdracht: complete upgrade van PadPlay (6 december 2026)
+
+Dit is de werkprompt voor elke sessie (Claude of Codex). Loop **elk** punt na. Een punt is pas af als het
+gebouwd en getest is, en zichtbaar in `target/release/padplay.exe` staat. Zet het in de afvinklijst
+onderaan, met wat gemeten is en wat niet.
+
+## Begin altijd zo
+1. Lees eerst deze stukken:
+   - [HANDOFF_CLAUDE.md](HANDOFF_CLAUDE.md): de stand na Codex. HEAD is `20f10ca`, met veel ongecommitte wijzigingen. Omzetversie 30.
+   - [MASTERPLAN_STATUS.md](MASTERPLAN_STATUS.md)
+   - [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+   - [SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)
+   - [TESTING.md](TESTING.md)
+   - [MASTERPROMPT.md](MASTERPROMPT.md)
+2. Lees daarna de testrapporten: `target/v30-verified/compat-report.json` en `target/v30-verified-jy`.
+3. Bewaar alle lokale wijzigingen. Commit of push **alleen na toestemming** van de gebruiker.
+4. Regressietests draai je op deze sets:
+   - de 16 sets in `Launchpad Projects`;
+   - de externe JY-set (`target/JY-The-Baddest.zip`).
+5. Na verificatie werk je `docs/MASTERPLAN_STATUS.md` bij en bouw je `target/release/padplay.exe`.
+
+## Vaste regels
+- Antwoord in het Nederlands.
+- Strakke, professionele UI, zonder emoji.
+- Projectdata, Max-patches en AMXD-bestanden alleen statisch lezen. Nooit uitvoeren.
+- Geen licentiecontroles omzeilen en geen firmware flashen. Andere apps niet sluiten.
+- Geen ongemerkte alternatieve lichtshow. Waar het licht vandaan komt, blijft zichtbaar.
+- Een test alleen als geslaagd melden als hij echt is uitgevoerd. Simulatie en fysieke meting apart vermelden.
+- Wijzigt de importuitvoer, verhoog dan `CONVERTER_VERSION`.
+- Controles:
+  - `cargo test --locked --offline`
+  - `cargo fmt --check`
+  - `cargo clippy --locked --offline --all-targets -- -D warnings`
+- Bron alleen bewerken met edit-tools, niet met PowerShell-replace.
+- Controleer `Get-Process padplay` voordat je een testinstantie start.
+
+## A. Engine en import (eerste prioriteit, uit HANDOFF_CLAUDE)
+- [ ] A1. **Parallelle audiopaden.** Echte routes voor spoor, groep, rack en return, in plaats van één projectbus. Bestanden: `src/audio/engine.rs`, `mastering.rs` en `ableton::bus_chain`.
+- [ ] A2. **Audio-effecten op die paden:**
+  - Reverb, CrossDelay en Delay;
+  - return-sends;
+  - automatisering;
+  - exacte EQ/Limiter-referenties.
+- [ ] A3. **Tempo en Warp:**
+  - centrale tijdrekening met tempowissels;
+  - Tempo Changer (beide versies);
+  - variabele Warp-markers en tijdrekken met behoud van toonhoogte;
+  - cliploops, fades en dynamische arrangement-audio.
+- [ ] A4. **Resterende licht- en MIDI-ketens:**
+  - Resonator v3.0.1 Out Wave/NoteOff, de omgekeerde en doorlopende modi, en de overige v3.0-routes;
+  - Grid Filter met live Toggle en matrixbesturing;
+  - dynamische Iris/Depths;
+  - Flip/rotatie/spiegeling, Eyedrop en MIDI+LED+Setup;
+  - Note Length en Velocity in de overige routes;
+  - Arpeggiator bij een akkoord dat verandert terwijl het vastgehouden wordt;
+  - Multi Light met meerdere triggers en release;
+  - Twist buiten de directe paginawissel.
+- [ ] A5. **Project Control en automatisering:**
+  - Start, Toggle en de gebeurtenistriggers;
+  - tempo- en paginareset;
+  - kleuren en opnamefuncties.
+
+  Breid ook de diagnose uit: bij elke waarschuwing het spoor, de keten, de parameter en de getroffen pads.
+- [ ] A6. **Opname- en referentietests:** gepaarde MIDI- en referentieopnamen; audio en LED-timing vergelijken; flash, pulse en randlicht controleren.
+- [ ] A7. **Andere formaten:**
+  - Apollo: Switch, Clear, Choke en langere lussen;
+  - UniPack: externe sets, grotere grids, CP949 en lussen.
+- [ ] A8. **Overige masterplanpunten:**
+  - Discover en geautoriseerde integraties met Spotify en YouTube Music;
+  - betere detectie van dubbele projecten;
+  - zoeken en favorieten in de projectbibliotheek;
+  - editor voor geïmporteerde projecten;
+  - releaseprestaties.
+
+## B. Licht tekenen (Studio)
+- [ ] B1. **De staart klopt niet bij klikken ver van het tekenpunt.** Een effect getekend links met een ankerpunt raakt verminkt als je het ver rechts start: de staart valt weg of wordt afgekapt.
+  - Verschuif de getekende frames correct ten opzichte van het ankerpunt, voor elke startpad.
+  - Wat buiten het raster valt, mag wegvallen. De vorm en de staart binnen het raster moeten kloppen.
+  - Test dit voor alle vier de randen en de hoeken.
+- [ ] B2. **Helderheid en kleuren bij het tekenen kloppen niet altijd.**
+  - Het voorbeeld in de editor, de afspeelweergave en de Launchpad (Mini MK3-palet en RGB) moeten dezelfde helderheid en kleur tonen.
+  - Controleer de doorschijnende weergave van het vorige beeldje (onion skin), het uitdoven en "Kleur vervangen".
+- [ ] B3. **UI-fout:** de knop "Uit effect van de pad" staat verticaal, met één letter per regel (zie de schermafbeelding van 6 december). Die knop moet horizontaal en netjes in de rij of op een nieuwe regel staan. Controleer alle knoppenrijen op dezelfde omloopfout.
+- [ ] B4. **Het effect uit de video van 6 december (xenogenesis) als preset, in varianten:**
+  - Fase 1: vanaf de vier randen van de rij en kolom van de pad lopen witte koppen met een lichtcyaan staart naar de ingedrukte pad.
+  - Fase 2: bij aankomst ontstaat een kruis door de pad, dat naar buiten uitdooft in donkercyaan.
+  - Codex heeft "Xenogenesis · Sweep naar het midden" toegevoegd. Controleer of die het videogedrag echt volgt: koppen, staart, kleuren, timing en de uitdovende kruisfase.
+  - Maak varianten: alleen horizontaal, alleen verticaal, diagonaal, andere kleuren, sneller en langzamer, alleen naar binnen, alleen naar buiten, en met meerdere herhalingen.
+  - Haal timing en kleuren uit de clip in de set (statisch), niet op het oog.
+- [ ] B5. **Alle lichtpresets uit alle projecten in `Launchpad Projects`** beschikbaar maken als Studio-presets.
+  - Uit lichtclips, Resonator, Iris, MIDI-lichtbestanden, Apollo en UniPack, met projectnaam en clipnaam als herkomst.
+  - Alleen voor eigen gebruik binnen de app, niet verspreiden.
+  - Ontdubbelen, en zoekbaar en filterbaar per project.
+
+## C. Studio-UI
+- [ ] C1. In de Studio-zoekbalk staat "Zoeken" niet verticaal in het midden. Centreer de placeholder en het pictogram.
+- [ ] C2. **Algemene UI-upgrade tot in het kleinste detail:**
+  - panelen in- en uitklappen;
+  - panelen verschuiven en van grootte veranderen, zonder bugs, haperingen of verspringen;
+  - de indeling onthouden.
+
+  Zo kan de gebruiker goed zien wat er gebeurt: Launchpad-weergave, tijdlijn, log en effecten tegelijk. Loop alle schermen na op uitlijning, afgekapte tekst, omloop en schaling.
+
+## D. Opnemen
+- [ ] D1. **Na de laatste noot hapert het liedje.** Bij een eigen opname loopt het nummer na de laatste druk door, maar hapert. Zoek de oorzaak (buffer, tijdlijneinde, wachten op invoer) en los die op. Het nummer moet vloeiend uitspelen.
+- [ ] D2. **Nieuwe optie "Start bij eerste pad".** De opname en het nummer beginnen pas bij de eerste druk op een pad, zonder aftellen. Het blijft een instelling; aftellen blijft beschikbaar.
+
+## E. Spelen-pagina (oefenen en spel)
+- [ ] E1. Geen saaie vaste patronen met alleen een snelheidsniveau. De patronen moeten **het nummer volgen**:
+  - op de beat gekozen;
+  - afwisselend willekeurig;
+  - soms korte leuke reeksen achter elkaar (loopjes, herhalingen, call-and-response);
+  - geen pure willekeur.
+
+  Gebruik beats, maten, secties en energie uit het nummer, zoals de tijdlijn, transiënten en de notendichtheid.
+- [ ] E2. **Lichten spelen een grote rol bij Spelen.** Lichteffecten horen bij de te spelen pads, met aanwijzingen, treffers, combo's en sectiewissels. De oorspronkelijke projectlichten gaan voor. Een gegenereerd licht wordt als zodanig gemarkeerd.
+
+## F. Profielen en Launchpads
+- [ ] F1. **"Profiel 1" en "versie 1" verschijnen als twee verschillende Launchpads**, terwijl het één profiel is. Zoek de oorzaak in de apparaatdetectie (bijvoorbeeld twee MIDI-poorten, DAW- en MIDI-poort, van dezelfde Mini MK3). Toon één apparaat per fysieke Launchpad en één profiel.
+
+## Volgorde
+1. Eerst de snelle, zichtbare fouten:
+   - B3 verticale knop;
+   - C1 zoekbalk;
+   - D1 haperen na de laatste noot;
+   - F1 dubbel profiel;
+   - B1 staart en anker;
+   - B2 helderheid.
+2. Daarna D2, B4, B5, E1, E2 en C2.
+3. Parallel en daarna de engine-prioriteiten A1 tot en met A8. De gebruiker noemt de audiopaden en effecten als eerste engine-prioriteit.
+
+Draai na elk blok de tests, vergelijk het corpus en de JY-set met het laatste rapport, werk `MASTERPLAN_STATUS.md` bij en bouw de release. Vraag toestemming voor een commit.
+
+## Afvinklijst (bijhouden)
+| Punt | Status | Bewijs (test, rapport, gemeten of gesimuleerd) |
+|---|---|---|
+| B1 | Gedaan: spiegelen naar de vrije kant (optie, standaard aan) | Unittest; niet op hardware |
+| B3 | Gedaan | Gebouwd; niet visueel gecontroleerd |
+| C1 | Gedaan | Gebouwd; niet visueel gecontroleerd |
+| D1 | Gedaan: het einde als één stem | Unittest; niet beluisterd |
+| F1 | Gedaan: opname vult het lege profiel | Unittest |
+| Overige | Open | 305 tests geslaagd, clippy schoon, release gebouwd op 6-12 om 21.30 |

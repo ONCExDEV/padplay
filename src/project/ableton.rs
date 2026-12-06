@@ -121,9 +121,21 @@ fn pitcher_passes_through(d: Node<'_>) -> bool {
 }
 
 fn parameter_changes(parameter: Node<'_>, automated: &HashSet<String>) -> bool {
-    parameter.child("KeyMidi").is_some()
-        || parameter.path("ArrangerAutomation/Events").is_some_and(|events| events.children().any(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t >= 0.0)))
+    parameter.child("KeyMidi").is_some() || parameter_automated(parameter, automated)
+}
+
+fn parameter_automated(parameter: Node<'_>, automated: &HashSet<String>) -> bool {
+    parameter.path("ArrangerAutomation/Events").is_some_and(|events| events.children().any(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t >= 0.0)))
         || parameter.child("AutomationTarget").and_then(|n| n.attr("Id")).is_some_and(|id| automated.contains(id))
+}
+
+fn static_grid_filter(d: Node<'_>, automated: &HashSet<String>) -> Option<(u128, bool)> {
+    let mode_changes =
+        d.child("ParameterList").is_some_and(|list| list.subtree().any(|p| p.val("Name") == Some(kaskobi::GRID_FILTER_MODE) && p.child("Timeable").is_some_and(|t| parameter_changes(t, automated))));
+    if mode_changes || d.child("On").is_some_and(|p| parameter_changes(p, automated)) {
+        return None;
+    }
+    kaskobi::grid_filter(d)
 }
 
 /// De deterministische oplopende instelling van het Live Random-effect.
@@ -355,7 +367,7 @@ fn is_tutorial(track: Node<'_>) -> bool {
 fn has_light_source(devices: Node<'_>) -> bool {
     devices.children().filter(|d| is_on(*d)).any(|d| {
         let generates_light = d.tag().starts_with("MxDevice")
-            && matches!(kaskobi::identify(&device_name(d)).kind, Kind::MidiLauncher | Kind::MidiFire | Kind::Lightweight | Kind::MultiMidi | Kind::Resonator | Kind::Iris);
+            && matches!(kaskobi::identify(&device_name(d)).kind, Kind::MidiLauncher | Kind::MidiFire | Kind::Lightweight | Kind::MultiMidi | Kind::MultiLight3 | Kind::Resonator | Kind::Iris);
         generates_light || branches(d).filter(|b| branch_audible(*b)).any(|b| branch_devices(b).is_some_and(has_light_source))
     })
 }
@@ -623,7 +635,7 @@ impl NoteTransform {
                 }
                 Some(Self::Chord(shifts))
             }
-            t if t.starts_with("MxDevice") && kaskobi::identify(&device_name(d)).kind == Kind::GridFilter => kaskobi::grid_filter(d).map(Self::Filter),
+            t if t.starts_with("MxDevice") && kaskobi::identify(&device_name(d)).kind == Kind::GridFilter => static_grid_filter(d, automated).map(|(mask, _)| Self::Filter(mask)),
             _ => None,
         }
     }
@@ -684,6 +696,9 @@ struct Builder<'r> {
     recolored: HashMap<(usize, u32), usize>,
     /// Devices in een lichtketen die uit staat of die een vaste ketenkiezer niet kiest.
     inactive_devices: HashSet<u32>,
+    multi_light_compiled: HashSet<u32>,
+    twist_pages: Vec<PageButton>,
+    twist_compiled: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -774,18 +789,12 @@ impl Builder<'_> {
     fn arrangement_clip(&mut self, track: Node<'_>, clip: Node<'_>) -> Option<TimelineAudio> {
         let beat = clip.attr("Time")?.parse::<f64>().ok()?;
         let len = clip.val_f64("CurrentEnd")? - clip.val_f64("CurrentStart")?;
-        if !(-1_000_000.0..=1_000_000.0).contains(&beat)
-            || !(0.0..=1_000_000.0).contains(&len)
-            || len == 0.0
-            || clip.val_bool("Loop/LoopOn") == Some(true)
-            || clip.val_i64("PitchCoarse").unwrap_or(0) != 0
-            || clip.val_i64("PitchFine").unwrap_or(0) != 0
-        {
+        if !(-1_000_000.0..=1_000_000.0).contains(&beat) || !(0.0..=1_000_000.0).contains(&len) || len == 0.0 || clip.val_bool("Loop/LoopOn") == Some(true) {
             return None;
         }
         let spb = 60.0 / self.project.bpm;
-        let duration = len * spb;
-        let start = audio_clip_start(clip, len, spb)?;
+        let (start, transpose) = audio_clip_start(clip, len, spb)?;
+        let duration = len * spb * 2f64.powf(transpose / 12.0);
         let sample_ref = clip.child("SampleRef")?;
         let rate = sample_ref.val_i64("DefaultSampleRate").filter(|r| (8_000..=384_000).contains(r))? as u32;
         let frames = sample_ref.val_i64("DefaultDuration").filter(|n| *n > 0)? as u64;
@@ -809,7 +818,7 @@ impl Builder<'_> {
             source_rate: rate,
             gain,
             pan,
-            transpose: 0.0,
+            transpose: transpose as f32,
             vel_to_vol: 0.0,
             fade_in_ms: 0.0,
             fade_out_ms: 0.0,
@@ -912,6 +921,7 @@ impl Builder<'_> {
     fn pad_chain_devices(&mut self, devs: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
         // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
         let mut cycle_next_rack = false;
+        let mut direct = true;
         let mut devices = devs.children().filter(|d| is_on(*d)).peekable();
         while let Some(d) = devices.next() {
             match d.tag() {
@@ -951,13 +961,28 @@ impl Builder<'_> {
                                 press.push(Action::SetPage { page: to, delay });
                             }
                         }
+                        Kind::Twist if direct => {
+                            if let Some(page) = self.twist_page(d) {
+                                press.push(Action::SetPage { page, delay: Delay::None });
+                            }
+                        }
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
                         _ => {}
                     }
                 }
+                t if t.starts_with("Midi") => direct = false,
                 _ => {}
             }
         }
+    }
+
+    fn twist_page(&mut self, device: Node<'_>) -> Option<usize> {
+        let target = kaskobi::twist_page(device)?;
+        if !self.twist_pages.iter().any(|p| p.page == target) || device.child("On").is_some_and(|p| parameter_changes(p, &self.automated_targets)) {
+            return None;
+        }
+        self.twist_compiled.insert(device.document_index());
+        Some(target)
     }
 
     fn audio_alternate(&mut self, rack: Node<'_>, gain: f32, note: u8, depth: usize, offsets: std::ops::Range<i16>, press: &mut Vec<Action>) -> bool {
@@ -1120,6 +1145,28 @@ impl Builder<'_> {
         drops.dedup_by_key(|(num, _)| *num);
         // Geen "stilte overslaan": het volgende bestand gaat verder waar het vorige ophield.
         drops.into_iter().take(64).filter_map(|(_, drop)| self.light_file(d, drop, kaskobi::LightFileSettings::default())).collect()
+    }
+
+    fn multi_light_v3(&mut self, d: Node<'_>) -> Option<Action> {
+        let b = kaskobi::blob(d);
+        let setting = |name| kaskobi::param(d, name).or_else(|| kaskobi::blob_num(&b, name));
+        if setting("Release Trigger") != Some(0.0)
+            || d.child("On").is_some_and(|p| parameter_changes(p, &self.automated_targets))
+            || d.child("ParameterList").is_some_and(|list| list.subtree().any(|p| p.child("Timeable").is_some_and(|t| parameter_changes(t, &self.automated_targets))))
+        {
+            return None;
+        }
+        let count = setting("Multi Sample Cycle Length").filter(|v| v.fract() == 0.0 && (1.0..=32.0).contains(v))? as usize;
+        let mut slots = vec![None; count];
+        for drop in d.descendants("MxDFullFileDrop") {
+            let Some(num) = drop.val("Name").and_then(|v| v.strip_prefix("dropfile")).and_then(|v| v.parse::<usize>().ok()) else { continue };
+            if let Some(slot) = num.checked_sub(1).and_then(|i| slots.get_mut(i)) {
+                *slot = Some(drop);
+            }
+        }
+        let variants: Vec<Vec<Action>> =
+            slots.into_iter().map(|drop| drop.and_then(|file| self.light_file(d, file, kaskobi::LightFileSettings::default())).map(|clip| Action::StartLight { clip }).into_iter().collect()).collect();
+        variants.iter().any(|v| !v.is_empty()).then_some(Action::Cycle { variants })
     }
 
     fn light_file(&mut self, d: Node<'_>, drop: Node<'_>, settings: kaskobi::LightFileSettings) -> Option<usize> {
@@ -1365,17 +1412,11 @@ impl Builder<'_> {
             "false" => Some(0.0),
             s => s.parse::<f64>().ok().filter(|v| v.is_finite()),
         };
-        if p.child("AutomationTarget").and_then(|n| n.attr("Id")).is_some_and(|id| self.automated_targets.contains(id))
-            || p.path("ArrangerAutomation/Events").is_some_and(|events| events.children().any(|e| e.attr("Time").and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t >= 0.0)))
-        {
+        if parameter_automated(p, &self.automated_targets) {
             return None;
         }
         if let Some(key) = p.child("KeyMidi") {
-            if key.val_i64("Channel") != Some(16) {
-                return None;
-            }
-            let index = usize::try_from(key.val_i64("NoteOrController")?).ok()?;
-            let value = (*self.macro_stack.last()?.get(index)?)?;
+            let value = self.mapped_macro(key)?;
             let low = p.val_f64("MidiControllerRange/Min")?;
             let high = p.val_f64("MidiControllerRange/Max")?;
             return Some(low + value.clamp(0.0, 127.0) / 127.0 * (high - low));
@@ -1386,6 +1427,14 @@ impl Builder<'_> {
             Some(e) => number(e.attr("Value")?),
             None => number(p.val("Manual")?),
         }
+    }
+
+    fn mapped_macro(&self, key: Node<'_>) -> Option<f64> {
+        if key.val_i64("Channel") != Some(16) || key.val_bool("IsNote") == Some(true) {
+            return None;
+        }
+        let index = usize::try_from(key.val_i64("NoteOrController")?).ok()?;
+        *self.macro_stack.last()?.get(index)?
     }
 
     /// Parameter `name` van device `d`; `default` als het device hem niet opslaat.
@@ -1442,13 +1491,33 @@ impl Builder<'_> {
 
     /// Ableton's Arpeggiator met vaste instellingen (zie [`notefx::Arpeggiator`]).
     fn arp_fx(&self, d: Node<'_>) -> Option<notefx::Arpeggiator> {
-        let value = |name, default| self.device_value(d, name, default);
+        let value = |name, default| {
+            let Some(p) = d.child(name) else { return Some(default) };
+            if let Some(key) = p.child("KeyMidi") {
+                self.mapped_macro(key)?;
+                if parameter_automated(p, &self.automated_targets) {
+                    return None;
+                }
+                // De momentopname bevat de uiteindelijke waarde voor enum-, aan/uit- en
+                // niet-lineaire parameters. Zonder bewegende macro blijft die stand vast.
+                return match p.val("Manual")? {
+                    "true" => Some(1.0),
+                    "false" => Some(0.0),
+                    n => n.parse::<f64>().ok().filter(|v| v.is_finite()),
+                };
+            }
+            self.param_value(p)
+        };
+        if value("On", 1.0)? != 1.0 {
+            return None;
+        }
         let integer = |v: f64| (v.fract() == 0.0).then_some(v);
-        // Stijl Up (0) of Down (1), vrije snelheid, geen Retrigger, Hold, aanslagverloop,
+        // Up, Down of Diverge, vrije snelheid, geen Retrigger, Hold, aanslagverloop,
         // patroonverschuiving, groove of toonladder.
-        let down = match value("Mode", 0.0)? {
-            0.0 => false,
-            1.0 => true,
+        let style = match value("Mode", 0.0)? {
+            0.0 => notefx::ArpStyle::Up,
+            1.0 => notefx::ArpStyle::Down,
+            7.0 => notefx::ArpStyle::Diverge,
             _ => return None,
         };
         let off = |name| value(name, 0.0).is_some_and(|v| v == 0.0);
@@ -1460,7 +1529,7 @@ impl Builder<'_> {
         let repeats = integer(value("RepeatCount", 0.0)?).filter(|v| (1.0..=64.0).contains(v))? as u32;
         let steps = integer(value("TransposeSteps", 0.0)?).filter(|v| (0.0..=16.0).contains(v))? as u8;
         let distance = integer(value("TransposeDistance", 0.0)?).filter(|v| (-48.0..=48.0).contains(v))? as i16;
-        Some(notefx::Arpeggiator { down, rate: ms / 1000.0 * self.project.bpm.max(1.0) / 60.0, gate, repeats, steps, distance })
+        Some(notefx::Arpeggiator { style, rate: ms / 1000.0 * self.project.bpm.max(1.0) / 60.0, gate, repeats, steps, distance })
     }
 
     /// Velocity, Note Length of Arpeggiator op de noten van een lichtketen. `false` als het niet lukt.
@@ -1710,6 +1779,33 @@ impl Builder<'_> {
                                 }
                             }
                         }
+                        Kind::MultiLight3 => {
+                            let mut keys = playable();
+                            if direct
+                                && let Some(note) = keys.next()
+                                && keys.next().is_none()
+                                && matches!(route.notes[usize::from(note)].as_slice(), [n] if n.at_press())
+                                && let Some(action) = self.multi_light_v3(d)
+                            {
+                                self.binding(page, note).press.push(action);
+                                self.multi_light_compiled.insert(d.document_index());
+                            }
+                            direct = false;
+                        }
+                        Kind::Twist if direct && route.at_press() => {
+                            let keys: Vec<_> = playable().collect();
+                            if !keys.is_empty()
+                                && let Some(target) = self.twist_page(d)
+                            {
+                                for note in keys {
+                                    let action = Action::SetPage { page: target, delay: Delay::None };
+                                    let press = &mut self.binding(page, note).press;
+                                    if !press.contains(&action) {
+                                        press.push(action);
+                                    }
+                                }
+                            }
+                        }
                         Kind::Resonator => match resonator::Resonator::from_device(&name, d) {
                             Some(config) => {
                                 // v1.0/v2.0 sturen noten uit; een Iris direct erna kleurt die (Virtual Riot, Vize).
@@ -1745,7 +1841,7 @@ impl Builder<'_> {
                         },
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
                         Kind::GridFilter => {
-                            if let Some(pass) = kaskobi::grid_filter(d) {
+                            if let Some((pass, _)) = static_grid_filter(d, &self.automated_targets) {
                                 route = route.filter(pass);
                             } else {
                                 direct = false;
@@ -1842,7 +1938,7 @@ impl Builder<'_> {
                     // Lichtdevices nemen de binnenkomende noten op; ze komen niet verder. Top
                     // Lights zet alleen de bovenste rij om; padnoten 36–123 gaan ongewijzigd door
                     // (`split 36 123` in de patch).
-                    let passes = matches!(kind, Kind::GridFilter | Kind::Depths | Kind::MultiEffect | Kind::TopLights) || is_top_lights(&name);
+                    let passes = matches!(kind, Kind::GridFilter | Kind::Depths | Kind::MultiEffect | Kind::TopLights | Kind::Twist) || is_top_lights(&name);
                     if !passes {
                         route.drop_shaped();
                     }
@@ -1993,12 +2089,18 @@ fn page_changes(initial: Option<f64>, points: &[(f64, f64)], pages: usize) -> (u
     (start, out)
 }
 
-/// Bij ongewijzigd afspeeltempo is warping alleen een verschuiving in de bron. Accepteer
-/// die alleen als alle markers en de lengte van het fragment daarmee overeenkomen.
-fn audio_clip_start(clip: Node<'_>, len: f64, spb: f64) -> Option<f64> {
+/// Bronpositie en toonhoogte voor één constante afspeelsnelheid. Re-Pitch gebruikt de
+/// verhouding tussen de warpsnelheid en het settempo. Andere warpmodi kunnen hier
+/// alleen op hun eigen tempo zonder transpositie worden afgespeeld.
+fn audio_clip_start(clip: Node<'_>, len: f64, spb: f64) -> Option<(f64, f64)> {
     let position = clip.val_f64("Loop/LoopStart")? + clip.val_f64("Loop/StartRelative").unwrap_or(0.0);
+    let pitch = clip.val_f64("PitchCoarse").unwrap_or(0.0) + clip.val_f64("PitchFine").unwrap_or(0.0) / 100.0;
     if clip.val_bool("IsWarped") != Some(true) {
-        return position.is_finite().then_some(position);
+        return (position.is_finite() && (-49.0..=49.0).contains(&pitch)).then_some((position, pitch));
+    }
+    let repitch = clip.val_i64("WarpMode") == Some(3);
+    if !repitch && pitch != 0.0 {
+        return None;
     }
     let mut markers = clip.child("WarpMarkers")?.children().map(|m| {
         let seconds = m.attr("SecTime")?.parse::<f64>().ok()?;
@@ -2008,17 +2110,21 @@ fn audio_clip_start(clip: Node<'_>, len: f64, spb: f64) -> Option<f64> {
     let (s0, b0) = markers.next()??;
     let (s1, b1) = markers.next()??;
     let slope = (s1 - s0) / (b1 - b0);
-    if b1 <= b0 || slope <= 0.0 || ((slope - spb) * len).abs() > 0.005 {
+    if b1 <= b0 || !slope.is_finite() || slope <= 0.0 || (!repitch && ((slope - spb) * len).abs() > 0.005) {
         return None;
     }
+    let expected = if repitch { slope } else { spb };
+    let mut previous = (s1, b1);
     for marker in markers {
         let (seconds, beats) = marker?;
-        if (seconds - (s0 + (beats - b0) * spb)).abs() > 0.005 {
+        if (seconds - (s0 + (beats - b0) * expected)).abs() > 0.005 || (repitch && (seconds <= previous.0 || beats <= previous.1)) {
             return None;
         }
+        previous = (seconds, beats);
     }
     let start = s0 + (position - b0) * slope;
-    start.is_finite().then_some(start)
+    let transpose = if repitch { 12.0 * (slope / spb).log2() } else { 0.0 };
+    (start.is_finite() && (-49.0..=49.0).contains(&transpose)).then_some((start, transpose))
 }
 
 /// Noten uit de arrangement-clips van een spoor (in tellen, absoluut in het arrangement).
@@ -2126,6 +2232,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         shaped_pads: 0,
         recolored: HashMap::new(),
         inactive_devices: HashSet::new(),
+        multi_light_compiled: HashSet::new(),
+        twist_pages: Vec::new(),
+        twist_compiled: HashSet::new(),
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
     let tempo = master.and_then(|m| m.find("Tempo"));
@@ -2150,6 +2259,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut random_devices = Vec::new();
     let mut note_devices = Vec::new();
     let mut shape_devices: Vec<(u32, String, &'static str)> = Vec::new();
+    let mut multi_light_devices = Vec::new();
+    let mut twist_devices = Vec::new();
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
         let on_tutorial = is_tutorial(*t);
@@ -2173,6 +2284,48 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             }
             if d.tag().starts_with("MxDevice") {
                 let a = kaskobi::adapter(d, &name);
+                if a.kind == Kind::Twist && is_on(d) {
+                    twist_devices.push((d.document_index(), name));
+                    return;
+                }
+                if a.kind == Kind::MultiLight3 && is_on(d) {
+                    multi_light_devices.push((d.document_index(), name));
+                    return;
+                }
+                if a.kind == Kind::GridFilter {
+                    let (support, note) = match static_grid_filter(d, &b.automated_targets) {
+                        Some((_, _)) if !is_on(d) => (Support::NotNeeded, "device staat uit"),
+                        Some((_, true)) => (Support::Approximated, "vaste Toggle-stand stuurt geen MIDI-noten door; de matrix bewerken en daarna naar Filter wisselen blijft open"),
+                        Some((_, false)) => (Support::Native, "opgeslagen matrix bepaalt welke noten verdergaan; Filter-stand"),
+                        None => (Support::Unsupported, "onbekende matrix of geautomatiseerde Grid Filter-stand"),
+                    };
+                    b.project.report.device(&name, support, note);
+                    return;
+                }
+                if a.kind == Kind::ProjectControl {
+                    if d.child("On").is_some_and(|p| parameter_changes(p, &b.automated_targets)) {
+                        b.project.report.device(&name, Support::Unsupported, "geautomatiseerde aan-schakelaar van Project Control wordt niet gevolgd");
+                    } else if !is_on(d) {
+                        b.project.report.device(&name, Support::NotNeeded, "device staat uit");
+                    } else if !devs.children().any(|top| top == d) {
+                        b.project.report.device(&name, Support::Unsupported, "Project Control in een rack kan niet projectbreed worden gerouteerd");
+                    } else {
+                        let (mut controls, mut support, mut note) = kaskobi::project_controls(d);
+                        let automated = d.subtree().any(|p| {
+                            p.tag().starts_with("MxD")
+                                && (support == Support::NotNeeded || p.val("Name").is_some_and(kaskobi::project_control_action_parameter))
+                                && p.child("Timeable").is_some_and(|t| parameter_changes(t, &b.automated_targets))
+                        });
+                        if automated {
+                            controls.clear();
+                            support = Support::Unsupported;
+                            note = "geautomatiseerde Project Control-instellingen worden niet gevolgd";
+                        }
+                        b.project.controls.extend(controls);
+                        b.project.report.device(&name, support, note);
+                    }
+                    return;
+                }
                 if a.kind == Kind::Iris {
                     if is_on(d) {
                         iris_devices.push((d.document_index(), name));
@@ -2200,6 +2353,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     let (label, note) = match config {
                         Resonator::V30(Shape::Single) => ("puls", "puls op de pad zelf; kleurreeks per helft gemeten in Ableton"),
                         Resonator::V30(Shape::Lines) => ("lijn", "lijn vanaf de pad naar links en rechts; kleurreeks per helft gemeten in Ableton"),
+                        Resonator::V30(Shape::Horizontal { .. }) => {
+                            ("één richting", "lijn naar links of rechts volgens de opgeslagen pijl; timing en kleuren afgeleid uit de gemeten tweerichtingslijn, niet apart gemeten")
+                        }
                         Resonator::V30(Shape::Cross) => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
                         Resonator::V301(g) if g.repeats() => (
                             "herhalend",
@@ -2252,6 +2408,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         b.flags.eq_other = true;
                         (Support::Unsupported, "L/R- of M/S-stand wordt niet toegepast")
                     }
+                    "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" => {
+                        (Support::Unsupported, "effect staat op een returnspoor; de parallelle audiostroom via sends en returns wordt niet nagebootst")
+                    }
+                    "Reverb" if !devs.children().any(|top| top == d) => (Support::Unsupported, "galm staat in een rackketen; vereist een eigen audiobus voor die keten"),
                     // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
                     "MidiVelocity" if on_tutorial && velocity_fixed(d).is_some() => {
                         b.flags.guide_velocity = velocity_fixed(d);
@@ -2299,6 +2459,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         let gain = 1.0;
         let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
         if let Some(rack) = paged {
+            if rack.val_i64("ChainSelector/KeyMidi/NoteOrController") == Some(0)
+                && let Some(pages) = legacy_page_buttons(rack, limits.max_pages)
+            {
+                b.twist_pages = pages;
+            }
             page_racks.push((t, rack));
             for (page, br) in page_branches(rack, limits.max_pages) {
                 if !branch_audible(br) {
@@ -2410,13 +2575,25 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&name, Support::Unsupported, "Iris vereist hier nog ontbrekende MIDI-routering, of gebruikt onbekende instellingen");
         }
     }
+    for (index, name) in twist_devices {
+        if b.twist_compiled.contains(&index) {
+            b.project.report.device(&name, Support::Approximated, "directe macro-0-wissel van de pagina; volgorde en timing niet in Ableton gemeten");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "vloeiende stand, onbekende macro of niet rechtstreeks bereikbare padtrigger");
+        }
+    }
+    for (index, name) in multi_light_devices {
+        if b.multi_light_compiled.contains(&index) {
+            b.project.report.device(&name, Support::Approximated, "vaste volgorde van de opgeslagen slots bij indrukken, inclusief lege slots; fase en lichtreset niet in Ableton gemeten");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "geen ondersteunde cyclus met één inkomende noot en leesbare lichtbestanden");
+        }
+    }
     for (index, name, tag) in shape_devices {
         if b.shape_compiled.contains(&index) {
             let note = match tag {
                 "MidiVelocity" => "aanslag (lichtkleur) in een lichtketen, ook via rackmacro's; uitgaande noten worden licht. Invoer 127 aangenomen (Mini MK3); niet gemeten in Ableton",
-                "MidiArpeggiator" => {
-                    "Up/Down met vrije snelheid, Gate en transpositie in een lichtketen (lijnen en golven); één Repeat = één doorgang door alle transposities en een eigen patroon per noot aangenomen, een vastgehouden knop als lang genoeg vast; niet gemeten in Ableton"
-                }
+                "MidiArpeggiator" => "Up, Down of Diverge met vrije snelheid en Gate; Diverge volgt het Live 11-diagram, vaste macro's volgen opgeslagen waarden; niet gemeten in Ableton",
                 _ => "lengte en start bij indrukken of loslaten in een lichtketen, ook via rackmacro's; gesynchroniseerde lengtes afgeleid (alleen 1/16 bevestigd), niet gemeten in Ableton",
             };
             b.project.report.device(&format!("{name} (licht)"), Support::Approximated, note);
@@ -2866,7 +3043,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn arrangement_imports_trimmed_audio_and_only_tempo_aligned_warp_markers() {
+    fn arrangement_trims_audio_at_unwarped_pitch_and_constant_warp_rates() {
         let root = std::env::temp_dir().join(format!("padplay-arrangement-audio-{}", std::process::id()));
         write(&root, "song.wav", b"RIFF");
         let clip = |beat, flags: &str, position, markers: &str| {
@@ -2881,13 +3058,16 @@ pub(crate) mod tests {
         let warped = r#"<IsWarped Value="true"/>"#;
         let aligned = r#"<WarpMarkers><WarpMarker SecTime="0.5" BeatTime="2"/><WarpMarker SecTime="1.5" BeatTime="4"/></WarpMarkers>"#;
         let changing = r#"<WarpMarkers><WarpMarker SecTime="0.5" BeatTime="2"/><WarpMarker SecTime="1.5" BeatTime="4"/><WarpMarker SecTime="3" BeatTime="6"/></WarpMarkers>"#;
+        let twice = r#"<WarpMarkers><WarpMarker SecTime="0.5" BeatTime="2"/><WarpMarker SecTime="2.5" BeatTime="4"/><WarpMarker SecTime="4.5" BeatTime="6"/></WarpMarkers>"#;
         let set = format!(
-            "<Ableton><LiveSet><Tracks><AudioTrack><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{}{}{}{}
+            "<Ableton><LiveSet><Tracks><AudioTrack><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{}{}{}{}{}{}
             </Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks></LiveSet></Ableton>",
             clip(4, "", 1, ""),
             clip(6, warped, 3, aligned),
             clip(7, warped, 3, changing),
-            clip(2, r#"<Disabled Value="true"/>"#, 0, "")
+            clip(2, r#"<Disabled Value="true"/>"#, 0, ""),
+            clip(7, r#"<PitchCoarse Value="12"/>"#, 1, ""),
+            clip(5, r#"<IsWarped Value="true"/><WarpMode Value="3"/><PitchCoarse Value="-12"/>"#, 3, twice),
         );
         let limits = Limits::default();
         let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
@@ -2895,10 +3075,18 @@ pub(crate) mod tests {
         assert!(p.report.status.can_play());
         assert_eq!(p.report.area_level(AREA_AUDIO), Level::Partial);
         let timeline = p.timeline(TimelineKind::Performance).unwrap();
-        assert_eq!(timeline.audio, [TimelineAudio { beat: 0.0, len: 4.0, sample: 0 }, TimelineAudio { beat: 2.0, len: 2.0, sample: 1 }]);
-        assert_eq!(p.samples.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), [(48_000, 144_000), (48_000, 96_000)]);
+        assert_eq!(
+            timeline.audio,
+            [
+                TimelineAudio { beat: 0.0, len: 4.0, sample: 0 },
+                TimelineAudio { beat: 1.0, len: 3.0, sample: 3 },
+                TimelineAudio { beat: 2.0, len: 2.0, sample: 1 },
+                TimelineAudio { beat: 3.0, len: 1.0, sample: 2 },
+            ]
+        );
+        assert_eq!(p.samples.iter().map(|s| (s.start, s.end, s.transpose)).collect::<Vec<_>>(), [(48_000, 144_000, 0.0), (48_000, 96_000, 0.0), (48_000, 96_000, 12.0), (72_000, 216_000, 12.0)]);
         assert!(p.validate().is_ok());
-        assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 2);
+        assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 4);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3242,8 +3430,11 @@ pub(crate) mod tests {
         let clip = &project.lights[0];
         let events: Vec<_> = clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect();
         assert_eq!(events, vec![(0, 36, 3), (12, 37, 3), (16, 36, 13), (28, 37, 13), (32, 36, 0), (44, 37, 0)]);
-        let toggle = Doc::parse(mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[1],"matrixctrl":[1,8,1.0]}"#).as_bytes(), &limits).unwrap();
-        assert_eq!(kaskobi::grid_filter(toggle.root()), None);
+        let toggle = mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[1],"matrixctrl":[1,8,1.0]}"#);
+        let toggled = set.replace(&grid, &toggle);
+        let toggled = convert(&Doc::parse(toggled.as_bytes(), &limits).unwrap(), &Resolver::new(Path::new(".")), &limits, "Grid Toggle.als").unwrap().project;
+        assert!(toggled.lights.is_empty());
+        assert!(toggled.report.devices.iter().any(|d| d.name == "Grid Filter" && d.support == Support::Approximated));
         let malformed = Doc::parse(mx("Grid Filter", "", r#"{"Multi Sample Mode[3]":[0],"matrixctrl":[1,8]}"#).as_bytes(), &limits).unwrap();
         assert_eq!(kaskobi::grid_filter(malformed.root()), None);
     }
@@ -3659,6 +3850,16 @@ pub(crate) mod tests {
         let b = p.binding(0, 36).unwrap();
         let [Action::PlaySample { .. }, Action::Cycle { variants }] = b.press.as_slice() else { panic!("{:?}", b.press) };
         assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
+        let multi_light =
+            mx("Multi Light v3.0", r#"<MxDIntParameter><Name Value="Multi Sample Cycle Length"/><Timeable><Manual Value="3"/></Timeable></MxDIntParameter>"#, r#"{"Release Trigger":[0]}"#).replace(
+                "<ParameterList>",
+                r#"<MxDFullFileDrop><Name Value="dropfile3"/><FileRef><RelativePath Value="Lights/b.mid"/></FileRef></MxDFullFileDrop>
+               <MxDFullFileDrop><Name Value="dropfile1"/><FileRef><RelativePath Value="Lights/a.mid"/></FileRef></MxDFullFileDrop><ParameterList>"#,
+            );
+        let p = conv(&mini_set("Samples/a.wav", "Lights/a.mid").replace(&launcher("Lights/a.mid"), &multi_light));
+        let [Action::PlaySample { .. }, Action::Cycle { variants }] = p.binding(0, 36).unwrap().press.as_slice() else { panic!("Multi Light-cyclus ontbreekt") };
+        assert_eq!(variants, &[vec![Action::StartLight { clip: 0 }], vec![], vec![Action::StartLight { clip: 1 }]]);
+        assert!(p.report.devices.iter().any(|d| d.name == "Multi Light v3.0" && d.support == Support::Approximated));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
