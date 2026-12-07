@@ -31,6 +31,7 @@ impl App {
 
     /// Een indeling als de huidige zetten (spel, stukgrootte, opslag, drumgeluiden).
     pub(super) fn apply_map(&mut self, m: SongMap) {
+        self.settle_recording(self.now());
         self.cfg.difficulty = m.difficulty;
         let mut need_stems = false;
         if let Some(s) = &mut self.game.song {
@@ -95,6 +96,7 @@ impl App {
         self.editor.sub = StudioTab::Record;
         self.editor.rec_blank = true;
         self.editor.rec_section = None;
+        self.editor.rec_cursor = None;
         self.editor.rec_page = 0;
     }
 

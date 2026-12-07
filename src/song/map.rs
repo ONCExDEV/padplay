@@ -5,7 +5,7 @@
 use super::kit::Kit;
 use crate::analysis::Analysis;
 use crate::device::{Pad, Rgb, color::SECTION_PALETTE};
-use crate::lights::{Direction, LightFx, Palette, Shape};
+use crate::lights::{Direction, LayerOrder, LightFx, Palette, Shape};
 use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -155,8 +155,10 @@ pub struct Group {
     pub page: u8,
     pub pad: Pad,
     pub color: Rgb,
-    /// Lichteffect(en) bij het indrukken; meerdere lagen spelen tegelijk.
+    /// Lichteffect(en) bij het indrukken.
     pub lights: Vec<LightFx>,
+    #[serde(default, skip_serializing_if = "LayerOrder::is_together")]
+    pub light_order: LayerOrder,
     /// Sectielabel waar deze groep bij hoort.
     pub label: usize,
 }
@@ -227,9 +229,23 @@ pub struct SongMap {
     /// Zelf getekende lichten die deze cover gebruikt (een kopie, zodat de cover op zichzelf staat).
     #[serde(default)]
     pub drawings: Vec<crate::lights::drawing::Drawing>,
+    /// Waar de laatst toegepaste opname eindigt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_until: Option<f64>,
 }
 
 impl SongMap {
+    pub fn recording_resume_at(&self, duration: f64) -> Option<f64> {
+        self.recorded_until
+            .or_else(|| {
+                if !self.edited {
+                    return None;
+                }
+                self.slices.iter().rev().find(|slice| self.groups.get(slice.group).is_some_and(Group::placed)).map(|slice| slice.end)
+            })
+            .filter(|&t| t > 0.0 && t < duration - 0.01)
+    }
+
     /// Tekeningen die de pads gebruiken bij de cover bewaren, en ongebruikte weghalen.
     /// `library` = de eigen tekeningen (nieuwste versie wint).
     pub fn keep_drawings(&mut self, library: &[crate::lights::drawing::Drawing]) {
@@ -404,7 +420,7 @@ impl SongMap {
         let lights = self.groups[s.group].lights.clone();
         // Een stukje dat nog nergens staat, blijft na het knippen ook nergens staan.
         let (page, pad) = if self.groups[s.group].placed() { self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0))) } else { (UNPLACED, Pad::grid(0, 0)) };
-        self.groups.push(Group { page, pad, color, lights, label });
+        self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);
         if page != UNPLACED {
@@ -526,7 +542,7 @@ impl SongMap {
         let s = self.slices.get(i)?;
         let old = &self.groups[s.group];
         let (page, pad) = self.free_spot(old.page)?;
-        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), label: old.label };
+        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), light_order: old.light_order, label: old.label };
         self.groups.push(g);
         let new = self.groups.len() - 1;
         self.slices[i].group = new;
@@ -664,6 +680,7 @@ impl SongMap {
                     f
                 })
                 .collect();
+            self.groups[t].light_order = src.light_order;
         }
         self.edited = true;
     }
@@ -694,17 +711,19 @@ impl SongMap {
             if t != from && t < self.groups.len() {
                 self.groups[t].color = src.color;
                 self.groups[t].lights = src.lights.clone();
+                self.groups[t].light_order = src.light_order;
             }
         }
         self.edited = true;
     }
 
     /// Een bewaarde stijl (kleur + lagen) op groepen zetten.
-    pub fn paste_style(&mut self, color: Rgb, lights: &[LightFx], targets: &[usize]) {
+    pub fn paste_style(&mut self, color: Rgb, lights: &[LightFx], light_order: LayerOrder, targets: &[usize]) {
         for &t in targets {
             if let Some(g) = self.groups.get_mut(t) {
                 g.color = color;
                 g.lights = lights.to_vec();
+                g.light_order = light_order;
             }
         }
         self.edited = true;
@@ -823,7 +842,7 @@ impl SongMap {
         let mut new_slices = before;
         if new_slices.is_empty() && first > 0.05 {
             // Begin van het liedje vóór de eerste druk: nog op geen pad (speelt vanzelf).
-            self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), label: 0 });
+            self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0 });
             new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5 });
         } else if let Some(l) = new_slices.last_mut() {
             l.end = first;
@@ -852,7 +871,7 @@ impl SongMap {
                     };
                     let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
                     let lights = if style.lights { vec![pick_effect(energy, downbeat, k, color)] } else { Vec::new() };
-                    self.groups.push(Group { page, pad, color, lights, label });
+                    self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label });
                     self.groups.len() - 1
                 }
             };
@@ -864,6 +883,7 @@ impl SongMap {
         self.remove_unused_groups();
         self.pages = self.groups.iter().filter(|g| g.placed()).map(|g| g.page + 1).max().unwrap_or(1).max(1);
         self.edited = true;
+        self.recorded_until = Some(self.recorded_until.map_or(end, |previous| previous.max(end)));
         true
     }
 }
@@ -1159,7 +1179,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
                 let first_of_bar = downbeat_of.get(&(label, pos)).copied().unwrap_or(false);
                 let lights = vec![pick_effect(energy, first_of_bar, pos, color)];
                 group_of_key.insert((label, pos), groups.len());
-                groups.push(Group { page: p as u8, pad: Pad::grid(c as u8, r as u8), color, lights, label });
+                groups.push(Group { page: p as u8, pad: Pad::grid(c as u8, r as u8), color, lights, light_order: LayerOrder::default(), label });
             }
         }
     }
@@ -1167,7 +1187,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         s.group = group_of_key[k];
     }
     let pages = groups.iter().map(|g| g.page + 1).max().unwrap_or(1);
-    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default(), drawings: Vec::new() }
+    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default(), drawings: Vec::new(), recorded_until: None }
 }
 
 /// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.

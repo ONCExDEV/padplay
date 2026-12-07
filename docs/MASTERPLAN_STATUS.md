@@ -5,6 +5,70 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 "Getest" zegt hoe het gecontroleerd is: unit-tests, gesimuleerd met de vijf eigen projecten
 (`--compat-report`), of op de echte Mini MK3 (door de gebruiker).
 
+## Oplopende aanwijzingen in Spelen en Projecten
+
+- In Projecten → Leren → Op tempo wordt de volgende stap maximaal 1,2 seconde vooraf zichtbaar en steeds feller. In **Wacht op mij** blijft de stip helder tot de stap is gespeeld.
+- **Aanloopkleur** en een optionele **Tweede kleur vlak vóór de druk** zijn gedeeld tussen Spelen en Projecten. De overgangsduur is instelbaar. De wijziging werkt op de schermstippen en RGB-uitvoer voor de Launchpad. De originele projectlichtclips gebruiken hun bestaande kleuren en timing.
+
+## Lichtlagen tegelijk of na elkaar
+
+- Studio → Licht biedt **Tegelijk** en **Na elkaar** per pad. Na elkaar volgt de volgorde van de lagenlijst en gebruikt de duur en wachttijd van elke laag. Alleen de laatste laag kan aan blijven tot de volgende druk. **Alleen deze laag** toont een afzonderlijk voorbeeld.
+- De instelling wordt opgeslagen met de indeling en bij padfavorieten. Voorbeelden in Studio, Spelen en bij opnames gebruiken dezelfde planning in de lichtengine.
+
+## Presets tussen lichtlagen slepen
+
+- In Studio → Licht kan een presetkaart boven, tussen of onder de lagen van de geselecteerde pad(s) worden losgelaten. De lijn toont de invoegplek. Een combinatie wordt in haar bestaande volgorde tussengevoegd. De bestaande lagen blijven staan. Bij te weinig ruimte voor de gehele preset blijft de selectie ongewijzigd.
+
+## Opnames hervatten en golfvorm
+
+- **Studio → Opnemen** toont de golfvorm van het hele liedje, tijdverdeling, afspeelkop en opgenomen drukken. Klik of sleep op de golfvorm om de starttijd of het luisterpunt te kiezen.
+- Opnameconcepten worden automatisch per liedje bewaard in `recordings/<song-key>.json` en bij het opnieuw openen van Opnemen teruggezet. **Verder opnemen** begint op het vorige stoppunt. **Vanaf afspeelkop** neemt vanaf een gekozen tijd op. Eerdere drukken en de opname na het opnieuw ingespeelde bereik blijven behouden.
+- Toegepaste opnames bewaren hun stoppunt in de actieve indeling. Bij een oudere gedeeltelijke indeling met een niet-toegewezen staart kan PadPlay hervatten na het laatste toegewezen stukje. Toepassen blijft een expliciete handeling. De projectomzetversie blijft 36.
+
+## Tekeningskleuren aanpassen per padlaag
+
+- Een tekeningpreset in Studio → Licht heeft onder **Kleuren van de tekening** twee optionele laagkleuren, voor het speelveld en voor de randknoppen met het logo. Ze kleuren alleen de brandende cellen en behouden hun relatieve helderheid. Uitgeschakeld gebruikt de laag de getekende kleuren.
+- De kleuren worden opgeslagen bij de laag en bij lichtfavorieten. De teken-editor en de bronbestanden van de tekeningen hebben hun oorspronkelijke werking. De omzetversie blijft 36.
+
+## Eigen Launchpad-uitvoer voor Studio
+
+- Studio levert het volledige Launchpad-beeld, inclusief een donkere bovenrij en logo als Studio daar geen licht instelt. Zonder Studio-beeld is de Launchpad donker. De licht- en tekenontwerper leveren hun eigen preview, inclusief randlicht van tekeningen.
+- Bij binnenkomst in Studio stopt lopende titeltekst en pauzeert een lopend spel. Een achtergrondtaak kan in Studio geen spel of titeltekst starten. De instellingentest toont zijn patroon alleen in Instellingen.
+
+## Zoeken naar lichtlagen per pad
+
+- In Studio → Licht opent **+** bij de padlagen een zoekkiezer om licht toe te voegen. **Zoeken** bij een bestaande laag vervangt die laag. Overige lagen blijven behouden. Combinaties gebruiken maximaal de vrije plekken binnen de limiet van vier lagen.
+- Dezelfde kiezer zoekt in basisvormen, ingebouwde en eigen presets, favorieten, eigen tekeningen en lichtclips uit geïmporteerde projecten. Projectclips worden bij het openen in de achtergrond gelezen. Favorieten behouden hun exacte instellingen en een standaardpreset gebruikt waar van toepassing de kleur van de pad.
+- De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
+- Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
+
+## Galm, EQ en vaste filters op spoorniveau (omzetversie 36)
+
+- **Onderzoek A1:** in de 16 corpusprojecten en in JY staat geen enkele hoorbare send. Alle
+  sends staan op −60 dB of lager, dus echte send/return-routes zouden in deze sets niets
+  hoorbaars veranderen. Ze blijven open tot er een set met hoorbare sends is.
+- **Wel gebouwd:** lineaire effecten op het spoor zelf, vooraf in elke klank van dat spoor
+  gerekend (`track_effects`):
+  - audioclips op de tijdlijn krijgen de Reverb, EQ Eight en vaste Auto Filter van hun
+    audiospoor, met volledige staart;
+  - het padspoor geeft dezelfde effecten door aan elke pad (buitenste laag, na de padketen).
+- **Waarom dit klopt:** galm en filters zijn lineair en tijdsinvariant. Per clip vooraf rekenen,
+  met de hele staart, is gelijk aan het effect op het hele spoor; de volgorde onderling doet er
+  niet toe. Geautomatiseerde galm en Freeze tellen niet mee.
+- **Niet nagebootst:** niet-lineaire effecten vóór de galm (Compressor, Phaser op het JY-spoor
+  "PHASER"). De galm komt dan na de ongewijzigde klank. Bij pads breekt loslaten of afknijpen
+  de staart af (zoals al bij padgalm).
+- **Rapport:** "Reverb (op het spoor)" als benaderd. De regels voor filters en galm worden nu pas
+  na het lezen van de tijdlijn gemaakt. In de samenvatting van de audio-effecten staat hoeveel
+  Reverbs in de klank berekend zijn.
+- **Resultaat:**
+  - JY: "Reverb niet ondersteund" ×2 → "Reverb (op het spoor)" benaderd ×2.
+  - Samplegeheugen van JY van 134 naar 66 MB: met galm wordt alleen het clipfragment met staart
+    geladen in plaats van het hele bestand.
+  - Corpus ongewijzigd (geen spooreffecten).
+  - Regressie: corpus en JY zonder regressie tegen `target/v35-verified*`.
+  - Niet beluisterd en niet tegen Ableton gemeten.
+
 ## Losse notendevices na een lichtbestand en lichtsporen voor andere Launchpads (omzetversie 35)
 
 - **Losse devices:** niet alleen een notenrack, maar ook een losse Note Length, Arpeggiator,

@@ -11,6 +11,34 @@ pub use fx::{Direction, Instance, LightFx, Palette, Shape};
 use crate::analysis::Analysis;
 use crate::device::{Frame, Pad, Rgb};
 use crate::util::Rng;
+use serde::{Deserialize, Serialize};
+
+/// Hoe de lichtlagen van één pad op dezelfde druk reageren.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayerOrder {
+    #[default]
+    Together,
+    Sequential,
+}
+
+impl LayerOrder {
+    pub fn is_together(&self) -> bool {
+        *self == Self::Together
+    }
+
+    pub fn schedule(self, layers: &[LightFx]) -> impl Iterator<Item = (f64, LightFx)> + '_ {
+        let mut offset = 0.0;
+        layers.iter().copied().enumerate().map(move |(i, mut fx)| {
+            let start = offset;
+            if self == Self::Sequential && i + 1 < layers.len() {
+                // Een tussenlaag krijgt één begrensde doorloop. De laatste mag blijven staan.
+                fx.latch = 0;
+                offset += fx.wait() + fx.duration();
+            }
+            (start, fx)
+        })
+    }
+}
 
 /// Grid coordinates (column, row from the top) as f32.
 pub fn pos(p: Pad) -> (f32, f32) {
@@ -101,7 +129,7 @@ impl LightEngine {
 
     /// Start one effect on a pad.
     pub fn trigger(&mut self, fx: &LightFx, pad: Pad, now: f64, intensity: f32) {
-        self.start_layers(std::slice::from_ref(fx), pad, now, intensity);
+        self.start_layers(std::slice::from_ref(fx), pad, now, intensity, LayerOrder::Together);
     }
 
     /// De oude groep blijft zichtbaar tot de vroegste laag van de nieuwe druk begint.
@@ -134,18 +162,22 @@ impl LightEngine {
 
     /// Start all layers of a pad at once (counts as one press).
     pub fn trigger_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
-        self.start_layers(layers, pad, now, intensity);
+        self.trigger_ordered(layers, pad, now, intensity, LayerOrder::Together);
+    }
+
+    pub fn trigger_ordered(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32, order: LayerOrder) {
+        self.start_layers(layers, pad, now, intensity, order);
         self.presses = self.presses.wrapping_add(1);
     }
 
-    fn start_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
+    fn start_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32, order: LayerOrder) {
         if layers.iter().any(LightFx::latched) {
             self.advance_latches(now);
             self.latch_batch = self.latch_batch.wrapping_add(1);
             let mut first = [f64::INFINITY; fx::LATCH_GROUPS as usize + 1];
-            for fx in layers.iter().filter(|f| f.latched()) {
+            for (offset, fx) in order.schedule(layers).filter(|(_, f)| f.latched()) {
                 let at = &mut first[usize::from(fx.latch)];
-                *at = at.min(now + fx.wait());
+                *at = at.min(now + offset + fx.wait());
             }
             for (group, at) in first.into_iter().enumerate().filter(|(_, at)| at.is_finite()) {
                 if let Some((_, replaced)) = self.pending_latches[group] {
@@ -154,15 +186,16 @@ impl LightEngine {
                 self.pending_latches[group] = Some((at, self.latch_batch));
             }
         }
-        for fx in layers {
-            self.trigger_at(fx, pos(pad), now, intensity);
+        for (offset, fx) in order.schedule(layers) {
+            self.trigger_at(&fx, pos(pad), now, offset, intensity, order);
         }
     }
 
-    fn trigger_at(&mut self, fx: &LightFx, origin: (f32, f32), now: f64, intensity: f32) {
+    fn trigger_at(&mut self, fx: &LightFx, origin: (f32, f32), now: f64, offset: f64, intensity: f32, order: LayerOrder) {
         // Een lang effect dat op deze pad al loopt: verlengen in plaats van stapelen,
         // zodat het rustig doorgaat als je de pad nog eens indrukt.
-        if !fx.latched()
+        if order.is_together()
+            && !fx.latched()
             && fx.is_long()
             && fx.wait() == 0.0
             && let Some(e) = self.effects.iter_mut().find(|e| e.fx == *fx && e.origin == origin && e.start <= now && e.alive(now))
@@ -184,7 +217,7 @@ impl LightEngine {
             }
         }
         let seed = self.rng.next_u64();
-        let mut effect = Instance::new(*fx, origin, now, intensity, seed, self.presses);
+        let mut effect = Instance::new(*fx, origin, now + offset, intensity, seed, self.presses);
         effect.latch_batch = self.latch_batch;
         self.effects.push(effect);
     }
@@ -408,6 +441,20 @@ mod tests {
         le.render(&mut f, 0.02, None);
         let c = f.get(Pad::grid(0, 0));
         assert!(c.r > 0 && c.b > 0, "beide lagen zichtbaar: {c:?}");
+    }
+
+    #[test]
+    fn sequential_layers_respect_duration_wait_and_last_latch() {
+        let mut engine = LightEngine::new();
+        let pad = Pad::grid(3, 3);
+        let first = LightFx { length: 0.5, delay: 0.125, latch: 1, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        let last = LightFx { delay: 0.25, latch: 1, ..LightFx::new(Shape::Dot, Rgb::BLUE) };
+        engine.trigger_ordered(&[first, last], pad, 0.0, 1.0, LayerOrder::Sequential);
+        for (t, expected) in [(0.01, Rgb::BLACK), (0.25, Rgb::RED), (0.70, Rgb::BLACK), (0.9, Rgb::BLUE), (90.0, Rgb::BLUE)] {
+            let mut frame = Frame::default();
+            engine.render(&mut frame, t, None);
+            assert_eq!(frame.get(pad), expected, "tijd {t}");
+        }
     }
 
     #[test]

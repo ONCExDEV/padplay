@@ -4,7 +4,7 @@
 use super::App;
 use super::pad_view::{self, Guide, PadOptions};
 use super::theme::{self, icon};
-use crate::device::Pad;
+use crate::device::{Pad, Rgb};
 use crate::game::{Judgement, LoopState, Mode, Quantize};
 use crate::song::Difficulty;
 use crate::util::fmt_time;
@@ -110,10 +110,12 @@ impl App {
                     break;
                 }
                 let progress = match dt {
-                    Some(d) => 1.0 - (d as f32 / 1.2).clamp(0.0, 1.0),
+                    Some(d) => (1.0 - d / g.approach_time()).clamp(0.0, 1.0) as f32,
                     None => 0.85 + 0.15 * ((now * 4.0).sin() as f32),
                 };
-                let color = theme::led(group.color);
+                let colors = g.settings.guide_colors;
+                let dt = dt.unwrap_or(g.approach_time() * (1.0 - f64::from(progress)));
+                let color = theme::led(colors.color(dt, g.approach_time(), group.color, group.color.lerp(Rgb::WHITE, 0.6)));
                 if k == 0 {
                     out.push(Guide { pad: group.pad, progress, color });
                 } else if g.mode == Mode::Follow {

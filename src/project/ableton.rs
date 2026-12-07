@@ -906,6 +906,8 @@ impl Builder<'_> {
         let file = self.asset(&src);
         let gain = (clip.val_f64("SampleVolume").unwrap_or(1.0) * track.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0)).clamp(0.0, 4.0) as f32;
         let pan = track.val_f64("DeviceChain/Mixer/Pan/Manual").unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
+        let (eq, reverb) = self.track_effects(track);
+        let reverb = reverb.into_iter().map(|(_, p)| p).collect();
         let sample = self.add_sample(Sample {
             file,
             start: start_frame,
@@ -919,10 +921,38 @@ impl Builder<'_> {
             fade_out_ms: 0.0,
             gate: false,
             looped: false,
-            eq: Vec::new(),
-            reverb: Vec::new(),
+            eq,
+            reverb,
         });
         Some(TimelineAudio { beat, len, sample })
+    }
+
+    /// Lineaire effecten op spoorniveau (EQ Eight, vaste Auto Filter, Reverb), vooraf in elke klank
+    /// van dat spoor te rekenen. Ze zijn lineair en tijdsinvariant: per klank met volledige staart
+    /// is gelijk aan op het hele spoor, en de volgorde onderling maakt niet uit. Geautomatiseerde
+    /// galm telt niet mee.
+    fn track_effects(&mut self, track: Node<'_>) -> (Vec<EqDevice>, Vec<(u32, ReverbParams)>) {
+        let (mut eqs, mut revs) = (Vec::new(), Vec::new());
+        let Some(devs) = track_devices(track) else { return (eqs, revs) };
+        for d in devs.children().filter(|d| is_on(*d)) {
+            match d.tag() {
+                "Eq8" => eqs.extend(eq_device(d).filter(|e| !e.is_neutral())),
+                "AutoFilter" => {
+                    if let Some(e) = auto_filter_eq(d, &self.automated_targets) {
+                        self.filter_compiled.insert(d.document_index());
+                        eqs.push(e);
+                    }
+                }
+                "Reverb" if !d.children().any(|p| parameter_changes(p, &self.automated_targets)) => {
+                    if let Some(p) = reverb_device(d) {
+                        self.reverb_compiled.insert(d.document_index());
+                        revs.push((d.document_index(), p));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (eqs, revs)
     }
 
     /// Een Simpler omzetten naar een klank.
@@ -2562,7 +2592,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut shape_devices: Vec<(u32, String, &'static str)> = Vec::new();
     let mut multi_light_devices = Vec::new();
     let mut twist_devices = Vec::new();
-    let mut reverb_devices: Vec<(u32, String)> = Vec::new();
+    let mut reverb_devices: Vec<(u32, String, bool)> = Vec::new();
     let mut filter_devices: Vec<(u32, String)> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
     let sends_silent = max_send(&tracks) < 0.001;
@@ -2733,8 +2763,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" => {
                         (Support::Unsupported, "effect staat op een returnspoor; de parallelle audiostroom via sends en returns wordt niet nagebootst")
                     }
-                    "Reverb" if is_on(d) && !devs.children().any(|top| top == d) => {
-                        reverb_devices.push((d.document_index(), name));
+                    "Reverb" if is_on(d) => {
+                        reverb_devices.push((d.document_index(), name, devs.children().any(|top| top == d)));
                         return;
                     }
                     "AutoFilter" if is_on(d) => {
@@ -2790,6 +2820,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         let (stages, limiters) = bus_chain(&chain);
         b.project.bus = stages;
         b.flags.bus_limiters = limiters;
+        // EQ, vaste filters en galm op het spoor zelf gelden voor elke pad (buitenste laag).
+        let (track_eq, track_reverb) = b.track_effects(t);
+        b.eq_stack = track_eq;
+        b.reverb_stack = track_reverb;
         let gain = 1.0;
         let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
         if let Some(rack) = paged {
@@ -2814,6 +2848,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             page_names.push((0, name_of(t)));
             b.drum_rack(0, drum, gain);
         }
+        b.eq_stack.clear();
+        b.reverb_stack.clear();
     }
     // Lichtsporen kunnen pagina's toevoegen, ook in een Live Set zonder sampletrack.
     let light_tracks: Vec<_> = light_tracks(&tracks, audio_track)
@@ -2934,24 +2970,6 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             format!("{n} klank(en) komen uit een Drum Rack binnen een pad: de pad geeft zijn noot door, zoals in Ableton; afknijpgroepen van de binnenste Drum Rack worden niet nagebootst"),
         );
     }
-    for (index, name) in filter_devices {
-        if b.filter_compiled.contains(&index) {
-            b.project.report.device(&format!("{name} (vast)"), Support::Approximated, "vaste laag- of hoogdoorlaat vooraf in de klank (12/24 dB, Clean); resonantie benaderd; niet gemeten in Ableton");
-        } else {
-            b.project.report.device(&name, Support::Unsupported, "Auto Filter met LFO, envelop, drive, ander circuit of filtertype, automatisering, of buiten de keten van een pad");
-        }
-    }
-    for (index, name) in reverb_devices {
-        if b.reverb_compiled.contains(&index) {
-            b.project.report.device(
-                &format!("{name} (in de klank)"),
-                Support::Approximated,
-                "galm vooraf berekend in de klank van de pad, met staart: galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus, en loslaten of afknijpen breekt de staart af; niet gemeten in Ableton",
-            );
-        } else {
-            b.project.report.device(&name, Support::Unsupported, "galm staat in een rackketen die geen klank van een pad is; vereist een eigen audiobus voor die keten");
-        }
-    }
     for (index, name, tag) in shape_devices {
         if b.shape_compiled.contains(&index) {
             let note = match tag {
@@ -3002,6 +3020,33 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let (perf, perf_first) = audio_track.map(arrangement_notes).unwrap_or_default();
     let (tut, tut_first) = tutorial_track.map(arrangement_notes).unwrap_or_default();
     let (mut audio, arranged_skipped, arranged_approximate) = b.arrangement_audio(&tracks);
+    // Filters en galm pas nu melden: ook de audioclips op de tijdlijn kunnen ze gebruiken.
+    for (index, name) in filter_devices {
+        if b.filter_compiled.contains(&index) {
+            b.project.report.device(&format!("{name} (vast)"), Support::Approximated, "vaste laag- of hoogdoorlaat vooraf in de klank (12/24 dB, Clean); resonantie benaderd; niet gemeten in Ableton");
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "Auto Filter met LFO, envelop, drive, ander circuit of filtertype, automatisering, of buiten de keten van een pad");
+        }
+    }
+    for (index, name, on_track) in reverb_devices {
+        if on_track && b.reverb_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (op het spoor)"),
+                Support::Approximated,
+                "galm op spoorniveau vooraf berekend in elke klank van dat spoor (pads of audioclips op de tijdlijn), met staart; galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus; niet-lineaire effecten ervoor (Compressor, Phaser) tellen niet mee; niet gemeten in Ableton",
+            );
+        } else if on_track {
+            b.project.report.device(&name, Support::Unsupported, "galm op een spoor zonder nagebootste klanken, met Freeze of met automatisering");
+        } else if b.reverb_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (in de klank)"),
+                Support::Approximated,
+                "galm vooraf berekend in de klank van de pad, met staart: galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus, en loslaten of afknijpen breekt de staart af; niet gemeten in Ableton",
+            );
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "galm staat in een rackketen die geen klank van een pad is; vereist een eigen audiobus voor die keten");
+        }
+    }
     let origin = [perf_first, tut_first, audio.first().map(|a| a.beat)].into_iter().flatten().fold(f64::INFINITY, f64::min);
     let origin = if origin.is_finite() { origin } else { 0.0 };
     for a in &mut audio {
@@ -3340,6 +3385,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     if b.flags.utility_extra {
         fx.push("Utility: alleen volume".into());
     }
+    if !b.reverb_compiled.is_empty() {
+        fx.push(format!("{} Reverb(s) vooraf in de klank berekend, met staart (benaderd)", b.reverb_compiled.len()));
+    }
     if b.flags.bus_limiters > 0 {
         fx.push(format!("{} Limiter(s) na het optellen nagebootst (release benaderd)", b.flags.bus_limiters));
     } else if b.flags.limiter {
@@ -3463,6 +3511,40 @@ pub(crate) mod tests {
         assert_eq!(p.samples.iter().map(|s| (s.start, s.end, s.transpose)).collect::<Vec<_>>(), [(48_000, 144_000, 0.0), (48_000, 96_000, 0.0), (48_000, 96_000, 12.0), (72_000, 216_000, 12.0)]);
         assert!(p.validate().is_ok());
         assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 4);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Zoals JY: een Reverb op een audiospoor met clips op de tijdlijn. De galm gaat vooraf in de
+    /// klank van elke clip; een geautomatiseerde galm niet.
+    #[test]
+    fn track_reverb_reaches_the_arrangement_audio() {
+        let root = std::env::temp_dir().join(format!("padplay-track-reverb-{}", std::process::id()));
+        write(&root, "song.wav", b"RIFF");
+        let clip = r#"<AudioClip Time="0"><CurrentStart Value="0"/><CurrentEnd Value="4"/><Loop><LoopStart Value="0"/><StartRelative Value="0"/></Loop><SampleRef><FileRef><RelativePath Value="song.wav"/></FileRef><DefaultSampleRate Value="48000"/><DefaultDuration Value="480000"/></SampleRef></AudioClip>"#;
+        let reverb =
+            |automation: &str| format!(r#"<Reverb><On><Manual Value="true"/></On><DecayTime><Manual Value="1200"/>{automation}</DecayTime><MixDirect><Manual Value="0.55"/></MixDirect></Reverb>"#);
+        let track = |name: &str, fx: &str| {
+            format!(
+                r#"<AudioTrack><Name><EffectiveName Value="{name}"/></Name><DeviceChain><DeviceChain><Devices>{fx}</Devices></DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack>"#
+            )
+        };
+        let automated = r#"<ArrangerAutomation><Events><FloatEvent Time="4" Value="3000"/></Events></ArrangerAutomation>"#;
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks>{}{}</Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#,
+            track("Audio", &reverb("")),
+            track("Moving", &reverb(automated))
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Reverb.als").unwrap().project;
+        let mut reverbs: Vec<usize> = p.samples.iter().map(|s| s.reverb.len()).collect();
+        reverbs.sort();
+        assert_eq!(reverbs, [0, 1]);
+        let wet = p.samples.iter().find_map(|s| s.reverb.first()).unwrap().wet;
+        assert!((wet - 0.55).abs() < 1e-6);
+        let dev = |name: &str| p.report.devices.iter().find(|d| d.name == name).map(|d| d.support);
+        assert_eq!(dev("Reverb (op het spoor)"), Some(Support::Approximated), "{:?}", p.report.devices);
+        assert_eq!(dev("Reverb"), Some(Support::Unsupported));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -4077,6 +4159,25 @@ pub(crate) mod tests {
         let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
         assert_eq!(dev("Reverb (in de klank)"), Some(Support::Approximated));
         assert!(p.report.issues.iter().any(|i| i.text.contains("Drum Rack binnen een pad")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Een Reverb op het padspoor zelf, na het paginarack: elke pad krijgt de galm (buitenste laag).
+    #[test]
+    fn track_reverb_on_the_pad_track_reaches_every_pad() {
+        let reverb = r#"<Reverb><On><Manual Value="true"/></On><DecayTime><Manual Value="2000"/></DecayTime><MixDirect><Manual Value="0.3"/></MixDirect></Reverb>"#;
+        let base = mini_set("Samples/a.wav", "Lights/x.mid");
+        let set = base.replacen("</InstrumentGroupDevice></Devices>", &format!("</InstrumentGroupDevice>{reverb}</Devices>"), 1);
+        assert_ne!(set, base);
+        let dir = std::env::temp_dir().join(format!("padplay-trackrev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "TrackRev.als").unwrap().project;
+        assert_eq!(p.samples.len(), 1);
+        assert_eq!(p.samples[0].reverb.len(), 1);
+        assert!((p.samples[0].reverb[0].decay_ms - 2000.0).abs() < 1e-3);
+        assert!(p.report.devices.iter().any(|d| d.name == "Reverb (op het spoor)" && d.support == Support::Approximated), "{:?}", p.report.devices);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

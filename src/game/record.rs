@@ -91,6 +91,34 @@ pub struct Take {
     redo: Vec<(Vec<Press>, f64, Option<usize>)>,
 }
 
+/// Opnameconcept op schijf. De tijdelijke selectie en wijzigingsgeschiedenis horen bij de sessie.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub from: f64,
+    pub end: f64,
+    pub presses: Vec<Press>,
+    pub blank: bool,
+}
+
+impl Draft {
+    pub fn from_take(take: &Take, blank: bool) -> Self {
+        Self { from: take.from, end: take.end, presses: take.presses.clone(), blank }
+    }
+
+    pub fn matches(&self, take: &Take, blank: bool) -> bool {
+        self.from == take.from && self.end == take.end && self.blank == blank && self.presses == take.presses
+    }
+
+    pub fn into_take(self, duration: f64) -> Option<Take> {
+        if !self.from.is_finite() || !self.end.is_finite() || self.from < 0.0 || self.end < self.from || self.from >= duration {
+            return None;
+        }
+        let end = self.end.min(duration);
+        let presses: Vec<_> = self.presses.into_iter().filter(|p| p.0 >= self.from && p.0 <= end && p.1 < crate::song::map::MAX_PAGES).collect();
+        Some(Take::new(self.from, end, &presses))
+    }
+}
+
 const TAKE_HISTORY: usize = 200;
 
 impl Take {
@@ -292,7 +320,7 @@ impl Recording {
     /// Opnieuw inspelen vanaf `from` in een opname die je aan het nakijken bent. De drukken
     /// ervoor blijven staan en zijn meteen zichtbaar.
     pub fn punch_in(take: Take, from: f64, now: f64, count_in: f64) -> Self {
-        let kept = take.kept_before(from);
+        let kept = if from >= take.end { take.presses.clone() } else { take.kept_before(from) };
         Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), wait_pad: false }
     }
 
@@ -320,7 +348,9 @@ impl Recording {
         if let Some(last) = self.presses.last_mut()
             && (last.0 - tq).abs() < 0.03
         {
-            *last = (tq, page, pad);
+            if self.punch.as_ref().is_none_or(|take| self.from < take.end || last.0 < take.end || !take.presses.last().is_some_and(|p| p == last)) {
+                *last = (tq, page, pad);
+            }
             return;
         }
         self.presses.push((tq, page, pad));
@@ -488,5 +518,24 @@ mod tests {
         assert_eq!(t.next_on_pad(0, Pad::grid(1, 0), None), Some(1));
         assert_eq!(t.next_on_pad(0, Pad::grid(1, 0), Some(1)), Some(1), "rondgaand zoeken");
         assert_eq!(t.next_on_pad(1, Pad::grid(1, 0), None), None);
+    }
+
+    #[test]
+    fn saved_draft_resumes_from_its_stop_and_keeps_existing_presses() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let early = (1.0, 0, Pad::grid(0, 0));
+        let at_stop = (2.5, 1, Pad::grid(1, 0));
+        let take = Take::new(0.0, 2.5, &[early, at_stop]);
+        let draft: Draft = serde_json::from_slice(&serde_json::to_vec(&Draft::from_take(&take, true)).unwrap()).unwrap();
+        assert!(draft.matches(&take, true));
+        let stop = draft.end;
+        let mut r = Recording::punch_in(draft.into_take(8.0).unwrap(), stop, 10.0, 2.0);
+        assert_eq!((r.from, r.play_at), (2.5, 12.0));
+        r.press(&a, 2.5, 1, Pad::grid(2, 0), RecQuantize::Off);
+        let new = (3.2, 2, Pad::grid(3, 0));
+        r.press(&a, new.0, new.1, new.2, RecQuantize::Off);
+        let resumed = r.finish(4.0);
+        assert_eq!(resumed.presses, [early, at_stop, new]);
+        assert_eq!(resumed.end, 4.0);
     }
 }

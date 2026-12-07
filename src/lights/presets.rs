@@ -124,6 +124,8 @@ pub struct UserPreset {
 pub struct LightFavorite {
     pub name: String,
     pub layers: Vec<LightFx>,
+    #[serde(default, skip_serializing_if = "super::LayerOrder::is_together")]
+    pub order: super::LayerOrder,
 }
 
 struct B(Preset);

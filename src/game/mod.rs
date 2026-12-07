@@ -276,6 +276,7 @@ pub struct GameSettings {
     pub pad_hints: bool,
     /// Hoe de volgende pad op de Launchpad wordt aangewezen.
     pub hint_style: HintStyle,
+    pub guide_colors: GuideColors,
     /// Pad vasthouden = het liedje speelt vanzelf door tot je loslaat.
     pub hold_to_play: bool,
     /// Nog een keer op de pad van het vorige stukje = dat stukje opnieuw (snel herhalen), geen fout.
@@ -296,10 +297,43 @@ impl Default for GameSettings {
             auto_page: true,
             pad_hints: true,
             hint_style: HintStyle::Fade,
+            guide_colors: GuideColors::default(),
             hold_to_play: true,
             retrigger: true,
             device_layout: false,
         }
+    }
+}
+
+/// Kleuren van de aanloop en het drukmoment, gedeeld door Spelen en Projecten.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuideColors {
+    pub approach: Option<Rgb>,
+    pub hit: Option<Rgb>,
+    pub hit_ms: u32,
+}
+
+impl Default for GuideColors {
+    fn default() -> Self {
+        Self { approach: None, hit: None, hit_ms: 100 }
+    }
+}
+
+impl GuideColors {
+    pub fn color(self, dt: f64, approach: f64, base: Rgb, ready: Rgb) -> Rgb {
+        let start = self.approach.unwrap_or(base);
+        let end = self.hit.unwrap_or(if self.approach.is_some() { start } else { ready });
+        if dt <= 0.0 {
+            return end;
+        }
+        let level = fade_level(dt, approach);
+        if self.hit.is_none() {
+            return start.scale(level);
+        }
+        let window = f64::from(self.hit_ms.clamp(30, 500)) / 1000.0;
+        let blend = (1.0 - dt / window).clamp(0.0, 1.0) as f32;
+        start.lerp(end, blend).scale(level)
     }
 }
 
@@ -997,8 +1031,7 @@ impl Game {
         let Some(s) = &self.song else { return };
         let grp = &s.map.groups[g];
         if self.lights.settings.press_effects && grp.page == self.page {
-            let (layers, pad) = (grp.lights.clone(), grp.pad);
-            self.lights.trigger_layers(&layers, pad, now, 0.5 + 0.5 * vel);
+            self.lights.trigger_ordered(&grp.lights, grp.pad, now, 0.5 + 0.5 * vel, grp.light_order);
         }
     }
 
@@ -1707,16 +1740,17 @@ impl Game {
             match self.expected_time(self.cursor) {
                 Some(exp) => {
                     let dt = exp - now;
-                    let v = fade_level(dt, self.approach_time());
-                    let base = g.color.lerp(Rgb::WHITE, 0.3 * v).scale(v);
-                    if dt.abs() < 0.07 || dt < 0.0 { g.color.lerp(Rgb::WHITE, 0.6) } else { base }
+                    self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
                 }
                 // Nog geen tempo (eerste druk): rustig ademen.
                 None => {
                     let v = 0.45 + 0.55 * (0.5 + 0.5 * ((now * 3.0) as f32).sin());
-                    g.color.lerp(Rgb::WHITE, 0.3).scale(v)
+                    self.settings.guide_colors.approach.unwrap_or_else(|| g.color.lerp(Rgb::WHITE, 0.3)).scale(v)
                 }
             }
+        } else if self.settings.guide_colors.approach.is_some() || self.settings.guide_colors.hit.is_some() {
+            let dt = self.expected_time(self.cursor).map_or(self.approach_time() * 0.25, |exp| exp - now);
+            self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
         } else {
             // Knippert wit, sneller en feller naarmate het moment nadert.
             let v = match self.expected_time(self.cursor) {
@@ -1743,14 +1777,7 @@ impl Game {
                 continue;
             }
             let dt = tg.time - t;
-            let c = if dt < -0.0 {
-                // Nu! (net voorbij): fel wit-gekleurd.
-                tg.color.lerp(Rgb::WHITE, 0.6)
-            } else {
-                let p = (1.0 - dt / ap).clamp(0.0, 1.0) as f32;
-                let base = tg.color.scale(0.12 + 0.88 * p * p);
-                if dt < 0.08 { base.lerp(Rgb::WHITE, 0.55) } else { base }
-            };
+            let c = self.settings.guide_colors.color(dt, ap, tg.color, tg.color.lerp(Rgb::WHITE, 0.6));
             f.set(tg.pad, c);
         }
     }
@@ -2215,7 +2242,14 @@ mod tests {
         {
             let m = &mut g.song.as_mut().unwrap().map;
             for i in 6..m.slices.len() {
-                m.groups.push(crate::song::map::Group { page: crate::song::map::UNPLACED, pad: Pad::grid(0, 0), color: crate::song::map::PLAIN, lights: Vec::new(), label: 0 });
+                m.groups.push(crate::song::map::Group {
+                    page: crate::song::map::UNPLACED,
+                    pad: Pad::grid(0, 0),
+                    color: crate::song::map::PLAIN,
+                    lights: Vec::new(),
+                    light_order: Default::default(),
+                    label: 0,
+                });
                 m.slices[i].group = m.groups.len() - 1;
             }
         }

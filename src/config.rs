@@ -3,9 +3,9 @@
 use crate::device::{ManualPorts, Model};
 use crate::game::record::RecQuantize;
 use crate::game::{ButtonMap, GameSettings, IdleStyle, Mode, Quantize};
-use crate::lights::ShowSettings;
 use crate::lights::fx::LightFx;
 use crate::lights::presets::{LightFavorite, UserPreset};
+use crate::lights::{LayerOrder, ShowSettings};
 use crate::song::kit::Zone;
 use crate::song::{Difficulty, LayoutStyle};
 use crate::util;
@@ -224,18 +224,18 @@ impl Config {
         self.favorites.contains(p)
     }
 
-    pub fn is_light_favorite(&self, layers: &[LightFx]) -> bool {
-        self.light_favorites.iter().any(|f| f.layers == layers)
+    pub fn is_light_favorite(&self, layers: &[LightFx], order: LayerOrder) -> bool {
+        self.light_favorites.iter().any(|f| f.layers == layers && f.order == order)
     }
 
-    pub fn toggle_light_favorite(&mut self, label: &str, layers: Vec<LightFx>) -> bool {
-        if let Some(i) = self.light_favorites.iter().position(|f| f.layers == layers) {
+    pub fn toggle_light_favorite(&mut self, label: &str, layers: Vec<LightFx>, order: LayerOrder) -> bool {
+        if let Some(i) = self.light_favorites.iter().position(|f| f.layers == layers && f.order == order) {
             self.light_favorites.remove(i);
             return false;
         }
         let name =
             std::iter::once(label.to_owned()).chain((2..).map(|i| format!("{label} ({i})"))).find(|name| self.light_favorites.iter().all(|f| f.name != *name)).unwrap_or_else(|| label.to_owned());
-        self.light_favorites.insert(0, LightFavorite { name, layers });
+        self.light_favorites.insert(0, LightFavorite { name, layers, order });
         true
     }
 
@@ -295,12 +295,14 @@ mod tests {
         let pulse = LightFx { pulse_rate: 2.0, ..LightFx::new(Shape::Pulse, Rgb::GREEN) };
         let original = vec![sweep, pulse];
         let faster = vec![LightFx { speed: 1.001, ..sweep }, pulse];
-        assert!(c.toggle_light_favorite("Sweep", original.clone()));
-        assert!(c.toggle_light_favorite("Sweep", faster.clone()));
+        assert!(c.toggle_light_favorite("Sweep", original.clone(), LayerOrder::Together));
+        assert!(c.toggle_light_favorite("Sweep", faster.clone(), LayerOrder::Together));
+        assert!(c.toggle_light_favorite("Sweep", original.clone(), LayerOrder::Sequential));
         assert_ne!(c.light_favorites[0].name, c.light_favorites[1].name);
         let mut reopened: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
         assert_eq!(reopened.light_favorites, c.light_favorites);
-        assert!(!reopened.toggle_light_favorite("Sweep", faster));
-        assert!(reopened.is_light_favorite(&original));
+        assert!(!reopened.toggle_light_favorite("Sweep", faster, LayerOrder::Together));
+        assert!(reopened.is_light_favorite(&original, LayerOrder::Together));
+        assert!(reopened.is_light_favorite(&original, LayerOrder::Sequential));
     }
 }

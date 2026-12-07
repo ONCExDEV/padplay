@@ -2,16 +2,16 @@
 
 use super::App;
 use super::pad_view::{self, PadOptions};
-use super::take::TakeReview;
+use super::take::{TakeReview, fmt_precise, recording_overview};
 use super::theme::{self, icon};
 use crate::analysis::stems::DrumKind;
 use crate::device::{Frame, Pad, Rgb};
-use crate::game::record::{RecQuantize, Recording};
+use crate::game::record::{Draft, RecQuantize, Recording};
 use crate::lights::presets::{self, Category};
 use crate::song::kit::{KitSource, Zone};
 use crate::song::map::{self, RecColor, RecordStyle};
 use crate::util::fmt_time;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, RichText, Sense, Vec2};
 
 /// Bovenste knop (0..8) die tijdens het opnemen de vorige druk weghaalt: de pijl naar links.
 const REC_BACK_BUTTON: u8 = 2;
@@ -58,18 +58,79 @@ impl App {
     // Opnemen
     // =====================================================================
 
+    fn draft_path(&self) -> Option<std::path::PathBuf> {
+        let s = self.game.song.as_ref()?;
+        Some(crate::util::sub_dir("recordings").join(format!("{}.json", s.key)))
+    }
+
+    fn load_recording_draft(&mut self) {
+        if self.editor.draft_checked {
+            return;
+        }
+        self.editor.draft_checked = true;
+        let Some(path) = self.draft_path() else { return };
+        let Some(draft) = crate::util::load_json::<Draft>(&path) else { return };
+        let Some(song) = &self.game.song else { return };
+        let blank = draft.blank;
+        if let Some(take) = draft.clone().into_take(song.analysis.duration) {
+            self.editor.saved_take = Some(draft);
+            self.editor.rec_page = take.presses.last().map_or(0, |p| p.1);
+            self.editor.take = Some(TakeReview::new(take, blank));
+        }
+    }
+
+    pub(super) fn save_recording_draft(&mut self) {
+        let Some(review) = &self.editor.take else { return };
+        if self.editor.saved_take.as_ref().is_some_and(|d| d.matches(&review.take, review.blank)) {
+            return;
+        }
+        let Some(path) = self.draft_path() else { return };
+        let draft = Draft::from_take(&review.take, review.blank);
+        match crate::util::save_json(&path, &draft) {
+            Ok(()) => self.editor.saved_take = Some(draft),
+            Err(e) => self.toast_bad(format!("Opnameconcept bewaren mislukt: {e}")),
+        }
+    }
+
+    pub(super) fn clear_recording_draft(&mut self) {
+        if let Some(path) = self.draft_path()
+            && let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.toast_bad(format!("Opnameconcept verwijderen mislukt: {e}"));
+        }
+        self.editor.saved_take = None;
+    }
+
+    fn recording_start(&self, analysis: &crate::analysis::Analysis) -> f64 {
+        self.editor
+            .rec_cursor
+            .or_else(|| {
+                let section = (!self.editor.rec_blank).then_some(self.editor.rec_section).flatten()?;
+                analysis.bars.get(analysis.sections.get(section)?.start_bar).copied()
+            })
+            .unwrap_or(0.0)
+    }
+
     fn start_recording(&mut self, now: f64) {
         if self.editor.take.is_some() {
             return;
         }
         let Some(s) = &self.game.song else { return };
-        let section = if self.editor.rec_blank { None } else { self.editor.rec_section };
-        let from = section.and_then(|i| s.analysis.sections.get(i)).and_then(|sec| s.analysis.bars.get(sec.start_bar)).copied().unwrap_or(0.0);
+        let from = self.recording_start(&s.analysis);
+        if from >= s.analysis.duration - 0.01 {
+            self.toast_info("Kies een startpunt vóór het einde van het liedje");
+            return;
+        }
         let count_in = if self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
+        self.editor.rec_page = if self.editor.rec_blank {
+            0
+        } else {
+            s.map.slices.iter().rev().filter(|slice| slice.start < from).find_map(|slice| s.map.groups.get(slice.group).filter(|g| g.placed()).map(|g| g.page)).unwrap_or(0)
+        };
         self.game.stop();
         self.editor.rec = Some(if self.cfg.rec_start_on_pad { Recording::on_first_pad(from) } else { Recording::new(from, now, count_in) });
         self.editor.rec_last_beat = None;
-        self.editor.rec_page = 0;
         self.editor.fx_engine.clear();
     }
 
@@ -108,25 +169,23 @@ impl App {
         let n = take.presses.len();
         let mut review = TakeReview::new(take, blank);
         if review.take.selected.is_none() && n > 0 {
-            review.take.selected = Some(0);
+            review.take.selected = Some(n - 1);
         }
         if let Some(i) = review.take.selected {
             self.editor.rec_page = review.take.presses[i].1;
         }
         self.editor.take = Some(review);
+        self.save_recording_draft();
         self.toast_info(format!("{n} drukken · kijk de opname na en klik Toepassen"));
     }
 
-    /// Opname afronden zonder nakijken (bij wisselen van liedje of versie): loopt er een opname,
-    /// dan stopt die, en een opname die nog nagekeken werd wordt toegepast. Zo gaat er niets
-    /// verloren.
+    /// Bewaar voor wisselen van liedje of versie het concept, zodat het later kan worden hervat.
     pub(super) fn settle_recording(&mut self, now: f64) {
         if self.editor.rec.is_some() {
             self.stop_recording(now);
         }
-        if self.editor.take.is_some() {
-            self.apply_take();
-        }
+        self.save_recording_draft();
+        self.take_stop_play();
     }
 
     /// De nagekeken opname in de indeling zetten (of als nieuwe versie bij een lege Launchpad).
@@ -139,6 +198,7 @@ impl App {
         let take = &rv.take;
         let n = take.presses.len();
         if n == 0 {
+            self.clear_recording_draft();
             self.toast_info("Geen drukken over · er is niets veranderd");
             return;
         }
@@ -147,6 +207,7 @@ impl App {
             let built = self.game.song.as_ref().and_then(|s| crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &take.presses, take.end, self.cfg.rec_style));
             match built {
                 Some(m) => {
+                    self.clear_recording_draft();
                     self.editor.rec_blank = false;
                     let name = self.versions.add_recording(m.clone());
                     self.apply_map(m);
@@ -155,7 +216,10 @@ impl App {
                     self.game.reset();
                     self.toast_good(format!("'{name}' opgenomen · {n} drukken"));
                 }
-                None => self.toast_bad("Opname kon niet worden toegepast"),
+                None => {
+                    self.editor.take = Some(rv);
+                    self.toast_bad("Opname kon niet worden toegepast");
+                }
             }
             return;
         }
@@ -171,6 +235,7 @@ impl App {
             }
         });
         if ok {
+            self.clear_recording_draft();
             self.save_map();
             if let Some(s) = &self.game.song
                 && self.versions.sync_active(&s.map)
@@ -180,6 +245,7 @@ impl App {
             self.game.reset();
             self.toast_good(format!("Opname toegepast · {n} drukken"));
         } else {
+            self.editor.take = Some(rv);
             self.toast_bad("Opname kon niet worden toegepast");
         }
     }
@@ -285,9 +351,11 @@ impl App {
     }
 
     pub(super) fn record_view(&mut self, ui: &mut egui::Ui, now: f64) {
+        self.load_recording_draft();
         self.update_recording(now);
         if self.editor.rec.is_none() && self.editor.take.is_some() {
             self.take_view(ui, now);
+            self.save_recording_draft();
             return;
         }
         let events = std::mem::take(&mut self.studio_events);
@@ -298,9 +366,10 @@ impl App {
             }
         }
         let avail = ui.available_size();
-        let grid = (avail.y - 150.0).min(avail.x * 0.5).clamp(240.0, 560.0);
+        let grid = (avail.y - 220.0).min(avail.x * 0.5).clamp(210.0, 560.0);
         // ---- Kop: instellingen en knop ----
         let mut toggle = false;
+        let mut resume = None;
         let mut back = false;
         let mut cancel_blank = false;
         let blank = self.editor.rec_blank;
@@ -310,6 +379,13 @@ impl App {
                 let rec = self.editor.rec.is_some();
                 if theme::record_button(ui, if rec { "Stop" } else { "Opnemen" }, rec, now).clicked() {
                     toggle = true;
+                }
+                if !rec
+                    && !blank
+                    && let Some(from) = self.game.song.as_ref().and_then(|s| s.map.recording_resume_at(s.analysis.duration))
+                    && theme::button(ui, icon::RECORD, &format!("Verder vanaf {}", fmt_precise(from))).on_hover_text("Neem verder op in de bestaande indeling").clicked()
+                {
+                    resume = Some(from);
                 }
                 let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
                 if rec {
@@ -342,7 +418,9 @@ impl App {
                     let cur = secs.iter().find(|(i, _)| *i == self.editor.rec_section).map(|(_, n)| n.clone()).unwrap_or_else(|| "Begin".into());
                     egui::ComboBox::from_id_salt("rec_from").width(170.0).selected_text(cur).show_ui(ui, |ui| {
                         for (i, name) in &secs {
-                            ui.selectable_value(&mut self.editor.rec_section, *i, name);
+                            if ui.selectable_value(&mut self.editor.rec_section, *i, name).clicked() {
+                                self.editor.rec_cursor = None;
+                            }
                         }
                     });
                     ui.add_space(8.0);
@@ -415,6 +493,10 @@ impl App {
                 self.start_recording(now);
             }
         }
+        if let Some(from) = resume {
+            self.editor.rec_cursor = Some(from);
+            self.start_recording(now);
+        }
         ui.add_space(12.0);
         // ---- Raster ----
         let Some(s) = &self.game.song else { return };
@@ -467,21 +549,20 @@ impl App {
         let opts = PadOptions::default();
         let t = self.rec_time(now);
         let dur = s.analysis.duration;
-        let presses: Vec<f64> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| p.0).collect()).unwrap_or_default();
-        let punch_tail: Vec<f64> = self.editor.rec.as_ref().and_then(|r| r.punch.as_ref().map(|t| t.presses.iter().map(|p| p.0).filter(|x| *x > r.from).collect())).unwrap_or_default();
+        let rec = self.editor.rec.as_ref();
+        let presses = rec.map_or(&[][..], |r| r.presses.as_slice());
+        let press_count = presses.len();
+        let start = self.recording_start(&s.analysis);
+        let cursor = rec.map_or(start, |r| if r.started { t.unwrap_or(r.from) } else { r.from });
+        let range = rec.map(|r| (r.from, cursor.max(r.from)));
+        ui.label(theme::dim(format!("{} / {}", fmt_precise(cursor), fmt_precise(dur))));
+        if let Some(time) = recording_overview(ui, &s.analysis, cursor, range, presses, rec.is_some()) {
+            self.editor.rec_cursor = Some(time);
+        }
+        ui.add_space(12.0);
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         let section_name = t.and_then(|tt| s.analysis.section_at_bar(s.analysis.bar_at(tt.max(0.0)))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.name.clone()).unwrap_or_default();
         let beat = s.analysis.beat_period();
-        let bands: Vec<(f64, f64, Color32)> = s
-            .analysis
-            .sections
-            .iter()
-            .map(|sec| {
-                let a = s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0);
-                let b = s.analysis.bar_end(sec.end_bar.saturating_sub(1));
-                (a, b, theme::led(s.map.label_colors.get(sec.label).copied().unwrap_or_default()))
-            })
-            .collect();
         self.studio_frame = Some(self.studio_device(&frame, page, !blank, &dev_extra, now));
         ui.horizontal_top(|ui| {
             let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
@@ -513,41 +594,16 @@ impl App {
                                 ui.painter().circle_filled(rr.center(), 6.0, theme::REC.gamma_multiply(a));
                                 ui.label(RichText::new("OPNAME").family(theme::semibold()).color(theme::REC));
                             });
-                            ui.label(RichText::new(fmt_time(tt.max(0.0))).size(40.0).family(theme::semibold()).color(theme::TEXT()));
-                            ui.label(theme::dim(format!("{section_name} · pagina {} · {} drukken", page + 1, presses.len())));
+                            ui.label(RichText::new(fmt_precise(tt.max(0.0))).size(40.0).family(theme::semibold()).color(theme::TEXT()));
+                            ui.label(theme::dim(format!("{section_name} · pagina {} · {press_count} drukken", page + 1)));
                         }
                         _ => {
                             ui.label(theme::strong(if blank { "Lege Launchpad" } else { "Klaar" }).size(16.0));
-                            ui.label(theme::small_label(if blank { "Vanaf het begin · wordt een nieuwe versie" } else { "Over je huidige indeling heen" }));
+                            ui.label(theme::small_label("Klik op de golfvorm om je startpunt te kiezen"));
                         }
                     }
                 });
                 ui.add_space(12.0);
-                // Tijdlijn met de drukken.
-                let w = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
-                let inner = rect.shrink2(Vec2::new(12.0, 12.0));
-                for &(a, b, c) in &bands {
-                    let x0 = inner.left() + (a / dur) as f32 * inner.width();
-                    let x1 = inner.left() + (b / dur) as f32 * inner.width();
-                    p.rect_filled(Rect::from_min_max(Pos2::new(x0, inner.bottom() - 3.0), Pos2::new(x1 - 1.0, inner.bottom())), 1.0, c.gamma_multiply(0.7));
-                }
-                for pt in &presses {
-                    let x = inner.left() + (*pt / dur) as f32 * inner.width();
-                    p.line_segment([Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom() - 6.0)], Stroke::new(1.5, theme::REC));
-                }
-                // Opnieuw inspelen: wat na je stop blijft staan, zwak erachter.
-                for pt in &punch_tail {
-                    let x = inner.left() + (*pt / dur) as f32 * inner.width();
-                    p.line_segment([Pos2::new(x, inner.top() + 8.0), Pos2::new(x, inner.bottom() - 6.0)], Stroke::new(1.0, theme::FAINT()));
-                }
-                if let Some(tt) = t {
-                    let x = inner.left() + (tt.clamp(0.0, dur) / dur) as f32 * inner.width();
-                    p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(2.0, theme::TEXT()));
-                }
-                p.text(rect.right_top() + Vec2::new(-12.0, 10.0), Align2::RIGHT_TOP, fmt_time(dur), FontId::proportional(10.5), theme::FAINT());
             });
         });
     }
