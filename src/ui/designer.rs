@@ -197,7 +197,7 @@ impl App {
                                     }
                                 });
                             });
-                            favorite = light_favorite_button(ui, self.cfg.is_light_favorite(std::slice::from_ref(&d.fx)));
+                            favorite = light_favorite_button(ui, self.cfg.is_light_favorite(std::slice::from_ref(&d.fx), Default::default()));
                         });
                         ui.add_space(12.0);
                         ui.label(theme::overline("Mijn presets"));
@@ -277,7 +277,7 @@ impl App {
         }
         if favorite && let Some(d) = &self.designer {
             let label = if d.name.trim().is_empty() { format!("{} · {}×", d.fx.shape.name(), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
-            self.toggle_light_favorite(&label, vec![d.fx]);
+            self.toggle_light_favorite(&label, vec![d.fx], Default::default());
         }
         if save && let Some(d) = &self.designer {
             let name = d.name.trim().to_string();

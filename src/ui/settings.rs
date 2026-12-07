@@ -5,7 +5,7 @@ use super::App;
 use super::theme::{self, ThemeMode, icon};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{LinkState, ManualPorts, Model, Rgb};
-use crate::game::{ButtonAction, ButtonMap, HintStyle, IdleStyle};
+use crate::game::{ButtonAction, ButtonMap, GuideColors, HintStyle, IdleStyle};
 use crate::song::LayoutStyle;
 use eframe::egui::{self, RichText};
 
@@ -70,6 +70,30 @@ fn switch(ui: &mut egui::Ui, label: &str, help: &str, value: &mut bool) {
     row(ui, label, help, |ui| {
         theme::toggle(ui, value);
     });
+}
+
+pub(super) fn guide_color_settings(ui: &mut egui::Ui, colors: &mut GuideColors) -> bool {
+    let before = *colors;
+    for (label, value, default) in [("Aanloopkleur", &mut colors.approach, Rgb::CYAN), ("Tweede kleur vlak vóór de druk", &mut colors.hit, Rgb::WHITE)] {
+        let mut enabled = value.is_some();
+        switch(ui, label, "", &mut enabled);
+        if enabled {
+            let c = value.get_or_insert(default);
+            ui.horizontal(|ui| {
+                ui.label(theme::small_label("Kleur"));
+                let mut rgb = [c.r, c.g, c.b];
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    *c = Rgb::new(rgb[0], rgb[1], rgb[2]);
+                }
+            });
+        } else {
+            *value = None;
+        }
+    }
+    if colors.hit.is_some() {
+        ui.add(egui::Slider::new(&mut colors.hit_ms, 30..=500).suffix(" ms")).on_hover_text("Hoe vroeg de overgang naar de tweede kleur begint");
+    }
+    before != *colors
 }
 
 /// Groep rijen in een kaart met een klein kopje.
@@ -357,6 +381,9 @@ impl App {
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
             switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);
             switch(ui, "Snel herhalen", "Nog een keer op de pad van het vorige stukje speelt dat stukje opnieuw, zonder fout", &mut gs.retrigger);
+        });
+        group(ui, "Kleuren van de aanwijzing", |ui| {
+            guide_color_settings(ui, &mut self.cfg.game.guide_colors);
         });
         group(ui, "Timing", |ui| {
             let gs = &mut self.cfg.game;

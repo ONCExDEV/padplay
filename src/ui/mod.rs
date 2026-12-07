@@ -6,6 +6,7 @@ mod designer;
 mod drawing;
 mod edge_panel;
 mod editor;
+mod fx_search;
 mod library;
 mod pad_view;
 mod play;
@@ -496,7 +497,7 @@ impl App {
             let job = self.load_job.take().unwrap();
             match res {
                 Ok(song) => {
-                    // Een opname die nog nagekeken werd gaat eerst in het vorige liedje.
+                    // Het opnameconcept blijft bij het vorige liedje.
                     let now = self.now();
                     self.settle_recording(now);
                     // Versies van dit liedje (de loader zette de actieve versie al klaar).
@@ -526,10 +527,10 @@ impl App {
                     self.editor.sub = sub;
                     self.result_handled = false;
                     self.finished_at = None;
-                    if self.cfg.scroll_title && !job.autostart {
+                    if self.tab != Tab::Studio && self.cfg.scroll_title && !job.autostart {
                         self.device.scroll_text(&title, Rgb::new(52, 211, 153), false, 6);
                     }
-                    if job.autostart {
+                    if self.tab != Tab::Studio && job.autostart {
                         let now = self.now();
                         self.game.start(now);
                     }
@@ -643,14 +644,17 @@ impl App {
     /// Laat de Studio de Launchpad overnemen (voorbeeld van lichten, pads kiezen, opnemen)? In de
     /// Studio hoort de Launchpad altijd bij de Studio; een lopend spel is dan gepauzeerd.
     fn studio_owns_device(&self) -> bool {
-        self.tab == Tab::Studio && self.game.song.is_some()
+        self.tab == Tab::Studio
     }
 
     /// Bij het openen van de Studio een lopend spel pauzeren, zodat drukken en geluid niet
     /// meer naar Spelen gaan. Verder spelen kan daarna gewoon in Spelen.
     fn pause_game_for_studio(&mut self, now: f64) {
-        if self.tab == Tab::Studio && self.prev_tab != Tab::Studio && self.game.running && !self.game.paused {
-            self.game.toggle_pause(now);
+        if self.studio_owns_device() && self.prev_tab != Tab::Studio {
+            self.device.stop_text();
+            if self.game.running && !self.game.paused {
+                self.game.toggle_pause(now);
+            }
         }
         self.prev_tab = self.tab;
     }
@@ -675,7 +679,7 @@ impl App {
         self.projects_tick();
         for ev in self.device.poll_events() {
             // Teken-editor open: pads op de Launchpad tekenen mee.
-            if self.drawer_event(ev) {
+            if studio && self.drawer_event(ev) {
                 continue;
             }
             if self.project_hw_event(ev) {
@@ -691,35 +695,15 @@ impl App {
         }
         self.handle_actions();
         self.game.update(now);
-        let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
-        let (mut dev, scr) = self.game.render(now, (level * 1.6).min(1.0));
-        if let Some(f) = self.designer_frame(now) {
-            // De licht-ontwerper laat het effect ook op de echte Launchpad zien.
-            dev = f;
-        } else if let Some(f) = self.drawer_frame(now) {
-            // De teken-editor laat de tekening op de Launchpad zien.
-            for p in Pad::all_grid() {
-                dev.set(p, f.get(p));
-            }
-        } else if studio && let Some(f) = &self.studio_frame {
-            // Bovenrij en logo van het spel houden, het speelveld uit de Studio.
-            for p in Pad::all_grid() {
-                dev.set(p, f.get(p));
-            }
-            for i in 0..8 {
-                dev.set(Pad::right(i), f.get(Pad::right(i)));
-                // Knoppen die de Studio zelf gebruikt (zoals ← tijdens het opnemen).
-                if !f.get(Pad::top(i)).is_off() {
-                    dev.set(Pad::top(i), f.get(Pad::top(i)));
-                }
-            }
-            // Eigen randlicht op het logo.
-            let logo = Pad::new(9, 9);
-            if !f.get(logo).is_off() {
-                dev.set(logo, f.get(logo));
-            }
-        }
-        if now < self.test_lights_until {
+        let (mut dev, scr) = if studio {
+            // Studio levert een volledig beeld, inclusief uitgeschakelde randknoppen.
+            let frame = self.designer_frame(now).or_else(|| self.drawer_frame(now)).or_else(|| self.studio_frame.clone()).unwrap_or_default();
+            (frame, Frame::default())
+        } else {
+            let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
+            self.game.render(now, (level * 1.6).min(1.0))
+        };
+        if self.tab == Tab::Settings && now < self.test_lights_until {
             test_pattern(&mut dev, now);
         }
         // Een geopend project (of de hardwaretest) stuurt de lampjes zelf, met paletkleuren.
@@ -746,7 +730,7 @@ impl App {
             } else {
                 self.new_record = false;
             }
-            if self.status.connected.is_some() && self.cfg.scroll_title {
+            if !studio && self.status.connected.is_some() && self.cfg.scroll_title {
                 let grade = self.game.stats.grade();
                 let txt = if self.game.stats.total() > 0 { format!("{grade} {}", self.game.stats.score) } else { "Klaar!".into() };
                 self.device.scroll_text(&txt, Rgb::new(52, 211, 153), false, 5);
@@ -1287,6 +1271,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let now = self.now();
+        self.settle_recording(now);
         if let Some(s) = &self.game.song {
             self.versions.sync_active(&s.map);
             self.versions.save(&s.key);

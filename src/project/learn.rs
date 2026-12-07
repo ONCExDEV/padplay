@@ -14,6 +14,9 @@ pub const CHORD_BEATS: f64 = 0.0625;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LearnOptions {
+    /// Wordt door de app gedeeld met Spelen.
+    #[serde(skip)]
+    pub guide_colors: crate::game::GuideColors,
     /// "Wacht op mij": de stip blijft staan tot je de juiste pads drukt.
     pub wait: bool,
     /// Paletkleur van de huidige stip; `None` = de kleur van het project.
@@ -32,7 +35,7 @@ pub struct LearnOptions {
 
 impl Default for LearnOptions {
     fn default() -> Self {
-        Self { wait: false, guide_color: None, next_color: None, wrong_flash: true, lights_learn: true, lights_auto: true, guide_auto: false }
+        Self { wait: false, guide_colors: Default::default(), guide_color: None, next_color: None, wrong_flash: true, lights_learn: true, lights_auto: true, guide_auto: false }
     }
 }
 

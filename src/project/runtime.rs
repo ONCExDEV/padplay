@@ -15,7 +15,7 @@ use super::model::*;
 use crate::audio::SongBuffer;
 use crate::audio::engine::{Due, EngineRemote, GROUP_PROJECT_FIRST, GROUP_PROJECT_LAST, OWNER_PROJECT, PlayOpts};
 use crate::device::palette::palette_rgb;
-use crate::device::{DeviceLink, Frame, PadEvent, PaletteLayer, TimedPadEvent};
+use crate::device::{DeviceLink, Frame, Pad, PadEvent, PaletteLayer, Rgb, TimedPadEvent};
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use std::collections::{BinaryHeap, HashMap};
 use std::path::PathBuf;
@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 const LOOKAHEAD: Duration = Duration::from_millis(30);
 /// Wachttijd voor automatisch spelen/leren begint.
 const LEAD_IN: Duration = Duration::from_millis(600);
+const GUIDE_APPROACH: f64 = 1.2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -77,6 +78,8 @@ pub struct View {
     pub beat: f64,
     pub length_beats: f64,
     pub frame: Frame,
+    /// Naderende stippen voor de schermweergave (pad, voortgang, kleur).
+    pub guide_dots: Vec<(Pad, f32, Rgb)>,
     /// Knop → verwerkt (ms), alleen echte en schermknoppen.
     pub input: Latency,
     pub audio_latency_ms: f64,
@@ -1262,13 +1265,30 @@ impl Rt {
     /// Knippert of pulseert er een lampje (ook kort rood na een verkeerde druk), of loopt er een
     /// stip mee in de tijd?
     fn animating(&self) -> bool {
-        self.fx.iter().any(|f| *f != Fx::None) || self.wrong.iter().any(Option::is_some) || (self.mode == Mode::Autoplay && self.learn.guide_auto && self.run_start.is_some())
+        self.fx.iter().any(|f| *f != Fx::None)
+            || self.wrong.iter().any(Option::is_some)
+            || (self.mode == Mode::Learn || self.mode == Mode::Autoplay && self.learn.guide_auto) && self.run_start.is_some()
     }
 
     /// Tel van de lopende tijdlijn (negatief tijdens het aftellen).
     fn run_beat(&self) -> Option<f64> {
         let s = self.run_start?;
         Some(if self.now >= s { self.now.duration_since(s).as_secs_f64() / self.spb() } else { -(s.duration_since(self.now).as_secs_f64() / self.spb()) })
+    }
+
+    fn learn_approach(&self) -> Option<(&Step, f64)> {
+        if self.mode != Mode::Learn || self.wait {
+            return None;
+        }
+        let beat = self.run_beat()?;
+        let step = self.steps.get(self.steps.partition_point(|s| s.beat <= beat))?;
+        let dt = (step.beat - beat) * self.spb();
+        (dt <= GUIDE_APPROACH).then_some((step, dt))
+    }
+
+    fn approach_color(&self, dt: f64) -> Rgb {
+        let base = palette_rgb(self.guide_color());
+        self.learn.guide_colors.color(dt, GUIDE_APPROACH, base, base)
     }
 
     /// Paletkleuren van de huidige en de volgende stip per noot (0 = geen).
@@ -1391,6 +1411,7 @@ impl Rt {
         let mut pal: PaletteLayer = [0; 100];
         let beat = self.fx_beat();
         let (cur, next) = self.guides();
+        let approach = self.learn_approach();
         // Lichteffecten van het project uit: alleen de stippen (en rood bij een fout).
         let lights = match self.mode {
             Mode::Learn => self.learn.lights_learn,
@@ -1415,6 +1436,17 @@ impl Rt {
             }
             if self.wrong[i].is_some_and(|w| self.now.saturating_duration_since(w) < WRONG_FLASH) {
                 (c, pulse) = (WRONG_COLOR, false);
+            } else if cur[i] != 0 && self.mode == Mode::Learn && (self.learn.guide_colors.hit.is_some() || self.learn.guide_colors.approach.is_some()) {
+                pal[pad.index()] = crate::device::grid::NO_PALETTE;
+                frame.set(pad, self.approach_color(0.0));
+                continue;
+            } else if cur[i] == 0
+                && let Some((step, dt)) = approach
+                && step.notes.contains(&n)
+            {
+                pal[pad.index()] = crate::device::grid::NO_PALETTE;
+                frame.set(pad, self.approach_color(dt));
+                continue;
             }
             if pulse && c != 0 {
                 // Pulseren: dezelfde kleur, gedimd buiten het palet om.
@@ -1459,11 +1491,22 @@ impl Rt {
         }
         self.last_view = now;
         let beat = self.run_start.map(|s| now.saturating_duration_since(s).as_secs_f64() / self.spb()).unwrap_or(0.0);
+        let mut guide_dots = Vec::new();
+        if self.mode == Mode::Learn {
+            let (current, _) = self.guides();
+            guide_dots.extend(current.iter().enumerate().filter(|&(_, &color)| color != 0).filter_map(|(n, _)| note_to_pad(n as u8)).map(|pad| (pad, 1.0, self.approach_color(0.0))));
+            if let Some((step, dt)) = self.learn_approach() {
+                let progress = (1.0 - dt / GUIDE_APPROACH).clamp(0.0, 1.0) as f32;
+                let color = self.approach_color(dt);
+                guide_dots.extend(step.notes.iter().copied().filter(|&n| current[usize::from(n) & 0x7f] == 0).filter_map(note_to_pad).map(|pad| (pad, progress, color)));
+            }
+        }
         if let Ok(mut v) = self.view.lock() {
             if let Some(f) = frame {
                 v.frame = f;
             }
             v.page = self.page;
+            v.guide_dots = guide_dots;
             v.mode = self.mode;
             let progress = self.learn_progress();
             v.running = self.run_start.is_some() || progress.is_some_and(|(s, n)| s < n);
@@ -2311,6 +2354,31 @@ mod tests {
         rt.process(t + LEAD_IN + Duration::from_millis(50));
         assert_eq!(pal(&rt, 36), 3);
         assert_eq!(pal(&rt, 37), 0, "de volgende stap is 36 nog een keer, niet 37");
+    }
+
+    #[test]
+    fn timed_learn_ramps_on_screen_and_device_before_the_press() {
+        let guide_colors = crate::game::GuideColors { approach: Some(Rgb::BLUE), hit: Some(Rgb::GREEN), hit_ms: 100 };
+        let mut rt = learn_rt(&[(4.0, 36)], LearnOptions { guide_colors, lights_learn: false, ..LearnOptions::default() });
+        let t = Instant::now();
+        let target = t + LEAD_IN + Duration::from_secs(2);
+        rt.start(Mode::Learn, t);
+        rt.process(t);
+        assert!(shown(&rt, 36).is_off());
+        rt.process(target - Duration::from_millis(900));
+        let early = shown(&rt, 36);
+        assert!(early.b > 0 && early.g == 0);
+        rt.process(target - Duration::from_millis(250));
+        assert!(shown(&rt, 36).b > early.b);
+        assert_eq!(pal(&rt, 36), crate::device::grid::NO_PALETTE);
+        rt.process(target - Duration::from_millis(40));
+        let transition = shown(&rt, 36);
+        assert!(transition.g > 0 && transition.b > 0);
+        assert_eq!(rt.view.lock().unwrap().guide_dots[0].2, transition);
+        rt.process(target);
+        assert_eq!(shown(&rt, 36), Rgb::GREEN);
+        rt.process(target + Duration::from_millis(400));
+        assert!(shown(&rt, 36).is_off());
     }
 
     #[test]

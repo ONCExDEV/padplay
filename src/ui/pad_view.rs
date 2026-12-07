@@ -187,8 +187,7 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         let ring = cell * (0.48 + 1.3 * (1.0 - p));
         let alpha = (0.35 + 0.65 * p).min(1.0);
         painter.circle_stroke(center, ring, Stroke::new(2.5 + 2.0 * p, g.color.gamma_multiply(alpha)));
-        painter.circle_filled(center, cell * (0.16 + 0.06 * p), Color32::WHITE);
-        painter.circle_stroke(center, cell * (0.16 + 0.06 * p), Stroke::new(2.0, g.color));
+        painter.circle_filled(center, cell * (0.16 + 0.06 * p), g.color);
     }
 
     // Muis: indrukken / loslaten / slepen. Op gebeurtenissen gebaseerd, zodat ook een

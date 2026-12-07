@@ -669,7 +669,7 @@ impl App {
         });
         ui.add_space(12.0);
         if self.projects.show_learn {
-            if learn_settings(ui, &mut self.cfg.learn) {
+            if learn_settings(ui, &mut self.cfg.learn, &mut self.cfg.game.guide_colors) {
                 self.cfg.save();
             }
             ui.add_space(12.0);
@@ -681,7 +681,8 @@ impl App {
         let mut pad_events: Vec<PadEvent> = Vec::new();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                let opts = PadOptions::default();
+                let guides: Vec<_> = view.guide_dots.iter().map(|&(pad, progress, color)| pad_view::Guide { pad, progress, color: theme::led(color) }).collect();
+                let opts = PadOptions { guides: &guides, ..Default::default() };
                 let r = pad_view::launchpad(ui, &view.frame, pad_size, &mut self.projects.pad_state, &opts);
                 for p in r.pressed {
                     pad_events.push(PadEvent { pad: p, pressed: true, velocity: 100 });
@@ -704,9 +705,10 @@ impl App {
         });
 
         if let Some(p) = &self.projects.player {
-            if self.projects.sent_learn != Some(self.cfg.learn) {
-                p.set_learn(self.cfg.learn);
-                self.projects.sent_learn = Some(self.cfg.learn);
+            let learn = LearnOptions { guide_colors: self.cfg.game.guide_colors, ..self.cfg.learn };
+            if self.projects.sent_learn != Some(learn) {
+                p.set_learn(learn);
+                self.projects.sent_learn = Some(learn);
             }
             for ev in pad_events {
                 p.pad(ev);
@@ -924,7 +926,7 @@ fn toggle_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) -> bool 
 }
 
 /// Instellingen voor Leren en Automatisch. Geeft `true` als er iets veranderde.
-fn learn_settings(ui: &mut egui::Ui, o: &mut LearnOptions) -> bool {
+fn learn_settings(ui: &mut egui::Ui, o: &mut LearnOptions, colors: &mut crate::game::GuideColors) -> bool {
     let mut changed = false;
     theme::card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -951,6 +953,8 @@ fn learn_settings(ui: &mut egui::Ui, o: &mut LearnOptions) -> bool {
             ui.add_space(6.0);
             ui.label(theme::small_label("Volgende stip"));
             changed |= dot_color_row(ui, &mut o.next_color, "Uit");
+            ui.add_space(8.0);
+            changed |= super::settings::guide_color_settings(ui, colors);
 
             let ui = &mut cols[2];
             ui.label(theme::overline("Automatisch"));

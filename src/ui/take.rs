@@ -11,7 +11,7 @@ use super::pad_view::{self, PadOptions};
 use super::theme::{self, icon};
 use crate::device::{Frame, Pad, Rgb};
 use crate::game::record::{self, Press, RecQuantize, Recording, Take};
-use crate::lights::{LightFx, Shape};
+use crate::lights::{LayerOrder, LightFx, Shape};
 use crate::song::map;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -49,16 +49,67 @@ pub(super) struct TakeReview {
 
 impl TakeReview {
     pub fn new(take: Take, blank: bool) -> Self {
-        let cursor = take.from;
+        let cursor = take.end;
         Self { take, blank, play: None, lit: None, cursor, confirm_discard: false, pad_mode: PadMode::default(), drag: None, scroll_to: true }
     }
 }
 
 /// Tijd tot op honderdsten: 1:23.45
-fn fmt_precise(t: f64) -> String {
+pub(super) fn fmt_precise(t: f64) -> String {
     let t = t.max(0.0);
     let m = (t / 60.0).floor();
     format!("{}:{:05.2}", m as u64, t - m * 60.0)
+}
+
+/// Volledige golfvorm met opnamemarkers, afspeelkop en een tijdschaal.
+pub(super) fn recording_overview(ui: &mut egui::Ui, analysis: &crate::analysis::Analysis, cursor: f64, range: Option<(f64, f64)>, presses: &[Press], recording: bool) -> Option<f64> {
+    let duration = analysis.duration.max(0.01);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), if recording { Sense::hover() } else { Sense::click_and_drag() });
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
+    let inner = rect.shrink2(Vec2::new(12.0, 7.0));
+    let x = |t: f64| inner.left() + (t.clamp(0.0, duration) / duration) as f32 * inner.width();
+    let at = |px: f32| ((px - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration;
+    let lane_bottom = inner.bottom() - 15.0;
+    let mid = (inner.top() + lane_bottom) / 2.0;
+    let highlight = if recording { theme::REC } else { theme::ACCENT() };
+    if let Some((from, end)) = range {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x(from), inner.top()), Pos2::new(x(end), lane_bottom)), 2.0, highlight.gamma_multiply(0.12));
+        painter.line_segment([Pos2::new(x(from), lane_bottom), Pos2::new(x(end), lane_bottom)], Stroke::new(2.0, highlight));
+    }
+    let samples = &analysis.waveform;
+    let columns = ((inner.width() / 2.0) as usize).clamp(1, 2000).min(samples.len());
+    for column in 0..columns {
+        let start = column * samples.len() / columns;
+        let end = (column + 1) * samples.len() / columns;
+        let peak = samples[start..end].iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
+        let t = (column as f64 + 0.5) * duration / columns as f64;
+        let half = 1.0 + peak * (lane_bottom - inner.top()) * 0.46;
+        let color = if range.is_some_and(|(from, end)| (from..=end).contains(&t)) { highlight.gamma_multiply(0.75) } else { theme::MUTED().gamma_multiply(0.52) };
+        painter.line_segment([Pos2::new(x(t), mid - half), Pos2::new(x(t), mid + half)], Stroke::new(1.0, color));
+    }
+    for press in presses {
+        let px = x(press.0);
+        painter.line_segment([Pos2::new(px, lane_bottom - 7.0), Pos2::new(px, lane_bottom)], Stroke::new(1.5, highlight));
+    }
+    let divisions = (inner.width() / 100.0).floor().clamp(1.0, 12.0) as usize;
+    for i in 0..=divisions {
+        let t = duration * i as f64 / divisions as f64;
+        let align = if i == 0 {
+            Align2::LEFT_BOTTOM
+        } else if i == divisions {
+            Align2::RIGHT_BOTTOM
+        } else {
+            Align2::CENTER_BOTTOM
+        };
+        painter.text(Pos2::new(x(t), inner.bottom()), align, fmt_time(t), FontId::monospace(11.0), theme::MUTED());
+    }
+    let px = x(cursor);
+    painter.line_segment([Pos2::new(px, inner.top()), Pos2::new(px, lane_bottom + 2.0)], Stroke::new(2.0, theme::TEXT()));
+    if let Some(pos) = response.hover_pos() {
+        response.clone().on_hover_text(fmt_precise(at(pos.x)));
+    }
+    if !recording && (response.clicked() || response.dragged()) { response.interact_pointer_pos().map(|pos| at(pos.x)) } else { None }
 }
 
 /// Afstand in pixels waarbinnen je een druk in de tijdlijn pakt.
@@ -93,11 +144,12 @@ impl App {
             let fx = LightFx::new(Shape::Ripple, if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color });
             self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
         } else {
-            self.editor.fx_engine.trigger_layers(&layers, p.2, now, 1.0);
+            let order = self.game.song.as_ref().and_then(|s| s.map.group_at(p.1, p.2).map(|g| s.map.groups[g].light_order)).unwrap_or(LayerOrder::Together);
+            self.editor.fx_engine.trigger_ordered(&layers, p.2, now, 1.0, order);
         }
     }
 
-    fn take_stop_play(&mut self) {
+    pub(super) fn take_stop_play(&mut self) {
         let Some(rv) = &mut self.editor.take else { return };
         if rv.play.take().is_some()
             && let Some(a) = &self.game.audio
@@ -151,8 +203,8 @@ impl App {
             self.take_stop_play();
             return;
         }
-        let from = rv.take.selected.and_then(|i| rv.take.presses.get(i)).map(|p| p.0).unwrap_or(rv.take.from);
-        let end = rv.take.end;
+        let end = self.game.song.as_ref().map_or(rv.take.end, |s| s.analysis.duration);
+        let from = if rv.cursor >= end - 0.01 { rv.take.from } else { rv.cursor };
         self.take_play_range(from, end, now);
     }
 
@@ -276,6 +328,10 @@ impl App {
     /// Opnieuw inspelen vanaf druk `i` (of verder na het einde als `i` None is). Het liedje
     /// begint een paar tellen ervoor; wat je na het stoppen niet opnieuw speelde, blijft staan.
     fn take_punch(&mut self, i: Option<usize>, now: f64) {
+        self.take_record_from(i, false, now);
+    }
+
+    fn take_record_from(&mut self, i: Option<usize>, from_cursor: bool, now: f64) {
         let Some(s) = &self.game.song else { return };
         let dur = s.analysis.duration;
         let lead = (s.analysis.beat_period() * 2.0).max(0.8);
@@ -283,6 +339,7 @@ impl App {
         let Some(rv) = self.editor.take.take() else { return };
         let from = match i {
             Some(i) => rv.take.punch_start(i, lead),
+            None if from_cursor => rv.cursor.max(rv.take.from),
             None => rv.take.end,
         };
         if from >= dur - 0.25 {
@@ -293,7 +350,7 @@ impl App {
         if let Some(a) = &self.game.audio {
             a.stop_all();
         }
-        let page = i.or(rv.take.presses.len().checked_sub(1)).and_then(|k| rv.take.presses.get(k)).map(|p| p.1).unwrap_or(0);
+        let page = i.or_else(|| rv.take.at_time(from)).and_then(|k| rv.take.presses.get(k)).map(|p| p.1).unwrap_or(0);
         self.editor.rec_blank = rv.blank;
         self.editor.rec_page = page;
         self.editor.rec_last_beat = None;
@@ -311,6 +368,7 @@ impl App {
         }
         self.take_stop_play();
         self.editor.take = None;
+        self.clear_recording_draft();
         self.editor.fx_engine.clear();
         self.toast_info("Opname weggegooid · de indeling is niet veranderd");
     }
@@ -377,6 +435,7 @@ impl App {
             Undo,
             Redo,
             More,
+            FromCursor,
         }
         let mut act = Act::None;
         theme::card(ui, |ui| {
@@ -405,10 +464,7 @@ impl App {
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                if theme::button(ui, if playing { icon::STOP } else { icon::PLAY }, if playing { "Stop" } else { "Afspelen" })
-                    .on_hover_text("Speelt vanaf de gekozen druk met de lichten mee (spatie)")
-                    .clicked()
-                {
+                if theme::button(ui, if playing { icon::STOP } else { icon::PLAY }, if playing { "Stop" } else { "Afspelen" }).on_hover_text("Speelt vanaf de afspeelkop (spatie)").clicked() {
                     act = Act::Play;
                 }
                 ui.add_enabled_ui(can_undo, |ui| {
@@ -422,8 +478,11 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                if theme::button(ui, icon::RECORD, "Verder opnemen").on_hover_text("Na het einde van deze opname verder inspelen").clicked() {
+                if theme::primary_button(ui, icon::RECORD, "Verder opnemen").on_hover_text("Ga verder waar deze opname stopte").clicked() {
                     act = Act::More;
+                }
+                if theme::button(ui, icon::RECORD, "Vanaf afspeelkop").on_hover_text("Neem op vanaf de gekozen tijd. Eerdere drukken blijven staan.").clicked() {
+                    act = Act::FromCursor;
                 }
                 ui.add_space(12.0);
                 ui.label(theme::overline("Schuiven per"));
@@ -477,13 +536,29 @@ impl App {
                 self.take_punch(None, now);
                 return;
             }
+            Act::FromCursor => {
+                self.take_record_from(None, true, now);
+                return;
+            }
             Act::None => {}
+        }
+        ui.add_space(12.0);
+        let Some(rv) = &self.editor.take else { return };
+        let seek = self.game.song.as_ref().and_then(|song| {
+            ui.label(theme::dim(format!("{} / {}  ·  Opname tot {}", fmt_precise(rv.cursor), fmt_precise(song.analysis.duration), fmt_precise(rv.take.end))));
+            recording_overview(ui, &song.analysis, rv.cursor, Some((rv.take.from, rv.take.end)), &rv.take.presses, false)
+        });
+        if let Some(cursor) = seek {
+            self.take_stop_play();
+            if let Some(rv) = &mut self.editor.take {
+                rv.cursor = cursor;
+            }
         }
         ui.add_space(12.0);
 
         // ---- Raster ----
         let avail = ui.available_size();
-        let grid = (avail.y - 40.0).min(avail.x * 0.42).clamp(240.0, 520.0);
+        let grid = (avail.y - 40.0).min(avail.x * 0.42).clamp(200.0, 520.0);
         let page = self.editor.rec_page;
         let Some(rv) = &self.editor.take else { return };
         let presses = rv.take.presses.clone();

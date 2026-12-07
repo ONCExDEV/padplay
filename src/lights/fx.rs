@@ -816,6 +816,12 @@ pub struct LightFx {
     pub latch: u8,
     /// Nummer van de eigen tekening (alleen voor de vorm Tekening; 0 = geen).
     pub drawing: u32,
+    /// Overschrijf de kleuren van brandende cellen in het 8×8-beeld van deze laag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing_grid_color: Option<Rgb>,
+    /// Overschrijf de kleur van brandende randknoppen en het logo van deze laag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing_edge_color: Option<Rgb>,
 }
 
 impl Default for LightFx {
@@ -844,6 +850,8 @@ impl Default for LightFx {
             hue_drift: 0.0,
             latch: 0,
             drawing: 0,
+            drawing_grid_color: None,
+            drawing_edge_color: None,
         }
     }
 }
@@ -1247,7 +1255,8 @@ impl Instance {
             if c.is_off() || v <= 0.004 {
                 return Rgb::BLACK;
             }
-            let c = self.grade(c, e);
+            let override_color = if super::drawing::edge_slot_at(col.round() as i32, row.round() as i32).is_some() { self.fx.drawing_edge_color } else { self.fx.drawing_grid_color };
+            let c = self.grade(override_color.map_or(c, |color| color.scale(f32::from(c.max_channel()) / 255.0)), e);
             if self.fx.neon {
                 let (c, v) = neon(c, v.min(1.0));
                 return c.scale(v);
@@ -2581,6 +2590,29 @@ mod tests {
         // Onbekende tekening: niets, maar ook geen fout.
         let missing = Instance::new(LightFx::drawn(12345), (0.0, 0.0), 0.0, 1.0, 1, 0);
         assert!(missing.sample(0.0, 0.0, 0.1).is_off());
+    }
+
+    #[test]
+    fn drawing_layer_colors_are_independent_and_survive_saving() {
+        use super::super::drawing::{self, Drawing};
+        let mut d = Drawing::new("eigen randkleuren");
+        d.frames[0].set(1, 1, Rgb::WHITE);
+        d.frames[0].set_at(0, -1, Rgb::new(0, 100, 0));
+        d.frames[0].set_at(8, 0, Rgb::RED);
+        d.frames[0].set_at(8, -1, Rgb::RED);
+        drawing::register(&d);
+        let original = LightFx::drawn(d.id);
+        let variant = LightFx { drawing_grid_color: Some(Rgb::GREEN), drawing_edge_color: Some(Rgb::BLUE), ..original };
+        let saved: LightFx = serde_json::from_slice(&serde_json::to_vec(&variant).unwrap()).unwrap();
+        let sample = |fx| Instance::new(fx, (0.0, 0.0), 0.0, 1.0, 1, 0);
+        let recolored = sample(saved);
+        assert_eq!(recolored.sample(1.0, 1.0, 0.0), Rgb::GREEN);
+        assert_eq!(recolored.sample(0.0, -1.0, 0.0), Rgb::new(0, 0, 100));
+        assert_eq!(recolored.sample(8.0, 0.0, 0.0), Rgb::BLUE);
+        assert_eq!(recolored.sample(8.0, -1.0, 0.0), Rgb::BLUE);
+        assert!(recolored.sample(7.0, -1.0, 0.0).is_off());
+        assert_eq!(sample(original).sample(8.0, 0.0, 0.0), Rgb::RED);
+        assert_eq!(sample(original).sample(1.0, 1.0, 0.0), Rgb::WHITE);
     }
 
     #[test]
