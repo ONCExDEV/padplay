@@ -332,15 +332,22 @@ impl LightEngine {
         }
     }
 
-    /// De lopende effecten ook op de randknoppen laten zien (alsof het licht doorloopt over de rand).
-    pub fn render_edges(&self, frame: &mut Frame, now: f64) {
-        self.render_edges_of(frame, now, false);
+    /// Alleen het licht dat de lopende effecten op de randknoppen geven (`all` = ook doorlopend
+    /// licht van gewone effecten, anders alleen randlagen en getekend randlicht).
+    pub fn edge_light(&self, now: f64, all: bool) -> Frame {
+        let mut f = Frame::default();
+        self.render_edges_of(&mut f, now, !all);
+        f
     }
 
-    /// Alleen tekeningen met eigen randlicht (zoals lichtclips uit projecten) op de randknoppen en
-    /// het logo. Gebeurt altijd, ook zonder "doorlopen over de rand".
-    pub fn render_drawn_edges(&self, frame: &mut Frame, now: f64) {
-        self.render_edges_of(frame, now, true);
+    /// `edge_light` bij het beeld optellen.
+    pub fn add_edge_light(frame: &mut Frame, light: &Frame) {
+        for pad in edge::all() {
+            let c = light.get(pad);
+            if !c.is_off() {
+                frame.add(pad, c);
+            }
+        }
     }
 
     fn render_edges_of(&self, frame: &mut Frame, now: f64, drawn_only: bool) {

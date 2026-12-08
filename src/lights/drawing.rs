@@ -134,17 +134,28 @@ impl DrawFrame {
     }
 
     /// Alle aaneengesloten pads met dezelfde kleur als (col, row) een nieuwe kleur geven.
+    #[cfg(test)]
     pub fn flood(&mut self, col: i32, row: i32, c: Rgb) {
-        let from = self.get(col, row);
-        if from == c || !(0..8).contains(&col) || !(0..8).contains(&row) {
+        if self.get(col, row) == c {
             return;
         }
+        self.flood_with(col, row, |_, _| c);
+    }
+
+    /// Als `flood`, met een eigen kleur per pad (voor verlopen en regenboog).
+    pub fn flood_with(&mut self, col: i32, row: i32, color: impl Fn(i32, i32) -> Rgb) {
+        if !(0..8).contains(&col) || !(0..8).contains(&row) {
+            return;
+        }
+        let from = self.get(col, row);
+        let mut seen = [false; 64];
         let mut stack = vec![(col, row)];
         while let Some((x, y)) = stack.pop() {
-            if !(0..8).contains(&x) || !(0..8).contains(&y) || self.get(x, y) != from {
+            if !(0..8).contains(&x) || !(0..8).contains(&y) || seen[(y * 8 + x) as usize] || self.get(x, y) != from {
                 continue;
             }
-            self.set(x, y, c);
+            seen[(y * 8 + x) as usize] = true;
+            self.set(x, y, color(x, y));
             stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
         }
     }
@@ -244,6 +255,33 @@ impl Drawing {
         let flip_h = lost(r, l, oc, 7 - oc) < lost(l, r, oc, 7 - oc);
         let flip_v = lost(d, u, or, 7 - or) < lost(u, d, or, 7 - or);
         (flip_h, flip_v)
+    }
+
+    /// Kleur van randknop `slot` na `secs` seconden (met zacht overlopen als dat aan staat).
+    pub fn edge_color(&self, slot: usize, secs: f64) -> Rgb {
+        let Some((i, k)) = self.frame_at(secs) else { return Rgb::BLACK };
+        let now = self.frames[i].edge_get(slot);
+        if !self.smooth || i + 1 >= self.frames.len() {
+            return now;
+        }
+        now.lerp(self.frames[i + 1].edge_get(slot), k)
+    }
+
+    /// Alleen de rand van deze tekening (de 8×8 pads uit), met opeenvolgende gelijke beeldjes
+    /// samengevoegd. `None` als de rand nooit brandt.
+    pub fn edge_only(&self, id: u32, name: String) -> Option<Drawing> {
+        if !self.frames.iter().any(DrawFrame::has_edge) {
+            return None;
+        }
+        let mut frames: Vec<DrawFrame> = Vec::new();
+        for f in &self.frames {
+            let next = DrawFrame { cells: vec![Rgb::BLACK; 64], ms: f.ms, edge: f.edge.clone() };
+            match frames.last_mut() {
+                Some(last) if last.edge == next.edge && last.ms.saturating_add(next.ms) <= MAX_FRAME_MS => last.ms += next.ms,
+                _ => frames.push(next),
+            }
+        }
+        Some(Drawing { id, name, frames, smooth: self.smooth, follow_pad: false, anchor: self.anchor, fit_space: false })
     }
 
     /// Kleur van pad (col, row) na `secs` seconden, voor een druk op `origin`.
@@ -358,6 +396,46 @@ mod tests {
         d.frames[0].set_at(0, -1, Rgb::RED);
         d.follow_pad = true;
         assert!(!d.has_edge());
+    }
+
+    #[test]
+    fn the_edge_alone_becomes_its_own_drawing() {
+        let mut d = Drawing::new("clip");
+        d.frames[0].set(2, 2, Rgb::RED);
+        d.frames[0].ms = 100;
+        // Twee beeldjes met dezelfde rand worden één beeldje van 200 ms; het derde is anders.
+        let mut f1 = DrawFrame { ms: 100, ..Default::default() };
+        f1.set(3, 3, Rgb::BLUE);
+        d.frames.push(f1);
+        d.frames[0].edge_set(0, Rgb::GREEN);
+        d.frames[1].edge_set(0, Rgb::GREEN);
+        let mut f2 = DrawFrame { ms: 50, ..Default::default() };
+        f2.edge_set(16, Rgb::WHITE);
+        d.frames.push(f2);
+        let e = d.edge_only(77, "rand".into()).unwrap();
+        assert_eq!(e.frames.len(), 2);
+        assert_eq!(e.frames[0].ms, 200);
+        assert!(e.frames.iter().all(|f| f.cells.iter().all(|c| c.is_off())), "de 8×8 is uit");
+        assert_eq!(e.edge_color(0, 0.15), Rgb::GREEN);
+        assert_eq!(e.edge_color(16, 0.22), Rgb::WHITE);
+        assert!(e.edge_color(0, 0.22).is_off());
+        // Zonder randlicht: geen randtekening.
+        let mut plain = Drawing::new("p");
+        plain.frames[0].set(0, 0, Rgb::RED);
+        assert!(plain.edge_only(1, "x".into()).is_none());
+    }
+
+    #[test]
+    fn flood_with_gives_each_pad_its_own_color() {
+        let mut f = DrawFrame::default();
+        for c in 0..8 {
+            f.set(c, 4, Rgb::WHITE);
+        }
+        f.flood_with(0, 0, |c, _| if c < 4 { Rgb::RED } else { Rgb::BLUE });
+        assert_eq!(f.get(0, 0), Rgb::RED);
+        assert_eq!(f.get(7, 3), Rgb::BLUE);
+        assert!(f.get(7, 7).is_off(), "achter de witte lijn niet gevuld");
+        assert_eq!(f.get(5, 4), Rgb::WHITE);
     }
 
     #[test]

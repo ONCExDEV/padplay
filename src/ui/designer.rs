@@ -435,23 +435,15 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
         "normaal".into()
     };
     theme::fold(ui, "dz_timing", "Timing", &dur, true, |ui| {
-        super::editor::latch_picker(ui, &mut fx.latch);
-        ui.add_space(4.0);
-        ui.add_enabled_ui(!fx.latched(), |ui| {
-            param(ui, "Duur", "0 gebruikt de natuurlijke duur. Een ingestelde duur begint na de wachttijd.", &mut fx.length, 0.0..=fx::MAX_LENGTH, 2, " s", false);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                for (len, label) in [(0.0, "Automatisch"), (1.0, "1 s"), (2.0, "2 s"), (4.0, "4 s"), (8.0, "8 s"), (16.0, "16 s"), (32.0, "32 s")] {
-                    if theme::pill(ui, label, (fx.length - len).abs() < 0.01).clicked() {
-                        fx.length = len;
-                    }
-                }
-            });
-        });
+        ui.label(theme::overline("Blijven"));
+        super::editor::stay_picker(ui, fx);
         ui.add_space(4.0);
         param(ui, "Wachten", "Pas na zoveel seconden beginnen", &mut fx.delay, 0.0..=fx::MAX_TIMING, 2, " s", false);
         param(ui, "Opkomen", "Rustig feller worden aan het begin", &mut fx.fade_in, 0.0..=fx::MAX_TIMING, 2, " s", false);
         param(ui, "Uitdoven", "Rustig donkerder worden aan het eind, of wanneer een volgende pad het overneemt", &mut fx.fade_out, 0.0..=fx::MAX_TIMING, 2, " s", false);
+        ui.add_space(4.0);
+        ui.label(theme::overline("Vanaf"));
+        super::editor::anchor_picker(ui, fx, None);
     });
     ui.add_space(8.0);
 

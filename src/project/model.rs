@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 36;
+pub const CONVERTER_VERSION: u32 = 38;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -379,6 +379,10 @@ pub struct Timeline {
     /// Paginawissels uit de arrangement-automatisering (de ketenkiezer), in tellen.
     #[serde(default)]
     pub page_changes: Vec<PageChange>,
+    /// Tempowissels en -overgangen uit het arrangement (mastertempo-automatisering, bijv. van
+    /// een Tempo Changer). Leeg = vast projecttempo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo: Vec<super::tempo::TempoPoint>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -444,6 +448,11 @@ pub struct TimelineAudio {
 }
 
 impl Timeline {
+    /// De tempokaart om tellen van deze tijdlijn in seconden om te rekenen.
+    pub fn tempo_map(&self, bpm: f64) -> super::tempo::TempoMap {
+        super::tempo::TempoMap::new(&self.tempo, bpm)
+    }
+
     pub fn length_beats(&self) -> f64 {
         self.notes.iter().map(|n| n.beat + n.len).chain(self.audio.iter().map(|a| a.beat + a.len)).fold(0.0, f64::max)
     }

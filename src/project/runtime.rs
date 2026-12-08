@@ -12,6 +12,7 @@ use super::layout::note_to_pad;
 pub use super::learn::LearnOptions;
 use super::learn::{Step, steps};
 use super::model::*;
+use super::tempo::TempoMap;
 use crate::audio::SongBuffer;
 use crate::audio::engine::{Due, EngineRemote, GROUP_PROJECT_FIRST, GROUP_PROJECT_LAST, OWNER_PROJECT, PlayOpts};
 use crate::device::palette::palette_rgb;
@@ -77,6 +78,9 @@ pub struct View {
     pub running: bool,
     pub beat: f64,
     pub length_beats: f64,
+    /// Dezelfde positie en lengte in seconden (met de tempowissels van de tijdlijn).
+    pub seconds: f64,
+    pub length_seconds: f64,
     pub frame: Frame,
     /// Naderende stippen voor de schermweergave (pad, voortgang, kleur).
     pub guide_dots: Vec<(Pad, f32, Rgb)>,
@@ -545,6 +549,9 @@ pub struct Rt {
     own_page_presses: u32,
     groups: Groups,
     run_start: Option<Instant>,
+    /// Tempokaart van de lopende tijdlijn (tellen ↔ seconden vanaf `run_start`); bij vrij spelen
+    /// het vaste projecttempo.
+    tempo: TempoMap,
     stopped_beat: Option<f64>,
     arrangement_held: [bool; 128],
     run_len: f64,
@@ -581,6 +588,7 @@ impl Rt {
     pub fn new(project: Arc<Project>, sounds: Vec<Option<Sound>>, out: Option<Box<dyn AudioOut>>, link: Option<DeviceLink>, view: Arc<Mutex<View>>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
         let page_notes = project.page_buttons.iter().map(|b| (b.note, b.page)).collect();
         let group_pages = vec![None; project.page_groups.len()];
+        let tempo = TempoMap::constant(project.bpm);
         if let Some(o) = &out {
             o.set_bus(&project.bus);
         }
@@ -613,6 +621,7 @@ impl Rt {
             own_page_presses: 0,
             groups: Groups::new(),
             run_start: None,
+            tempo,
             stopped_beat: None,
             arrangement_held: [false; 128],
             run_len: 0.0,
@@ -736,6 +745,12 @@ impl Rt {
 
     fn spb(&self) -> f64 {
         60.0 / self.project.bpm.max(1.0)
+    }
+
+    /// Tel van de lopende tijdlijn op tijdstip `at` (met tempowissels; negatief vóór de start).
+    fn beat_since(&self, start: Instant, at: Instant) -> f64 {
+        let secs = if at >= start { at.duration_since(start).as_secs_f64() } else { -start.duration_since(at).as_secs_f64() };
+        self.tempo.beat_at(secs)
     }
 
     fn push(&mut self, at: Instant, what: What) {
@@ -904,7 +919,7 @@ impl Rt {
         let Some(a) = self.project.automations.get(automation) else { return 0.0 };
         match self.run_start {
             // Een kleine marge: een wissel op precies de tel van de druk telt mee, ook met afronding.
-            Some(start) => a.value_at(at.saturating_duration_since(start).as_secs_f64() / self.spb() + 1e-4),
+            Some(start) => a.value_at(self.beat_since(start, at).max(0.0) + 1e-4),
             None => self.stopped_beat.map_or(a.initial, |beat| a.value_at(beat + 1e-4)),
         }
     }
@@ -1063,8 +1078,14 @@ impl Rt {
         self.stop(now, true);
         self.mode = mode;
         let t0 = now + LEAD_IN;
-        let spb = self.spb();
-        let at = |beat: f64| t0 + Duration::from_secs_f64((beat * spb).max(0.0));
+        let timeline = match mode {
+            Mode::Play => None,
+            Mode::Autoplay => self.project.timeline(TimelineKind::Performance).or(self.project.timeline(TimelineKind::Tutorial)),
+            Mode::Learn => self.project.timeline(TimelineKind::Tutorial).or(self.project.timeline(TimelineKind::Performance)).filter(|t| !t.notes.is_empty()),
+        };
+        self.tempo = timeline.map_or_else(|| TempoMap::constant(self.project.bpm), |t| t.tempo_map(self.project.bpm));
+        let tempo = self.tempo.clone();
+        let at = |beat: f64| t0 + Duration::from_secs_f64(tempo.seconds_at(beat).max(0.0));
         match mode {
             Mode::Play => {}
             Mode::Autoplay => {
@@ -1153,7 +1174,7 @@ impl Rt {
         if self.mode == Mode::Play {
             return;
         }
-        self.stopped_beat = self.run_start.map(|start| at.saturating_duration_since(start).as_secs_f64() / self.spb());
+        self.stopped_beat = self.run_start.map(|start| self.beat_since(start, at).max(0.0));
         self.queue.clear();
         if let Some(out) = &self.out
             && self.mode == Mode::Autoplay
@@ -1272,8 +1293,7 @@ impl Rt {
 
     /// Tel van de lopende tijdlijn (negatief tijdens het aftellen).
     fn run_beat(&self) -> Option<f64> {
-        let s = self.run_start?;
-        Some(if self.now >= s { self.now.duration_since(s).as_secs_f64() / self.spb() } else { -(s.duration_since(self.now).as_secs_f64() / self.spb()) })
+        Some(self.beat_since(self.run_start?, self.now))
     }
 
     fn learn_approach(&self) -> Option<(&Step, f64)> {
@@ -1282,7 +1302,7 @@ impl Rt {
         }
         let beat = self.run_beat()?;
         let step = self.steps.get(self.steps.partition_point(|s| s.beat <= beat))?;
-        let dt = (step.beat - beat) * self.spb();
+        let dt = self.tempo.seconds_at(step.beat) - self.tempo.seconds_at(beat);
         (dt <= GUIDE_APPROACH).then_some((step, dt))
     }
 
@@ -1335,7 +1355,10 @@ impl Rt {
     /// Tellen voor knipperen en pulseren: in een arrangement vanaf het begin (zoals de MIDI-klok
     /// uit Ableton), anders vanaf het openen van het project (de interne klok, op projecttempo).
     fn fx_beat(&self) -> f64 {
-        let epoch = self.run_start.unwrap_or(self.fx_epoch);
+        if let Some(start) = self.run_start {
+            return self.beat_since(start, self.now);
+        }
+        let epoch = self.fx_epoch;
         if self.now >= epoch { self.now.duration_since(epoch).as_secs_f64() / self.spb() } else { -(epoch.duration_since(self.now).as_secs_f64() / self.spb()) }
     }
 
@@ -1490,7 +1513,7 @@ impl Rt {
             return;
         }
         self.last_view = now;
-        let beat = self.run_start.map(|s| now.saturating_duration_since(s).as_secs_f64() / self.spb()).unwrap_or(0.0);
+        let beat = self.run_start.map(|s| self.beat_since(s, now).max(0.0)).unwrap_or(0.0);
         let mut guide_dots = Vec::new();
         if self.mode == Mode::Learn {
             let (current, _) = self.guides();
@@ -1513,6 +1536,8 @@ impl Rt {
             v.learn_step = progress;
             v.beat = beat;
             v.length_beats = self.run_len;
+            v.seconds = self.tempo.seconds_at(beat).max(0.0);
+            v.length_seconds = self.tempo.seconds_at(self.run_len).max(0.0);
             v.input = self.input;
             v.sounds_started = self.sounds_started;
             v.light_events = self.light_events;
@@ -1643,6 +1668,7 @@ mod tests {
                 audio: Vec::new(),
                 guide_color: None,
                 page_changes: vec![],
+                tempo: vec![],
             }],
             ..Default::default()
         }
@@ -2214,6 +2240,7 @@ mod tests {
             audio: Vec::new(),
             guide_color: None,
             page_changes: vec![],
+            tempo: vec![],
         });
         rt.set_learn(opts);
         rt
@@ -2221,6 +2248,26 @@ mod tests {
 
     fn pal(rt: &Rt, note: u8) -> u8 {
         rt.compose().1[note_to_pad(note).unwrap().index()]
+    }
+
+    #[test]
+    fn a_tempo_change_in_the_timeline_moves_later_steps() {
+        use super::super::tempo::TempoPoint;
+        let mut rt = learn_rt(&[(0.0, 36), (16.0, 37)], LearnOptions::default());
+        // 120 BPM tot tel 4, daarna 240: tel 16 valt op 2 s + 12 × 0,25 s = 5 s.
+        Arc::get_mut(&mut rt.project).unwrap().timelines.last_mut().unwrap().tempo =
+            vec![TempoPoint { beat: 0.0, bpm: 120.0 }, TempoPoint { beat: 4.0, bpm: 120.0 }, TempoPoint { beat: 4.0, bpm: 240.0 }];
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        let s = rt.run_start.unwrap();
+        let on = rt.queue.iter().find(|e| matches!(e.what, What::GuideOn(37, _))).map(|e| e.at).unwrap();
+        assert_eq!(on, s + Duration::from_secs(5));
+        rt.now = s + Duration::from_secs(3);
+        assert!((rt.run_beat().unwrap() - 8.0).abs() < 1e-9);
+        // Vrij spelen daarna: weer het vaste projecttempo.
+        rt.stop(s + Duration::from_secs(4), true);
+        rt.start(Mode::Play, s + Duration::from_secs(4));
+        assert!((rt.tempo.seconds_at(4.0) - 4.0 * rt.spb()).abs() < 1e-9);
     }
 
     #[test]

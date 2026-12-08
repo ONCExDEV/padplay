@@ -245,7 +245,7 @@ pub fn simulate(project: &Project, dir: &Path, decode: bool) -> Simulation {
         let plays0 = counter.plays.load(Ordering::Relaxed);
         let own0 = rt.own_page_presses();
         rt.start(Mode::Autoplay, now);
-        let end = now + Duration::from_secs_f64((t.length_beats() + 8.0) * 60.0 / project.bpm.max(20.0) + 3.0);
+        let end = now + Duration::from_secs_f64(t.tempo_map(project.bpm.max(20.0)).seconds_at(t.length_beats() + 8.0).max(0.0) + 3.0);
         now = run_until(&mut rt, now, end.min(now + Duration::from_secs(3600)));
         sim.autoplay_sounds = counter.plays.load(Ordering::Relaxed) - plays0;
         sim.autoplay_own_page_presses = rt.own_page_presses() - own0;
@@ -703,6 +703,7 @@ mod tests {
                 audio: Vec::new(),
                 guide_color: None,
                 page_changes: vec![],
+                tempo: vec![],
             }],
             ..Default::default()
         };

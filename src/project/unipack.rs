@@ -519,6 +519,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
                 audio: Vec::new(),
                 guide_color: None,
                 page_changes: Vec::new(),
+                tempo: Vec::new(),
             });
         }
     }

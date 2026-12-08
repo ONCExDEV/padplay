@@ -10,6 +10,7 @@ use super::editor::color_row;
 use super::theme::{self, icon};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::lights::drawing::{DrawFrame, Drawing, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
+use crate::lights::fx::Stops;
 use crate::lights::{self, Instance, LightFx};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -76,6 +77,93 @@ pub struct DrawEditor {
     pub source: Option<(LightFx, (f32, f32))>,
     /// Is er iets veranderd sinds het bewaren?
     pub dirty: bool,
+    /// Geopend vanuit het randlicht: "Op de rand zetten" in plaats van op pads.
+    pub edge_target: bool,
+    /// Hoe het penseel, vullen en "Alles kleur" kleuren: één kleur, een verloop of de regenboog.
+    pub paint: Paint,
+    /// Kleuren van het verloop.
+    pub stops: Stops,
+    /// Harde overgangen in het verloop.
+    pub hard: bool,
+    /// Richting van verloop en regenboog over de Launchpad.
+    pub dir: Direction,
+}
+
+/// Hoe er gekleurd wordt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    Solid,
+    Gradient,
+    Rainbow,
+}
+
+impl Paint {
+    const ALL: [Paint; 3] = [Paint::Solid, Paint::Gradient, Paint::Rainbow];
+
+    fn name(self) -> &'static str {
+        match self {
+            Paint::Solid => "Eén kleur",
+            Paint::Gradient => "Verloop",
+            Paint::Rainbow => "Regenboog",
+        }
+    }
+}
+
+/// Richting van een verloop of regenboog over de hele Launchpad (met de rand).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    LeftRight,
+    TopBottom,
+    Diagonal,
+    AntiDiagonal,
+    FromCenter,
+    Around,
+}
+
+impl Direction {
+    const ALL: [Direction; 6] = [Direction::LeftRight, Direction::TopBottom, Direction::Diagonal, Direction::AntiDiagonal, Direction::FromCenter, Direction::Around];
+
+    fn name(self) -> &'static str {
+        match self {
+            Direction::LeftRight => "→",
+            Direction::TopBottom => "↓",
+            Direction::Diagonal => "↘",
+            Direction::AntiDiagonal => "↙",
+            Direction::FromCenter => "Vanuit het midden",
+            Direction::Around => "Rondom",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            Direction::LeftRight => "Van links naar rechts",
+            Direction::TopBottom => "Van boven naar onder",
+            Direction::Diagonal => "Schuin van linksboven naar rechtsonder",
+            Direction::AntiDiagonal => "Schuin van rechtsboven naar linksonder",
+            Direction::FromCenter => "Van het midden naar buiten",
+            Direction::Around => "Rond het midden, zoals een kleurenwiel",
+        }
+    }
+
+    /// Plek 0..1 van cel (kolom, rij) in deze richting; kolom 0..8 en rij -1..7 (met de rand).
+    pub fn at(self, col: i32, row: i32) -> f32 {
+        let (x, y) = (col as f32 / 8.0, (row + 1) as f32 / 8.0);
+        match self {
+            Direction::LeftRight => x,
+            Direction::TopBottom => y,
+            Direction::Diagonal => (x + y) / 2.0,
+            Direction::AntiDiagonal => (1.0 - x + y) / 2.0,
+            Direction::FromCenter => {
+                let (dx, dy) = (col as f32 - 3.5, row as f32 - 3.5);
+                ((dx * dx + dy * dy).sqrt() / 6.4).clamp(0.0, 1.0)
+            }
+            Direction::Around => {
+                let (dx, dy) = (col as f32 - 3.5, row as f32 - 3.5);
+                (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0)
+            }
+        }
+        .clamp(0.0, 1.0)
+    }
 }
 
 impl DrawEditor {
@@ -97,7 +185,40 @@ impl DrawEditor {
             layer,
             source,
             dirty: false,
+            edge_target: false,
+            paint: Paint::Solid,
+            stops: Stops::from_slice(&[Rgb::new(0, 80, 255), Rgb::new(255, 0, 150)]),
+            hard: false,
+            dir: Direction::LeftRight,
         }
+    }
+
+    /// De kleur die het gereedschap op cel (kolom, rij) zet.
+    pub fn color_at(&self, col: i32, row: i32) -> Rgb {
+        match self.paint {
+            Paint::Solid => self.color,
+            Paint::Gradient => {
+                let u = self.dir.at(col, row);
+                if self.dir == Direction::Around { self.stops.sample_loop(u, self.hard) } else { self.stops.sample(u, self.hard) }
+            }
+            Paint::Rainbow => Rgb::hsv(self.dir.at(col, row) * if self.dir == Direction::Around { 1.0 } else { 0.85 }, 1.0, 1.0),
+        }
+    }
+
+    /// Alle cellen van het beeldje (pads en, zonder "vanaf de pad", de rand) die `keep` houdt,
+    /// opnieuw kleuren met het gereedschap.
+    fn paint_cells(&mut self, keep: impl Fn(Rgb) -> bool, grid: bool, edges: bool) {
+        let edges = edges && !self.d.follow_pad;
+        let mut f = self.cur().clone();
+        for r in -1..8 {
+            for c in 0..9 {
+                let on_grid = (0..8).contains(&c) && (0..8).contains(&r);
+                if ((grid && on_grid) || (edges && lights::drawing::edge_slot_at(c, r).is_some())) && keep(f.get_at(c, r)) {
+                    f.set_at(c, r, self.color_at(c, r));
+                }
+            }
+        }
+        *self.cur_mut() = f;
     }
 
     fn cur(&self) -> &DrawFrame {
@@ -145,7 +266,7 @@ impl DrawEditor {
         }
         match tool {
             Tool::Brush | Tool::Eraser => {
-                let c = if tool == Tool::Brush { self.color } else { Rgb::BLACK };
+                let c = if tool == Tool::Brush { self.color_at(col, row) } else { Rgb::BLACK };
                 if self.cur().get_at(col, row) != c {
                     if !self.stroke {
                         self.snapshot();
@@ -155,13 +276,15 @@ impl DrawEditor {
                 }
             }
             Tool::Fill => {
-                if self.cur().get_at(col, row) != self.color {
+                if self.paint != Paint::Solid || self.cur().get_at(col, row) != self.color {
                     self.snapshot();
-                    let c = self.color;
                     if on_edge {
+                        let c = self.color_at(col, row);
                         self.cur_mut().set_at(col, row, c);
                     } else {
-                        self.cur_mut().flood(col, row, c);
+                        let mut f = self.cur().clone();
+                        f.flood_with(col, row, |x, y| self.color_at(x, y));
+                        *self.cur_mut() = f;
                     }
                 }
             }
@@ -169,6 +292,7 @@ impl DrawEditor {
                 let c = self.cur().get_at(col, row);
                 if !c.is_off() {
                     self.color = c;
+                    self.paint = Paint::Solid;
                     self.tool = Tool::Brush;
                 }
             }
@@ -323,6 +447,15 @@ pub fn bake_layers(layers: &[LightFx], origin: (f32, f32), step_ms: u32) -> Vec<
         .collect()
 }
 
+/// Elke aan-pad en aan-randknop van een beeldje dezelfde kleur geven, met de getekende helderheid.
+fn recolor_frame(f: &mut DrawFrame, color: Rgb) {
+    for x in f.cells.iter_mut().chain(f.edge.iter_mut()) {
+        if !x.is_off() {
+            *x = color.scale(f32::from(x.max_channel()) / 255.0);
+        }
+    }
+}
+
 /// Klein voorbeeld van één beeldje.
 fn paint_frame(p: &egui::Painter, rect: Rect, f: &DrawFrame, gap: f32) {
     let cell = rect.width() / 8.0;
@@ -355,6 +488,33 @@ impl App {
         let d = drawing.unwrap_or_else(|| Drawing::new(format!("Tekening {}", self.cfg.drawings.len() + 1)));
         let layer = groups.first().and_then(|&g| self.game.song.as_ref().map(|s| layer.min(s.map.groups[g].lights.len()))).unwrap_or(0);
         self.drawer = Some(DrawEditor::new(d, groups, layer, source));
+        egui::Popup::close_all(&self.ctx);
+    }
+
+    /// De teken-editor openen voor een randanimatie: nieuw, of een bestaande tekening (`id`).
+    /// Een eigen tekening wordt zelf bewerkt; een andere (uit een project) als kopie.
+    pub(super) fn open_drawer_edges(&mut self, existing: Option<(String, u32)>) {
+        let d = match existing {
+            Some((_, id)) if self.cfg.drawings.iter().any(|x| x.id == id) => self.cfg.drawings.iter().find(|x| x.id == id).cloned().unwrap_or_default(),
+            Some((name, id)) => {
+                let mut copy = Drawing::new(format!("{name} (bewerkt)"));
+                if let Some(src) = lights::drawing::get(id) {
+                    copy.frames = src.frames.clone();
+                    copy.smooth = src.smooth;
+                }
+                copy.follow_pad = false;
+                copy.fit_space = false;
+                copy
+            }
+            None => {
+                let n = self.cfg.drawings.iter().filter(|x| x.has_edge()).count() + 1;
+                Drawing { follow_pad: false, fit_space: false, ..Drawing::new(format!("Randanimatie {n}")) }
+            }
+        };
+        let mut e = DrawEditor::new(d, Vec::new(), 0, None);
+        e.edge_target = true;
+        e.color = Rgb::new(0, 160, 255);
+        self.drawer = Some(e);
         egui::Popup::close_all(&self.ctx);
     }
 
@@ -405,7 +565,8 @@ impl App {
         let mut load: Option<Drawing> = None;
         let mut delete: Option<u32> = None;
         let mut new = false;
-        let has_targets = self.drawer.as_ref().is_some_and(|d| !d.targets.is_empty());
+        let has_targets = self.drawer.as_ref().is_some_and(|d| !d.targets.is_empty() || d.edge_target);
+        let edge_target = self.drawer.as_ref().is_some_and(|d| d.edge_target);
         let frame = egui::Frame::new().fill(theme::PANEL()).corner_radius(CornerRadius::same(theme::PANEL_RADIUS)).inner_margin(Margin::same(24)).shadow(egui::epaint::Shadow {
             offset: [0, 16],
             blur: 48,
@@ -429,7 +590,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::EDIT).size(20.0).color(theme::ACCENT()));
                     ui.vertical(|ui| {
-                        ui.label(theme::title("Licht tekenen"));
+                        ui.label(theme::title(if edge_target { "Randanimatie tekenen" } else { "Licht tekenen" }));
                         let secs = d.d.length();
                         ui.label(theme::dim(format!("{} beeldje{} · {}", d.d.frames.len(), if d.d.frames.len() == 1 { "" } else { "s" }, format!("{secs:.2} s").replace('.', ","))));
                     });
@@ -468,12 +629,10 @@ impl App {
                             }
                         });
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(theme::overline("Kleur"));
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
-                            ui.painter().rect_filled(r, CornerRadius::same(5), theme::led(d.color));
+                        egui::ScrollArea::vertical().id_salt("drawer_left").auto_shrink([false, true]).max_height(ui.available_height() - 44.0).show(ui, |ui| {
+                            ui.set_width(left_w - 8.0);
+                            color_panel(ui, d, &recent);
                         });
-                        color_row(ui, &mut d.color, &recent);
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             let playing = d.playing.is_some();
@@ -518,7 +677,12 @@ impl App {
                                         }
                                     });
                                     ui.add_enabled_ui(ok && has_targets, |ui| {
-                                        if theme::button(ui, icon::CHECK, "Op gekozen pads zetten").on_hover_text("Bewaren en als lichteffect op de pads die je in de Studio gekozen had").clicked() {
+                                        let (label, tip) = if edge_target {
+                                            ("Op de rand zetten", "Bewaren en als randlicht op alle randknoppen die de tekening gebruikt (bovenrij, rechterkolom, logo)")
+                                        } else {
+                                            ("Op gekozen pads zetten", "Bewaren en als lichteffect op de pads die je in de Studio gekozen had")
+                                        };
+                                        if theme::button(ui, icon::CHECK, label).on_hover_text(tip).clicked() {
                                             apply = true;
                                         }
                                     });
@@ -628,7 +792,21 @@ impl App {
                 self.toast_good(format!("'{}' bewaard bij Mijn tekeningen", drawing.name));
             }
         }
-        if apply && let Some(d) = &self.drawer {
+        if apply
+            && edge_target
+            && let Some(d) = &self.drawer
+        {
+            let (id, has_edge) = (d.d.id, d.d.has_edge());
+            if !has_edge {
+                self.toast_info("Teken eerst iets op de bovenrij, de rechterkolom of het logo");
+            } else if self.game.song.is_none() {
+                self.toast_info("Bewaard. Open een liedje om de randanimatie te gebruiken");
+            } else {
+                let sel = self.editor.sel_edges.clone();
+                let n = self.apply_edge_look(crate::lights::edge::EdgeLook::drawn(id), &sel);
+                self.toast_good(format!("Randanimatie op {n} {}", if n == 1 { "knop" } else { "knoppen" }));
+            }
+        } else if apply && let Some(d) = &self.drawer {
             let (id, layer, targets) = (d.d.id, d.layer, d.targets.clone());
             self.studio_undoable(|a| {
                 if let Some(s) = a.game.song.as_mut() {
@@ -658,6 +836,51 @@ impl App {
             self.drawer = None;
         }
     }
+}
+
+/// Kleur kiezen: één kleur, een verloop met een eigen kleurenlijst, of de regenboog, met een
+/// richting over de hele Launchpad. Het voorbeeld laat zien hoe het penseel op elke plek kleurt.
+fn color_panel(ui: &mut egui::Ui, d: &mut DrawEditor, recent: &[Rgb]) {
+    ui.horizontal(|ui| {
+        ui.label(theme::overline("Kleur"));
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for p in Paint::ALL {
+            if theme::pill(ui, p.name(), d.paint == p).clicked() {
+                d.paint = p;
+            }
+        }
+    });
+    if d.paint == Paint::Solid {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(5), theme::led(d.color));
+            ui.label(theme::small_label(d.color.to_hex()));
+        });
+        color_row(ui, &mut d.color, recent);
+        return;
+    }
+    ui.horizontal(|ui| {
+        // Hoe het penseel nu op elke plek kleurt.
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
+        super::editor::paint_full(ui.painter(), r.shrink(3.0), |c, row| d.color_at(c, row));
+        ui.vertical(|ui| {
+            ui.label(theme::small_label("Richting"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for dir in Direction::ALL {
+                    if theme::pill(ui, dir.name(), d.dir == dir).on_hover_text(dir.tip()).clicked() {
+                        d.dir = dir;
+                    }
+                }
+            });
+        });
+    });
+    if d.paint == Paint::Gradient {
+        egui::CollapsingHeader::new(theme::small_label("Kleuren van het verloop")).id_salt("drawer_stops").default_open(true).show(ui, |ui| {
+            super::designer::color_list_editor(ui, &mut d.stops, &mut d.hard, recent);
+        });
+    }
+    ui.label(theme::small_label("Penseel, Vullen en Alles kleur gebruiken deze kleuren: elke pad krijgt de kleur van zijn plek."));
 }
 
 /// Het grote canvas: klik of sleep om te tekenen, rechts = gum.
@@ -852,16 +1075,54 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
         edit(ui, "Spiegel ↕", "Boven en onder omwisselen", &|f| f.mirror(false));
         edit(ui, "Draai", "Een kwartslag met de klok mee", &|f| f.rotate());
         edit(ui, "Wissen", "Alle pads van dit beeldje uit", &|f| *f = DrawFrame { ms: f.ms, ..Default::default() });
-        let c = d.color;
-        if theme::pill(ui, "Alles kleur", false).on_hover_text("Alle pads van dit beeldje in de gekozen kleur").clicked() {
+        let edge_target = d.edge_target;
+        if theme::pill(ui, "Alles kleur", false)
+            .on_hover_text(if edge_target { "De hele rand van dit beeldje in de gekozen kleur, verloop of regenboog" } else { "Alle pads van dit beeldje in de gekozen kleur, verloop of regenboog" })
+            .clicked()
+        {
             d.snapshot();
-            d.cur_mut().cells.fill(c);
+            // Een randanimatie: alleen de rand; anders alleen de 8×8.
+            d.paint_cells(|_| true, !edge_target, edge_target);
         }
-        if theme::pill(ui, "Kleur vervangen", false).on_hover_text("Elke aan-pad in dit beeldje krijgt de gekozen kleur").clicked() {
+        if theme::pill(ui, "Kleur vervangen", false).on_hover_text("Elke aan-pad (ook op de rand) in dit beeldje krijgt de gekozen kleur, verloop of regenboog").clicked() {
             d.snapshot();
-            for x in &mut d.cur_mut().cells {
-                if !x.is_off() {
-                    *x = c;
+            d.paint_cells(|x| !x.is_off(), true, true);
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(theme::overline("Kleur over alle beeldjes"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        if theme::pill(ui, "Regenboog door de tijd", false).on_hover_text("Elk beeldje een volgende kleur van de regenboog; helderheid blijft zoals getekend").clicked() {
+            d.snapshot();
+            let n = d.d.frames.len().max(1) as f32;
+            for (k, f) in d.d.frames.iter_mut().enumerate() {
+                recolor_frame(f, Rgb::hsv(k as f32 / n, 1.0, 1.0));
+            }
+        }
+        if theme::pill(ui, "Verloop door de tijd", false).on_hover_text("Elk beeldje een volgende kleur uit 'Kleuren van het verloop'; helderheid blijft zoals getekend").clicked() {
+            d.snapshot();
+            let n = d.d.frames.len();
+            let (stops, hard) = (d.stops, d.hard);
+            for (k, f) in d.d.frames.iter_mut().enumerate() {
+                let u = if n > 1 { k as f32 / (n - 1) as f32 } else { 0.0 };
+                recolor_frame(f, stops.sample(u, hard));
+            }
+        }
+        if theme::pill(ui, "Regenboog laten draaien", false).on_hover_text("Elke aan-pad krijgt de kleur van zijn plek (regenboog in de gekozen richting), en die schuift per beeldje verder").clicked()
+        {
+            d.snapshot();
+            let n = d.d.frames.len().max(1) as f32;
+            let dir = d.dir;
+            for (k, f) in d.d.frames.iter_mut().enumerate() {
+                for r in -1..8 {
+                    for c in 0..9 {
+                        let x = f.get_at(c, r);
+                        if !x.is_off() {
+                            let v = f32::from(x.max_channel()) / 255.0;
+                            f.set_at(c, r, Rgb::hsv((dir.at(c, r) + k as f32 / n).rem_euclid(1.0), 1.0, 1.0).scale(v));
+                        }
+                    }
                 }
             }
         }
@@ -1018,6 +1279,54 @@ mod tests {
         e.apply_tool(5, 6, false);
         assert!(e.d.follow_pad);
         assert_eq!(e.d.anchor, (5, 6));
+    }
+
+    #[test]
+    fn gradient_and_rainbow_color_each_pad_by_its_place() {
+        let mut e = DrawEditor::new(Drawing::new("t"), vec![], 0, None);
+        e.paint = Paint::Gradient;
+        e.stops = Stops::from_slice(&[Rgb::RED, Rgb::BLUE]);
+        e.dir = Direction::LeftRight;
+        // Penseel: links rood, helemaal rechts (de rechterkolom) blauw.
+        e.apply_tool(0, 2, false);
+        e.apply_tool(8, 2, false);
+        e.end_stroke();
+        assert_eq!(e.cur().get(0, 2), Rgb::RED);
+        assert_eq!(e.cur().get_at(8, 2), Rgb::BLUE);
+        // Vullen met een verloop van boven naar onder: elke rij een andere kleur.
+        e.dir = Direction::TopBottom;
+        e.tool = Tool::Fill;
+        e.apply_tool(4, 5, false);
+        assert_ne!(e.cur().get(4, 0), e.cur().get(4, 7));
+        assert_eq!(e.cur().get(4, 7), Rgb::BLUE);
+        // Regenboog: verschillende tinten naast elkaar, alles fel.
+        e.paint = Paint::Rainbow;
+        e.dir = Direction::LeftRight;
+        let (a, b) = (e.color_at(0, 3), e.color_at(4, 3));
+        assert_ne!(a, b);
+        assert_eq!(a.max_channel(), 255);
+        // Kleur pakken zet terug op één kleur.
+        e.tool = Tool::Picker;
+        e.apply_tool(0, 2, false);
+        assert_eq!(e.paint, Paint::Solid);
+        assert_eq!(e.color, Rgb::RED);
+    }
+
+    #[test]
+    fn whole_frame_coloring_keeps_the_edge_of_pad_drawings_dark() {
+        let mut e = DrawEditor::new(Drawing::new("t"), vec![], 0, None);
+        e.color = Rgb::GREEN;
+        e.paint_cells(|_| true, true, false);
+        assert!(e.cur().cells.iter().all(|c| *c == Rgb::GREEN));
+        assert!(!e.cur().has_edge());
+        // Een randanimatie: alleen de rand.
+        let mut r = DrawEditor::new(Drawing::new("r"), vec![], 0, None);
+        r.edge_target = true;
+        r.color = Rgb::RED;
+        r.paint_cells(|_| true, false, true);
+        assert!(r.cur().cells.iter().all(|c| c.is_off()));
+        assert_eq!(r.cur().edge.len(), lights::edge::EDGE_COUNT);
+        assert!(r.cur().edge.iter().all(|c| *c == Rgb::RED));
     }
 
     #[test]

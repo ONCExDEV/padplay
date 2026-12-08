@@ -5,6 +5,7 @@ use super::theme::{self, icon};
 use crate::device::Rgb;
 use crate::lights::LayerOrder;
 use crate::lights::drawing::Drawing;
+use crate::lights::edge::{self, EdgeLook};
 use crate::lights::fx::{LightFx, Shape};
 use crate::lights::presets::{self, LightFavorite, Preset, UserPreset};
 use eframe::egui::{self, RichText};
@@ -43,7 +44,39 @@ pub(super) struct FxSources<'a> {
     pub mine: &'a [UserPreset],
     pub favorites: &'a [LightFavorite],
     pub drawings: &'a [Drawing],
+    /// Eigen randpresets.
+    pub edge_mine: &'a [(String, EdgeLook)],
+    /// Effecten die al op pads van dit liedje staan: (naam, lagen).
+    pub song: &'a [(String, Vec<LightFx>)],
 }
+
+/// De lichtlagen van de pads in een liedje als kiesbare effecten: per pad alle lagen samen,
+/// dezelfde lagen geankerd aan die pad ("vanaf"), en bij meer lagen ook elke laag apart.
+/// `skip` = groepen die nu bewerkt worden (die staan er al).
+pub(super) fn song_effects(groups: &[crate::song::map::Group], skip: &[usize], pad_name: impl Fn(crate::device::Pad) -> String) -> Vec<(String, Vec<LightFx>)> {
+    let mut out = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        if g.lights.is_empty() || !g.placed() || skip.contains(&i) {
+            continue;
+        }
+        let pad = format!("Pad {} · pagina {}", pad_name(g.pad), g.page + 1);
+        let what = if g.lights.len() == 1 { g.lights[0].summary() } else { format!("{} lagen", g.lights.len()) };
+        out.push((format!("{pad} · {what}"), g.lights.clone()));
+        if let Some((c, r)) = g.pad.grid_pos() {
+            let anchored = g.lights.iter().map(|&fx| LightFx { anchor: r * 8 + c + 1, ..fx }).collect();
+            out.push((format!("{pad} · {what} · vanaf die pad"), anchored));
+        }
+        if g.lights.len() > 1 {
+            for (k, fx) in g.lights.iter().enumerate() {
+                out.push((format!("{pad} · laag {}: {}", k + 1, fx.summary()), vec![*fx]));
+            }
+        }
+    }
+    out
+}
+
+/// Lichten uit projecten: (hele clips, alleen hun randlicht), als (naam, tekening).
+pub(super) type ProjectLists = (Vec<(String, u32)>, Vec<(String, u32)>);
 
 #[derive(Clone, Copy)]
 enum Source<'a> {
@@ -52,6 +85,7 @@ enum Source<'a> {
     Layers(&'a [LightFx]),
     Favorite(&'a LightFavorite),
     Drawing(u32),
+    Edge(EdgeLook),
 }
 
 /// Eén regel in de lijst.
@@ -69,6 +103,7 @@ impl Entry<'_> {
             Source::Layers(layers) => FxChoice::Layers(layers.to_vec()),
             Source::Favorite(f) => FxChoice::Favorite(f.clone()),
             Source::Drawing(id) => FxChoice::Layers(vec![LightFx::drawn(id)]),
+            Source::Edge(look) => FxChoice::Layers(vec![LightFx::edge(&look)]),
         }
     }
 }
@@ -79,8 +114,22 @@ pub(super) fn matches(query: &str, name: &str, group: &str) -> bool {
     query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
 }
 
-fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)]) -> Vec<Entry<'a>> {
+fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)], edge_projects: &'a [(String, u32)]) -> Vec<Entry<'a>> {
     let mut out = Vec::new();
+    // Effecten die al op andere pads staan.
+    for (name, layers) in src.song {
+        out.push(Entry { group: "Van andere pads", name, source: Source::Layers(layers) });
+    }
+    // Randlicht als lichtlaag: start bij een druk op de pad.
+    for (name, look) in src.edge_mine {
+        out.push(Entry { group: "Randlicht · mijn presets", name, source: Source::Edge(*look) });
+    }
+    for (name, look) in edge::presets() {
+        out.push(Entry { group: "Randlicht", name, source: Source::Edge(look) });
+    }
+    for (name, id) in edge_projects {
+        out.push(Entry { group: "Randlicht uit projecten", name, source: Source::Drawing(*id) });
+    }
     for d in src.drawings {
         out.push(Entry { group: "Mijn tekeningen", name: &d.name, source: Source::Drawing(d.id) });
     }
@@ -108,7 +157,7 @@ fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)]) -> Vec<Entry<
 
 /// Een zoekbare lijst onder `resp` (een knop). Geeft de keuze terug zodra er op een regel
 /// geklikt is; de lijst sluit dan.
-pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_projects: impl FnOnce() -> Option<Vec<(String, u32)>>) -> Option<FxChoice> {
+pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_projects: impl FnOnce() -> Option<ProjectLists>) -> Option<FxChoice> {
     let popup = egui::Popup::from_toggle_button_response(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     let key = popup.get_id().with("query");
     if resp.clicked() {
@@ -132,7 +181,8 @@ pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_p
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         ui.separator();
-        let all = entries(src, projects.as_deref().unwrap_or_default());
+        let (lights, edges) = projects.unwrap_or_default();
+        let all = entries(src, &lights, &edges);
         let hits: Vec<&Entry<'_>> = all.iter().filter(|e| matches(&query, e.name, e.group)).collect();
         if hits.is_empty() {
             ui.label(theme::small_label("Niets gevonden"));
@@ -172,12 +222,45 @@ mod tests {
     }
 
     #[test]
+    fn effects_of_other_pads_can_be_picked_also_anchored_to_that_pad() {
+        use crate::device::Pad;
+        use crate::song::map::Group;
+        let ring = LightFx::new(Shape::Ripple, Rgb::GREEN);
+        let dot = LightFx::new(Shape::Dot, Rgb::RED);
+        let g = |pad, lights| Group { page: 0, pad, color: Rgb::WHITE, lights, light_order: LayerOrder::Together, label: 0 };
+        let groups = [g(Pad::grid(2, 5), vec![ring, dot]), g(Pad::grid(0, 0), vec![dot]), g(Pad::grid(1, 1), vec![])];
+        let list = song_effects(&groups, &[1], |p| format!("{:?}", p.grid_pos().unwrap()));
+        // Pad 0 (de bewerkte, overgeslagen) en de lege pad doen niet mee.
+        assert!(list.iter().all(|(n, _)| n.contains("(2, 5)")));
+        let all = list.iter().find(|(n, _)| n.ends_with("2 lagen")).unwrap();
+        assert_eq!(all.1, vec![ring, dot]);
+        let anchored = list.iter().find(|(n, _)| n.ends_with("vanaf die pad")).unwrap();
+        assert!(anchored.1.iter().all(|fx| fx.anchor_pos() == Some((2.0, 5.0))));
+        assert_eq!(LightFx { anchor: 0, ..anchored.1[0] }, ring, "verder precies hetzelfde effect");
+        assert_eq!(list.iter().filter(|(n, _)| n.contains("laag ")).count(), 2);
+    }
+
+    #[test]
     fn drawings_and_presets_are_found() {
         let d = Drawing::new("Mijn kruis");
         let favorite = LightFavorite { name: "Eigen sweep".into(), layers: vec![LightFx { speed: 1.01, ..LightFx::new(Shape::Sweep, Rgb::RED) }], order: Default::default() };
-        let src = FxSources { mine: &[], favorites: std::slice::from_ref(&favorite), drawings: std::slice::from_ref(&d) };
+        let own_edge = [("Mijn rand".to_string(), EdgeLook::default())];
+        let song = [("Pad 3,4 · pagina 1 · Ring".to_string(), vec![LightFx::new(Shape::Ripple, Rgb::GREEN)])];
+        let src = FxSources { mine: &[], favorites: std::slice::from_ref(&favorite), drawings: std::slice::from_ref(&d), edge_mine: &own_edge, song: &song };
         let projects = [("Somebody · intro".into(), 7)];
-        let list = entries(&src, &projects);
+        let edge_projects = [("Somebody · intro · rand".into(), 8)];
+        let list = entries(&src, &projects, &edge_projects);
+        let other = list.iter().find(|e| e.group == "Van andere pads").unwrap();
+        assert_eq!(other.choice().layers(Rgb::BLUE), song[0].1, "precies hetzelfde effect");
+        // Randlicht als lichtlaag: ingebouwd, eigen en uit projecten.
+        let rand = list.iter().find(|e| e.group == "Randlicht" && e.name == "Looplicht").unwrap();
+        let FxChoice::Layers(l) = rand.choice() else { panic!() };
+        assert_eq!(l[0].shape, Shape::Edge);
+        assert_eq!(l[0].edge_anim, edge::EdgeAnim::Chase);
+        assert!(list.iter().any(|e| e.group == "Randlicht · mijn presets"));
+        let p = list.iter().find(|e| e.group == "Randlicht uit projecten").unwrap();
+        let FxChoice::Layers(l) = p.choice() else { panic!() };
+        assert_eq!(l[0].drawing, 8);
         assert!(list.iter().any(|e| e.name == "Mijn kruis" && e.group == "Mijn tekeningen"));
         assert!(list.iter().any(|e| e.group == "Uit projecten"));
         assert_eq!(list.iter().filter(|e| matches!(e.source, Source::Preset(_))).count(), presets::all().len());

@@ -17,6 +17,13 @@ use std::collections::HashSet;
 #[derive(Clone, Debug)]
 pub struct ProjectLight {
     pub drawing: Drawing,
+    /// Alleen het randlicht van deze clip (bovenrij, rechterkolom en logo) als eigen tekening,
+    /// voor de randpresets. `None` als de clip de rand niet gebruikt of als dezelfde randanimatie
+    /// al bij een andere clip staat.
+    pub edge: Option<Drawing>,
+    /// Komt de hele clip in de padpresets? Nee als dezelfde beeldjes al bij een andere clip staan
+    /// (dan staat hij hier alleen voor zijn randlicht).
+    pub listed: bool,
 }
 
 /// Kleur van een lichtgebeurtenis zoals de Launchpad hem toont.
@@ -114,15 +121,17 @@ pub fn clip_to_drawing(clip: &LightClip, bpm: f64, name: String, id: u32) -> Opt
     Some(Drawing { id, name, frames, smooth: false, follow_pad: false, anchor: (3, 3), fit_space: false })
 }
 
-/// Alle lichtclips van een project als tekeningen, zonder dubbele (zelfde beeldjes).
+/// Alle lichtclips van een project als tekeningen, zonder dubbele (zelfde beeldjes). Randlicht
+/// wordt apart ontdubbeld: veel clips delen dezelfde randanimatie.
 pub fn from_project(p: &Project, seen: &mut HashSet<u64>) -> Vec<ProjectLight> {
     let mut out = Vec::new();
     for (i, clip) in p.lights.iter().enumerate() {
         let name = if clip.name.trim().is_empty() { format!("{} · licht {}", p.meta.title, i + 1) } else { format!("{} · {}", p.meta.title, clip.name.trim()) };
-        let Some(d) = clip_to_drawing(clip, p.bpm, name, stable_id(&p.id, i)) else { continue };
-        let key = frames_key(&d.frames);
-        if seen.insert(key) {
-            out.push(ProjectLight { drawing: d });
+        let Some(d) = clip_to_drawing(clip, p.bpm, name.clone(), stable_id(&p.id, i)) else { continue };
+        let edge = d.edge_only(stable_id(&format!("{}#rand", p.id), i), format!("{name} · rand")).filter(|e| seen.insert(frames_key(&e.frames) ^ 0x5241_4E44));
+        let listed = seen.insert(frames_key(&d.frames));
+        if listed || edge.is_some() {
+            out.push(ProjectLight { drawing: d, edge, listed });
         }
     }
     out
@@ -133,7 +142,7 @@ fn frames_key(frames: &[DrawFrame]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in frames {
         f.ms.hash(&mut h);
-        for c in &f.cells {
+        for c in f.cells.iter().chain(&f.edge) {
             (c.r, c.g, c.b).hash(&mut h);
         }
     }
@@ -152,6 +161,9 @@ pub fn collect_library() -> Vec<ProjectLight> {
     }
     for l in &out {
         crate::lights::drawing::register(&l.drawing);
+        if let Some(e) = &l.edge {
+            crate::lights::drawing::register(e);
+        }
     }
     out
 }
@@ -190,6 +202,35 @@ mod tests {
     }
 
     #[test]
+    fn edge_light_of_project_clips_becomes_separate_edge_presets() {
+        use crate::project::model::Project;
+        let pad = super::super::layout::pad_to_note(crate::device::Pad::grid(1, 1)).unwrap();
+        let top = super::super::layout::pad_to_note(crate::device::Pad::top(3)).unwrap();
+        let mut p = Project { bpm: 120.0, ..Default::default() };
+        p.id = "proj".into();
+        p.meta.title = "Song".into();
+        // Clip a: pad + rand; clip b: andere pad, zelfde rand; clip c: alleen een pad.
+        p.lights.push(LightClip { name: "a".into(), ticks_per_beat: 96, events: vec![ev(0, pad, 5), ev(0, top, 9), ev(96, pad, 0), ev(96, top, 0)], ..Default::default() });
+        let other = super::super::layout::pad_to_note(crate::device::Pad::grid(6, 6)).unwrap();
+        p.lights.push(LightClip { name: "b".into(), ticks_per_beat: 96, events: vec![ev(0, other, 5), ev(0, top, 9), ev(96, other, 0), ev(96, top, 0)], ..Default::default() });
+        p.lights.push(LightClip { name: "c".into(), ticks_per_beat: 96, events: vec![ev(0, pad, 7), ev(96, pad, 0)], ..Default::default() });
+        let list = from_project(&p, &mut HashSet::new());
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().all(|l| l.listed));
+        let edges: Vec<&Drawing> = list.iter().filter_map(|l| l.edge.as_ref()).collect();
+        assert_eq!(edges.len(), 1, "dezelfde rand maar één keer");
+        let e = edges[0];
+        assert_eq!(e.name, "Song · a · rand");
+        assert!(e.frames.iter().all(|f| f.cells.iter().all(|c| c.is_off())));
+        assert_eq!(e.frames[0].edge_get(3), palette_rgb(9));
+        assert_ne!(e.id, list[0].drawing.id);
+        // Nog een keer hetzelfde project: niets nieuws in de padlijst.
+        let mut seen = HashSet::new();
+        let _ = from_project(&p, &mut seen);
+        assert!(from_project(&p, &mut seen).is_empty());
+    }
+
+    #[test]
     fn long_clips_are_resampled_to_the_frame_limit() {
         let note = super::super::layout::pad_to_note(crate::device::Pad::grid(0, 0)).unwrap();
         let events: Vec<_> = (0..2000).map(|i| ev(i * 10, note, if i % 2 == 0 { 5 } else { 0 })).collect();
@@ -206,7 +247,8 @@ mod tests {
         let t = std::time::Instant::now();
         let list = collect_library();
         let projects: std::collections::BTreeSet<String> = list.iter().map(|l| l.drawing.name.split(" · ").next().unwrap_or("").to_string()).collect();
-        println!("{} lichten uit {} projecten in {:.1} s", list.len(), projects.len(), t.elapsed().as_secs_f64());
+        println!("{} lichten uit {} projecten in {:.1} s", list.iter().filter(|l| l.listed).count(), projects.len(), t.elapsed().as_secs_f64());
+        println!("{} aparte randanimaties", list.iter().filter(|l| l.edge.is_some()).count());
         let frames: usize = list.iter().map(|l| l.drawing.frames.len()).sum();
         println!("gemiddeld {:.1} beeldjes", frames as f64 / list.len().max(1) as f64);
     }

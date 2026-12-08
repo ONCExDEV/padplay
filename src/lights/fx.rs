@@ -121,6 +121,10 @@ pub enum Shape {
     ArmsIn,
     /// Zelf getekend (zie `LightFx::drawing`). Staat niet in `ALL`: je kiest hem via de teken-editor.
     Drawing,
+    /// Randlicht als lichtlaag: een randlook (`LightFx::edge_anim`) op de bovenrij, de
+    /// rechterkolom en het logo, gestart door een druk op de pad. Niet in `ALL`: je kiest hem bij
+    /// de randpresets.
+    Edge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -346,6 +350,7 @@ impl Shape {
             Shape::Stack => "Stapelen",
             Shape::Stripes => "Strepen",
             Shape::Drawing => "Tekening",
+            Shape::Edge => "Randlicht",
         }
     }
 
@@ -360,7 +365,7 @@ impl Shape {
             Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
             Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat | Ricochet => ShapeGroup::Motion,
             Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve | Stack => ShapeGroup::Full,
-            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Drawing => ShapeGroup::Figures,
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Drawing | Edge => ShapeGroup::Figures,
             Countdown | Counter | Letter => ShapeGroup::Text,
         }
     }
@@ -378,7 +383,7 @@ impl Shape {
     pub fn sustain(self) -> Sustain {
         use Shape::*;
         match self {
-            Glow | Pulse | Hold | Sparkle | Spiral | Strobe | Checker | Glitch | Flash | Shutter | Dot | Blink | Breathe | Crosshair | Curtain => Sustain::Hold(0.0),
+            Glow | Pulse | Hold | Sparkle | Spiral | Strobe | Checker | Glitch | Flash | Shutter | Dot | Blink | Breathe | Crosshair | Curtain | Edge => Sustain::Hold(0.0),
             Echo => Sustain::Hold(0.1),
             Frame | Smiley | MusicNote | Check | Crown | Sun | Moon | Flower => Sustain::Hold(0.3),
             Heart => Sustain::Hold(0.4),
@@ -469,6 +474,8 @@ impl Shape {
             Ricochet => 1.4,
             // De echte duur komt uit de tekening (`LightFx::cycle`).
             Drawing => 1.0,
+            // Randlicht loopt door; één keer = twee seconden.
+            Edge => 2.0,
         }
     }
 
@@ -822,6 +829,18 @@ pub struct LightFx {
     /// Overschrijf de kleur van brandende randknoppen en het logo van deze laag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing_edge_color: Option<Rgb>,
+    /// Tekening opnieuw kleuren met het kleurenpalet van de laag (verloop, regenboog, lijst…);
+    /// de getekende vormen en helderheid blijven.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub drawing_recolor: bool,
+    /// Vast middelpunt: 0 = de ingedrukte pad, 1..=64 = pad (rij vanaf boven × 8 + kolom) + 1.
+    /// Het effect blijft hetzelfde, maar start altijd vanaf die pad.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub anchor: u8,
+    /// Animatie van de vorm Randlicht.
+    pub edge_anim: super::edge::EdgeAnim,
+    /// Zwakste stand van de vorm Randlicht (0..1).
+    pub edge_low: f32,
 }
 
 impl Default for LightFx {
@@ -852,6 +871,10 @@ impl Default for LightFx {
             drawing: 0,
             drawing_grid_color: None,
             drawing_edge_color: None,
+            drawing_recolor: false,
+            anchor: 0,
+            edge_anim: super::edge::EdgeAnim::Steady,
+            edge_low: 0.08,
         }
     }
 }
@@ -860,6 +883,10 @@ impl Default for LightFx {
 pub const MAX_LENGTH: f32 = 60.0;
 /// Aantal groepen voor "blijven tot de volgende".
 pub const LATCH_GROUPS: u8 = 8;
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
 /// Langste wachttijd en in-/uitfaden (s).
 pub const MAX_TIMING: f32 = 10.0;
 
@@ -880,6 +907,51 @@ impl LightFx {
     /// Een effect met een eigen tekening.
     pub fn drawn(id: u32) -> Self {
         Self { shape: Shape::Drawing, drawing: id, color: Rgb::WHITE, ..Default::default() }
+    }
+
+    /// Een randlook als lichtlaag van een pad. Een getekende randanimatie wordt een tekening-laag
+    /// (die laat de rand al branden), met de eigen kleur op de rand.
+    pub fn edge(look: &super::edge::EdgeLook) -> Self {
+        use super::edge::EdgeAnim;
+        if look.anim == EdgeAnim::Drawn {
+            let base = Self { speed: look.speed.clamp(0.25, 4.0), brightness: look.brightness.clamp(0.1, 1.0), drawing_edge_color: look.tint, ..Self::drawn(look.drawing) };
+            if look.recolor {
+                // Eigen kleurenlijst over de rand: als palet van de tekening.
+                return Self { drawing_recolor: true, drawing_edge_color: None, palette: Palette::Multi, stops: look.stops, hard: look.hard, color: look.stops.colors[0], ..base };
+            }
+            return base;
+        }
+        let first = look.stops.as_slice().first().copied().unwrap_or(Rgb::WHITE);
+        Self {
+            shape: Shape::Edge,
+            edge_anim: look.anim,
+            edge_low: look.low,
+            color: first,
+            stops: look.stops,
+            hard: look.hard,
+            speed: look.speed.clamp(0.25, 4.0),
+            brightness: look.brightness.clamp(0.1, 1.0),
+            ..Default::default()
+        }
+    }
+
+    /// De randlook van de vorm Randlicht.
+    pub fn edge_look(&self) -> super::edge::EdgeLook {
+        let stops = if self.stops.n >= 1 { self.stops } else { Stops::from_slice(&[self.color]) };
+        super::edge::EdgeLook { anim: self.edge_anim, stops, hard: self.hard, speed: self.speed, brightness: self.brightness, low: self.edge_low, ..Default::default() }
+    }
+
+    /// Het vaste middelpunt (kolom, rij vanaf boven), als de laag aan een pad geankerd is.
+    pub fn anchor_pos(&self) -> Option<(f32, f32)> {
+        (1..=64).contains(&self.anchor).then(|| {
+            let i = self.anchor - 1;
+            (f32::from(i % 8), f32::from(i / 8))
+        })
+    }
+
+    /// Ankeren aan pad (kolom, rij vanaf boven); `None` = vanaf de ingedrukte pad.
+    pub fn set_anchor(&mut self, at: Option<(u8, u8)>) {
+        self.anchor = at.filter(|&(c, r)| c < 8 && r < 8).map_or(0, |(c, r)| r * 8 + c + 1);
     }
 
     /// Blijft dit licht staan tot een ander in dezelfde groep het overneemt?
@@ -933,6 +1005,8 @@ impl LightFx {
         let mut s = if self.shape == Shape::Drawing {
             let name = super::drawing::get(self.drawing).map(|d| d.name.clone()).unwrap_or_else(|| "ontbreekt".into());
             format!("Tekening · {name}")
+        } else if self.shape == Shape::Edge {
+            format!("Randlicht · {}", self.edge_anim.name())
         } else {
             format!("{} · {}", self.shape.name(), self.palette.name())
         };
@@ -1087,6 +1161,8 @@ pub struct Instance {
 
 impl Instance {
     pub fn new(fx: LightFx, origin: (f32, f32), start: f64, intensity: f32, seed: u64, n: u32) -> Self {
+        // Geankerd: hetzelfde effect, maar altijd vanaf de gekozen pad.
+        let origin = fx.anchor_pos().unwrap_or(origin);
         let (dir, mirror) = fx.direction.motion(fx.shape, origin);
         let corner = (if dir.0 < 0.0 || dir.0 == 0.0 && origin.0 >= 3.5 { 0.0 } else { 7.0 }, if dir.1 < 0.0 || dir.1 == 0.0 && origin.1 >= 3.5 { 0.0 } else { 7.0 });
         let mut prange = (f32::MAX, f32::MIN);
@@ -1182,7 +1258,7 @@ impl Instance {
 
     /// Een tekening die zelf randknoppen of het logo laat branden (ook zonder "doorlopen over de rand").
     pub fn draws_edges(&self) -> bool {
-        self.drawn.as_ref().is_some_and(|d| d.has_edge())
+        self.fx.shape == Shape::Edge || self.drawn.as_ref().is_some_and(|d| d.has_edge())
     }
 
     pub fn alive(&self, now: f64) -> bool {
@@ -1245,6 +1321,23 @@ impl Instance {
     pub fn sample(&self, col: f32, row: f32, now: f64) -> Rgb {
         let Some(ph) = self.phase(now) else { return Rgb::BLACK };
         let e = now - self.start;
+        if self.fx.shape == Shape::Edge {
+            // Alleen op de randknoppen en het logo; de animatie begint bij de druk.
+            let Some(slot) = super::drawing::edge_slot_at(col.round() as i32, row.round() as i32) else { return Rgb::BLACK };
+            let mut ctx = super::edge::EdgeCtx::free(e.max(0.0));
+            ctx.presses = [0.0; super::edge::EDGE_COUNT];
+            let c = self.fx.edge_look().color(slot, &ctx);
+            let v = ph.tail * self.timing_gain(e, col, row);
+            if c.is_off() || v <= 0.004 {
+                return Rgb::BLACK;
+            }
+            let c = self.grade(c, e);
+            if self.fx.neon {
+                let (c, v) = neon(c, v.min(1.0));
+                return c.scale(v);
+            }
+            return c.scale(v.min(1.0));
+        }
         if self.fx.shape == Shape::Drawing {
             // Eigen kleuren uit de tekening; helderheid, timing, kleurtoon en neon gelden wel.
             let Some(d) = &self.drawn else { return Rgb::BLACK };
@@ -1255,8 +1348,15 @@ impl Instance {
             if c.is_off() || v <= 0.004 {
                 return Rgb::BLACK;
             }
-            let override_color = if super::drawing::edge_slot_at(col.round() as i32, row.round() as i32).is_some() { self.fx.drawing_edge_color } else { self.fx.drawing_grid_color };
-            let c = self.grade(override_color.map_or(c, |color| color.scale(f32::from(c.max_channel()) / 255.0)), e);
+            let level = f32::from(c.max_channel()) / 255.0;
+            let c = if self.fx.drawing_recolor {
+                // Eigen palet over de tekening: vorm en helderheid uit de tekening, kleur van de laag.
+                self.color_at(self.recolor_u(col, row), ph.t, ph.n, e).scale(level)
+            } else {
+                let override_color = if super::drawing::edge_slot_at(col.round() as i32, row.round() as i32).is_some() { self.fx.drawing_edge_color } else { self.fx.drawing_grid_color };
+                override_color.map_or(c, |color| color.scale(level))
+            };
+            let c = self.grade(c, e);
             if self.fx.neon {
                 let (c, v) = neon(c, v.min(1.0));
                 return c.scale(v);
@@ -1274,6 +1374,27 @@ impl Instance {
             return c.scale(v);
         }
         c.scale(v.min(1.0))
+    }
+
+    /// Plek 0..1 in het kleurenpalet voor een herkleurde tekening, volgens de richting van de laag.
+    /// Kolom 0..8 (8 = rechterkolom), rij -1..7 (-1 = bovenrij).
+    fn recolor_u(&self, col: f32, row: f32) -> f32 {
+        let x = col / 8.0;
+        let y = (row + 1.0) / 8.0;
+        let u = match self.fx.direction {
+            Direction::Right => x,
+            Direction::Left => 1.0 - x,
+            Direction::Down => y,
+            Direction::Up => 1.0 - y,
+            Direction::DownRight => (x + y) / 2.0,
+            Direction::UpLeft => 1.0 - (x + y) / 2.0,
+            Direction::UpRight => (x + 1.0 - y) / 2.0,
+            Direction::DownLeft => (1.0 - x + y) / 2.0,
+            Direction::Horizontal => (col - 3.5).abs() / 4.5,
+            Direction::Vertical => (row - 3.5).abs() / 4.5,
+            Direction::Auto | Direction::Outward => ((col - self.origin.0).hypot(row - self.origin.1)) / 8.0,
+        };
+        u.clamp(0.0, 1.0)
     }
 
     fn color_at(&self, u: f32, t: f32, n: u32, e: f64) -> Rgb {
@@ -1919,7 +2040,7 @@ impl Instance {
                 (v, hash(seed, ci + 3, ri + 3))
             }
             // Wordt in `sample` zelf getekend.
-            Drawing => (0.0, 0.0),
+            Drawing | Edge => (0.0, 0.0),
             // ---- Eén knop ----
             Dot => {
                 // Precies de pad (groter = ook de buren), hard aan en aan het eind uit.
@@ -2593,6 +2714,30 @@ mod tests {
     }
 
     #[test]
+    fn edge_layer_lights_only_the_edge_and_stays_as_long_as_chosen() {
+        use crate::lights::edge::{EdgeAnim, EdgeLook};
+        let look = EdgeLook { anim: EdgeAnim::Steady, stops: Stops::from_slice(&[Rgb::RED]), ..Default::default() };
+        let fx = LightFx::edge(&look);
+        assert_eq!(fx.shape, Shape::Edge);
+        assert!(fx.summary().starts_with("Randlicht"));
+        let back = fx.edge_look();
+        assert_eq!(back.anim, EdgeAnim::Steady);
+        assert_eq!(back.stops.colors[0], Rgb::RED);
+        // Twee seconden blijven: rand aan, speelveld niet.
+        let fx = LightFx { length: 2.0, ..fx };
+        let inst = Instance::new(fx, (3.0, 3.0), 0.0, 1.0, 1, 0);
+        assert!(inst.draws_edges());
+        let top = inst.sample(3.0, -1.0, 0.5);
+        assert!(top.r > 100 && top.g == 0, "{top:?}");
+        assert!(inst.sample(8.0, 4.0, 1.5).r > 100, "rechterkolom ook");
+        assert!(inst.sample(3.0, 3.0, 0.5).is_off(), "geen licht op de pads zelf");
+        assert!(inst.sample(3.0, -1.0, 3.0).is_off(), "na de gekozen tijd uit");
+        // Tot de volgende pad: blijft na de tijd gewoon branden.
+        let held = Instance::new(LightFx { length: 0.0, latch: 1, ..fx }, (3.0, 3.0), 0.0, 1.0, 1, 0);
+        assert!(held.sample(3.0, -1.0, 30.0).r > 100);
+    }
+
+    #[test]
     fn drawing_layer_colors_are_independent_and_survive_saving() {
         use super::super::drawing::{self, Drawing};
         let mut d = Drawing::new("eigen randkleuren");
@@ -2613,6 +2758,44 @@ mod tests {
         assert!(recolored.sample(7.0, -1.0, 0.0).is_off());
         assert_eq!(sample(original).sample(8.0, 0.0, 0.0), Rgb::RED);
         assert_eq!(sample(original).sample(1.0, 1.0, 0.0), Rgb::WHITE);
+        // Kleurenpalet over de tekening: verloop van links (rood) naar rechts (blauw), met de
+        // getekende helderheid; niet-getekende cellen blijven uit.
+        let palette = LightFx { drawing_recolor: true, palette: Palette::Gradient, color: Rgb::RED, color2: Rgb::BLUE, direction: Direction::Right, ..original };
+        let saved: LightFx = serde_json::from_slice(&serde_json::to_vec(&palette).unwrap()).unwrap();
+        assert!(saved.drawing_recolor);
+        let p = sample(saved);
+        let left = p.sample(1.0, 1.0, 0.0);
+        assert!(left.r > left.b, "links vooral rood: {left:?}");
+        let right = p.sample(8.0, 0.0, 0.0);
+        assert!(right.b > 200 && right.r < 40, "rechts blauw: {right:?}");
+        let dim = p.sample(0.0, -1.0, 0.0);
+        assert!(dim.max_channel() <= 100 && !dim.is_off(), "getekende helderheid blijft: {dim:?}");
+        assert!(p.sample(7.0, -1.0, 0.0).is_off());
+        // Een getekende randlook met kleurenlijst wordt zo'n laag.
+        let look = crate::lights::edge::EdgeLook { recolor: true, stops: Stops::from_slice(&[Rgb::GREEN, Rgb::BLUE]), ..crate::lights::edge::EdgeLook::drawn(d.id) };
+        let layer = LightFx::edge(&look);
+        assert!(layer.drawing_recolor && layer.shape == Shape::Drawing && layer.palette == Palette::Multi);
+    }
+
+    #[test]
+    fn an_anchored_layer_starts_from_its_own_pad_whichever_pad_is_pressed() {
+        let free = LightFx::new(Shape::Dot, Rgb::RED);
+        let mut anchored = free;
+        anchored.set_anchor(Some((6, 1)));
+        assert_eq!(anchored.anchor_pos(), Some((6.0, 1.0)));
+        let saved: LightFx = serde_json::from_slice(&serde_json::to_vec(&anchored).unwrap()).unwrap();
+        assert_eq!(saved.anchor, anchored.anchor);
+        // Druk op pad (1, 5): het vrije effect brandt daar, het geankerde op (6, 1).
+        let a = Instance::new(free, (1.0, 5.0), 0.0, 1.0, 1, 0);
+        let b = Instance::new(saved, (1.0, 5.0), 0.0, 1.0, 1, 0);
+        assert!(!a.sample(1.0, 5.0, 0.05).is_off());
+        assert!(!b.sample(6.0, 1.0, 0.05).is_off());
+        assert!(b.sample(1.0, 5.0, 0.05).is_off());
+        // Hetzelfde effect: op de ankerpad precies dezelfde kleur als vrij op de ingedrukte pad.
+        assert_eq!(a.sample(1.0, 5.0, 0.05), b.sample(6.0, 1.0, 0.05));
+        anchored.set_anchor(None);
+        assert_eq!(anchored.anchor, 0);
+        assert!(!serde_json::to_string(&anchored).unwrap().contains("anchor"));
     }
 
     #[test]
