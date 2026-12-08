@@ -746,9 +746,8 @@ impl App {
                 ui.label(theme::small_label(format!("Stap {} / {total} · wacht op de juiste pads", (step + 1).min(total))));
             } else if view.running && view.length_beats > 0.0 {
                 let frac = (view.beat / view.length_beats).clamp(0.0, 1.0) as f32;
-                let spb = 60.0 / project.bpm.max(1.0);
                 ui.add(egui::ProgressBar::new(frac).desired_height(4.0).fill(theme::ACCENT()));
-                ui.label(theme::small_label(format!("{} / {}", crate::util::fmt_time(view.beat.max(0.0) * spb), crate::util::fmt_time(view.length_beats * spb))));
+                ui.label(theme::small_label(format!("{} / {}", crate::util::fmt_time(view.seconds), crate::util::fmt_time(view.length_seconds))));
             }
             if view.mode == Mode::Learn
                 && let Some(t) = project.timeline(TimelineKind::Tutorial)

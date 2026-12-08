@@ -54,6 +54,14 @@ pub enum Kind {
     /// Kaskobi's Top Lights: lichtnoten buiten 36–123 worden CC's (+63, dus 28–35 → CC 91–98 = de
     /// bovenste rij); 36–123 gaan ongewijzigd door. PadPlay zet 28–35 zelf op de bovenste rij.
     TopLights,
+    /// Mat1jaczyyy's Multi: een teller per device die bij elke noot-aan verder telt (0..Count−1).
+    /// In de stand Note telt hij de waarde op bij de toonhoogte; in de stand Macro zet hij Macro 1
+    /// van het volgende device.
+    Multi,
+    /// Mat1jaczyyy's Multi Reset: een noot-aan (of CC 121) zet alle Multi-tellers terug.
+    MultiReset,
+    /// Verbindt het spoor met Apollo Studio: de lichten komen uit een Apollo-project ernaast.
+    ApolloConnector,
     Unknown,
 }
 
@@ -73,7 +81,18 @@ pub(super) struct LightFileSettings {
 pub fn identify(patch: &str) -> Adapter {
     let p = patch.to_ascii_lowercase();
     let has = |s: &str| p.contains(s);
-    let (kind, support, note) = if has("page switcher") {
+    // Ableton nummert kopieën met dezelfde naam als "Multi-1", "Multi-2" …
+    let base = match p.rsplit_once('-') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) => head.trim(),
+        _ => p.trim(),
+    };
+    let (kind, support, note) = if base == "multi" {
+        (Kind::Multi, Support::Unsupported, "Macro-stand of onbekende instellingen; alleen de Note-stand vóór klanken wordt nagebootst")
+    } else if base == "multi reset" {
+        (Kind::MultiReset, Support::Native, "een druk zet alle Multi-tellers terug naar het begin")
+    } else if has("apollo connector") {
+        (Kind::ApolloConnector, Support::Unsupported, "lichten komen uit Apollo Studio; geen .approj-bestand naast de Set gevonden")
+    } else if has("page switcher") {
         (Kind::PageSwitcher, Support::Native, "paginaknoppen 1–8 in de rechterkolom")
     } else if has("auto-page") || has("auto page") {
         (Kind::AutoPage, Support::Native, "automatisch naar een pagina na een druk, met vertraging")
@@ -156,6 +175,19 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.note = "afwijkende instellingen (loslaten of geen multi-sample-modus); gedrag onbekend";
     }
     a
+}
+
+/// Multi in de Note-stand: het aantal stappen (Count). Uit de patch (statisch gelezen): een
+/// noot-aan zet eerst de toonhoogte klaar, dan telt `counter` (0..Count−1, begint bij 0) en `+`
+/// telt die waarde op bij de toonhoogte; noot-uit gaat via `midiflush` naar de gespeelde noten.
+/// `None` in de Macro-stand (`live.text` = 1) of bij onbekende waarden.
+pub(super) fn multi_note_count(device: Node<'_>) -> Option<u8> {
+    let b = blob(device);
+    if blob_num(&b, "live.text") != Some(0.0) {
+        return None;
+    }
+    let count = blob_num(&b, "live.numbox")?;
+    (count.fract() == 0.0 && (1.0..=64.0).contains(&count)).then_some(count as u8)
 }
 
 pub(super) fn midi_fire_file<'a>(device: Node<'a>, patch: &str) -> Option<Node<'a>> {

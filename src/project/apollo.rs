@@ -662,6 +662,23 @@ pub(crate) mod tests {
         w.0
     }
 
+    /// Macro Filter (versie 32): laat door bij deze waarden (1..=100) van macro `target`.
+    pub fn macro_filter(target: i32, values: &[i32]) -> Vec<u8> {
+        let mut w = W::default();
+        w.u8(18).i32(target);
+        for i in 1..=100 {
+            w.b(values.contains(&i));
+        }
+        w.0
+    }
+
+    /// Switch (versie 32): zet macro `target` op `value`.
+    pub fn switch(target: i32, value: i32) -> Vec<u8> {
+        let mut w = W::default();
+        w.u8(19).i32(target).i32(value);
+        w.0
+    }
+
     pub fn delay(ms: i32) -> Vec<u8> {
         let mut w = W::default();
         w.u8(9).time(false, 5, ms).f64(1.0);

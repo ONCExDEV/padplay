@@ -56,6 +56,9 @@ pub enum EdgeAnim {
     Volume,
     Section,
     Press,
+    /// Een getekende randanimatie (`EdgeLook::drawing`): elke knop toont zijn eigen plek uit de
+    /// tekening, steeds herhaald. Komt uit een project of uit de teken-editor; niet in `ALL`.
+    Drawn,
 }
 
 impl EdgeAnim {
@@ -92,6 +95,7 @@ impl EdgeAnim {
             EdgeAnim::Volume => "Volume",
             EdgeAnim::Section => "Kleur van het deel",
             EdgeAnim::Press => "Bij indrukken",
+            EdgeAnim::Drawn => "Getekend",
         }
     }
 
@@ -111,12 +115,13 @@ impl EdgeAnim {
             EdgeAnim::Volume => "Feller naarmate de muziek harder is.",
             EdgeAnim::Section => "De kleur van het deel van het liedje (refrein, couplet...), kloppend op de tel.",
             EdgeAnim::Press => "Licht op als je de knop indrukt en dooft dan uit.",
+            EdgeAnim::Drawn => "Een getekende randanimatie: elke knop speelt zijn eigen plek uit de tekening, steeds opnieuw. Snelheid 1 = zoals getekend.",
         }
     }
 
     /// Gebruikt deze animatie de kleurenlijst?
     pub fn uses_colors(self) -> bool {
-        !matches!(self, EdgeAnim::Rainbow | EdgeAnim::Section)
+        !matches!(self, EdgeAnim::Rainbow | EdgeAnim::Section | EdgeAnim::Drawn)
     }
 
     /// Heeft "zwakste stand" zin?
@@ -145,11 +150,85 @@ pub struct EdgeLook {
     pub low: f32,
     /// Verschuiving in de tijd (0..1 van een tel), zodat knoppen na elkaar komen.
     pub offset: f32,
+    /// Nummer van de tekening bij `EdgeAnim::Drawn` (0 = geen).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub drawing: u32,
+    /// Eigen kleur voor een getekende randanimatie (de getekende helderheid blijft).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Rgb>,
+    /// Getekende randanimatie in de eigen kleurenlijst (`stops`) kleuren, verdeeld over de rand;
+    /// de getekende helderheid blijft. Gaat voor op `tint`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recolor: bool,
+    /// Wanneer het licht brandt: altijd, of na een druk op een startpad.
+    pub stay: EdgeStay,
+    /// Hoe lang het blijft bij `EdgeStay::Seconds` (s).
+    pub stay_secs: f32,
+    /// Startpads (bit rij × 8 + kolom van de 8×8, op elke pagina); 0 = elke pad.
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub trigger: u64,
+}
+
+/// Wanneer een randlicht brandt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EdgeStay {
+    /// Steeds (zoals vroeger).
+    #[default]
+    Always,
+    /// Na een druk op een startpad, een vast aantal seconden.
+    Seconds,
+    /// Na een druk op een startpad, tot een andere pad wordt ingedrukt.
+    UntilNext,
+}
+
+impl EdgeStay {
+    pub const ALL: [EdgeStay; 3] = [EdgeStay::Always, EdgeStay::Seconds, EdgeStay::UntilNext];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EdgeStay::Always => "Altijd",
+            EdgeStay::Seconds => "Seconden na een druk",
+            EdgeStay::UntilNext => "Tot de volgende pad",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            EdgeStay::Always => "Het randlicht brandt steeds.",
+            EdgeStay::Seconds => "Een druk op een startpad zet het randlicht aan; het blijft het gekozen aantal seconden.",
+            EdgeStay::UntilNext => "Een druk op een startpad zet het randlicht aan; het blijft tot je een andere pad indrukt.",
+        }
+    }
+}
+
+/// Langste "blijven" in seconden voor randlicht.
+pub const MAX_STAY: f32 = 60.0;
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 impl Default for EdgeLook {
     fn default() -> Self {
-        Self { anim: EdgeAnim::Steady, stops: Stops::from_slice(&[Rgb::WHITE]), hard: false, speed: 1.0, brightness: 1.0, low: 0.08, offset: 0.0 }
+        Self {
+            anim: EdgeAnim::Steady,
+            stops: Stops::from_slice(&[Rgb::WHITE]),
+            hard: false,
+            speed: 1.0,
+            brightness: 1.0,
+            low: 0.08,
+            offset: 0.0,
+            drawing: 0,
+            tint: None,
+            recolor: false,
+            stay: EdgeStay::Always,
+            stay_secs: 4.0,
+            trigger: 0,
+        }
     }
 }
 
@@ -166,12 +245,14 @@ pub struct EdgeCtx {
     pub section: Rgb,
     /// Wanneer elke randknop het laatst ingedrukt is (klok, `f64::NEG_INFINITY` = nooit).
     pub presses: [f64; EDGE_COUNT],
+    /// Wanneer elke pad van de 8×8 het laatst ingedrukt is (rij × 8 + kolom).
+    pub pad_presses: [f64; 64],
 }
 
 impl EdgeCtx {
     /// Zonder liedje: een rustig tempo van 120 slagen per minuut.
     pub fn free(now: f64) -> Self {
-        Self { now, beat: now * 2.0, level: 0.0, section: Rgb::CYAN, presses: [f64::NEG_INFINITY; EDGE_COUNT] }
+        Self { now, beat: now * 2.0, level: 0.0, section: Rgb::CYAN, presses: [f64::NEG_INFINITY; EDGE_COUNT], pad_presses: [f64::NEG_INFINITY; 64] }
     }
 }
 
@@ -189,12 +270,53 @@ impl EdgeLook {
         Self { anim, stops: Stops::from_slice(colors), ..Self::default() }
     }
 
+    /// Een getekende randanimatie (tekening `id`).
+    pub fn drawn(id: u32) -> Self {
+        Self { anim: EdgeAnim::Drawn, drawing: id, low: 0.0, ..Self::default() }
+    }
+
+    /// Randknoppen (plekken) die de tekening van deze look ooit laat branden; leeg bij andere looks.
+    pub fn drawn_slots(&self) -> Vec<usize> {
+        if self.anim != EdgeAnim::Drawn {
+            return Vec::new();
+        }
+        let Some(d) = super::drawing::get(self.drawing) else { return Vec::new() };
+        (0..EDGE_COUNT).filter(|&s| d.frames.iter().any(|f| !f.edge_get(s).is_off())).collect()
+    }
+
     fn colors(&self) -> Stops {
         if self.stops.n == 0 { Stops::from_slice(&[Rgb::WHITE]) } else { self.stops }
     }
 
+    /// Is pad (kolom, rij) een startpad? Zonder gekozen startpads telt elke pad.
+    pub fn triggers_on(&self, col: u8, row: u8) -> bool {
+        self.trigger == 0 || (col < 8 && row < 8 && self.trigger >> (row * 8 + col) & 1 == 1)
+    }
+
+    /// Sinds wanneer het licht brandt: `Some(0)` bij "Altijd", het moment van de laatste druk op een
+    /// startpad als het nog blijft, of `None` als het uit is.
+    pub fn lit_since(&self, c: &EdgeCtx) -> Option<f64> {
+        if self.stay == EdgeStay::Always {
+            return Some(0.0);
+        }
+        let on = |i: usize| self.triggers_on((i % 8) as u8, (i / 8) as u8);
+        let start = (0..64).filter(|&i| on(i)).map(|i| c.pad_presses[i]).fold(f64::NEG_INFINITY, f64::max);
+        if !start.is_finite() || c.now < start {
+            return None;
+        }
+        let still = match self.stay {
+            EdgeStay::Always => true,
+            EdgeStay::Seconds => c.now - start < self.stay_secs.clamp(0.05, MAX_STAY) as f64,
+            // Een druk op een pad die geen startpad is, zet hem uit. Zonder gekozen startpads
+            // begint elke druk hem opnieuw.
+            EdgeStay::UntilNext => (0..64).filter(|&i| !on(i)).all(|i| c.pad_presses[i] <= start),
+        };
+        still.then_some(start)
+    }
+
     /// Kleur van de randknop op plek `slot` (0..17).
     pub fn color(&self, slot: usize, c: &EdgeCtx) -> Rgb {
+        let Some(since) = self.lit_since(c) else { return Rgb::BLACK };
         let list = self.colors();
         let n = list.n.max(1) as usize;
         let speed = self.speed.clamp(0.05, 16.0) as f64;
@@ -262,6 +384,21 @@ impl EdgeLook {
                 let v = if since >= 0.0 && since < fade { 1.0 - (since / fade) as f32 } else { 0.0 };
                 (nth(0), lift(v))
             }
+            EdgeAnim::Drawn => {
+                let Some(d) = super::drawing::get(self.drawing) else { return Rgb::BLACK };
+                let len = d.length();
+                // Na een druk speelt de tekening vanaf het begin.
+                let t = ((c.now - since) * speed + self.offset as f64 * len).rem_euclid(len);
+                let col = d.edge_color(slot, t);
+                let level = f32::from(col.max_channel()) / 255.0;
+                if self.recolor {
+                    // Kleurenlijst rond de rand: bovenrij links → rechts, logo, rechterkolom omlaag.
+                    let u = slot.min(EDGE_COUNT - 1) as f32 / (EDGE_COUNT - 1) as f32;
+                    (list.sample(u, self.hard).scale(level), 1.0)
+                } else {
+                    (self.tint.map_or(col, |tint| tint.scale(level)), 1.0)
+                }
+            }
         };
         col.scale((v * self.brightness.clamp(0.0, 1.0)).clamp(0.0, 1.0))
     }
@@ -298,10 +435,18 @@ impl EdgeLights {
     }
 
     /// Alle eigen looks in het beeld zetten (vervangt wat de knop zelf liet zien).
+    #[cfg(test)]
     pub fn draw(&self, f: &mut Frame, c: &EdgeCtx) {
+        self.draw_under(f, c, &Frame::default());
+    }
+
+    /// Zoals `draw`, maar licht van de pads (randlagen, getekend randlicht) in `pads` gaat voor:
+    /// waar dat brandt, blijft het zichtbaar in plaats van door de eigen look overschreven te worden.
+    pub fn draw_under(&self, f: &mut Frame, c: &EdgeCtx, pads: &Frame) {
         for (p, look) in &self.looks {
             if let Some(s) = slot(*p) {
-                f.set(*p, look.color(s, c));
+                let lit = pads.get(*p);
+                f.set(*p, if lit.is_off() { look.color(s, c) } else { lit });
             }
         }
     }
@@ -405,6 +550,7 @@ pub fn preset_group(anim: EdgeAnim) -> &'static str {
         EdgeAnim::Beat | EdgeAnim::Bar | EdgeAnim::Blink | EdgeAnim::Cycle | EdgeAnim::Volume | EdgeAnim::Section => "Op de muziek",
         EdgeAnim::Wave | EdgeAnim::Chase | EdgeAnim::Sparkle => "Bewegend",
         EdgeAnim::Press => "Bij indrukken",
+        EdgeAnim::Drawn => "Getekend",
     }
 }
 
@@ -460,6 +606,92 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_look_plays_each_button_from_its_own_place_in_the_drawing() {
+        use crate::lights::drawing::{DrawFrame, Drawing, register};
+        let mut d = Drawing::new("rand");
+        d.frames[0].ms = 100;
+        d.frames[0].edge_set(0, Rgb::RED);
+        let mut f = DrawFrame { ms: 100, ..Default::default() };
+        f.edge_set(16, Rgb::BLUE);
+        d.frames.push(f);
+        register(&d);
+        let look = EdgeLook::drawn(d.id);
+        assert_eq!(look.drawn_slots(), vec![0, 16]);
+        assert_eq!(look.color(0, &EdgeCtx::free(0.05)), Rgb::RED);
+        assert!(look.color(16, &EdgeCtx::free(0.05)).is_off());
+        assert_eq!(look.color(16, &EdgeCtx::free(0.15)), Rgb::BLUE);
+        // Herhaalt: na 0,2 s weer het eerste beeldje.
+        assert_eq!(look.color(0, &EdgeCtx::free(0.25)), Rgb::RED);
+        // Twee keer zo snel.
+        let fast = EdgeLook { speed: 2.0, ..look };
+        assert_eq!(fast.color(16, &EdgeCtx::free(0.075)), Rgb::BLUE);
+        // Onbekende tekening: uit, en geen plekken.
+        let gone = EdgeLook::drawn(0x1234_5678);
+        assert!(gone.color(0, &EdgeCtx::free(0.0)).is_off());
+        assert!(gone.drawn_slots().is_empty());
+        // Bewaard zonder tekening-nummer bij gewone looks.
+        assert!(!serde_json::to_string(&EdgeLook::default()).unwrap().contains("drawing"));
+        let back: EdgeLook = serde_json::from_str(&serde_json::to_string(&look).unwrap()).unwrap();
+        assert_eq!(back, look);
+    }
+
+    #[test]
+    fn edge_light_can_start_on_chosen_pads_and_stay_for_seconds_or_until_the_next_pad() {
+        let pad = |c: u8, r: u8| r as usize * 8 + c as usize;
+        let mut look = EdgeLook { stay: EdgeStay::Seconds, stay_secs: 2.0, trigger: 1 << pad(2, 3), ..EdgeLook::default() };
+        let mut c = EdgeCtx::free(10.0);
+        assert!(look.color(0, &c).is_off(), "nog niet gedrukt");
+        // Een andere pad start hem niet.
+        c.pad_presses[pad(0, 0)] = 9.5;
+        assert!(look.color(0, &c).is_off());
+        c.pad_presses[pad(2, 3)] = 9.0;
+        assert!(!look.color(0, &c).is_off(), "1 s na de druk op de startpad");
+        c.now = 11.5;
+        assert!(look.color(0, &c).is_off(), "na 2 s weer uit");
+        // Tot de volgende pad: blijft, ook lang daarna, tot een andere pad.
+        look.stay = EdgeStay::UntilNext;
+        c.pad_presses[pad(0, 0)] = 8.0;
+        c.now = 100.0;
+        assert!(!look.color(0, &c).is_off());
+        c.pad_presses[pad(5, 5)] = 99.0;
+        assert!(look.color(0, &c).is_off(), "een andere pad zet hem uit");
+        // Zonder startpads: elke druk.
+        look.trigger = 0;
+        assert!(!look.color(0, &c).is_off());
+        assert!(look.triggers_on(7, 7));
+        // Altijd blijft zoals vroeger.
+        assert!(!EdgeLook::default().color(0, &EdgeCtx::free(3.0)).is_off());
+        // Oude bewaarde looks: altijd.
+        let old: EdgeLook = serde_json::from_str(r#"{"anim":"Steady"}"#).unwrap();
+        assert_eq!(old.stay, EdgeStay::Always);
+    }
+
+    #[test]
+    fn a_drawn_look_starts_from_its_first_frame_after_a_press_and_can_get_its_own_color() {
+        use crate::lights::drawing::{DrawFrame, Drawing, register};
+        let mut d = Drawing::new("start");
+        d.frames[0].ms = 100;
+        d.frames[0].edge_set(4, Rgb::new(255, 0, 0));
+        let mut f = DrawFrame { ms: 100, ..Default::default() };
+        f.edge_set(4, Rgb::new(0, 0, 128));
+        d.frames.push(f);
+        register(&d);
+        let look = EdgeLook { stay: EdgeStay::Seconds, stay_secs: 5.0, ..EdgeLook::drawn(d.id) };
+        let mut c = EdgeCtx::free(7.05);
+        c.pad_presses[0] = 7.0;
+        assert_eq!(look.color(4, &c), Rgb::new(255, 0, 0), "eerste beeldje vlak na de druk");
+        let tinted = EdgeLook { tint: Some(Rgb::GREEN), ..look };
+        c.now = 7.15;
+        let g = tinted.color(4, &c);
+        assert!(g.g > 0 && g.r == 0 && g.b == 0, "eigen kleur met de getekende helderheid: {g:?}");
+        assert!(g.g < 255);
+        // Kleurenlijst rond de rand gaat voor op de eigen kleur.
+        let listed = EdgeLook { recolor: true, stops: Stops::from_slice(&[Rgb::BLUE]), ..tinted };
+        let b = listed.color(4, &c);
+        assert!(b.b > 0 && b.r == 0 && b.g == 0, "{b:?}");
+    }
+
+    #[test]
     fn beat_follows_the_beat_and_press_fades() {
         let look = EdgeLook::with(EdgeAnim::Beat, &[Rgb::WHITE]);
         let mut c = EdgeCtx::free(0.0);
@@ -497,5 +729,11 @@ mod tests {
         let mut f = Frame::default();
         e.draw(&mut f, &EdgeCtx::free(0.0));
         assert!(!f.get(Pad::top(1)).is_off());
+        // Licht van een pad (randlaag) gaat voor op de eigen look van de knop.
+        let mut pads = Frame::default();
+        pads.set(Pad::top(1), Rgb::GREEN);
+        let mut f = Frame::default();
+        e.draw_under(&mut f, &EdgeCtx::free(0.0), &pads);
+        assert_eq!(f.get(Pad::top(1)), Rgb::GREEN);
     }
 }

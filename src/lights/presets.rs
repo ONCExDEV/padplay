@@ -109,9 +109,6 @@ impl Preset {
     }
 }
 
-/// Hoeveel lagen een pad mag hebben.
-pub const MAX_LAYERS: usize = 4;
-
 /// A preset saved by the user.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserPreset {
@@ -145,7 +142,7 @@ fn combo(name: impl Into<String>, category: Category, layers: Vec<B>) -> B {
     let mut first = it.next().expect("minstens één laag").0;
     first.name = name.into();
     first.category = category;
-    first.extra = it.map(|b| b.0).take(MAX_LAYERS - 1).collect();
+    first.extra = it.map(|b| b.0).collect();
     B(first)
 }
 
@@ -772,7 +769,6 @@ mod tests {
         assert!(list.len() >= 600, "{} presets", list.len());
         for (i, a) in list.iter().enumerate() {
             assert!(list[i + 1..].iter().all(|b| b.name != a.name), "dubbele naam {}", a.name);
-            assert!(a.extra.len() < MAX_LAYERS, "{} heeft te veel lagen", a.name);
             for fx in a.apply_all(Rgb::new(255, 0, 140)) {
                 let inst = Instance::new(fx, (7.0, 0.0), 0.0, 1.0, 9, 0);
                 // Een blijvend licht duurt een uur: kijk naar de eerste twee animaties.

@@ -250,7 +250,10 @@ impl SongMap {
     /// `library` = de eigen tekeningen (nieuwste versie wint).
     pub fn keep_drawings(&mut self, library: &[crate::lights::drawing::Drawing]) {
         use crate::lights::Shape;
-        let used: std::collections::BTreeSet<u32> = self.groups.iter().flat_map(|g| g.lights.iter()).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing).collect();
+        let pads = self.groups.iter().flat_map(|g| g.lights.iter()).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing);
+        // Getekend randlicht gaat ook mee.
+        let edges = self.edge.looks.iter().filter(|(_, l)| l.anim == crate::lights::edge::EdgeAnim::Drawn && l.drawing != 0).map(|(_, l)| l.drawing);
+        let used: std::collections::BTreeSet<u32> = pads.chain(edges).collect();
         let mut out = Vec::new();
         for id in used {
             if let Some(d) = library.iter().find(|d| d.id == id).or_else(|| self.drawings.iter().find(|d| d.id == id)) {
@@ -1474,8 +1477,13 @@ mod tests {
         m.keep_drawings(&[]);
         assert_eq!(m.drawings, vec![used]);
         m.groups[0].lights.clear();
-        m.keep_drawings(&[unused]);
+        m.keep_drawings(std::slice::from_ref(&unused));
         assert!(m.drawings.is_empty());
+        // Een getekende randanimatie gaat ook mee.
+        let edge = Drawing::new("rand");
+        m.edge.set(crate::lights::edge::LOGO, Some(crate::lights::edge::EdgeLook::drawn(edge.id)));
+        m.keep_drawings(&[edge.clone(), unused]);
+        assert_eq!(m.drawings, vec![edge]);
     }
 
     #[test]

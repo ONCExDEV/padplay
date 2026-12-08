@@ -42,6 +42,215 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Lagen verslepen, meer lagen tegelijk kiezen en rechtsklikmenu
+
+- **Verslepen:** in de lijst Lichteffect sleep je een laag naar een andere plek, bijvoorbeeld een
+  randlicht boven een pijl. Gekozen lagen gaan samen mee. Bij meer pads tegelijk verschuift het
+  op elke pad.
+- **Meer lagen kiezen:** Ctrl+klik = laag erbij of eraf, Shift+klik = reeks. Wat je daarna in de
+  inspector verandert, gaat naar alle gekozen lagen (alleen het veranderde veld). De titel toont
+  "Laag 2 + 2 andere".
+- **Rechtsklikmenu** op de gekozen lagen:
+  - Dupliceren;
+  - Verplaatsen (omhoog, omlaag, helemaal boven, helemaal onder);
+  - Kleur (snelkleuren, recente en eigen kleur);
+  - Snelheid, Helderheid;
+  - Blijven (één keer, seconden, tot de volgende pad);
+  - Vanaf (ingedrukte pad of altijd deze pad);
+  - Neon aan/uit;
+  - Verwijderen.
+- **Controle:**
+  - 359 tests, met nieuwe tests voor verplaatsen door slepen, samen verplaatsen en de
+    menuacties op meerdere lagen.
+  - Clippy is schoon en de release-build is gemaakt.
+  - Niet visueel en niet op de Launchpad gecontroleerd.
+
+## Effecten van andere pads kiezen en lagen ankeren aan een pad
+
+- **Anker ("Vanaf"):** elke lichtlaag kan beginnen bij de ingedrukte pad (zoals altijd) of bij
+  een vaste pad. Die pad kies je op een 8×8-raster. Het effect blijft precies hetzelfde, alleen
+  het middelpunt ligt vast.
+  - Te vinden in de Studio-inspector (vak "Vanaf") en in de licht-ontwerper (Timing).
+  - In de lagenlijst staat erbij "· vanaf <pad>". Het werkt overal: Studio-voorbeeld, Spelen en
+    de Launchpad.
+  - Tekeningen die niet met de pad meeschuiven, blijven op hun eigen plek.
+- **"Van andere pads" in het zoekmenu (+ en Zoeken):** elk effect dat al op een andere pad van het
+  liedje staat, met drie keuzes:
+  - alle lagen samen;
+  - dezelfde lagen geankerd aan die pad ("vanaf die pad");
+  - bij meer lagen ook elke laag apart.
+- **Controle:**
+  - 358 tests, met nieuwe tests voor het anker (zelfde kleur op de ankerpad als vrij op de
+    ingedrukte pad, bewaren en laden) en voor "Van andere pads".
+  - Clippy is schoon en de release-build is gemaakt.
+  - Niet visueel en niet op de Launchpad gecontroleerd.
+
+## Onbeperkt lagen, randlagen die werken en alle kleuren aanpasbaar
+
+- **Geen grens meer aan lagen:** de grens van vier lagen per pad is weg (toevoegen, slepen,
+  combinaties en ingebouwde combinatiepresets).
+- **Randlaag-fouten opgelost:**
+  - Een randkaartje loslaten in de lagenlijst deed niets. egui gooide de sleepdata weg omdat eerst
+    naar het verkeerde soort werd gevraagd.
+  - Het vaste randlicht van een liedje overschreef het licht van een randlaag. Nu gaat licht van
+    een pad voor, in de Studio en tijdens het spelen.
+  - Animatie en zwakste stand van een randlaag veranderen werkte niet: die velden werden niet
+    naar de laag overgenomen.
+  - Klik op een randkaartje met een gekozen pad (en geen randknop) zet het als laag op die pad.
+  - Een randkaartje op een lege pad geeft een melding.
+- **Kleuren bij tekeningen en projectlichten:** een tekeninglaag kiest uit:
+  - Origineel;
+  - Eigen kleur (speelveld en/of rand);
+  - Kleurenpalet: alle paletten van gewone lagen (verloop, regenboog, kleurenlijst, …) met een
+    richting. De getekende vormen en helderheid blijven.
+- **Getekend randlicht** in het randpaneel kiest uit: Origineel, Eigen kleur, of een
+  kleurenlijst rond de rand. Als laag op een pad gaat die keuze mee.
+- **Controle:**
+  - 356 tests, met nieuwe tests voor het slepen van randkaartjes in de lagenlijst, meer dan vier
+    lagen, herkleuren van tekeningen en randlicht, en voorrang van padlicht op de rand.
+  - Clippy is schoon en de release-build is gemaakt.
+  - Niet visueel en niet op de Launchpad gecontroleerd.
+
+## Randlicht als lichtlaag van een pad
+
+- **Nieuwe laagvorm "Randlicht":** een pad kan in zijn **Lichteffect**-lijst een randlichtlaag
+  hebben, naast de gewone lagen. Die laag laat alleen de bovenrij, de rechterkolom en het logo
+  branden, en start bij een druk op die pad.
+- **Toevoegen:**
+  - via **+** of **Zoeken**: de groepen "Randlicht" (ingebouwde looks), "Randlicht · mijn
+    presets" en "Randlicht uit projecten";
+  - door een kaartje uit de presetlijst "Randlicht" op een pad of in de lagenlijst te slepen.
+    Bestaande lagen blijven staan. Op een randknop slepen werkt zoals eerder.
+- **Bewerken:**
+  - De laag kiest een animatie (dezelfde 14 als bij het randlicht), een kleurenlijst en de
+    zwakste stand.
+  - De vakken **Blijven** (Eén keer / Seconden / Tot de volgende pad) en **Snelheid en
+    helderheid** gelden ook voor deze laag.
+  - Een randlicht uit een project is een getekende laag, met eigen kleur voor de randknoppen.
+- **Controle:**
+  - 355 tests, waaronder een nieuwe: de randlaag brandt alleen op de rand, gaat na de gekozen
+    tijd uit en blijft bij "tot de volgende pad".
+  - Clippy is schoon en de release-build is gemaakt.
+  - Niet visueel en niet op de Launchpad gecontroleerd.
+
+## Blijven voor alle lichten, startpads voor randlicht en randpresets slepen
+
+- **Padeffecten:** een eigen blok **Blijven** in de Studio en in de licht-ontwerper, met drie
+  keuzes:
+  - Eén keer;
+  - Seconden (snelkeuzes en een schuif tot 60 s);
+  - Tot de volgende pad (met groep 1–8).
+  Dit gebruikt de bestaande duur en "blijven tot de volgende"; bewaarde lichten blijven gelijk.
+- **Randlicht "Wanneer en hoe lang":** Altijd, Seconden na een druk, of Tot de volgende pad.
+  - Startpads kies je op een 8×8-raster; ze gelden op elke pagina. Zonder keuze start elke pad
+    het randlicht.
+  - Bij "Tot de volgende pad" gaat het uit bij een druk op een pad die geen startpad is.
+  - Een getekende randanimatie begint na de druk bij het eerste beeldje.
+  - Een preset kiezen houdt het startmoment van de knop, behalve als de preset een eigen
+    startmoment heeft.
+- **Eigen kleur** voor een getekende randanimatie, met de getekende helderheid.
+- **Slepen:** een kaartje uit de presetlijst "Randlicht" kun je op één randknop slepen. Die knop
+  wordt meteen gekozen, zodat je kleur, snelheid en blijven ernaast aanpast.
+- **Controle:** 354 tests, clippy schoon, release-build gemaakt. Niet visueel en niet op de
+  Launchpad gecontroleerd.
+
+## Randlicht in de presets en kleuren bij tekenen (omzetversie blijft 38)
+
+- **Presetvoorbeelden:** de kaartjes in Studio → Licht tonen de hele Launchpad: 8×8 met
+  bovenrij, rechterkolom en logo. De rand brandt bij tekeningen met randlicht (zoals lichtclips
+  uit projecten). Bij andere effecten brandt de rand alleen als "Effecten lopen door over de rand"
+  aan staat.
+- **Randlicht uit projecten:** van elke projectclip die de rand gebruikt, wordt alleen het
+  randlicht een aparte randanimatie (dubbele weggelaten). In de huidige bibliotheek zijn dat 553
+  uit 16 projecten.
+- **Nieuwe randlook "Getekend":** een randanimatie speelt per knop zijn eigen plek uit de
+  tekening, steeds herhaald, met snelheid, helderheid en verschuiving. Een klik zet hem op alle
+  randknoppen die hij gebruikt. Gebruikte randtekeningen gaan met de cover mee.
+- **Waar:**
+  - presetlijst, filter **Randlicht**: alle randpresets als kaartjes, met bewaren, verwijderen en
+    bewerken;
+  - randpaneel (klik op een randknop): Mijn presets, Mijn tekeningen, de ingebouwde looks en
+    "Uit projecten" met zoeken.
+- **Zelf maken:** "Randanimatie tekenen" opent de teken-editor voor de rand. "Op de rand zetten"
+  bewaart de tekening en zet hem op de rand. Een randanimatie uit een project wordt als kopie
+  bewerkt. Ook een eigen randlook kan bij Mijn presets bewaard worden.
+- **Kleuren bij tekenen:**
+  - één kleur, **Verloop** (eigen kleurenlijst met snelle sets, zoals in de licht-ontwerper) of
+    **Regenboog**;
+  - zes richtingen: →, ↓, ↘, ↙, vanuit het midden en rondom;
+  - penseel, vullen, "Alles kleur" en "Kleur vervangen" kleuren elke pad naar zijn plek;
+  - nieuw: "Regenboog door de tijd", "Verloop door de tijd" en "Regenboog laten draaien" over
+    alle beeldjes.
+- **Controle:** 352 tests, clippy schoon. Niet visueel gecontroleerd en niet op de Launchpad
+  getest.
+
+## Alone: Multi, Apollo Connector en Apollo-pagina's (omzetversie 38)
+
+- **Onderzoek:** Alone (Ableton 10.1, 97 BPM) speelt klanken in Ableton en haalt de lichten uit
+  Apollo Studio via de Apollo Connector. In het Instrument Rack staan 21 Multi-devices
+  (mat1jaczyyy) vóór geneste Drum Racks, 4 MidiPitchers en één Multi Reset. Alle devices zijn
+  statisch gelezen; er is geen Max-patch uitgevoerd.
+- **Gebouwd (Ableton):**
+  - Multi in de Note-stand: elke druk speelt de volgende noot (0 … aantal − 1 erbij) in de keten
+    erna, als wisselende varianten. De Macro-stand blijft Niet ondersteund.
+  - Multi Reset op een vaste toets zet de tellers terug. PadPlay zet daarbij alle wisselende
+    varianten terug, dus ook die van andere devices.
+  - Een vaste MidiPitcher in de klankketen verschuift de noot naar de geneste Drum Rack.
+  - Een MidiVelocity die alles op 127 zet, telt als Niet nodig: de Mini MK3 stuurt al 127.
+  - Paginaknoppen van een Instrument Rack met ketens voor lege pagina's.
+  - Apollo Connector: de enige .approj naast de Set (of die met dezelfde naam) wordt omgezet en
+    zijn lichten worden na de klanken aan dezelfde pads gehangen. Tijden worden omgerekend naar
+    het tempo van de Set.
+- **Gebouwd (Apollo):**
+  - Switch en Macro Filter op dezelfde macro worden PadPlay-pagina's (macro v = pagina v).
+  - Clear wordt benaderd. Mode 1 = Multi is bevestigd; 0 = lichten en 2 = beide zijn aangenomen.
+- **Resultaat Alone:**
+  - Gedeeltelijk ondersteund → Speelbaar;
+  - 0 → 31606 lichtgebeurtenissen;
+  - 6 pagina's;
+  - 235 knoppen.
+  - 182 knoppen van de lege Apollo-pagina's 7 en 8 vallen weg; daar geeft Apollo alleen de druk terug.
+- **Open:** Compressor2 (niet lineair), Multi in de Macro-stand, Apollo Choke en Move.
+- **Regressie:**
+  - corpus en JY zonder regressie tegen `target/v37-verified*`;
+  - alleen het rapport van Vize verandert (MidiVelocity);
+  - niet beluisterd, niet tegen Ableton of Apollo gemeten, niet op hardware getest.
+
+## Tempowissels en Tempo Changer (omzetversie 37)
+
+- **Onderzoek A3:** de Tempo Changer (Kaskobi, v1.0 en 2020) zet het tempo van Live. In het
+  arrangement staat het resultaat in de mastertempo-automatisering. Squid Game wisselt tussen 150
+  en 172 BPM, met een overgang. Save Yourself springt op tel 228 van 160 naar 155. Tot nu toe
+  speelde PadPlay alles op één tempo: het tempo waar de afspeelkop bij het opslaan stond. Daardoor
+  liep Save Yourself tot tel 228 op 155 in plaats van 160 (ongeveer 2,8 s achter bij tel 228), en
+  Squid Game liep op 171,9 in plaats van 150.
+- **Gebouwd:**
+  - `tempo.rs` met een tempokaart per tijdlijn: sprongen, lineaire overgangen in tellen en de
+    omrekening van tellen naar seconden en terug;
+  - de import leest de tempo-envelope van de master (of de oudere ArrangerAutomation) en
+    verschuift die met de oorsprong van de tijdlijn;
+  - Automatisch en Leren plannen er alles op: noten, audioclips, paginawissels, groepswissels,
+    stippen en het einde. Ook de huidige tel, ketenkiezer-automatisering, de transportstop,
+    knipperen/pulseren tijdens een run en de tijdweergave in Projecten volgen de kaart.
+- **Begintempo:** met tempowissels gebruikt PadPlay het tempo aan het begin van het arrangement
+  als projecttempo (Squid 150, Save Yourself 160). Dat geldt voor vrij spelen, lichtclips en
+  tijden in ms.
+- **Rapport:** Tempo Changer staat nu als Benaderd. Een informatieregel noemt het aantal
+  tempopunten, het bereik en het opgeslagen tempo.
+- **Niet nagebootst:**
+  - een druk op de Tempo Changer bij vrij spelen verandert het tempo niet;
+  - lichtclips spelen op het begintempo, ook na een tempowissel in Automatisch;
+  - Warp, tijdrekken, cliploops en fades.
+- **Resultaat:**
+  - Save Yourself: Gedeeltelijk ondersteund → Speelbaar.
+  - Tempo Changer: Onbekend → Benaderd (Squid 3×, Save Yourself 5×).
+  - Save Yourself −48 lichtgebeurtenissen (73194 → 73146). Vermoedelijke oorzaak, niet apart
+    nagemeten: het meetvenster per druk is 4 tellen en is op 160 BPM korter in seconden, dus
+    effecten met een vaste ms-stap passen er iets minder vaak in. Het tempo is de enige wijziging
+    in dit project.
+  - Verder geen verschillen in het corpus; JY zonder regressie.
+  - Niet beluisterd en niet tegen Ableton gemeten.
+
 ## Galm, EQ en vaste filters op spoorniveau (omzetversie 36)
 
 - **Onderzoek A1:** in de 16 corpusprojecten en in JY staat geen enkele hoorbare send. Alle

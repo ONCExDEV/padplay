@@ -89,6 +89,7 @@ mod tests {
             audio: Vec::new(),
             guide_color: None,
             page_changes: changes.iter().map(|&(beat, page)| PageChange { beat, page }).collect(),
+            tempo: Vec::new(),
         }
     }
 

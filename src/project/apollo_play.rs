@@ -25,6 +25,8 @@ const MAX_SIGNALS: usize = 200_000;
 /// Maximaal aantal varianten per knop (Multi-tellers).
 const MAX_VARIANTS: usize = 16;
 const TPB: u16 = 960;
+/// Hoogste macrowaarde die nog een eigen pagina wordt.
+const MAX_MACRO_PAGES: i32 = 16;
 const OFF: Color = [0, 0, 0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,12 @@ struct Ctx<'a> {
     multi_keys: HashMap<usize, Vec<u8>>,
     truncated: bool,
     dropped_output: usize,
+    /// De macro die als paginakeuze dient (1..=4), als het project hem met Switch wisselt.
+    page_macro: Option<i32>,
+    /// Waarde waar een Switch de paginamacro bij deze druk op zet.
+    switch_to: Option<i32>,
+    /// Clear bij deze druk: (lichten wissen, Multi-tellers terug).
+    clear: (bool, bool),
 }
 
 fn sort(v: &mut [Sig]) {
@@ -287,7 +295,22 @@ fn run_device(ctx: &mut Ctx, kind: &Kind, input: Vec<Sig>) -> Vec<Sig> {
             let pass = filter.get((m - 1).clamp(0, 99) as usize).copied().unwrap_or(false);
             if pass { input } else { Vec::new() }
         }
-        Kind::Switch { .. } | Kind::Refresh | Kind::Clear { .. } | Kind::Preview => input,
+        // Apollo voert Switch en Clear uit als er een brandend signaal langskomt (een druk).
+        Kind::Switch { target, value } => {
+            if input.iter().any(Sig::lit) && ctx.page_macro == Some(*target) {
+                ctx.switch_to = Some(*value);
+            }
+            input
+        }
+        Kind::Clear { mode } => {
+            if input.iter().any(Sig::lit) {
+                // 0 = lichten, 1 = Multi, 2 = beide.
+                ctx.clear.0 |= *mode != 1;
+                ctx.clear.1 |= *mode != 0;
+            }
+            input
+        }
+        Kind::Refresh | Kind::Preview => input,
         Kind::Hold { time, gate, mode, release } => hold(input, time.ms(bpm) * gate.clamp(0.01, 4.0), *mode, *release),
         Kind::Fade { time, gate, mode, colors, positions, types } => fade(ctx, input, time.ms(bpm) * gate.clamp(0.01, 4.0), *mode, colors, positions, types),
         Kind::Loop { rate, gate, repeats, hold } => {
@@ -623,11 +646,38 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
         r.issue(Severity::Info, "Een spoor is in Apollo gedraaid ingesteld; PadPlay speelt het project zonder draaiing");
     }
 
-    let mut ctx = Ctx { bpm: ap.bpm.max(1) as f64, macros: ap.macros, tracks: &ap.tracks, lp, counters: HashMap::new(), multi_keys: HashMap::new(), truncated: false, dropped_output: 0 };
+    // Paginamacro: de macro die Switch-devices het vaakst zetten. Elke waarde wordt een pagina
+    // (waarde 1 = pagina 1); Macro Filter kiest dan per pagina welke ketens meedoen.
+    let mut switches: Vec<(i32, i32)> = Vec::new();
+    for t in &used {
+        collect_switches(&t.chain, &mut switches);
+    }
+    let page_macro = (1..=4).filter(|m| switches.iter().any(|(t, _)| t == m)).max_by_key(|m| (switches.iter().filter(|(t, _)| t == m).count(), -m));
+    let mut page_values: Vec<i32> = match page_macro {
+        Some(m) => std::iter::once(ap.macros[(m - 1) as usize]).chain(switches.iter().filter(|(t, _)| *t == m).map(|(_, v)| *v)).filter(|v| (1..=MAX_MACRO_PAGES).contains(v)).collect(),
+        None => Vec::new(),
+    };
+    page_values.sort_unstable();
+    page_values.dedup();
+    let page_count = page_values.last().map_or(1, |v| *v as usize);
+    let mut ctx = Ctx {
+        bpm: ap.bpm.max(1) as f64,
+        macros: ap.macros,
+        tracks: &ap.tracks,
+        lp,
+        counters: HashMap::new(),
+        multi_keys: HashMap::new(),
+        truncated: false,
+        dropped_output: 0,
+        page_macro: page_macro.filter(|_| !page_values.is_empty()),
+        switch_to: None,
+        clear: (false, false),
+    };
     let mut project = Project {
         format_version: FORMAT_VERSION,
         bpm,
-        pages: vec![Page { name: "Pagina 1".into() }],
+        pages: (1..=page_count).map(|i| Page { name: format!("Pagina {i}") }).collect(),
+        start_page: page_macro.map_or(0, |m| (ap.macros[(m - 1) as usize].clamp(1, page_count as i32) - 1) as usize),
         meta: Meta {
             title: std::path::Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             author: ap.author.clone(),
@@ -661,44 +711,70 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
         Some(project.lights.len() - 1)
     };
 
-    for idx in 0..100u8 {
-        let Some(note) = Pad::from_index(idx as usize).and_then(pad_to_note) else { continue };
-        ctx.counters.clear();
-        let mut variants: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-        let mut first_state: Option<Vec<(usize, usize)>> = None;
-        for v in 0..=MAX_VARIANTS {
-            if v == MAX_VARIANTS {
-                capped += 1;
-                break;
-            }
-            let (p, rel) = press(&mut ctx, idx);
-            let mut state: Vec<(usize, usize)> = ctx.counters.iter().map(|(k, c)| (*k, *c)).collect();
-            state.sort();
-            // Terug bij de stand na de eerste druk: de reeks herhaalt zich.
-            if v > 0 && first_state.as_ref() == Some(&state) {
-                break;
-            }
-            let label = if v == 0 { format!("Knop {idx}") } else { format!("Knop {idx} ({})", v + 1) };
-            let pc = clip(&mut project, label.clone(), &p);
-            let rc = clip(&mut project, format!("{label} los"), &rel);
-            variants.push((pc, rc));
-            if v == 0 {
-                if state.is_empty() {
+    let pages: Vec<Option<i32>> = if page_values.is_empty() { vec![None] } else { page_values.iter().map(|v| Some(*v)).collect() };
+    let mut switched = 0usize;
+    for &value in &pages {
+        let page = value.map_or(0, |v| (v - 1) as usize);
+        if let (Some(m), Some(v)) = (ctx.page_macro, value) {
+            ctx.macros[(m - 1) as usize] = v;
+        }
+        for idx in 0..100u8 {
+            let Some(note) = Pad::from_index(idx as usize).and_then(pad_to_note) else { continue };
+            ctx.counters.clear();
+            ctx.switch_to = None;
+            ctx.clear = (false, false);
+            let mut variants: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+            let mut first_state: Option<Vec<(usize, usize)>> = None;
+            let mut switch_to = None;
+            let mut clear = (false, false);
+            for v in 0..=MAX_VARIANTS {
+                if v == MAX_VARIANTS {
+                    capped += 1;
                     break;
                 }
-                first_state = Some(state);
+                let (p, rel) = press(&mut ctx, idx);
+                if v == 0 {
+                    switch_to = ctx.switch_to.take();
+                    clear = std::mem::take(&mut ctx.clear);
+                }
+                let mut state: Vec<(usize, usize)> = ctx.counters.iter().map(|(k, c)| (*k, *c)).collect();
+                state.sort();
+                // Terug bij de stand na de eerste druk: de reeks herhaalt zich.
+                if v > 0 && first_state.as_ref() == Some(&state) {
+                    break;
+                }
+                let base = if value.is_some() { format!("P{} knop {idx}", page + 1) } else { format!("Knop {idx}") };
+                let label = if v == 0 { base } else { format!("{base} ({})", v + 1) };
+                let pc = clip(&mut project, label.clone(), &p);
+                let rc = clip(&mut project, format!("{label} los"), &rel);
+                variants.push((pc, rc));
+                if v == 0 {
+                    if state.is_empty() {
+                        break;
+                    }
+                    first_state = Some(state);
+                }
             }
+            if (clear.0 || clear.1) && !project.controls.iter().any(|c| c.note == note && c.event.is_none()) {
+                project.controls.push(ProjectControl { note, stop_lights: clear.0, reset_cycles: clear.1, stop_transport: false, reset_page: None, event: None });
+            }
+            let switch_to = switch_to.filter(|v| (1..=page_count as i32).contains(v));
+            if switch_to.is_none() && variants.iter().all(|(p, r)| p.is_none() && r.is_none()) {
+                continue;
+            }
+            let lights = |c: Option<usize>| c.map(|clip| vec![Action::StartLight { clip }]).unwrap_or_default();
+            let (mut press_actions, release_actions) = if variants.len() == 1 {
+                (lights(variants[0].0), lights(variants[0].1))
+            } else {
+                (vec![Action::Cycle { variants: variants.iter().map(|v| lights(v.0)).collect() }], vec![Action::Cycle { variants: variants.iter().map(|v| lights(v.1)).collect() }])
+            };
+            // Switch: na de lichten van deze druk naar de pagina van de nieuwe macrowaarde.
+            if let Some(to) = switch_to {
+                switched += 1;
+                press_actions.push(Action::SetPage { page: (to - 1) as usize, delay: Delay::None });
+            }
+            project.bindings.push(Binding { page, note, choke: 0, press: press_actions, release: release_actions });
         }
-        if variants.iter().all(|(p, r)| p.is_none() && r.is_none()) {
-            continue;
-        }
-        let lights = |c: Option<usize>| c.map(|clip| vec![Action::StartLight { clip }]).unwrap_or_default();
-        let (press_actions, release_actions) = if variants.len() == 1 {
-            (lights(variants[0].0), lights(variants[0].1))
-        } else {
-            (vec![Action::Cycle { variants: variants.iter().map(|v| lights(v.0)).collect() }], vec![Action::Cycle { variants: variants.iter().map(|v| lights(v.1)).collect() }])
-        };
-        project.bindings.push(Binding { page: 0, note, choke: 0, press: press_actions, release: release_actions });
     }
 
     // ---- Rapport ----
@@ -721,7 +797,10 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
     let buttons = project.bindings.len();
     r.area(AREA_AUDIO, Level::Absent, "Apollo-projecten bevatten alleen licht, geen geluid");
     r.area(AREA_PADS, if buttons > 0 { Level::Full } else { Level::None }, format!("{buttons} knoppen met licht"));
-    r.area(AREA_PAGES, Level::Full, "Eén pagina (Apollo werkt met ketens, niet met pagina's)");
+    match ctx.page_macro {
+        Some(m) => r.area(AREA_PAGES, Level::Full, format!("{page_count} pagina's uit macro {m} ({switched} Switch-knoppen wisselen de pagina)")),
+        None => r.area(AREA_PAGES, Level::Full, "Eén pagina (geen Switch die een macro wisselt)"),
+    }
     let approx = r.devices.iter().any(|d| matches!(d.support, Support::Approximated | Support::Unsupported));
     let events: usize = project.lights.iter().map(|c| c.events.len()).sum();
     r.area(
@@ -740,6 +819,121 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
     r.finish();
     project.report = r;
     Ok(Converted { project })
+}
+
+/// Wat er bij het samenvoegen met een Live Set gebeurde.
+#[derive(Debug, Default, PartialEq)]
+pub struct Merged {
+    pub buttons: usize,
+    pub pages: usize,
+    /// Knoppen op Apollo-pagina's die de Set niet heeft.
+    pub dropped_pages: usize,
+    /// Knoppen die in de Set paginaknoppen zijn (die wisselen daar de pagina).
+    pub page_buttons: usize,
+}
+
+/// De lichten van een omgezet Apollo-project (`lights`) toevoegen aan een Live Set die via de
+/// Apollo Connector alle padnoten naar Apollo stuurt. Apollo-pagina `p` (macrowaarde `p + 1`)
+/// hoort bij pagina `p` van de Set; een Apollo-project zonder paginamacro geldt op elke pagina.
+/// Heeft de Set eigen paginaknoppen, dan wisselen die de pagina en vallen Apollo's Switches weg.
+pub fn merge_into(target: &mut Project, lights: Project) -> Merged {
+    let offset = target.lights.len();
+    // Ticks van Apollo zijn op Apollo's tempo omgerekend; de speler gebruikt het tempo van de Set.
+    let scale = target.bpm.max(1.0) / lights.bpm.max(1.0);
+    for mut clip in lights.lights {
+        if (scale - 1.0).abs() > 1e-9 {
+            for e in &mut clip.events {
+                e.tick = (e.tick as f64 * scale).round().min(u32::MAX as f64) as u32;
+            }
+        }
+        target.lights.push(clip);
+    }
+    fn remap(actions: Vec<Action>, offset: usize, keep_pages: bool) -> Vec<Action> {
+        actions
+            .into_iter()
+            .filter(|a| keep_pages || !matches!(a, Action::SetPage { .. }))
+            .map(|a| match a {
+                Action::StartLight { clip } => Action::StartLight { clip: clip + offset },
+                Action::StopLight { clip } => Action::StopLight { clip: clip + offset },
+                Action::Cycle { variants } => Action::Cycle { variants: variants.into_iter().map(|v| remap(v, offset, keep_pages)).collect() },
+                Action::Select { automation, values, variants } => Action::Select { automation, values, variants: variants.into_iter().map(|v| remap(v, offset, keep_pages)).collect() },
+                a => a,
+            })
+            .collect()
+    }
+    let keep_pages = target.page_buttons.is_empty();
+    let pages = target.pages.len().max(1);
+    let single = lights.pages.len() <= 1;
+    let mut m = Merged { pages: if single { 1 } else { lights.pages.len().min(pages) }, ..Merged::default() };
+    for b in lights.bindings {
+        if !keep_pages && target.page_buttons.iter().any(|p| p.note == b.note) {
+            m.page_buttons += 1;
+            continue;
+        }
+        let on: Vec<usize> = if single {
+            (0..pages).collect()
+        } else if b.page < pages {
+            vec![b.page]
+        } else {
+            Vec::new()
+        };
+        if on.is_empty() {
+            m.dropped_pages += 1;
+            continue;
+        }
+        let press = remap(b.press, offset, keep_pages);
+        let release = remap(b.release, offset, keep_pages);
+        if press.is_empty() && release.is_empty() {
+            continue;
+        }
+        m.buttons += 1;
+        for page in on {
+            match target.bindings.iter_mut().find(|x| x.page == page && x.note == b.note) {
+                Some(x) => {
+                    x.press.extend(press.iter().cloned());
+                    x.release.extend(release.iter().cloned());
+                }
+                None => target.bindings.push(Binding { page, note: b.note, choke: 0, press: press.clone(), release: release.clone() }),
+            }
+        }
+    }
+    for c in lights.controls {
+        match target.controls.iter_mut().find(|x| x.event.is_none() && c.event.is_none() && x.note == c.note) {
+            Some(x) => {
+                x.stop_lights |= c.stop_lights;
+                x.reset_cycles |= c.reset_cycles;
+            }
+            None => target.controls.push(c),
+        }
+    }
+    for d in lights.report.devices {
+        for _ in 0..d.count {
+            target.report.device(&format!("{} (Apollo)", d.name), d.support, &d.note);
+        }
+    }
+    for i in lights.report.issues {
+        target.report.issue(i.severity, format!("Apollo: {}", i.text));
+    }
+    m
+}
+
+/// Alle (macro, waarde) van aan-staande Switch-devices in deze keten en dieper.
+fn collect_switches(chain: &Chain, out: &mut Vec<(i32, i32)>) {
+    if !chain.enabled {
+        return;
+    }
+    for d in chain.devices.iter().filter(|d| d.enabled) {
+        match &d.kind {
+            Kind::Switch { target, value } => out.push((*target, *value)),
+            Kind::Group { chains } => chains.iter().for_each(|c| collect_switches(c, out)),
+            Kind::Multi { pre, chains, .. } => {
+                collect_switches(pre, out);
+                chains.iter().for_each(|c| collect_switches(c, out));
+            }
+            Kind::Choke { chain, .. } => collect_switches(chain, out),
+            _ => {}
+        }
+    }
 }
 
 fn report_chain(r: &mut Report, chain: &Chain, ctx: &Ctx) {
@@ -787,10 +981,12 @@ fn report_chain(r: &mut Report, chain: &Chain, ctx: &Ctx) {
             Kind::Copy { mode: 0, .. } => (Support::Approximated, "kopieën volgens aangenomen verschuivingsregels"),
             Kind::Copy { .. } => (Support::Approximated, "animatie niet nagebootst: alle kopieën tegelijk"),
             Kind::Tone { .. } | Kind::ColorFilter { .. } => (Support::Approximated, "kleurbewerking; volgorde van de instellingen aangenomen"),
+            Kind::MacroFilter { target, .. } if ctx.page_macro == Some(*target) => (Support::Native, "per pagina (elke waarde van de paginamacro is een pagina)"),
             Kind::MacroFilter { .. } => (Support::Approximated, "gebruikt de beginwaarde van de macro"),
             Kind::Output { .. } => (Support::Native, "alleen naar dezelfde Launchpad"),
-            Kind::Switch { .. } => (Support::Unsupported, "macro wisselen wordt niet gevolgd"),
-            Kind::Clear { .. } => (Support::Unsupported, "wissen bij loslaten wordt niet gevolgd"),
+            Kind::Switch { target, .. } if ctx.page_macro == Some(*target) => (Support::Native, "zet de paginamacro: wisselt naar die pagina na de lichten van de druk"),
+            Kind::Switch { .. } => (Support::Unsupported, "wisselt een tweede macro; alleen de paginamacro wordt gevolgd"),
+            Kind::Clear { .. } => (Support::Approximated, "een druk wist de lichten en/of zet de Multi-tellers terug (stand 0 = lichten, 1 = Multi, 2 = beide, aangenomen); geldt op elke pagina"),
         };
         r.device(k.name(), support, note);
         match k {
@@ -812,6 +1008,47 @@ mod tests {
 
     const RED: Color = [63, 0, 0];
     const BLUE: Color = [0, 0, 63];
+
+    #[test]
+    fn switch_and_macro_filter_become_pages() {
+        // Macro 1 begint op 2. Pagina 1 (macro 1) kleurt knop 11 rood, pagina 2 blauw; knop 89
+        // zet macro 1 op 1, knop 79 op 2.
+        let page = |value: i32, color: Color| vec![macro_filter(1, &[value]), key_filter(&[11]), pattern(&[(100, vec![(11, color)])], false)];
+        let switches = vec![group(&[vec![key_filter(&[89]), switch(1, 1)], vec![key_filter(&[79]), switch(1, 2)]]), key_filter(&[])];
+        let mut bytes = project(120, &[group(&[page(1, RED), page(2, BLUE), switches])]);
+        // Beginwaarde van macro 1 (direct na het tempo in de projectkop) op 2.
+        let at = bytes.windows(4).position(|w| w == 120i32.to_le_bytes()).unwrap() + 4;
+        bytes[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+        let p = convert(&bytes, "Pages.approj").unwrap().project;
+        assert_eq!(p.pages.len(), 2);
+        assert_eq!(p.start_page, 1);
+        let n11 = Pad::from_index(11).and_then(pad_to_note).unwrap();
+        let color = |page: usize| clip_of(&p, &p.binding(page, n11).unwrap().press[0]).events[0].rgb;
+        assert_eq!(color(0), Some(RED));
+        assert_eq!(color(1), Some(BLUE));
+        let n89 = Pad::from_index(89).and_then(pad_to_note).unwrap();
+        for page in 0..2 {
+            assert_eq!(p.binding(page, n89).unwrap().press, vec![Action::SetPage { page: 0, delay: Delay::None }]);
+        }
+        let dev = |name: &str| p.report.devices.iter().find(|d| d.name == name).map(|d| d.support);
+        assert_eq!(dev("Switch"), Some(Support::Native));
+        assert_eq!(dev("Macro Filter"), Some(Support::Native));
+
+        // Samenvoegen met een Set van twee pagina's met paginaknoppen: Switch valt weg, licht blijft per pagina.
+        let mut set = Project { bpm: 60.0, pages: vec![Page { name: "1".into() }, Page { name: "2".into() }], ..Default::default() };
+        set.page_buttons = vec![PageButton { note: n89, page: 0 }, PageButton { note: 101, page: 1 }];
+        set.bindings.push(Binding { page: 1, note: n11, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] });
+        let m = merge_into(&mut set, p.clone());
+        // Knop 89 en 79 (noot 100 en 101) op beide pagina's.
+        assert_eq!(m.page_buttons, 4);
+        let b = set.binding(1, n11).unwrap();
+        assert_eq!(b.press[0], Action::PlaySample { sample: 0 });
+        let Action::StartLight { clip } = b.press[1] else { panic!("{:?}", b.press) };
+        // Op 60 in plaats van 120 BPM: halve ticks voor dezelfde tijd.
+        let original = clip_of(&p, &p.binding(1, n11).unwrap().press[0]);
+        assert_eq!(set.lights[clip].events.last().unwrap().tick * 2, original.events.last().unwrap().tick);
+        assert!(set.bindings.iter().all(|b| b.press.iter().all(|a| !matches!(a, Action::SetPage { .. }))));
+    }
 
     fn clip_of<'a>(p: &'a Project, a: &Action) -> &'a LightClip {
         let Action::StartLight { clip } = a else { panic!("geen licht: {a:?}") };
@@ -894,7 +1131,19 @@ mod tests {
 
     #[test]
     fn flip_and_rotate_preserve_one_logo_event_in_bypass() {
-        let mut ctx = Ctx { bpm: 120.0, macros: [0; 4], tracks: &[], lp: None, counters: HashMap::new(), multi_keys: HashMap::new(), truncated: false, dropped_output: 0 };
+        let mut ctx = Ctx {
+            bpm: 120.0,
+            macros: [0; 4],
+            tracks: &[],
+            lp: None,
+            counters: HashMap::new(),
+            multi_keys: HashMap::new(),
+            truncated: false,
+            dropped_output: 0,
+            page_macro: None,
+            switch_to: None,
+            clear: (false, false),
+        };
         let logo = Sig { t: 0.0, idx: 100, c: RED, layer: 0 };
         let pad = Sig { idx: 23, ..logo };
         for (transform, target) in [(Kind::Flip { mode: 0, bypass: true }, 26), (Kind::Rotate { mode: 0, bypass: true }, 62)] {

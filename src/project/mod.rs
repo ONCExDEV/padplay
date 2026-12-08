@@ -31,5 +31,6 @@ pub mod replay;
 pub mod resonator;
 pub mod runtime;
 pub mod store;
+pub mod tempo;
 pub mod unipack;
 pub mod xml;

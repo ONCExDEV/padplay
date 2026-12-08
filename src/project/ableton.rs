@@ -19,6 +19,7 @@ use super::midifile::{self, MidiFile};
 use super::model::*;
 use super::notefx::{self, Moment, Timed};
 use super::resonator;
+use super::tempo::{TempoMap, TempoPoint};
 use super::xml::{Doc, Node};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -794,6 +795,12 @@ struct Builder<'r> {
     multi_light_compiled: HashSet<u32>,
     twist_pages: Vec<PageButton>,
     twist_compiled: HashSet<u32>,
+    /// Multi-devices (Note-stand) die als wisselende noten in de klanken zijn verwerkt.
+    multi_compiled: HashSet<u32>,
+    /// Pitch-devices met een vaste verschuiving in de klankketen van een pad.
+    audio_pitch_compiled: HashSet<u32>,
+    /// Lichten uit een Apollo-project naast de Set: (bestand, knoppen).
+    apollo_merged: Option<(String, usize)>,
 }
 
 #[derive(Default)]
@@ -1067,20 +1074,37 @@ impl Builder<'_> {
     }
 
     fn pad_chain_devices(&mut self, devs: Node<'_>, gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
+        let list: Vec<Node<'_>> = devs.children().filter(|d| is_on(*d)).collect();
+        self.pad_chain_list(&list, gain, note, depth, press);
+    }
+
+    fn pad_chain_list(&mut self, list: &[Node<'_>], gain: f32, note: u8, depth: usize, press: &mut Vec<Action>) {
+        let mut note = note;
         // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
         let mut cycle_next_rack = false;
         let mut direct = true;
-        let mut devices = devs.children().filter(|d| is_on(*d)).peekable();
-        while let Some(d) = devices.next() {
+        let mut i = 0;
+        while let Some(&d) = list.get(i) {
+            i += 1;
             match d.tag() {
                 "MidiRandom" if !cycle_next_rack => {
                     if let Some(offsets) = alternate_offsets(d, &self.automated_targets)
-                        && let Some(&rack) = devices.peek().filter(|next| next.tag() == "InstrumentGroupDevice")
+                        && let Some(&rack) = list.get(i).filter(|next| next.tag() == "InstrumentGroupDevice")
                         && !selector_ids(rack).iter().any(|id| self.envelopes.contains_key(id))
                         && self.audio_alternate(rack, gain, note, depth, offsets, press)
                     {
                         self.alternate_compiled.insert(d.document_index());
-                        devices.next();
+                        i += 1;
+                    }
+                }
+                // Vaste transpositie over het hele bereik: de noot schuift op voor de rest van de
+                // keten (Alone: Multi → Pitch −1 → Drum Rack kiest daarmee een andere pad).
+                "MidiPitcher" if self.static_pitch(d).is_some() => {
+                    let shift = self.static_pitch(d).unwrap_or(0);
+                    let Some(shifted) = u8::try_from(i64::from(note) + shift).ok().filter(|n| *n <= 127) else { return };
+                    note = shifted;
+                    if shift != 0 {
+                        self.audio_pitch_compiled.insert(d.document_index());
                     }
                 }
                 "OriginalSimpler" => {
@@ -1128,6 +1152,27 @@ impl Builder<'_> {
                             }
                         }
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
+                        Kind::Multi if !cycle_next_rack => {
+                            // Note-stand: per druk de toonhoogte + 0, + 1 … (Count stappen) door de
+                            // rest van de keten.
+                            if let Some(count) = kaskobi::multi_note_count(d) {
+                                let rest = &list[i..];
+                                let variants: Vec<Vec<Action>> = (0..count)
+                                    .map(|k| {
+                                        let mut actions = Vec::new();
+                                        if let Some(pitch) = note.checked_add(k).filter(|n| *n <= 127) {
+                                            self.pad_chain_list(rest, gain, pitch, depth, &mut actions);
+                                        }
+                                        actions
+                                    })
+                                    .collect();
+                                if variants.iter().any(|v| !v.is_empty()) && append_variants(press, variants) {
+                                    self.multi_compiled.insert(d.document_index());
+                                    return;
+                                }
+                            }
+                            direct = false;
+                        }
                         _ => {}
                     }
                 }
@@ -1135,6 +1180,15 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// Een Pitch-device met een vaste verschuiving over het hele notenbereik (geen toonladder,
+    /// niets geautomatiseerd of aan een macro gekoppeld): de verschuiving in halve tonen.
+    fn static_pitch(&self, d: Node<'_>) -> Option<i64> {
+        let pitch = d.val_f64("Pitch/Manual")?;
+        let full_range = d.val_f64("Lowest/Manual").unwrap_or(0.0) <= 0.0 && d.val_f64("Range/Manual").unwrap_or(127.0) >= 127.0;
+        let fixed = d.val_bool("UseCurrentScale/Manual") != Some(true) && !d.children().any(|p| parameter_changes(p, &self.automated_targets));
+        (full_range && fixed && pitch.fract() == 0.0 && pitch.abs() <= 48.0).then_some(pitch as i64)
     }
 
     fn twist_page(&mut self, device: Node<'_>) -> Option<usize> {
@@ -2330,6 +2384,28 @@ fn selector_macro(rack: Node<'_>) -> Option<Node<'_>> {
         .and_then(|m| rack.child(&format!("MacroControls.{m}")))
 }
 
+/// Multi Reset-devices in een rackketen met één vaste toets: (device, toets). Een Drum Rack-pad
+/// luistert op zijn ontvangende noot, een keten van een Instrument Rack op zijn toetsbereik.
+fn multi_reset_notes(devs: Node<'_>) -> Vec<(u32, u8)> {
+    let mut out = Vec::new();
+    for rack in devs.children().filter(|d| d.tag().ends_with("GroupDevice")) {
+        for b in branches(rack) {
+            let Some(inner) = branch_devices(b) else { continue };
+            let note = match b.val_i64("BranchInfo/ReceivingNote") {
+                Some(rn) if b.tag() == "DrumBranch" => u8::try_from(128 - rn).ok().filter(|n| *n <= 127),
+                _ => Some(key_range(b)).filter(|(lo, hi)| lo == hi).map(|(lo, _)| lo),
+            };
+            if let Some(note) = note {
+                for d in inner.children().filter(|d| d.tag().starts_with("MxDevice") && kaskobi::identify(&device_name(*d)).kind == Kind::MultiReset) {
+                    out.push((d.document_index(), note));
+                }
+            }
+            out.extend(multi_reset_notes(inner));
+        }
+    }
+    out
+}
+
 fn legacy_page_buttons(rack: Node<'_>, pages: usize) -> Option<Vec<PageButton>> {
     let parameter = selector_macro(rack)?;
     let first = parameter.val_i64("KeyMidi/LowerRangeNote")?;
@@ -2340,21 +2416,41 @@ fn legacy_page_buttons(rack: Node<'_>, pages: usize) -> Option<Vec<PageButton>> 
         || !(100..=107).contains(&first)
         || !(first..=107).contains(&last)
         || !(0..pages as i64).contains(&min)
-        || !(min..pages as i64).contains(&max)
+        || max <= min
         || first == last
         || last - first != max - min
     {
         return None;
     }
     let values = page_branches(rack, pages);
-    if !(min..=max).all(|page| values.iter().any(|(i, _)| *i == page as usize)) {
+    let has = |page: i64| values.iter().any(|(i, _)| *i == page as usize);
+    // Knoppen voor waarden zonder eigen keten (Alone: 8 knoppen, 6 pagina's) vallen weg; de rest
+    // moet een aaneengesloten reeks vanaf de eerste waarde zijn.
+    let known = (min..=max).take_while(|&p| has(p)).count() as i64;
+    if known < 2 || (min + known..=max).any(has) {
         return None;
     }
-    Some((first..=last).zip(min..=max).map(|(note, page)| PageButton { note: note as u8, page: page as usize }).collect())
+    Some((first..=last).zip(min..=max).filter(|&(_, page)| has(page)).map(|(note, page)| PageButton { note: note as u8, page: page as usize }).collect())
 }
 
 /// Beginwaarde (punt vóór tel 0) en punten (tel, waarde) van een automatiseringslijn.
 type Envelope = (Option<f64>, Vec<(f64, f64)>);
+
+/// Automatisering van het mastertempo: de envelope van de master of (oudere Sets) de events in
+/// het Tempo-element zelf.
+fn tempo_automation(master: Node<'_>, tempo: Node<'_>) -> Option<Envelope> {
+    let id = tempo.path("AutomationTarget").and_then(|n| n.attr("Id"));
+    let env = id.and_then(|id| master.path("AutomationEnvelopes/Envelopes").and_then(|envs| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id))));
+    env.and_then(envelope_points).or_else(|| tempo.path("ArrangerAutomation/Events").map(read_envelope_events)).filter(|(_, points)| !points.is_empty())
+}
+
+/// Tempopunten op de tellen van de tijdlijn (verschoven met `origin`); leeg als het tempo
+/// nergens verandert.
+fn tempo_points((initial, points): &Envelope, origin: f64) -> Vec<TempoPoint> {
+    let mut out: Vec<TempoPoint> = initial.map(|bpm| TempoPoint { beat: -origin, bpm }).into_iter().collect();
+    out.extend(points.iter().map(|&(beat, bpm)| TempoPoint { beat: beat - origin, bpm }));
+    if TempoMap::new(&out, 120.0).varies() { out } else { Vec::new() }
+}
 
 fn envelope_points(env: Node<'_>) -> Option<Envelope> {
     Some(read_envelope_events(env.path("Automation/Events")?))
@@ -2566,14 +2662,26 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         multi_light_compiled: HashSet::new(),
         twist_pages: Vec::new(),
         twist_compiled: HashSet::new(),
+        multi_compiled: HashSet::new(),
+        audio_pitch_compiled: HashSet::new(),
+        apollo_merged: None,
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
     let tempo = master.and_then(|m| m.find("Tempo"));
     b.project.bpm = tempo.and_then(|t| t.val_f64("Manual")).filter(|t| (20.0..=999.0).contains(t)).unwrap_or(120.0).clamp(20.0, 400.0);
-    if let Some(ev) = tempo.and_then(|t| t.path("ArrangerAutomation/Events"))
-        && ev.children().count() > 1
-    {
-        b.project.report.issue(Severity::Info, "Het project heeft tempowijzigingen; PadPlay speelt op een vast tempo");
+    // Tempowissels in het arrangement (ook die een Tempo Changer-device schrijft); tellen nog niet
+    // verschoven naar de oorsprong van de tijdlijn.
+    let tempo_envelope = master.zip(tempo).and_then(|(m, t)| tempo_automation(m, t));
+    // Met tempowissels geldt bij vrij spelen (en dus voor lichtclips en tijden in ms) het tempo
+    // aan het begin van het arrangement; de handmatige waarde in de Set is het tempo waar de
+    // afspeelkop bij het opslaan stond. Vóór de rest van de import: lichtclips in ms worden met
+    // dit tempo naar tikken omgerekend.
+    let saved_bpm = b.project.bpm;
+    if let Some(e) = &tempo_envelope {
+        let points = tempo_points(e, 0.0);
+        if !points.is_empty() {
+            b.project.bpm = TempoMap::new(&points, saved_bpm).bpm_at(0.0).clamp(20.0, 400.0);
+        }
     }
     let tracks: Vec<Node<'_>> = live.child("Tracks").map(|t| t.children().collect()).unwrap_or_default();
     b.automated_targets = tracks
@@ -2594,6 +2702,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut twist_devices = Vec::new();
     let mut reverb_devices: Vec<(u32, String, bool)> = Vec::new();
     let mut filter_devices: Vec<(u32, String)> = Vec::new();
+    let mut multi_devices: Vec<(u32, String)> = Vec::new();
+    // Velocity-devices die elke noot op aanslag 127 zetten.
+    let mut full_velocity: HashSet<u32> = HashSet::new();
+    let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
+    let mut apollo_connectors: Vec<String> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
     let sends_silent = max_send(&tracks) < 0.001;
     let named = |want: &str| tracks.iter().copied().find(|t| name_of(*t).eq_ignore_ascii_case(want));
@@ -2631,6 +2744,41 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 return;
             }
             if d.tag().starts_with("MxDevice") {
+                match kaskobi::identify(&name).kind {
+                    Kind::Multi => {
+                        if is_on(d) {
+                            multi_devices.push((d.document_index(), name));
+                        } else {
+                            b.project.report.device(&name, Support::NotNeeded, "device staat uit");
+                        }
+                        return;
+                    }
+                    Kind::MultiReset => {
+                        multi_reset_devices.push((d.document_index(), name, is_on(d)));
+                        return;
+                    }
+                    Kind::ApolloConnector => {
+                        apollo_connectors.push(name);
+                        return;
+                    }
+                    _ => {}
+                }
+                if name.starts_with("Tempo Changer") {
+                    // Het device zet het tempo van Live; in het arrangement staat het resultaat in de
+                    // mastertempo-automatisering. De patch zelf wordt niet uitgevoerd.
+                    let (support, note) = if !is_on(d) {
+                        (Support::NotNeeded, "device staat uit")
+                    } else if tempo_envelope.is_some() {
+                        (
+                            Support::Approximated,
+                            "tempowissels en -overgangen uit de mastertempo-automatisering van het arrangement worden gevolgd in Automatisch en Leren; een druk bij vrij spelen verandert het tempo niet; lichtclips spelen op het begintempo",
+                        )
+                    } else {
+                        (Support::Unsupported, "geen tempo-automatisering in het arrangement; een druk bij vrij spelen verandert het tempo niet")
+                    };
+                    b.project.report.device(&name, support, note);
+                    return;
+                }
                 let a = kaskobi::adapter(d, &name);
                 if a.kind == Kind::Twist && is_on(d) {
                     twist_devices.push((d.document_index(), name));
@@ -2736,6 +2884,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         "MidiArpeggiator" => "MidiArpeggiator",
                         _ => "MidiNoteLength",
                     };
+                    if tag == "MidiVelocity" && velocity_fixed(d) == Some(127) {
+                        full_velocity.insert(d.document_index());
+                    }
                     shape_devices.push((d.document_index(), name, tag));
                     return;
                 }
@@ -2952,6 +3103,32 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&name, Support::Unsupported, "vloeiende stand, onbekende macro of niet rechtstreeks bereikbare padtrigger");
         }
     }
+    for (index, name) in multi_devices {
+        if b.multi_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (Note)"),
+                Support::Approximated,
+                "per druk de volgende noot (toonhoogte + 0, + 1 … tot Count), zoals de patch telt; teller per pad en per pagina; resetten via Multi Reset; niet in Ableton gemeten",
+            );
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "Macro-stand, onbekende instellingen of geen klank na het device");
+        }
+    }
+    let reset_notes = audio_track.and_then(track_devices).map(multi_reset_notes).unwrap_or_default();
+    for (index, name, on) in multi_reset_devices {
+        let note = reset_notes.iter().find(|(i, _)| *i == index).map(|(_, n)| *n);
+        match note {
+            _ if !on => b.project.report.device(&name, Support::NotNeeded, "device staat uit"),
+            Some(note) => {
+                if !b.project.controls.iter().any(|c| c.event.is_none() && c.note == note && c.reset_cycles) {
+                    b.project.controls.push(ProjectControl { note, stop_lights: false, reset_cycles: true, stop_transport: false, reset_page: None, event: None });
+                }
+                let place = note_to_pad(note).map_or_else(|| format!("noot {note}"), |_| format!("knop {note}"));
+                b.project.report.device(&name, Support::Approximated, &format!("{place} zet de Multi-tellers terug naar de eerste variant; PadPlay zet daarbij ook andere wisselende varianten terug"));
+            }
+            None => b.project.report.device(&name, Support::Unsupported, "staat niet in een keten met één vaste toets"),
+        }
+    }
     for (index, name) in multi_light_devices {
         if b.multi_light_compiled.contains(&index) {
             b.project.report.device(&name, Support::Approximated, "vaste volgorde van de opgeslagen slots bij indrukken, inclusief lege slots; fase en lichtreset niet in Ableton gemeten");
@@ -2980,6 +3157,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&format!("{name} (licht)"), Support::Approximated, note);
         } else if b.inactive_devices.contains(&index) {
             b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
+        } else if full_velocity.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (127)"),
+                Support::NotNeeded,
+                "zet elke aanslag op 127; de Launchpad Mini MK3 stuurt al altijd 127, dus dit verandert niets (bij een aanslaggevoelige Launchpad niet nagebootst)",
+            );
         } else {
             let note = match tag {
                 "MidiVelocity" => "past de aanslag (de lichtkleur) aan; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)",
@@ -2994,6 +3177,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&name, Support::NotNeeded, "toonhoogte 0 over het hele notenbereik");
         } else if b.note_transforms_compiled.contains(&index) {
             b.project.report.device(&format!("{name} (statisch)"), Support::Approximated, "vaste notenmapping in een lichtketen; geen dynamische parameters of referentiemeting");
+        } else if b.audio_pitch_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (vóór klanken)"),
+                Support::Approximated,
+                "vaste verschuiving: de noot kiest daarna een andere pad of toetszone in het rack erna; de toonhoogte van een Simpler zelf verandert in PadPlay niet mee",
+            );
         } else {
             let label = if name == "MidiPitcher" { format!("{name} (transponeert)") } else { name };
             b.project.report.device(&label, Support::Unsupported, "de instellingen of positie in de MIDI-keten worden niet nagebootst");
@@ -3128,6 +3317,20 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     if tutorial_pages.is_some() {
         b.project.report.issue(Severity::Info, "Paginawissels van Automatisch overgenomen uit de tutorial: de opname zelf bevat geen paginaknoppen");
     }
+    let tempo_points = tempo_envelope.as_ref().map(|e| tempo_points(e, origin)).unwrap_or_default();
+    if !tempo_points.is_empty() {
+        let map = TempoMap::new(&tempo_points, b.project.bpm);
+        let (start, saved) = (b.project.bpm, saved_bpm);
+        let (lo, hi) = map.points().iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), p| (lo.min(p.bpm), hi.max(p.bpm)));
+        b.project.report.issue(
+            Severity::Info,
+            format!(
+                "Tempowissels in het arrangement ({} punten, {lo:.0}–{hi:.0} BPM) worden in Automatisch en Leren gevolgd; vrij spelen en lichtclips gebruiken het begintempo {start:.0} BPM{}",
+                map.points().len(),
+                if (saved - start).abs() > 0.01 { format!(" (de Set was opgeslagen op {saved:.2} BPM)") } else { String::new() }
+            ),
+        );
+    }
     if !perf.is_empty() || !audio.is_empty() {
         let (start_page, page_changes) = auto_pages.clone().or(tutorial_pages).unwrap_or((0, Vec::new()));
         b.project.timelines.push(Timeline {
@@ -3139,6 +3342,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             audio,
             guide_color: None,
             page_changes,
+            tempo: tempo_points.clone(),
         });
     }
     if !tut.is_empty() {
@@ -3151,6 +3355,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             audio: Vec::new(),
             guide_color: b.flags.guide_velocity,
             page_changes: Vec::new(),
+            tempo: tempo_points,
         });
     }
     // Overige automatisering (niet constant) wordt niet afgespeeld.
@@ -3223,6 +3428,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         None => creator.clone(),
     };
     b.project.meta = Meta { title, source, source_format: SourceFormat::AbletonLive, ..Default::default() };
+    if !apollo_connectors.is_empty() {
+        merge_apollo(&mut b, resolver, &apollo_connectors, als_name);
+    }
     b.project.report.missing_files = b.missing.clone();
     report(&mut b, audio_track.is_some(), arranged_skipped, arranged_approximate, automation, followed);
     // Lichtclips die alleen nog als laagkopie gebruikt worden, hoeven niet mee.
@@ -3233,6 +3441,52 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
 /// Aantal pads (pagina, noot) met een actie die aan `want` voldoet, over alle paginagroepen.
 fn distinct_pads(p: &Project, want: impl Fn(&Action) -> bool) -> usize {
     p.all_bindings().filter(|x| x.press_actions().any(&want)).map(|x| (x.page, x.note)).collect::<HashSet<_>>().len()
+}
+
+/// Apollo Connector: de Set stuurt de padnoten naar Apollo Studio, dat de lichten maakt. Het
+/// Apollo-project ernaast (in de projectmap) wordt statisch omgezet en samengevoegd.
+fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[String], als_name: &str) {
+    let report = |b: &mut Builder<'_>, support: Support, note: &str| {
+        for name in connectors {
+            b.project.report.device(name, support, note);
+        }
+    };
+    let mut candidates: Vec<PathBuf> = resolver.by_name.iter().filter(|(k, _)| k.ends_with(".approj")).flat_map(|(_, v)| v.iter().cloned()).collect();
+    candidates.sort();
+    let stem = als_name.trim_end_matches(".als").trim().to_lowercase();
+    let file = match candidates.as_slice() {
+        [one] => Some(one.clone()),
+        many => many.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)).cloned(),
+    };
+    let Some(file) = file else {
+        let why = if candidates.is_empty() { "geen .approj-bestand in de projectmap; de lichten staan in Apollo Studio" } else { "meerdere .approj-bestanden en geen met dezelfde naam als de Set" };
+        report(b, Support::Unsupported, why);
+        return;
+    };
+    // Via de resolver: dan telt het Apollo-bestand mee in de vingerafdruk van de importcache.
+    let rel = rel_path(resolver.base(), &file);
+    resolver.resolve(rel.as_deref(), None);
+    let file_name = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let bytes = match std::fs::metadata(&file) {
+        Ok(m) if m.len() <= b.limits.max_xml_bytes => std::fs::read(&file).ok(),
+        _ => None,
+    };
+    let converted = bytes.as_deref().map(|bytes| super::apollo_play::convert(bytes, &file_name));
+    let Some(Ok(converted)) = converted else {
+        report(b, Support::Unsupported, &format!("{file_name} kon niet gelezen worden (te groot of onbekend formaat)"));
+        return;
+    };
+    let m = super::apollo_play::merge_into(&mut b.project, converted.project);
+    b.apollo_merged = Some((file_name.clone(), m.buttons));
+    let mut note = format!("lichten uit {file_name} (Apollo Studio, statisch doorgerekend): {} knoppen", m.buttons);
+    if m.pages > 1 {
+        note.push_str(&format!(" op {} pagina's; Apollo-pagina's volgen de pagina's van de Set", m.pages));
+    }
+    if m.dropped_pages > 0 {
+        note.push_str(&format!("; {} knoppen op Apollo-pagina's die de Set niet heeft", m.dropped_pages));
+    }
+    note.push_str("; niet tegen Apollo gemeten");
+    report(b, Support::Approximated, &note);
 }
 
 fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, arranged_approximate: usize, automation: usize, followed_pages: usize) {
@@ -3333,6 +3587,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
         }
         if b.other_controller_tracks > 0 {
             notes.push(format!("{} lichtsporen voor andere Launchpads of MIDI-apparaten niet getoond", b.other_controller_tracks));
+        }
+        if let Some((file, buttons)) = &b.apollo_merged {
+            notes.push(format!("lichten van {buttons} knoppen uit het Apollo-project {file} (vooraf doorgerekend)"));
         }
         if b.lights_other_channels > 0 {
             notes.push(format!("{} lichtnoten op MIDI-kanaal 4–16 getoond als vaste kleur", b.lights_other_channels));
@@ -3546,6 +3803,39 @@ pub(crate) mod tests {
         assert_eq!(dev("Reverb (op het spoor)"), Some(Support::Approximated), "{:?}", p.report.devices);
         assert_eq!(dev("Reverb"), Some(Support::Unsupported));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn master_tempo_automation_becomes_the_tempo_map_of_the_timelines() {
+        let root = std::env::temp_dir().join(format!("padplay-tempo-map-{}", std::process::id()));
+        write(&root, "song.wav", b"RIFF");
+        let clip = r#"<AudioClip Time="4"><CurrentStart Value="4"/><CurrentEnd Value="20"/><Loop><LoopStart Value="0"/><StartRelative Value="0"/></Loop><SampleRef><FileRef><RelativePath Value="song.wav"/></FileRef><DefaultSampleRate Value="48000"/><DefaultDuration Value="480000"/></SampleRef></AudioClip>"#;
+        let changer = r#"<MxDeviceMidiEffect><On><Manual Value="true"/></On><PatchSlot><Value><MxDPatchRef><FileRef><RelativePath Value="Presets/Tempo Changer.amxd"/></FileRef></MxDPatchRef></Value></PatchSlot></MxDeviceMidiEffect>"#;
+        // Zoals Save Yourself: opgeslagen op 155, het arrangement begint op 160 en springt op tel 12.
+        let events = r#"<FloatEvent Time="-63072000" Value="160"/><FloatEvent Time="12" Value="160"/><FloatEvent Time="12" Value="155"/>"#;
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks><AudioTrack><Name><EffectiveName Value="Audio"/></Name><DeviceChain><DeviceChain><Devices/></DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack><MidiTrack><Name><EffectiveName Value="Tempo"/></Name><DeviceChain><DeviceChain><Devices>{changer}</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks><MasterTrack><AutomationEnvelopes><Envelopes><AutomationEnvelope><EnvelopeTarget><PointeeId Value="8"/></EnvelopeTarget><Automation><Events>{events}</Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes><DeviceChain><Mixer><Tempo><Manual Value="155"/><AutomationTarget Id="8"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Tempo.als").unwrap().project;
+        assert_eq!(p.bpm, 160.0, "vrij spelen begint op het tempo van het begin van het arrangement");
+        let t = p.timeline(TimelineKind::Performance).expect("tijdlijn");
+        // Verschoven met de oorsprong (de clip op tel 4): de sprong ligt nu op tel 8.
+        assert_eq!(t.tempo, vec![TempoPoint { beat: -4.0, bpm: 160.0 }, TempoPoint { beat: 8.0, bpm: 160.0 }, TempoPoint { beat: 8.0, bpm: 155.0 }]);
+        let map = t.tempo_map(p.bpm);
+        assert!((map.seconds_at(10.0) - (8.0 * 60.0 / 160.0 + 2.0 * 60.0 / 155.0)).abs() < 1e-9);
+        let dev = p.report.devices.iter().find(|d| d.name == "Tempo Changer").map(|d| d.support);
+        assert_eq!(dev, Some(Support::Approximated), "{:?}", p.report.devices);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_flat_tempo_automation_leaves_the_timeline_on_a_fixed_tempo() {
+        let env = (None, vec![(0.0, 128.0), (16.0, 128.0)]);
+        assert!(tempo_points(&env, 0.0).is_empty());
+        let jump = (Some(128.0), vec![(16.0, 128.0), (16.0, 140.0)]);
+        assert_eq!(tempo_points(&jump, 4.0).len(), 3);
     }
 
     #[test]
@@ -4206,6 +4496,78 @@ pub(crate) mod tests {
 
     /// Een Drum-Rack-pad op "All Notes" met een Drum Rack erin (Vize - Stars, pagina 5–8): de
     /// pads van de binnenste rack worden de echte pads.
+    #[test]
+    fn multi_in_note_mode_cycles_through_the_inner_drum_pads_and_multi_reset_resets() {
+        let inner =
+            |a: u8, b: u8| format!("<DrumGroupDevice><Branches>{}{}</Branches></DrumGroupDevice>", drum_branch(a, 0, &simpler("Samples/a.wav", 99)), drum_branch(b, 0, &simpler("Samples/b.wav", 99)));
+        let multi = |count: u8, mode: u8| mx("Multi", "", &format!(r#"{{"live.numbox":[{count}],"live.text":[{mode}]}}"#));
+        let pitch = r#"<MidiPitcher><On><Manual Value="true"/></On><Pitch><Manual Value="-1"/></Pitch><Lowest><Manual Value="0"/></Lowest><Range><Manual Value="127"/></Range></MidiPitcher>"#;
+        let pads = [
+            drum_branch(36, 0, &format!("{}{}", multi(2, 0), inner(60, 61))),
+            // Zoals Alone: Multi → Pitch −1 → Drum Rack.
+            drum_branch(37, 0, &format!("{}{pitch}{}", multi(2, 0), inner(59, 60))),
+            // Macro-stand: niet nagebootst, de pad speelt zoals opgeslagen.
+            drum_branch(38, 0, &format!("{}{}", multi(2, 1), inner(60, 61))),
+            drum_branch(39, 0, &mx("Multi Reset", "", "{}")),
+        ]
+        .concat();
+        let base = mini_set("Samples/a.wav", "Lights/x.mid");
+        let set = base.replace(&drum_branch(36, 0, &simpler("Samples/a.wav", 959)), &pads);
+        assert_ne!(set, base);
+        let dir = std::env::temp_dir().join(format!("padplay-multinote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Samples/b.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Multi.als").unwrap().project;
+        let file = |a: &Action| match a {
+            Action::PlaySample { sample } => p.samples[*sample].file.clone(),
+            other => panic!("{other:?}"),
+        };
+        for note in [36, 37] {
+            let [Action::Cycle { variants }] = p.binding(0, note).unwrap().press.as_slice() else { panic!("{:?}", p.binding(0, note)) };
+            let files: Vec<String> = variants.iter().map(|v| file(&v[0])).collect();
+            assert_eq!(files.len(), 2);
+            assert!(files[0].ends_with("a.wav") && files[1].ends_with("b.wav"), "noot {note}: {files:?}");
+        }
+        assert!(!p.binding(0, 38).is_some_and(|b| b.press.iter().any(|a| matches!(a, Action::Cycle { .. }))));
+        assert!(p.controls.iter().any(|c| c.note == 39 && c.reset_cycles && !c.stop_lights));
+        let dev = |name: &str| p.report.devices.iter().find(|d| d.name == name).map(|d| (d.support, d.count));
+        assert_eq!(dev("Multi (Note)"), Some((Support::Approximated, 2)));
+        assert_eq!(dev("Multi"), Some((Support::Unsupported, 1)));
+        assert_eq!(dev("MidiPitcher (vóór klanken)"), Some((Support::Approximated, 1)));
+        assert_eq!(dev("Multi Reset").map(|d| d.0), Some(Support::Approximated));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apollo_connector_takes_its_lights_from_the_approj_next_to_the_set() {
+        use super::super::apollo::tests as ap;
+        let base = mini_set("Samples/a.wav", "Lights/x.mid");
+        let set =
+            base.replace(&drum_branch(36, 0, &simpler("Samples/a.wav", 959)), &format!("{}{}", drum_branch(36, 0, &simpler("Samples/a.wav", 959)), drum_branch(37, 0, &simpler("Samples/a.wav", 959))));
+        // De Connector bovenaan het padspoor, vóór het paginarack.
+        let set = set.replacen("<Devices>", &format!("<Devices>{}", mx("Apollo Connector v3.1", "", "{}")), 1);
+        let dir = std::env::temp_dir().join(format!("padplay-apollo-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let without = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Show.als").unwrap().project;
+        assert_eq!(without.report.devices.iter().find(|d| d.name == "Apollo Connector v3.1").map(|d| d.support), Some(Support::Unsupported));
+        // Apollo-knop 11 is padnoot 36 (linksonder).
+        let red = [63, 0, 0];
+        write(&dir, "Show.approj", &ap::project(120, &[ap::key_filter(&[11]), ap::pattern(&[(100, vec![(11, red)])], false)]));
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Show.als").unwrap().project;
+        let note = crate::device::Pad::from_index(11).and_then(super::super::layout::pad_to_note).unwrap();
+        let b = p.binding(0, note).unwrap();
+        assert!(matches!(b.press.first(), Some(Action::PlaySample { .. })), "klank blijft eerst: {:?}", b.press);
+        let Some(Action::StartLight { clip }) = b.press.last() else { panic!("geen Apollo-licht: {:?}", b.press) };
+        assert!(p.lights[*clip].events.iter().any(|e| e.rgb == Some(red)));
+        assert_eq!(p.report.devices.iter().find(|d| d.name == "Apollo Connector v3.1").map(|d| d.support), Some(Support::Approximated));
+        assert!(p.report.devices.iter().any(|d| d.name == "Pattern (Apollo)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn all_notes_drum_pad_passes_through_to_the_inner_rack() {
         let base = mini_set("Samples/a.wav", "Lights/x.mid");

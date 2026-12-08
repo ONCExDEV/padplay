@@ -423,6 +423,9 @@ pub struct Game {
     jam_hold: Option<(Pad, usize, f64)>,
     /// Wanneer elke randknop het laatst ingedrukt is (voor het randlicht "Bij indrukken").
     pub edge_presses: [f64; edge::EDGE_COUNT],
+    /// Wanneer elke pad van de 8×8 het laatst ingedrukt is (rij × 8 + kolom), voor randlicht dat
+    /// op een druk start.
+    pub pad_presses: [f64; 64],
     /// Laatste stukje dat de nu klinkende doorlopende stem nog dekt (zie `auto_run_end`).
     covered_to: Option<usize>,
 }
@@ -471,6 +474,7 @@ impl Game {
             hold: None,
             jam_hold: None,
             edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
+            pad_presses: [f64::NEG_INFINITY; 64],
             covered_to: None,
         }
     }
@@ -769,6 +773,9 @@ impl Game {
         self.last_now = self.last_now.max(now);
         if let Some(s) = edge::slot(ev.pad) {
             self.edge_presses[s] = now;
+        }
+        if let Some((c, r)) = ev.pad.grid_pos() {
+            self.pad_presses[r as usize * 8 + c as usize] = now;
         }
         let jam = self.mode == Mode::Free;
         if let Some(i) = ev.pad.top_index() {
@@ -1637,22 +1644,18 @@ impl Game {
             }
         }
         // Tekeningen met eigen randlicht (lichtclips uit projecten): randknoppen en logo doen mee.
+        // Randlagen van pads doen dat ook. Bij "doorlopen over de rand" ook gewone effecten.
         let spill = self.song.as_ref().is_some_and(|s| s.map.edge.spill);
-        if !spill {
-            self.lights.render_drawn_edges(&mut device, now);
-            self.lights.render_drawn_edges(&mut screen, now);
-        }
-        // Eigen randlicht uit de Studio: over de knoppenkleuren heen.
+        let pad_edges = self.lights.edge_light(now, spill);
+        lights::LightEngine::add_edge_light(&mut device, &pad_edges);
+        lights::LightEngine::add_edge_light(&mut screen, &pad_edges);
+        // Eigen randlicht uit de Studio: over de knoppenkleuren heen, maar licht van een pad gaat voor.
         if let Some(song) = &self.song
             && !song.map.edge.is_empty()
         {
-            if song.map.edge.spill {
-                self.lights.render_edges(&mut device, now);
-                self.lights.render_edges(&mut screen, now);
-            }
             let ctx = self.edge_ctx(now, level);
-            song.map.edge.draw(&mut device, &ctx);
-            song.map.edge.draw(&mut screen, &ctx);
+            song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
+            song.map.edge.draw_under(&mut screen, &ctx, &pad_edges);
         }
         (device, screen)
     }
@@ -1662,6 +1665,7 @@ impl Game {
         let mut c = EdgeCtx::free(now);
         c.level = level;
         c.presses = self.edge_presses;
+        c.pad_presses = self.pad_presses;
         if let Some(song) = &self.song {
             let a = &song.analysis;
             let t = self.song_time(now);
