@@ -37,10 +37,19 @@ impl Cursor {
         Duration::from_secs_f64(f64::from(ticks) / f64::from(clip.ticks_per_beat.max(1)) * spb)
     }
 
+    /// Eerste gebeurtenis van een herhaling: bij `loop_from` de eerste vanaf dat punt.
+    fn loop_index(clip: &LightClip) -> usize {
+        if clip.loop_from == 0 { 0 } else { clip.events.iter().position(|e| e.tick >= clip.loop_from).unwrap_or(clip.events.len()) }
+    }
+
+    fn loop_tick(clip: &LightClip) -> u32 {
+        clip.events.get(Self::loop_index(clip)).map_or(clip.first_tick(), |e| e.tick)
+    }
+
     pub fn next_at(&self, clip: &LightClip, spb: f64) -> Option<Instant> {
         let ticks = match clip.events.get(self.next) {
             Some(event) => event.tick.saturating_sub(self.origin),
-            None => clip.repeat_ticks?.saturating_add(clip.first_tick().saturating_sub(self.origin)),
+            None => clip.repeat_ticks?.saturating_add(Self::loop_tick(clip).saturating_sub(self.origin)),
         };
         Some(self.start + Self::duration(clip, ticks, spb))
     }
@@ -51,10 +60,12 @@ impl Cursor {
             if period.is_zero() || now < self.start + period {
                 return None;
             }
-            let cycles = now.duration_since(self.start).as_secs_f64() / period.as_secs_f64();
+            // Bij een herhaalpunt telt de tijd vóór dat punt niet mee voor het aantal rondes.
+            let lead = if clip.loop_from == 0 { Duration::ZERO } else { Self::duration(clip, Self::loop_tick(clip).saturating_sub(self.origin), spb) };
+            let cycles = now.saturating_duration_since(self.start + lead).as_secs_f64() / period.as_secs_f64();
             // Na bijvoorbeeld slaapstand direct naar de huidige cyclus.
             self.start += period.mul_f64(cycles.floor().max(1.0));
-            self.next = 0;
+            self.next = Self::loop_index(clip);
         }
         if self.next_at(clip, spb)? > now {
             return None;

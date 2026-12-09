@@ -42,6 +42,74 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Randlicht uit bij Spelen (2026-12-09)
+
+- **Nieuwe instelling** "Randlicht op de Launchpad" (Instellingen → Spelen), standaard uit.
+- **Uit:** bovenrij, rechterkolom en logo blijven donker op de Launchpad. Dat geldt voor
+  knopkleuren, VU-meter, logopuls en randlicht uit de Studio en van pads.
+- De knoppen werken gewoon, en het scherm toont ze nog wel.
+- Test: `jam_looper_via_right_column` controleert beide standen.
+- Niet op hardware gecontroleerd.
+
+## Resonator v3.0.1: uit-golf en lus voor de hele golf (omzetversie 44)
+
+De patch is statisch gelezen; er is niets uitgevoerd.
+
+- **Een noot-uit maakt een eigen golf.**
+  - Na `zl.rev` scheidt `routepass 0` de noten met aanslag 0 af. Die gaan door dezelfde
+    generatoren als de aan-golf, met de richting uit `NoteOffStyle` (de gates op `+ 1` daarvan).
+  - In `p Colour` vallen berichten met aanslag 0 weg (`routepass 0`, uitgang 0 onverbonden). De
+    uit-golf kleurt dus zelf niets.
+- **`ActiveButtons`.** `p PressBehaviour` schrijft per lampje 1 (aan-golf) of 0 (uit-golf) in de
+  tabel.
+- **De lus.**
+  - Aan het eind van een kleurronde kijkt `p Colour` met `NoteOnLoop` naar de stand van **dat
+    lampje**: bij 1 begint de ronde opnieuw, anders gaat het uit.
+  - Dat geldt voor de hele golf. PadPlay herhaalde tot nu toe alleen de pad zelf.
+- **Zonder lus** verandert de uit-golf niets. De eenmalige exemplaren waren al goed; wel gaat een
+  lampje nu uit als zijn ronde eindigt vóór een volgende start (eerder bleef de laatste kleur staan).
+
+**Nagebootst.**
+
+- **Time** (`InputMode` Time, lus aan).
+  - De noot-uit komt na de makenote-tijd. Elk lampje herhaalt zijn ronde tot de uit-golf het heeft
+    bereikt en gaat dan uit aan het eind van die ronde.
+  - Dit wordt vooraf in de clip uitgerekend, met hooguit 256 rondes per start.
+- **Hold** (lus aan). Eén clip:
+  - De clip bouwt de golf op tot de laatste start van alle lampjes en herhaalt daarna per periode
+    van één ronde (`loop_from` en `repeat_ticks`).
+  - Bij loslaten dooft de speler elk lampje aan het eind van de ronde waarin de uit-golf het
+    bereikt (`release_wave`: fase en vertraging per lampje).
+  - Naar binnen met Hold is nu ook toegestaan.
+- **Speler en model.**
+  - `LightClip.loop_from` en `LightClip.release_wave` zijn nieuw. Oude projectbestanden blijven
+    geldig: beide velden zijn standaard leeg.
+  - De validatie controleert het herhaalpunt.
+
+**Resultaat** (`target/v44`, basislijn v43):
+
+- Bilewater:
+  - 38 eenmalig, 4 "herhalend, tijd" (eerder als eenmalig geteld) en 3 herhalend.
+  - Speelbaar, 307 Resonator-pads, 0 lampjes na Stop.
+  - Lichtgebeurtenissen gingen van 131.870 naar 132.945.
+  - Lichtclips gingen van 389 naar 385. Het rapport meldt dat als regressie, maar het is bedoeld:
+    een herhalende pad had eerst twee clips (golf en herhaling van de pad) en heeft er nu één.
+- Alle 18 projecten blijven Speelbaar.
+
+Tests: 370 geslaagd. Nieuw of herschreven:
+
+- `note_on_loop_repeats_every_led_until_the_off_wave`
+- `release_wave_lets_each_led_finish_its_round`
+
+Niet bewezen:
+
+- Er is geen opname uit Ableton.
+- Aangenomen: de uit-golf gebruikt dezelfde spreidingstijd als de aan-golf.
+- Een tweede start herstart de kleurteller van een lampje. Volgens `pipe` kan Max ook parallelle
+  reeksen laten lopen.
+- In Max kan een lampje dat de uit-golf eerder bereikt dan de aan-golf (gemengde richtingen) blijven
+  herhalen. PadPlay laat het na één ronde uitgaan.
+
 ## Updates via GitHub Releases (2026-12-09)
 
 - Bij elke start controleert PadPlay of er een nieuwere versie is in de publieke repo
@@ -1544,7 +1612,7 @@ Niet in Ableton nagemeten.
 | Kaskobi: MIDI Launcher, MIDIext, MultiMIDI, Multi Effect | Gebouwd / benaderd | Gesimuleerd | Volgorde MultiMIDI/Multi Effect afgeleid uit projecten |
 | Kaskobi: Resonator v3.0 (puls, lijn, kruis) | Deels | Gemeten in Ableton, gesimuleerd | Kleur en tempo benaderd; herhalen bij vasthouden niet |
 | Kaskobi: Depths Mixer/Selector | Gebouwd | Tests + gesimuleerd | Afgeleid uit de patch, niet gemeten |
-| Kaskobi: Resonator v3.0.1 | Deels | Statisch uit de patch, importregressie en simulatie met Bilewater (45 van 45) | Richtingen, ruit, cirkel, naar binnen, NoteOnLoop (Time/Hold) en ms-timing. Uit-golf, Square, AutoStep, LPEdges, TriggerMode en referentiemeting staan open (omzetversie 25) |
+| Kaskobi: Resonator v3.0.1 | Deels | Statisch uit de patch, importregressie en simulatie met Bilewater (45 van 45) | Richtingen, ruit, cirkel, naar binnen, NoteOnLoop (Time/Hold) voor de hele golf, uit-golf (omzetversie 44) en ms-timing. Square, AutoStep, LPEdges, TriggerMode en referentiemeting staan open |
 | Kaskobi: Grid Filter | Deels | Importregressie en statische patchinspectie | Vaste Filter-stand volgt de matrix. Vaste Toggle-stand verbruikt noten. Wisselen en bewerken tijdens afspelen staan open |
 | Kaskobi: Iris | Deels | Import- en runtimetests | Paletstappen op oorspronkelijke of gerouteerde noten. Dynamische MIDI-apparaten en Ableton-referentiemetingen staan open |
 | Kaskobi: Project Control | Deels | Import- en runtimetests, replay van vijf sets | Knoptriggers voor transportstop, licht- en tellerreset werken. Start, Toggle, gebeurtenistriggers en overige acties ontbreken |

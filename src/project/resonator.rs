@@ -23,7 +23,7 @@
 use super::executor::PaletteSequence;
 use super::kaskobi;
 use super::layout::{note_to_pad, pad_to_note};
-use super::model::{LightClip, LightEvent};
+use super::model::{LightClip, LightEvent, ReleaseLed};
 use super::xml::Node;
 use crate::device::Pad;
 use serde_json::Value;
@@ -421,6 +421,8 @@ pub struct SyncedGradient {
     circle: bool,
     /// `NoteOnStyle` "Inwards": de verste stap eerst, de pad zelf als laatste.
     inwards: bool,
+    /// `NoteOffStyle`: richting van de uit-golf na een noot-uit (zelfde vormen en spreiding).
+    off_inwards: bool,
     steps: u8,
     spread: Timing,
     color_step: Timing,
@@ -479,8 +481,7 @@ impl Resonator {
         shape(name, &b).ok().map(Self::V30)
     }
 
-    /// Lichtclips voor één pad bij het projecttempo. v3.0.1 met `NoteOnLoop` en `Hold` geeft een
-    /// tweede clip: de herhalende kleurreeks van de pad zelf, die stopt bij loslaten.
+    /// Lichtclips voor één pad bij het projecttempo.
     pub fn make_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
         match self {
             Self::V30(shape) => clip(shape, note).into_iter().collect(),
@@ -519,9 +520,10 @@ impl SyncedGradient {
             1.0 => Some(true),
             _ => None,
         };
-        // `NoteOffStyle` kiest alleen de richting van de uit-golf na een noot-uit. Die golf wordt
-        // in geen van beide standen nagebootst; de kleurreeks eindigt zelf met uit.
-        switch(param("NoteOffStyle"))?;
+        // Een noot-uit (aanslag 0) loopt als eigen golf door dezelfde generatoren, in de richting
+        // van `NoteOffStyle`. In `p Colour` valt die golf weg; hij zet alleen per lampje
+        // `ActiveButtons` op 0, en dat telt alleen voor de lus (`NoteOnLoop`).
+        let off_inwards = switch(param("NoteOffStyle"))?;
         let inwards = switch(param("NoteOnStyle"))?;
         let hold = switch(param("InputMode"))?;
         let looped = switch(param("NoteOnLoop"))?;
@@ -565,16 +567,20 @@ impl SyncedGradient {
             (true, true) => Repeat::WhileHeld,
             (true, false) => Repeat::For(timing("TimeMode1", "TimeMode1ms", "TimeMode1sync")?),
         };
-        // Naar binnen zonder vorm, of een lus die pas na de golf begint: niet nagebootst.
-        if inwards && (directions == 0 && !diamond && !circle || repeat == Repeat::WhileHeld) {
+        // Naar binnen zonder vorm: niet nagebootst.
+        if inwards && directions == 0 && !diamond && !circle {
             return None;
         }
-        Some(Self { directions, diamond, circle, inwards, steps, spread, color_step, colors, color_count, repeat })
+        Some(Self { directions, diamond, circle, inwards, off_inwards, steps, spread, color_step, colors, color_count, repeat })
     }
 
-    /// De kleurreeks van de pad zelf herhaalt zolang de pad wordt vastgehouden (`NoteOnLoop` + `Hold`).
-    pub fn repeats(self) -> bool {
-        self.repeat == Repeat::WhileHeld
+    /// Stand van de lus voor het rapport: geen, met de makenote-tijd, of tijdens vasthouden.
+    pub fn loop_label(self) -> &'static str {
+        match self.repeat {
+            Repeat::Once => "eenmalig",
+            Repeat::For(_) => "herhalend, tijd",
+            Repeat::WhileHeld => "herhalend",
+        }
     }
 
     /// Stapnummers van de generatoren die dit lampje raken (de pad zelf is stap 0). Ringen van
@@ -599,67 +605,109 @@ impl SyncedGradient {
         out
     }
 
+    /// De golf van één pad, volgens `p Colour` in de patch:
+    /// - Elke start (stap van de aan-golf) begint de kleurreeks van dat lampje opnieuw.
+    /// - Aan het eind van een ronde gaat het lampje uit, tenzij `NoteOnLoop` aan staat en het
+    ///   lampje nog actief is (`ActiveButtons`): dan begint de ronde opnieuw.
+    /// - Actief vanaf elke start, tot de uit-golf het lampje bereikt. Die golf begint bij de
+    ///   noot-uit: na de makenote-tijd (`Time`) of bij loslaten (`Hold`).
+    /// - Bij `Hold` wordt dat één clip die eerst de golf opbouwt en daarna herhaalt
+    ///   (`loop_from`), met per lampje de uit-golf (`release_wave`) voor de speler.
     fn make_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
+        /// Rondes per start bij `Time`: daarna gaat het lampje uit (een lus van 60 s met
+        /// rondes van 10 ms zou anders tienduizenden gebeurtenissen geven).
+        const MAX_ROUNDS: u32 = 256;
         let Some(origin) = note_to_pad(note) else { return Vec::new() };
         if !(1..=8).contains(&origin.x) || !(1..=8).contains(&origin.y) || !(bpm.is_finite() && bpm > 0.0) {
             return Vec::new();
         }
         let spread = self.spread.ticks(bpm);
-        let step = self.color_step.ticks(bpm);
-        let pass = step * f64::from(self.color_count);
+        let step = self.color_step.ticks(bpm).round().clamp(1.0, 1e9) as u64;
+        let pass = step * u64::from(self.color_count);
         let colors = &self.colors[..usize::from(self.color_count)];
-        let tick = |t: f64| t.round() as u32;
-        let mut events = Vec::new();
-        let mut held = Vec::new();
+        let delay = |d: i16, inwards: bool| (f64::from(if inwards { i16::from(self.steps) - 1 - d } else { d }) * spread).round().clamp(0.0, 1e9) as u64;
+        // Per lampje: de starts van de aan-golf en de vertragingen van de uit-golf.
+        let mut leds: Vec<(u8, Vec<u64>, Vec<u64>)> = Vec::new();
         for target in 36..=99 {
             let pad = note_to_pad(target).unwrap();
-            let dx = i16::from(pad.x) - i16::from(origin.x);
-            let dy = i16::from(pad.y) - i16::from(origin.y);
-            let mut starts: Vec<f64> = self.distances(dx, dy).into_iter().map(|d| f64::from(if self.inwards { i16::from(self.steps) - 1 - d } else { d }) * spread).collect();
-            if starts.is_empty() {
+            let distances = self.distances(i16::from(pad.x) - i16::from(origin.x), i16::from(pad.y) - i16::from(origin.y));
+            if distances.is_empty() {
                 continue;
             }
-            starts.sort_by(f64::total_cmp);
+            let mut starts: Vec<u64> = distances.iter().map(|&d| delay(d, self.inwards)).collect();
+            starts.sort_unstable();
             starts.dedup();
-            if target == note {
-                match self.repeat {
-                    Repeat::Once => {}
-                    // Herhaalt in een eigen clip; de speler stopt die bij loslaten.
-                    Repeat::WhileHeld => {
-                        held.extend(colors.iter().enumerate().map(|(i, &color)| LightEvent { tick: tick(i as f64 * step), note: target, color, ..Default::default() }));
-                        continue;
-                    }
-                    // Aan het eind van elke ronde begint de reeks opnieuw zolang de makenote-tijd loopt.
-                    Repeat::For(duration) => {
-                        let duration = duration.ticks(bpm);
-                        let first = starts[starts.len() - 1];
-                        let mut k = 1.0;
-                        while pass > 0.0 && first + k * pass < duration && k < 256.0 {
-                            starts.push(first + k * pass);
-                            k += 1.0;
+            let offs = distances.iter().map(|&d| delay(d, self.off_inwards)).collect();
+            leds.push((target, starts, offs));
+        }
+        // Bij `Hold` begint de lus zodra elk lampje zijn laatste start heeft gehad.
+        let loop_from = match self.repeat {
+            Repeat::WhileHeld => leds.iter().map(|(_, s, _)| s[s.len() - 1]).max().unwrap_or(0),
+            _ => u64::MAX,
+        };
+        let release = match self.repeat {
+            Repeat::For(duration) => Some(duration.ticks(bpm).round().clamp(0.0, 1e9) as u64),
+            _ => None,
+        };
+        let mut events = Vec::new();
+        let mut wave = Vec::new();
+        let tick = |t: u64| t.min(u64::from(u32::MAX)) as u32;
+        for (target, starts, offs) in &leds {
+            let mut put = |t: u64, color: u8| events.push(LightEvent { tick: tick(t), note: *target, color, ..Default::default() });
+            for (j, &start) in starts.iter().enumerate() {
+                let until = starts.get(j + 1).copied().unwrap_or(u64::MAX).min(loop_from);
+                let mut begin = start;
+                let mut rounds = 1;
+                loop {
+                    for (i, &color) in colors.iter().enumerate() {
+                        let t = begin + i as u64 * step;
+                        if t < until {
+                            put(t, color);
                         }
+                    }
+                    let end = begin + pass;
+                    if end >= until {
+                        break;
+                    }
+                    // Nog actief: geen uit-golf tussen deze start en het eind van de ronde.
+                    let active = match (self.repeat, release) {
+                        (Repeat::Once, _) => false,
+                        (Repeat::WhileHeld, _) => true,
+                        (Repeat::For(_), Some(r)) => !offs.iter().any(|&o| (start..=end).contains(&(r + o))),
+                        (Repeat::For(_), None) => false,
+                    };
+                    if active && rounds < MAX_ROUNDS {
+                        begin = end;
+                        rounds += 1;
+                    } else {
+                        put(end, 0);
+                        break;
                     }
                 }
             }
-            // Een nieuwe start begint de kleurreeks van dat lampje opnieuw.
-            for (j, &start) in starts.iter().enumerate() {
-                let until = starts.get(j + 1).copied().unwrap_or(f64::INFINITY);
-                events.extend(colors.iter().enumerate().map(|(i, &color)| (start + i as f64 * step, color)).filter(|&(t, _)| t < until).map(|(t, color)| LightEvent {
-                    tick: tick(t),
-                    note: target,
-                    color,
-                    ..Default::default()
-                }));
+            if self.repeat == Repeat::WhileHeld {
+                // De lus: dezelfde kleurreeks met de fase van de laatste start, binnen één periode.
+                let phase = starts[starts.len() - 1];
+                for (i, &color) in colors.iter().enumerate() {
+                    let base = phase + i as u64 * step;
+                    let t = loop_from + (base + pass - loop_from % pass) % pass;
+                    put(t, color);
+                }
+                let delay = offs.iter().copied().min().unwrap_or(0);
+                wave.push(ReleaseLed { note: *target, phase: tick(phase), delay: tick(delay) });
             }
-            events.push(LightEvent { tick: tick(starts[starts.len() - 1] + pass), note: target, color: 0, ..Default::default() });
         }
         events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
-        let mut clips = vec![LightClip { name: format!("Resonator v3.0.1 {note}"), ticks_per_beat: TPB, events, ..LightClip::default() }];
-        if !held.is_empty() {
-            let period = tick(pass).max(held.last().map_or(0, |e| e.tick) + 1);
-            clips.push(LightClip { name: format!("Resonator v3.0.1 {note} vasthouden"), ticks_per_beat: TPB, events: held, repeat_ticks: Some(period), ..LightClip::default() });
-        }
-        clips
+        let looped = self.repeat == Repeat::WhileHeld && pass > 0;
+        vec![LightClip {
+            name: format!("Resonator v3.0.1 {note}"),
+            ticks_per_beat: TPB,
+            events,
+            repeat_ticks: looped.then_some(tick(pass)),
+            loop_from: if looped { tick(loop_from) } else { 0 },
+            release_wave: wave,
+            ..LightClip::default()
+        }]
     }
 }
 
@@ -967,7 +1015,19 @@ mod tests {
     fn gradient() -> SyncedGradient {
         let mut colors = [0; 16];
         colors[..2].copy_from_slice(&[5, 9]);
-        SyncedGradient { directions: 0, diamond: false, circle: false, inwards: false, steps: 3, spread: Timing::Ticks(10), color_step: Timing::Ticks(4), colors, color_count: 2, repeat: Repeat::Once }
+        SyncedGradient {
+            directions: 0,
+            diamond: false,
+            circle: false,
+            inwards: false,
+            off_inwards: false,
+            steps: 3,
+            spread: Timing::Ticks(10),
+            color_step: Timing::Ticks(4),
+            colors,
+            color_count: 2,
+            repeat: Repeat::Once,
+        }
     }
 
     /// Per lampje (tick, kleur).
@@ -1019,21 +1079,41 @@ mod tests {
     }
 
     #[test]
-    fn note_on_loop_repeats_the_pad_itself() {
+    fn note_on_loop_repeats_every_led_until_the_off_wave() {
         let pad = n(4, 4);
-        // Hold: eigen clip met herhaling, de pad zelf zit niet meer in de eenmalige clip.
+        // Hold: één clip; de golf bouwt zich op tot tick 20 (laatste start), daarna herhaalt elk
+        // lampje met zijn eigen fase.
         let held = SyncedGradient { diamond: true, repeat: Repeat::WhileHeld, ..gradient() }.make_clips(pad, 120.0);
-        assert_eq!(held.len(), 2);
-        assert!(seq(&held[0], pad).is_empty());
-        assert_eq!(seq(&held[1], pad), vec![(0, 5), (4, 9)]);
-        assert_eq!(held[1].repeat_ticks, Some(8));
-        // Time: herhaalt zolang de makenote-tijd loopt (20 tick: rondes op 0, 8 en 16).
+        assert_eq!(held.len(), 1);
+        let c = &held[0];
+        assert_eq!((c.repeat_ticks, c.loop_from), (Some(8), 20));
+        assert_eq!(seq(c, pad), vec![(0, 5), (4, 9), (8, 5), (12, 9), (16, 5), (20, 9), (24, 5)]);
+        assert_eq!(seq(c, n(3, 4)), vec![(10, 5), (14, 9), (18, 5), (22, 9), (26, 5)], "ook de rest van de golf herhaalt");
+        assert!(c.events.iter().all(|e| e.color != 0), "geen uit zolang de pad wordt vastgehouden");
+        let led = |note| c.release_wave.iter().find(|l| l.note == note).copied().unwrap();
+        assert_eq!(led(pad), ReleaseLed { note: pad, phase: 0, delay: 0 });
+        assert_eq!(led(n(3, 4)), ReleaseLed { note: n(3, 4), phase: 10, delay: 10 });
+        // Uit-golf naar binnen: de verste stap eerst.
+        let inward_off = SyncedGradient { diamond: true, off_inwards: true, repeat: Repeat::WhileHeld, ..gradient() }.make_clips(pad, 120.0);
+        assert_eq!(inward_off[0].release_wave.iter().find(|l| l.note == pad).unwrap().delay, 20);
+        // Time (20 tick): de pad is actief tot de uit-golf op 20 → rondes op 0, 8 en 16.
         let timed = SyncedGradient { repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
         assert_eq!(timed.len(), 1);
         assert_eq!(seq(&timed[0], pad), vec![(0, 5), (4, 9), (8, 5), (12, 9), (16, 5), (20, 9), (24, 0)]);
+        assert_eq!(timed[0].repeat_ticks, None);
+        // Met ruit: de uit-golf bereikt (3,4) pas op 30, dus ook dat lampje herhaalt (start 10).
+        let timed = SyncedGradient { diamond: true, repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
+        assert_eq!(seq(&timed[0], n(3, 4)), vec![(10, 5), (14, 9), (18, 5), (22, 9), (26, 5), (30, 9), (34, 0)]);
+        // Uit-golf naar binnen bereikt de pad pas op 20 + 20: twee rondes meer.
+        let late = SyncedGradient { off_inwards: true, repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
+        assert_eq!(seq(&late[0], pad).last(), Some(&(40, 0)));
         // Korter dan één ronde: eenmalig.
         let short = SyncedGradient { repeat: Repeat::For(Timing::Ticks(5)), ..gradient() }.make_clips(pad, 120.0);
         assert_eq!(seq(&short[0], pad), vec![(0, 5), (4, 9), (8, 0)]);
+        // Zonder lus: een ronde die voor de volgende start eindigt, gaat eerst uit.
+        let g = SyncedGradient { circle: true, steps: 4, spread: Timing::Ticks(20), ..gradient() };
+        assert_eq!(g.distances(1, 1), vec![1, 2]);
+        assert_eq!(seq(&g.make_clips(pad, 120.0)[0], n(5, 5)), vec![(20, 5), (24, 9), (28, 0), (40, 5), (44, 9), (48, 0)]);
     }
 
     fn ripple(lines: &[usize]) -> Ripple {
