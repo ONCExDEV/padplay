@@ -2938,7 +2938,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     // Velocity-devices die elke noot op aanslag 127 zetten.
     let mut full_velocity: HashSet<u32> = HashSet::new();
     let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
-    let mut apollo_connectors: Vec<String> = Vec::new();
+    // (naam in het rapport, extra uitleg).
+    let mut apollo_connectors: Vec<(String, String)> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
     let sends_silent = max_send(&tracks) < 0.001;
     // Plek van een device (via documentindex) voor de rapportregels die niet volledig werken.
@@ -2951,8 +2952,38 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     b.other_controller_tracks = elsewhere.len();
     // (spoor, aantal devices, MIDI-ingang als die anders is dan die van de hoofdlichten).
     let mut elsewhere_devices: Vec<(String, usize, Option<String>)> = Vec::new();
+    // Zonder Apollo Connector: een MIDI-spoor dat de noten naar een externe poort stuurt terwijl er
+    // een Apollo-project naast de Set staat (Worry!: "1-MIDI" → "Launchpad Open 2"). Apollo Studio
+    // maakt daar de lichten van.
+    let has_approj = resolver.by_name.keys().any(|k| k.ends_with(".approj"));
+    let apollo_routes: Vec<(Node<'_>, String)> = if has_approj {
+        tracks
+            .iter()
+            .copied()
+            .filter(|t| t.tag() == "MidiTrack" && !elsewhere.iter().any(|(o, _)| o == t))
+            .filter(|t| track_devices(*t).is_none_or(|d| !has_light_source(d)))
+            .filter_map(|t| {
+                let route = midi_route(t, "DeviceChain/MidiOutputRouting/Target")?;
+                let port = route.rsplit_once('/').map_or(route, |(d, _)| d);
+                port.starts_with("MidiOut/External").then(|| (t, port.trim_start_matches("MidiOut/External.Dev:").to_string()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
+        if let Some((_, port)) = apollo_routes.iter().find(|(o, _)| o == t) {
+            let mut names = Vec::new();
+            walk(devs, &mut |d| names.push(device_name(d)));
+            let extra = if names.is_empty() {
+                String::new()
+            } else {
+                format!("; devices op dit spoor ({}) bewerken alleen wat naar Apollo gaat, Apollo's lichten zijn per toets doorgerekend", names.join(", "))
+            };
+            apollo_connectors.push((format!("Apollo-route (spoor {} naar {port})", name_of(*t)), extra));
+            continue;
+        }
         // Gemeld zodra bekend is of de lichtset gelukt is (bij het afronden).
         if elsewhere.iter().any(|(o, _)| o == t) {
             let mut count = 0;
@@ -3007,7 +3038,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         return;
                     }
                     Kind::ApolloConnector => {
-                        apollo_connectors.push(name);
+                        apollo_connectors.push((name, String::new()));
                         return;
                     }
                     _ => {}
@@ -3855,10 +3886,10 @@ fn distinct_pads(p: &Project, want: impl Fn(&Action) -> bool) -> usize {
 
 /// Apollo Connector: de Set stuurt de padnoten naar Apollo Studio, dat de lichten maakt. Het
 /// Apollo-project ernaast (in de projectmap) wordt statisch omgezet en samengevoegd.
-fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[String], als_name: &str) {
+fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[(String, String)], als_name: &str) {
     let report = |b: &mut Builder<'_>, support: Support, note: &str| {
-        for name in connectors {
-            b.project.report.device(name, support, note);
+        for (name, extra) in connectors {
+            b.project.report.device(name, support, &format!("{note}{extra}"));
         }
     };
     let mut candidates: Vec<PathBuf> = resolver.by_name.iter().filter(|(k, _)| k.ends_with(".approj")).flat_map(|(_, v)| v.iter().cloned()).collect();
@@ -5088,6 +5119,36 @@ pub(crate) mod tests {
         assert!(p.lights[*clip].events.iter().any(|e| e.rgb == Some(red)));
         assert_eq!(p.report.devices.iter().find(|d| d.name == "Apollo Connector v3.1").map(|d| d.support), Some(Support::Approximated));
         assert!(p.report.devices.iter().any(|d| d.name == "Pattern (Apollo)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoals Worry!: geen Apollo Connector, maar een MIDI-spoor dat de noten naar een externe poort
+    /// (Apollo's "Launchpad Open") stuurt, met een .approj naast de Set.
+    #[test]
+    fn midi_track_to_an_external_port_takes_the_lights_from_the_approj() {
+        use super::super::apollo::tests as ap;
+        let route = r#"<MidiTrack><Name><EffectiveName Value="1-MIDI"/></Name><DeviceChain><MidiOutputRouting><Target Value="MidiOut/External.Dev:Launchpad Open 2/15"/></MidiOutputRouting><DeviceChain><Devices><MidiVelocity><On><Manual Value="true"/></On></MidiVelocity></Devices></DeviceChain></DeviceChain></MidiTrack>"#;
+        let set = mini_set("Samples/a.wav", "Lights/x.mid").replace("</Tracks>", &format!("{route}</Tracks>"));
+        let dir = std::env::temp_dir().join(format!("padplay-apollo-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let name = "Apollo-route (spoor 1-MIDI naar Launchpad Open 2)";
+        // Zonder .approj: niets van Apollo, en de Velocity is gewoon een device op een los spoor.
+        let without = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Show.als").unwrap().project;
+        assert!(!without.report.devices.iter().any(|d| d.name == name));
+        let red = [63, 0, 0];
+        write(&dir, "Show.approj", &ap::project(120, &[ap::key_filter(&[11]), ap::pattern(&[(100, vec![(11, red)])], false)]));
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Show.als").unwrap().project;
+        let note = crate::device::Pad::from_index(11).and_then(super::super::layout::pad_to_note).unwrap();
+        let b = p.binding(0, note).unwrap();
+        let Some(Action::StartLight { clip }) = b.press.last() else { panic!("geen Apollo-licht: {:?}", b.press) };
+        assert!(p.lights[*clip].events.iter().any(|e| e.rgb == Some(red)));
+        let d = p.report.devices.iter().find(|d| d.name == name).expect("Apollo-route in het rapport");
+        assert_eq!(d.support, Support::Approximated);
+        assert!(d.note.contains("MidiVelocity"), "{}", d.note);
+        // De Velocity op het Apollo-spoor wordt niet als los lichtdevice gemeld.
+        assert!(!p.report.devices.iter().any(|d| d.name == "MidiVelocity" && d.support == Support::Unsupported));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

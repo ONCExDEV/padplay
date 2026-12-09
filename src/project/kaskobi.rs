@@ -79,7 +79,8 @@ pub(super) struct LightFileSettings {
 
 /// Herken een Max-device aan de bestandsnaam van de patch (zonder versie-eisen).
 pub fn identify(patch: &str) -> Adapter {
-    let p = patch.to_ascii_lowercase();
+    // Gedownloade devices heten vaak met plustekens ("Page+Switcher", "Wormhole+Lite").
+    let p = patch.to_ascii_lowercase().replace('+', " ");
     let has = |s: &str| p.contains(s);
     // Ableton nummert kopieën met dezelfde naam als "Multi-1", "Multi-2" …
     let base = match p.rsplit_once('-') {
@@ -820,6 +821,9 @@ mod tests {
     #[test]
     fn identifies_devices_without_versions() {
         assert_eq!(identify("Page Switcher").kind, Kind::PageSwitcher);
+        assert_eq!(identify("Page+Switcher").kind, Kind::PageSwitcher);
+        assert_eq!(identify("MIDI+LED+Setup+v5.0.2").kind, Kind::Routing);
+        assert_eq!(identify("Multi+Light+v3.0").kind, Kind::MultiLight3);
         assert_eq!(identify("MIDI Launcher-1").kind, Kind::MidiLauncher);
         assert_eq!(identify("Wormhole Lite").kind, Kind::AutoPage);
         assert_eq!(identify("MIDIext3.0-1").kind, Kind::MidiLauncher);
