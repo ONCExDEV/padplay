@@ -179,6 +179,16 @@ impl<'a> Node<'a> {
         self.id
     }
 
+    pub fn parent(&self) -> Option<Node<'a>> {
+        let p = self.raw().parent;
+        (p != NONE).then_some(Node { doc: self.doc, id: p })
+    }
+
+    /// Een andere knoop van hetzelfde document (via [`Node::document_index`]).
+    pub(super) fn sibling_at(&self, id: u32) -> Option<Node<'a>> {
+        ((id as usize) < self.doc.nodes.len()).then_some(Node { doc: self.doc, id })
+    }
+
     fn raw(&self) -> &'a Raw {
         &self.doc.nodes[self.id as usize]
     }

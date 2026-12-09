@@ -42,6 +42,45 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Compressor, Note Length vóór Twist, uitgeschakelde ketens en "waar" in het rapport (omzetversie 40)
+
+- **Compressor op de som** (Alone, spoor "Samples"): Ableton's Compressor in de Peak-stand wordt
+  een stap in de projectbus (`BusStage.compressor`), vóór de Limiter en de fader van dat spoor.
+  - Gelezen: drempel (lineair in de set, omgerekend naar dB), ratio, attack, release, knie,
+    makeup, Dry/Wet.
+  - Nagebootst als feed-forward piekcompressor met zachte knie en gekoppeld links/rechts.
+  - Automatische makeup is niet gedocumenteerd. Aangenomen: 0 dBFS blijft 0 dBFS (bij Alone
+    +0,375 dB).
+  - Een sidechain zonder bron ("AudioIn/None") telt als uit. Niet nagebootst: de RMS- en
+    Expand-stand, een sidechain met echte bron en automatisering.
+  - Status Benaderd, omdat dit niet in Ableton is gemeten.
+- **Note Length vóór Twist** in een klankketen (Disciple): de paginawissel van Twist schuift op
+  naar het begin van de noot na de Note Length-devices, bijvoorbeeld 100 ms na de druk. Status
+  "Note Length (paginawissel)": Benaderd.
+- **Uitgeschakelde ketens:** devices in een rack-keten waarvan de luidspreker uit staat, krijgen
+  "Niet nodig". Ze doen in Ableton niets. Dit geldt voor Random, Twist, Multi Light en
+  notendevices; bij Virtual Riot zijn dat de toonhoogte-devices op toetsen 60–62.
+- **Automatiseringslijnen** die niet afgespeeld hoeven te worden, tellen nu als gevolgd:
+  - Een macro die kiest tussen ketens met alleen Tempo Changers (Virtual Riot, "Tempo Adjust").
+    Het tempo zelf volgt al uit de tempolijn van de master.
+  - Een menu van Project Control zonder PadPlay-functie (xenogenesis, `umenu[10]` = kleurtabel
+    voor Video Palette).
+- **"Waar" in het rapport:** bij elk device met "Niet ondersteund" of "Onbekend" staat de plek,
+  bijvoorbeeld spoor › rack › keten (toets) [kiezer]. Maximaal 12 plekken per device; ook in de
+  diagnose.
+- **Iris na een niet-gevolgde route:** het rapport noemt nu de pagina en de plek (Virtual Riot,
+  pagina 7: een Iris na een rack waarin Resonators hun golf als noten uitsturen).
+- **Compat-rapport** (`target\v40`, tegen `target\v39`):
+  - Alle 17 projecten blijven Speelbaar.
+  - "Niet ondersteund": van 7 naar 4. Wat overblijft, zijn de vier lichtsporen voor andere
+    Launchpads in Somebody.
+  - Gebieden "Deels": van 35 naar 33. Automatisering staat in alle projecten op "Werkt".
+- **Controle:**
+  - 362 tests geslaagd, 7 genegeerd. Nieuwe tests: compressorkromme, compressor in de busketen
+    (ook weigeren bij RMS en echte sidechain), en de soorten automatisering.
+  - fmt en clippy zijn schoon; de release is gebouwd in `target\rel2`.
+  - Niet in Ableton gemeten en niet op de Launchpad gecontroleerd.
+
 ## Multi Effect in de MIDI-stand, Eyedrop en MIDI+LED+Setup (omzetversie 39)
 
 - **Multi Effect, MIDI-stand** (`Multi Sample Mode` 0; ook zonder opgeslagen blob, want dat is de

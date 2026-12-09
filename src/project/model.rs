@@ -4,7 +4,7 @@
 //! model; de speler kent alleen dit model. Alles is serialiseerbaar, zodat een geïmporteerd
 //! project zonder het origineel opnieuw geopend kan worden.
 
-pub use crate::audio::mastering::{BusStage, EqBand, EqDevice, LimiterParams, ReverbParams};
+pub use crate::audio::mastering::{BusStage, CompressorParams, EqBand, EqDevice, LimiterParams, ReverbParams};
 use serde::{Deserialize, Serialize};
 
 /// Versie van het opgeslagen formaat (`project.json`).
@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 39;
+pub const CONVERTER_VERSION: u32 = 40;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -571,7 +571,13 @@ pub struct DeviceUse {
     pub support: Support,
     pub count: usize,
     pub note: String,
+    /// Waar het device staat (spoor › rack › keten), alleen bij wat niet (volledig) werkt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
 }
+
+/// Zoveel plekken per device bewaart het rapport.
+const MAX_PLACES: usize = 12;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Report {
@@ -599,7 +605,19 @@ impl Report {
         if let Some(d) = self.devices.iter_mut().find(|d| d.name == name) {
             d.count += 1;
         } else {
-            self.devices.push(DeviceUse { name: name.into(), support, count: 1, note: note.into() });
+            self.devices.push(DeviceUse { name: name.into(), support, count: 1, note: note.into(), places: Vec::new() });
+        }
+    }
+
+    /// Zoals [`Report::device`], met de plek in het project erbij.
+    pub fn device_at(&mut self, name: &str, support: Support, note: &str, place: String) {
+        self.device(name, support, note);
+        if let Some(d) = self.devices.iter_mut().find(|d| d.name == name)
+            && d.places.len() < MAX_PLACES
+            && !place.is_empty()
+            && !d.places.contains(&place)
+        {
+            d.places.push(place);
         }
     }
 

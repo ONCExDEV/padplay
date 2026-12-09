@@ -1056,7 +1056,7 @@ mod tests {
     fn project_chain_limits_only_the_project_bus() {
         use crate::audio::mastering::{BusChain, BusStage, LimiterParams};
         let rate = 8000;
-        let stage = BusStage { gain: 4.0, limiter: Some(LimiterParams { ceiling_db: -6.0, release_ms: 100.0, lookahead_ms: 3.0, auto_release: false }) };
+        let stage = BusStage { gain: 4.0, limiter: Some(LimiterParams { ceiling_db: -6.0, release_ms: 100.0, lookahead_ms: 3.0, auto_release: false }), compressor: None };
         let peak = |bus: u8| {
             let mut c = MixCore::new(rate);
             c.volume = 1.0;
