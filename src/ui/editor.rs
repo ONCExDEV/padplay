@@ -1362,13 +1362,22 @@ impl App {
             (s.track.title.clone(), format!("{artist}{:.0} BPM · {pads}", s.analysis.bpm))
         };
         let mut sub_tab = self.editor.sub;
-        let (mut undo, mut redo, mut export, mut import) = (false, false, false, false);
+        let (mut undo, mut redo, mut import) = (false, false, false);
+        let mut export_with_audio = None;
         let (can_undo, can_redo) = (!self.editor.undo.is_empty(), !self.editor.redo.is_empty());
         theme::page_header(ui, &title, &sub, |ui| {
-            if theme::icon_button(ui, icon::EXPORT, "Delen als .padplay").clicked() {
-                export = true;
-            }
-            if theme::icon_button(ui, icon::IMPORT, "Importeren (.padplay)").clicked() {
+            let export = theme::icon_button(ui, icon::EXPORT, "Cover exporteren");
+            egui::Popup::menu(&export).show(|ui| {
+                if ui.button("Cover met liedje (.zip)").clicked() {
+                    export_with_audio = Some(true);
+                    ui.close();
+                }
+                if ui.button("Alleen cover (.padplay)").clicked() {
+                    export_with_audio = Some(false);
+                    ui.close();
+                }
+            });
+            if theme::icon_button(ui, icon::IMPORT, "Cover importeren (.padplay of cover met liedje .zip)").clicked() {
                 import = true;
             }
             ui.add_space(6.0);
@@ -1401,10 +1410,10 @@ impl App {
         if redo {
             self.studio_redo();
         }
-        if export {
-            self.export_cover();
+        if let Some(with_audio) = export_with_audio {
+            self.export_cover(with_audio);
         }
-        if import && let Some(p) = rfd::FileDialog::new().add_filter("PadPlay-cover", &["padplay"]).pick_file() {
+        if import && let Some(p) = rfd::FileDialog::new().add_filter("PadPlay-cover", &["padplay", "zip"]).pick_file() {
             self.import_cover(&p);
         }
         if sub_tab != self.editor.sub {

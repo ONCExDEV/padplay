@@ -125,6 +125,8 @@ pub struct App {
     selected: Option<usize>,
     current_path: Option<PathBuf>,
     load_job: Option<LoadJob>,
+    /// Cover uit een cover-ZIP: wordt toegepast zodra dit liedje geladen is.
+    pending_cover: Option<(PathBuf, map::CoverFile)>,
     scan_job: Option<ScanJob>,
     analyze_job: Option<AnalyzeJob>,
     kit_job: Option<KitJob>,
@@ -227,6 +229,7 @@ impl App {
             selected: None,
             current_path: None,
             load_job: None,
+            pending_cover: None,
             scan_job: None,
             analyze_job: None,
             kit_job: None,
@@ -550,9 +553,16 @@ impl App {
                     {
                         self.run_profile_action(action);
                     }
+                    // Uit een cover-ZIP: nu de cover erop zetten.
+                    if let Some((p, cf)) = self.pending_cover.take()
+                        && p == job.path
+                    {
+                        self.apply_cover(cf);
+                    }
                 }
                 Err(e) => {
                     self.pending_profile = None;
+                    self.pending_cover = None;
                     self.toast_bad(format!("Kan liedje niet laden: {e}"));
                 }
             }
@@ -830,6 +840,12 @@ impl App {
         if dropped.is_empty() {
             return;
         }
+        // Een cover met liedje (ZIP van PadPlay) openen; die is geen Launchpad-project.
+        if let Some(zip) = dropped.iter().find(|p| map::is_cover_zip(p)) {
+            let zip = zip.clone();
+            self.import_cover(&zip);
+            return;
+        }
         // Launchpad-projecten (ZIP, .als, projectmap) gaan naar Projecten, niet naar de muziek.
         let projects: Vec<PathBuf> = dropped.iter().filter(|p| crate::project::importer::is_project_drop(p)).cloned().collect();
         if !projects.is_empty() {
@@ -865,12 +881,45 @@ impl App {
         }
     }
 
-    /// Een gedeelde cover (.padplay) toepassen op het geladen liedje.
+    /// Een gedeelde cover importeren: een `.padplay` op het geladen liedje, of een cover-ZIP (cover
+    /// met liedje): het liedje gaat naar de muziekmap, wordt geopend en krijgt de cover.
     fn import_cover(&mut self, path: &std::path::Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            self.import_cover_zip(path);
+            return;
+        }
         let Some(cf) = crate::util::load_json::<map::CoverFile>(path) else {
             self.toast_bad("Dit is geen geldig PadPlay-coverbestand");
             return;
         };
+        self.apply_cover(cf);
+    }
+
+    fn import_cover_zip(&mut self, path: &std::path::Path) {
+        let dest = self.library.folder().map(std::path::Path::to_path_buf).unwrap_or_else(|| crate::util::data_dir().join("liedjes"));
+        let (cf, song) = match map::open_cover_zip(path, &dest) {
+            Ok(x) => x,
+            Err(e) => {
+                self.toast_bad(format!("Importeren mislukt: {e:#}"));
+                return;
+            }
+        };
+        // Een nieuw bestand in de muziekmap zelf verschijnt ook bij de volgende scan; hier meteen.
+        let Some(i) = self.library.add_file(&song) else {
+            self.toast_bad("Het liedje uit de ZIP kan niet aan de bibliotheek worden toegevoegd");
+            return;
+        };
+        self.library.save();
+        self.filter_dirty = true;
+        self.toast_info(format!("'{}' wordt geopend met de cover…", cf.title));
+        self.pending_cover = Some((song, cf));
+        self.selected = Some(i);
+        self.load_track(i, false);
+        self.tab = Tab::Studio;
+    }
+
+    /// Een cover toepassen op het geladen liedje.
+    fn apply_cover(&mut self, cf: map::CoverFile) {
         let Some(song_dur) = self.game.song.as_ref().map(|s| s.analysis.duration) else {
             self.toast_info(format!("Open eerst '{}' en importeer de cover dan opnieuw", cf.title));
             return;
@@ -917,15 +966,24 @@ impl App {
         }
     }
 
-    fn export_cover(&mut self) {
+    fn export_cover(&mut self, with_audio: bool) {
         let Some(s) = &self.game.song else { return };
         let cf = map::CoverFile { app: "PadPlay".into(), title: s.track.title.clone(), artist: s.track.artist.clone(), duration: s.analysis.duration, map: s.map.clone() };
-        let name = format!("{}.padplay", safe_file_name(&s.track.display()));
-        if let Some(p) = rfd::FileDialog::new().set_title("Cover bewaren").set_file_name(name).add_filter("PadPlay-cover", &["padplay"]).save_file() {
-            match crate::util::save_json(&p, &cf) {
-                Ok(()) => self.toast_good("Cover bewaard"),
-                Err(e) => self.toast_bad(format!("Bewaren mislukt: {e}")),
+        let name = safe_file_name(&s.track.display());
+        let (title, filter, ext) = if with_audio { ("Cover met liedje bewaren", "ZIP-archief", "zip") } else { ("Cover bewaren", "PadPlay-cover", "padplay") };
+        let Some(p) = rfd::FileDialog::new().set_title(title).set_file_name(format!("{name}.{ext}")).add_filter(filter, &[ext]).save_file() else { return };
+        let result = if with_audio {
+            if !p.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+                self.toast_bad("Gebruik .zip als bestandsextensie voor de cover met liedje");
+                return;
             }
+            cf.save_with_audio(&p, &name, &s.track.path)
+        } else {
+            crate::util::save_json(&p, &cf)
+        };
+        match result {
+            Ok(()) => self.toast_good(if with_audio { "Cover met liedje bewaard" } else { "Cover bewaard" }),
+            Err(e) => self.toast_bad(format!("Bewaren mislukt: {e:#}")),
         }
     }
 
