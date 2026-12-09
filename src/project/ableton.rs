@@ -1152,10 +1152,11 @@ impl Builder<'_> {
                             }
                         }
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
-                        Kind::Multi if !cycle_next_rack => {
-                            // Note-stand: per druk de toonhoogte + 0, + 1 … (Count stappen) door de
-                            // rest van de keten.
-                            if let Some(count) = kaskobi::multi_note_count(d) {
+                        kind @ (Kind::Multi | Kind::MultiEffect) if !cycle_next_rack => {
+                            // Multi in de Note-stand en Multi Effect in de MIDI-stand: per druk de
+                            // toonhoogte + 0, + 1 … (Count stappen) door de rest van de keten.
+                            let count = if kind == Kind::Multi { kaskobi::multi_note_count(d) } else { kaskobi::multi_effect_midi_count(d) };
+                            if let Some(count) = count {
                                 let rest = &list[i..];
                                 let variants: Vec<Vec<Action>> = (0..count)
                                     .map(|k| {
@@ -2214,6 +2215,20 @@ impl Builder<'_> {
                             None => self.flags.resonator = true,
                         },
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
+                        // MIDI-stand vóór een MIDI Effect Rack als laatste device (Squid Game): per
+                        // druk de toonhoogte + 0, + 1 …, dus elke keer de volgende toetszone.
+                        Kind::MultiEffect if !cycle_next_rack => {
+                            if let Some(count) = kaskobi::multi_effect_midi_count(d)
+                                && let Some(&rack) = devices.peek().filter(|next| next.tag() == "MidiEffectGroupDevice")
+                                && Some(rack) == last
+                                && self.light_alternate(page, rack, &route, false, 0..i16::from(count))
+                            {
+                                self.multi_compiled.insert(d.document_index());
+                                route.drop_shaped();
+                                break;
+                            }
+                            direct = false;
+                        }
                         Kind::GridFilter => {
                             if let Some((pass, _)) = static_grid_filter(d, &self.automated_targets) {
                                 route = route.filter(pass);
@@ -2703,6 +2718,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut reverb_devices: Vec<(u32, String, bool)> = Vec::new();
     let mut filter_devices: Vec<(u32, String)> = Vec::new();
     let mut multi_devices: Vec<(u32, String)> = Vec::new();
+    let mut multi_effect_midi_devices: Vec<(u32, String)> = Vec::new();
     // Velocity-devices die elke noot op aanslag 127 zetten.
     let mut full_velocity: HashSet<u32> = HashSet::new();
     let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
@@ -2755,6 +2771,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     }
                     Kind::MultiReset => {
                         multi_reset_devices.push((d.document_index(), name, is_on(d)));
+                        return;
+                    }
+                    Kind::MultiEffect if kaskobi::multi_effect_midi_count(d).is_some() => {
+                        if is_on(d) {
+                            multi_effect_midi_devices.push((d.document_index(), name));
+                        } else {
+                            b.project.report.device(&name, Support::NotNeeded, "device staat uit");
+                        }
                         return;
                     }
                     Kind::ApolloConnector => {
@@ -3112,6 +3136,17 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             );
         } else {
             b.project.report.device(&name, Support::Unsupported, "Macro-stand, onbekende instellingen of geen klank na het device");
+        }
+    }
+    for (index, name) in multi_effect_midi_devices {
+        if b.multi_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (MIDI)"),
+                Support::Approximated,
+                "per druk de volgende noot (toonhoogte + 0, + 1 … tot Cycle Length), zoals de patch telt; teller per pad en per pagina; resetten via Multi Reset; aanslag 127 en 150 ms niet apart nagebootst; niet in Ableton gemeten",
+            );
+        } else {
+            b.project.report.device(&name, Support::Unsupported, "MIDI-stand zonder klank of MIDI Effect Rack als laatste device erna");
         }
     }
     let reset_notes = audio_track.and_then(track_devices).map(multi_reset_notes).unwrap_or_default();
@@ -4874,6 +4909,26 @@ pub(crate) mod tests {
         let [Action::PlaySample { .. }, Action::Cycle { variants }] = p.binding(0, 36).unwrap().press.as_slice() else { panic!("Multi Light-cyclus ontbreekt") };
         assert_eq!(variants, &[vec![Action::StartLight { clip: 0 }], vec![], vec![Action::StartLight { clip: 1 }]]);
         assert!(p.report.devices.iter().any(|d| d.name == "Multi Light v3.0" && d.support == Support::Approximated));
+        // Zoals in Squid Game: Multi Effect in de MIDI-stand (geen blob) met lengte 2 vóór een
+        // MIDI Effect Rack met toetszones 36 en 37: per druk de volgende zone.
+        let zone_chain = |key: u8, file: &str| {
+            format!(
+                r#"<MidiEffectBranch><BranchSelectorRange><Min Value="0"/><Max Value="0"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="{key}"/><Max Value="{key}"/></KeyRange></ZoneSettings><DeviceChain><MidiToMidiDeviceChain><Devices>{}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#,
+                launcher(file)
+            )
+        };
+        let length = r#"<MxDIntParameter><Name Value="Multi Sample Cycle Length"/><Timeable><Manual Value="2"/></Timeable></MxDIntParameter>"#;
+        let midi_effect = mx("Multi Effect", length, "");
+        let lights = format!(
+            r#"{midi_effect}<MidiEffectGroupDevice><ChainSelector><Manual Value="0"/></ChainSelector><Branches>{}{}</Branches></MidiEffectGroupDevice>"#,
+            zone_chain(37, "Lights/b.mid"),
+            zone_chain(36, "Lights/a.mid")
+        );
+        let p = conv(&mini_set("Samples/a.wav", "Lights/a.mid").replace(&launcher("Lights/a.mid"), &lights));
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        let [Action::PlaySample { .. }, Action::Cycle { variants }] = p.binding(0, 36).unwrap().press.as_slice() else { panic!("{:?}", p.binding(0, 36).unwrap().press) };
+        assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(p.report.devices.iter().any(|d| d.name == "Multi Effect (MIDI)" && d.support == Support::Approximated), "{:?}", p.report.devices);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

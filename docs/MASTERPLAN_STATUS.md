@@ -42,6 +42,38 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Multi Effect in de MIDI-stand, Eyedrop en MIDI+LED+Setup (omzetversie 39)
+
+- **Multi Effect, MIDI-stand** (`Multi Sample Mode` 0; ook zonder opgeslagen blob, want dat is de
+  standaardwaarde in de patch). Statisch uit de patch gelezen:
+  - alleen noot-aan telt;
+  - de teller loopt 0 … `Multi Sample Cycle Length` − 1 en wordt bij de toonhoogte opgeteld;
+  - aanslag 127, lengte 150 ms;
+  - Multi Reset zet de teller terug.
+- PadPlay bootst dit na in twee gevallen:
+  - **Lichtketen:** vóór een MIDI Effect Rack dat als laatste in de keten staat. Elke druk kiest de
+    volgende toetszone. Dit is het geval in Squid Game.
+  - **Klankketen:** dezelfde telling als Multi in de Note-stand.
+- In het rapport heet het device "Multi Effect (MIDI)", status Benaderd. Aanslag 127 en de 150 ms
+  worden niet apart nagebootst.
+- **Eyedrop v1.0.5** krijgt "Niet nodig". Volgens de patch is het een hulpmiddel dat via de Live API
+  kleuren in geselecteerde lichtclips omzet tijdens het maken.
+- **MIDI+LED+Setup v5.0.2** krijgt "Benaderd". Het device doet drie dingen:
+  - SysEx naar de Launchpad om de stand te kiezen;
+  - kanaal- en CC-beheer;
+  - kleurtabellen voor oudere modellen.
+  PadPlay stuurt de Mini MK3 zelf aan en geeft het palet ongewijzigd door. Color Imitation Mode wordt
+  niet nagebootst. Het device heeft geen blob in Vize, dus welk apparaat er gekozen was, is onbekend.
+- **Compat-rapport** (`target\v39`, tegen `target\v38`):
+  - Squid Game en Vize gaan van "Gedeeltelijk ondersteund" naar **Speelbaar**; Squid heeft 1
+    lichtclip meer.
+  - Alle 17 projecten zijn nu Speelbaar. Bij de andere projecten verandert niets.
+- **Controle:**
+  - 359 tests geslaagd: de Multi Effect-test is uitgebreid met de MIDI-stand en de
+    herkenningstest met beide devices.
+  - Clippy is schoon; de release is gebouwd in `target\rel2`, omdat PadPlay nog draaide.
+  - Niet in Ableton gemeten en niet op de Launchpad gecontroleerd.
+
 ## Lagen verslepen, meer lagen tegelijk kiezen en rechtsklikmenu
 
 - **Verslepen:** in de lijst Lichteffect sleep je een laag naar een andere plek, bijvoorbeeld een
