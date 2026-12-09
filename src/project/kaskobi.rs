@@ -415,15 +415,19 @@ enum Trigger {
 }
 
 /// Menu's met offset 5 beginnen met vijf gebeurtenissen, menu's met offset 2 met twee.
+///
+/// Uit de patch (statisch gelezen, alle vijf lokale versies van Project Control): elk triggerblok
+/// stuurt de menu-index naar `sel 0` (afspeelstart), `sel 1` (afspeelstop), `sel 2` (beide),
+/// `sel 3` (paginawissel, `r globalpageset`) en `sel 4` (spoorkeuze, `selected_track`), en
+/// tegelijk naar `- 2`/`- 5` voor de noot. Ook in het transportblok (offset 2), waar het menu maar
+/// twee gebeurtenisitems toont ("On Page Change", "On Select Track"). Daar start index 0 dus bij
+/// afspeelstart en index 1 bij afspeelstop, ondanks de tekst; index 2–4 zijn naast de noten 0–2
+/// (zonder knop op de Launchpad) ook "beide", paginawissel en spoorkeuze.
 fn project_control_trigger(menu: f64, offset: u16) -> Trigger {
     if menu.fract() != 0.0 || menu < 0.0 {
         return Trigger::Unknown;
     }
-    let events: &[Option<ControlEvent>] = if offset == 5 {
-        &[Some(ControlEvent::PlaybackStart), Some(ControlEvent::PlaybackStop), Some(ControlEvent::PlaybackStartStop), Some(ControlEvent::PageChange), None]
-    } else {
-        &[Some(ControlEvent::PageChange), None]
-    };
+    let events: &[Option<ControlEvent>] = &[Some(ControlEvent::PlaybackStart), Some(ControlEvent::PlaybackStop), Some(ControlEvent::PlaybackStartStop), Some(ControlEvent::PageChange), None];
     match events.get(menu as usize) {
         Some(Some(e)) => Trigger::Event(*e),
         Some(None) => Trigger::SelectTrack,
@@ -448,8 +452,8 @@ fn project_control_note(menu: f64, offset: u16) -> Option<u8> {
 }
 
 /// Lees de opgeslagen functies van Project Control en meld per functie wat ermee gebeurt:
-/// nagebootst, niet nodig in PadPlay of ontbrekend.
-pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Support, String) {
+/// nagebootst, niet nodig in PadPlay of ontbrekend. `bpm`: het projecttempo (voor "Reset Tempo").
+pub(super) fn project_controls(device: Node<'_>, bpm: f64) -> (Vec<ProjectControl>, Support, String) {
     let b = blob(device);
     let setting = |key: &str| param(device, key).or_else(|| blob_num(&b, key));
     let enabled = |key: &str| setting(key) == Some(1.0);
@@ -464,6 +468,7 @@ pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Suppor
         controls: Vec<ProjectControl>,
         done: Vec<String>,
         missing: Vec<String>,
+        never: Vec<String>,
     }
     impl Acc {
         /// Een functie aan haar trigger hangen; `what` voor de melding.
@@ -472,7 +477,9 @@ pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Suppor
                 Trigger::Note(n) => (n, None),
                 Trigger::Event(e) => (0, Some(e)),
                 Trigger::SelectTrack => {
-                    self.missing.push(format!("{what} (bij spoorkeuze in Ableton)"));
+                    // `live.observer` op `selected_track`: vuurt alleen als in Ableton zelf een
+                    // ander spoor gekozen wordt. In PadPlay is er geen spoorkeuze, dus nooit.
+                    self.never.push(format!("{what} bij spoorkeuze (alleen als je in Ableton een ander spoor kiest; dat bestaat niet in PadPlay)"));
                     return;
                 }
                 Trigger::Unknown => {
@@ -495,7 +502,6 @@ pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Suppor
         }
     }
     let mut acc = Acc::default();
-    let mut not_needed: Vec<&str> = Vec::new();
     let trigger = |menu: &str, offset| setting(menu).map_or(Trigger::Unknown, |v| project_control_trigger(v, offset));
     for (switch, menu, stop_lights) in PROJECT_CONTROL_RESETS {
         if enabled(switch) {
@@ -507,10 +513,26 @@ pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Suppor
         }
     }
     if enabled("live.text[8]") {
-        match setting("umenu[1]") {
-            Some(1.0) => acc.add("afspelen stoppen", trigger("umenu", 2), &|c| c.stop_transport = true),
-            Some(0.0) => acc.missing.push("afspelen starten".to_string()),
-            _ => acc.missing.push("afspelen aan/uit".to_string()),
+        // `umenu[1]` (Play Mode) + 1 kiest de uitgang van `gate 3`: 0 = `call start_playing`,
+        // 1 = `call stop_playing`, 2 = omschakelen via `table` [1, 0] op `is_playing`.
+        let transport = trigger("umenu", 2);
+        let mode = setting("umenu[1]");
+        let what = match mode {
+            Some(0.0) => Some("afspelen starten"),
+            Some(1.0) => Some("afspelen stoppen"),
+            Some(2.0) => Some("afspelen aan/uit"),
+            _ => None,
+        };
+        match (what, transport) {
+            (None, _) => acc.missing.push("afspelen (onbekende stand)".to_string()),
+            // Bij afspeelstart of -stop zelf zou het afspelen zichzelf meteen weer stoppen of
+            // starten (in de patch 10 ms later); PadPlay voert dat bewust niet uit.
+            (Some(what), Trigger::Event(e)) if e != ControlEvent::PageChange => acc.never.push(format!("{what} {} (zou het afspelen direct weer omkeren; niet uitgevoerd)", e.name())),
+            (Some(what), _) => acc.add(what, transport, &|c| match mode {
+                Some(0.0) => c.start_transport = true,
+                Some(1.0) => c.stop_transport = true,
+                _ => c.toggle_transport = true,
+            }),
         }
     }
     if enabled("live.text[33]") {
@@ -522,18 +544,24 @@ pub(super) fn project_controls(device: Node<'_>) -> (Vec<ProjectControl>, Suppor
             None => acc.missing.push("naar pagina (onbekende pagina)".to_string()),
         }
     }
-    let Acc { controls, done, missing } = acc;
+    let Acc { controls, done, mut missing, never } = acc;
+    let mut not_needed = never;
     if enabled("live.text[35]") {
-        not_needed.push("automatisering weer aan (PadPlay volgt de automatisering altijd)");
+        not_needed.push("automatisering weer aan (PadPlay volgt de automatisering altijd)".into());
     }
     if enabled("live.text[25]") {
-        not_needed.push("opnemen in Ableton");
+        not_needed.push("opnemen in Ableton".into());
     }
     if enabled("live.text[31]") {
-        not_needed.push("tempo terugzetten (het tempo staat vast in PadPlay)");
+        // "Reset Tempo" zet het songtempo op `live.dial[2]` (`tempo`-numbox in de patch).
+        match setting("live.dial[2]") {
+            Some(t) if (t - bpm).abs() < 0.005 => not_needed.push(format!("tempo terugzetten naar {t} BPM (gelijk aan het projecttempo)")),
+            Some(t) => missing.push(format!("tempo terugzetten naar {t} BPM (PadPlay verandert het tempo niet vanaf een knop)")),
+            None => missing.push("tempo terugzetten (onbekend tempo)".into()),
+        }
     }
     if enabled("live.text[10]") {
-        not_needed.push("kleurtabel voor Video Palette (niet voor de Launchpad)");
+        not_needed.push("kleurtabel voor Video Palette (niet voor de Launchpad)".into());
     }
     let mut parts = Vec::new();
     if !done.is_empty() {
@@ -658,28 +686,64 @@ mod tests {
                 menu("umenu[5]", lights),
                 menu("umenu[6]", cycles)
             );
-            project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root())
+            project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root(), 120.0)
         };
         let (controls, support, note) = read(saved, 33, 224);
         assert_eq!(controls, [ProjectControl { note: 28, stop_lights: true, reset_cycles: true, stop_transport: true, ..Default::default() }]);
         assert_eq!(support, Support::Approximated);
         assert!(note.contains("nagebootst: lichten stoppen (noot 28)"), "{note}");
         assert!(!note.contains("ontbreekt"), "{note}");
-        // Afspelen aan/uit ontbreekt; menu 3 = bij paginawissel, menu 34 = noot 29.
+        // Afspelen aan/uit op knop 28; menu 3 = bij paginawissel, menu 34 = noot 29.
         let toggle = saved.replace(r#""umenu[1]":[1]"#, r#""umenu[1]":[2]"#);
         let (controls, support, note) = read(&toggle, 3, 34);
         assert_eq!(
             controls,
-            [ProjectControl { stop_lights: true, event: Some(ControlEvent::PageChange), ..Default::default() }, ProjectControl { note: 29, reset_cycles: true, ..Default::default() }]
+            [
+                ProjectControl { stop_lights: true, event: Some(ControlEvent::PageChange), ..Default::default() },
+                ProjectControl { note: 29, reset_cycles: true, ..Default::default() },
+                ProjectControl { note: 28, toggle_transport: true, ..Default::default() },
+            ]
         );
         assert_eq!(support, Support::Approximated);
-        assert!(note.contains("ontbreekt: afspelen aan/uit"), "{note}");
-        // Menu 4 = bij spoorkeuze in Ableton: bestaat niet in PadPlay.
-        let (controls, support, _) = read(&toggle, 4, 4);
+        assert!(note.contains("afspelen aan/uit (noot 28)"), "{note}");
+        assert!(!note.contains("ontbreekt"), "{note}");
+        // Afspelen starten.
+        let start = saved.replace(r#""umenu[1]":[1]"#, r#""umenu[1]":[0]"#);
+        assert!(read(&start, 33, 33).0.iter().any(|c| c.note == 28 && c.start_transport && !c.stop_transport));
+        // Menu 4 = bij spoorkeuze in Ableton: komt in PadPlay nooit voor, dus niet nodig.
+        let only_reset = saved.replace(r#""live.text[8]":[1]"#, r#""live.text[8]":[0]"#);
+        let (controls, support, note) = read(&only_reset, 4, 4);
         assert!(controls.is_empty());
-        assert_eq!(support, Support::Unsupported);
+        assert_eq!(support, Support::NotNeeded);
+        assert!(note.contains("bij spoorkeuze"), "{note}");
         assert_eq!(read(&saved.replace("[1]", "[0]"), 33, 33).1, Support::NotNeeded);
         assert_eq!(read("{}", 33, 33).1, Support::Unsupported);
+    }
+
+    #[test]
+    fn project_control_transport_menu_follows_the_patch_selectors() {
+        // Het transportmenu toont maar twee gebeurtenissen, maar de patch kiest met `sel 0`..`sel 4`
+        // dezelfde als de andere blokken: 0 = afspeelstart, 1 = afspeelstop, 3 = paginawissel.
+        assert_eq!(project_control_trigger(0.0, 2), Trigger::Event(ControlEvent::PlaybackStart));
+        assert_eq!(project_control_trigger(1.0, 2), Trigger::Event(ControlEvent::PlaybackStop));
+        assert_eq!(project_control_trigger(3.0, 2), Trigger::Event(ControlEvent::PageChange));
+        assert_eq!(project_control_trigger(4.0, 2), Trigger::SelectTrack);
+        assert_eq!(project_control_trigger(30.0, 2), Trigger::Note(28));
+        assert_eq!(project_control_trigger(33.0, 5), Trigger::Note(28));
+        // Afspelen stoppen bij afspeelstart zou zichzelf opheffen: gemeld, niet uitgevoerd.
+        let saved = r#"{"live.text[8]":[1],"umenu":[0],"umenu[1]":[1],"live.text[27]":[0],"live.text[29]":[0],"live.text[35]":[0],"live.text[33]":[0],"live.text[25]":[0],"live.text[31]":[1],"live.dial[2]":[128],"live.text[10]":[0]}"#;
+        let hex = saved.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let xml = format!("<MxDeviceMidiEffect><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>");
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let (controls, support, note) = project_controls(doc.root(), 128.0);
+        assert!(controls.is_empty());
+        assert_eq!(support, Support::NotNeeded);
+        assert!(note.contains("afspelen stoppen bij afspeelstart"), "{note}");
+        assert!(note.contains("tempo terugzetten naar 128 BPM (gelijk aan het projecttempo)"), "{note}");
+        // Een ander tempo kan PadPlay niet vanaf een knop zetten.
+        let (_, support, note) = project_controls(doc.root(), 120.0);
+        assert_eq!(support, Support::Unsupported);
+        assert!(note.contains("ontbreekt: tempo terugzetten naar 128 BPM"), "{note}");
     }
 
     #[test]
@@ -691,7 +755,7 @@ mod tests {
         let xml = format!(
             r#"<MxDeviceMidiEffect><ParameterList><ParameterList><MxDIntParameter><Name Value="umenu[8]"/><Timeable><Manual Value="34"/></Timeable></MxDIntParameter></ParameterList></ParameterList><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>"#
         );
-        let (controls, support, note) = project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root());
+        let (controls, support, note) = project_controls(Doc::parse(xml.as_bytes(), &Limits::default()).unwrap().root(), 120.0);
         assert_eq!(controls, [ProjectControl { note: 29, reset_page: Some(2), ..Default::default() }]);
         assert_eq!(support, Support::Approximated);
         assert!(note.contains("naar pagina 3 (noot 29)"), "{note}");
