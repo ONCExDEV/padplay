@@ -16,6 +16,7 @@ pub mod apollo_play;
 pub mod archive;
 pub mod cache;
 pub mod capture;
+pub mod clip_audio;
 pub mod diagnose;
 mod executor;
 pub mod importer;

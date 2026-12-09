@@ -390,6 +390,25 @@ pub fn blob_num(v: &Value, key: &str) -> Option<f64> {
     }
 }
 
+/// Kaskobi's Tempo Changer: wat een druk met het tempo doet, statisch uit de Set (de patch wordt
+/// niet uitgevoerd). Beide lokale patches sturen bij elke noot-aan (`midiin` → `midiparse` →
+/// `stripnote`) `set tempo` naar `live_set` en geven de MIDI ongewijzigd door (`midiout`):
+/// - v1.0 (SHA-256 `C7CBC155…34B1E6`): meteen het tempo uit de parameter
+///   "Multi Sample Cycle Length" (20–999, de BPM-knop);
+/// - 2020 (SHA-256 `AE7CDB55…5B91C33`): `live.dial` (tempo), `live.dial[1]` (Transition, ms) en
+///   `live.dial[2]` (Delay, ms) uit de blob. Na `del` (de vertraging) telt een `metro 1` tot de
+///   overgangsduur; elke 50 tellen zet `scale 0 duur huidig doel` het tempo, aan het eind het doel.
+///
+/// Geeft (tempo, overgang in ms, vertraging in ms).
+pub fn tempo_changer(device: Node<'_>) -> Option<(f64, f64, f64)> {
+    let b = blob(device);
+    let (bpm, ramp, delay) = match blob_num(&b, "live.dial") {
+        Some(bpm) => (bpm, blob_num(&b, "live.dial[1]").unwrap_or(0.0), blob_num(&b, "live.dial[2]").unwrap_or(0.0)),
+        None => (param(device, "Multi Sample Cycle Length")?, 0.0, 0.0),
+    };
+    ((20.0..=999.0).contains(&bpm) && ramp.is_finite() && delay.is_finite()).then_some((bpm, ramp.clamp(0.0, 60_000.0), delay.clamp(0.0, 60_000.0)))
+}
+
 /// Waarde van een Max-parameter met deze naam (`MxDIntParameter` e.d.).
 pub fn param(device: Node<'_>, name: &str) -> Option<f64> {
     let list = device.child("ParameterList")?;
