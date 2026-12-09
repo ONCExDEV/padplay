@@ -47,10 +47,41 @@ pub enum Tab {
     Settings,
 }
 
-impl Tab {
-    /// De onderdelen bovenaan de zijbalk; Instellingen staat los onderaan.
-    const MAIN: [Tab; 5] = [Tab::Library, Tab::Profiles, Tab::Play, Tab::Studio, Tab::Projects];
+/// Een plek in de zijbalk: een hoofdonderdeel of een onderdeel van de Studio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nav {
+    Tab(Tab),
+    Studio(editor::StudioTab),
+}
 
+/// De zijbalk in groepen; Instellingen staat los onderaan.
+const NAV_GROUPS: [(&str, &[Nav]); 3] = [
+    ("Spelen", &[Nav::Tab(Tab::Library), Nav::Tab(Tab::Play), Nav::Tab(Tab::Projects)]),
+    ("Maken", &[Nav::Studio(editor::StudioTab::Light), Nav::Studio(editor::StudioTab::Arrange), Nav::Studio(editor::StudioTab::Record), Nav::Studio(editor::StudioTab::Drums)]),
+    ("Launchpad", &[Nav::Tab(Tab::Profiles)]),
+];
+
+impl Nav {
+    fn name(self) -> &'static str {
+        match self {
+            Nav::Tab(t) => t.name(),
+            Nav::Studio(editor::StudioTab::Light) => "Licht-editor",
+            Nav::Studio(s) => s.name(),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Nav::Tab(t) => t.icon(),
+            Nav::Studio(editor::StudioTab::Light) => icon::PALETTE,
+            Nav::Studio(editor::StudioTab::Arrange) => icon::EDIT,
+            Nav::Studio(editor::StudioTab::Record) => icon::RECORD,
+            Nav::Studio(editor::StudioTab::Drums) => icon::DRUM,
+        }
+    }
+}
+
+impl Tab {
     fn name(self) -> &'static str {
         match self {
             Tab::Library => "Bibliotheek",
@@ -1068,35 +1099,66 @@ impl App {
                 let col = if k == 0 { theme::ACCENT() } else { theme::TEXT().gamma_multiply(0.35) };
                 p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(3), col);
             }
+            let open = ui.ctx().animate_bool_with_time(egui::Id::unique("nav_open_anim"), !self.cfg.nav_compact, 0.2);
             if !compact {
                 ui.add_space(4.0);
                 ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button_sized(ui, icon::PREV, "Menu inklappen (meer ruimte)", 26.0, false).clicked() {
+                    if theme::sidebar_toggle(ui, open, "Zijbalk inklappen (Ctrl+B)").clicked() {
                         toggle = true;
                     }
                 });
             }
         });
         if compact {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.vertical_centered(|ui| {
-                if theme::icon_button_sized(ui, icon::NEXT, "Menu uitklappen", 26.0, false).clicked() {
+                let open = ui.ctx().animate_bool_with_time(egui::Id::unique("nav_open_anim"), !self.cfg.nav_compact, 0.2);
+                if theme::sidebar_toggle(ui, open, "Zijbalk uitklappen (Ctrl+B)").clicked() {
                     toggle = true;
                 }
             });
         }
-        if toggle {
+        if toggle || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
             self.cfg.nav_compact = !self.cfg.nav_compact;
             self.cfg.save();
         }
-        ui.add_space(18.0);
-        for tab in Tab::MAIN {
-            let r = if compact { theme::nav_icon(ui, tab.icon(), tab.name(), self.tab == tab) } else { theme::nav_item(ui, tab.icon(), tab.name(), self.tab == tab) };
-            if r.clicked() {
-                self.tab = tab;
+        ui.add_space(14.0);
+        for (gi, (title, items)) in NAV_GROUPS.iter().enumerate() {
+            if gi > 0 {
+                ui.add_space(if compact { 6.0 } else { 12.0 });
             }
-            ui.add_space(4.0);
+            if compact {
+                if gi > 0 {
+                    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+                    ui.painter().line_segment([line.left_center() + Vec2::new(14.0, 0.0), line.right_center() - Vec2::new(14.0, 0.0)], Stroke::new(1.0, theme::BORDER()));
+                    ui.add_space(6.0);
+                }
+            } else {
+                theme::nav_section(ui, title);
+            }
+            for &nav in items.iter() {
+                let selected = match nav {
+                    Nav::Tab(t) => self.tab == t,
+                    Nav::Studio(s) => self.tab == Tab::Studio && self.editor.sub == s,
+                };
+                let mut r = if compact { theme::nav_icon(ui, nav.icon(), nav.name(), selected) } else { theme::nav_item(ui, nav.icon(), nav.name(), selected) };
+                if let Nav::Studio(s) = nav
+                    && !compact
+                {
+                    r = r.on_hover_text(s.tip());
+                }
+                if r.clicked() {
+                    match nav {
+                        Nav::Tab(t) => self.tab = t,
+                        Nav::Studio(s) => {
+                            self.tab = Tab::Studio;
+                            self.set_studio_tab(s);
+                        }
+                    }
+                }
+                ui.add_space(2.0);
+            }
         }
 
         // Onderaan: achtergrondtaken, een dun streepje, Instellingen en de Launchpad-status.

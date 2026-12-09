@@ -448,7 +448,7 @@ impl App {
             switch(
                 ui,
                 "Randlicht op de Launchpad",
-                "Bovenrij, rechterkolom en logo laten branden tijdens het spelen (knopkleuren, VU-meter, randlicht). Uit = de rand blijft donker; de knoppen werken wel",
+                "Randeffecten, VU-meter en logo op de Launchpad tijdens het spelen. Uit = alleen de bedieningsknoppen (pagina's, modi, afspelen) branden",
                 &mut gs.edge_lights,
             );
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);

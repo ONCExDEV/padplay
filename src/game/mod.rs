@@ -1633,14 +1633,23 @@ impl Game {
                 self.draw_flashes(&mut device, now);
             }
         }
+        // Randlicht uit = alleen de versiering van de rand (logo, VU-meter, randeffecten) uit op de
+        // Launchpad. De bedieningsknoppen (pagina's, modi, afspelen) houden hun kleur: anders zie je
+        // niet waar je kunt wisselen. Het scherm toont altijd alles.
+        let edge = self.settings.edge_lights;
         if self.lights.settings.logo_pulse {
-            lights::draw_logo(&mut device, section_color, beat_phase);
+            if edge {
+                lights::draw_logo(&mut device, section_color, beat_phase);
+            }
             lights::draw_logo(&mut screen, section_color, beat_phase);
+        }
+        if !edge {
+            clear_edge(&mut device);
         }
         self.draw_controls(&mut device, now);
         self.draw_controls(&mut screen, now);
         if vu {
-            if !guide_only {
+            if !guide_only && edge {
                 lights::draw_vu(&mut device, level);
             }
             if self.mode == Mode::Rhythm {
@@ -1651,19 +1660,19 @@ impl Game {
         // Randlagen van pads doen dat ook. Bij "doorlopen over de rand" ook gewone effecten.
         let spill = self.song.as_ref().is_some_and(|s| s.map.edge.spill);
         let pad_edges = self.lights.edge_light(now, spill);
-        lights::LightEngine::add_edge_light(&mut device, &pad_edges);
+        if edge {
+            lights::LightEngine::add_edge_light(&mut device, &pad_edges);
+        }
         lights::LightEngine::add_edge_light(&mut screen, &pad_edges);
         // Eigen randlicht uit de Studio: over de knoppenkleuren heen, maar licht van een pad gaat voor.
         if let Some(song) = &self.song
             && !song.map.edge.is_empty()
         {
             let ctx = self.edge_ctx(now, level);
-            song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
+            if edge {
+                song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
+            }
             song.map.edge.draw_under(&mut screen, &ctx, &pad_edges);
-        }
-        // Randlicht uit: alleen op de Launchpad; het scherm blijft de knoppen tonen.
-        if !self.settings.edge_lights {
-            clear_edge(&mut device);
         }
         (device, screen)
     }
@@ -2550,10 +2559,13 @@ mod tests {
             t += 1.0 / 60.0;
         }
         assert!(g.last_slice.is_some(), "loop speelt het stukje opnieuw");
-        // Randlicht uit (standaard): de rand op de Launchpad blijft donker, het scherm toont loop 1 groen.
-        let (dev, screen) = g.render(t, 0.0);
-        assert_eq!(dev.get(Pad::right(0)), Rgb::BLACK);
-        assert_eq!(dev.get(Pad::top(TOP_PLAY)), Rgb::BLACK);
+        // Randlicht uit (standaard): de bedieningsknoppen houden hun kleur op de Launchpad (loop 1
+        // groen), maar de VU-meter en het logo blijven uit.
+        g.lights.settings.logo_pulse = true;
+        let (dev, screen) = g.render(t, 0.9);
+        let c = dev.get(Pad::right(0));
+        assert!(c.g > c.r && c.g > 100, "{c:?}");
+        assert_eq!(dev.get(Pad::new(9, 9)), Rgb::BLACK, "logo uit");
         let c = screen.get(Pad::right(0));
         assert!(c.g > c.r && c.g > 100, "{c:?}");
         // Randlicht aan: ook op de Launchpad groen.
