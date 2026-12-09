@@ -5,6 +5,7 @@
 //! paletkleuren op de echte Launchpad; PadPlay meldt alleen wat de gebruiker zelf bevestigt.
 
 use super::pad_view::{self, PadOptions, PadState};
+use super::panes::{self, Pane};
 use super::theme::{self, icon};
 use super::{App, Tab};
 use crate::device::palette::palette_rgb;
@@ -47,11 +48,32 @@ pub struct ProjectsState {
     sent_learn: Option<LearnOptions>,
     /// Kaart met instellingen voor Leren en Automatisch uitgeklapt.
     show_learn: bool,
+    /// Zoekterm in de projectbibliotheek.
+    search: String,
     /// Open project: id en de lichtsets voor andere Launchpads (naam, uitgang).
     open_id: Option<String>,
     light_sets: Vec<(String, String)>,
     /// Gekozen lichtset in plaats van de hoofdlichten (`None` = hoofdlichten).
     light_set: Option<usize>,
+}
+
+/// Zijpaneel van de projectspeler (status en diagnose).
+const PROJECT_SIDE: Pane = Pane { id: "project_side", min: 300.0, max: 760.0, on_right: true };
+
+/// Welke projecten (indexen in `list`) de bibliotheek toont: elk woord van de zoekterm moet in de
+/// titel, maker, bron of bestandsnaam staan (hoofdletters maken niet uit); met `only_favs` alleen
+/// favorieten. De volgorde van de lijst blijft.
+fn visible_projects(list: &[Summary], query: &str, favs: &[String], only_favs: bool) -> Vec<usize> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    list.iter()
+        .enumerate()
+        .filter(|(_, s)| !only_favs || favs.contains(&s.id))
+        .filter(|(_, s)| {
+            let hay = format!("{} {} {} {}", s.meta.title, s.meta.author, s.meta.source, s.meta.source_file).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Een reeks imports: hoeveel er in totaal zijn, wat lukte en wat niet.
@@ -550,8 +572,44 @@ impl App {
         }
         let mut open: Option<String> = None;
         let mut delete: Option<String> = None;
+        let mut toggle_fav: Option<String> = None;
+        // Zoeken en favorieten.
+        ui.horizontal(|ui| {
+            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
+                    ui.add(egui::TextEdit::singleline(&mut self.projects.search).hint_text("Zoek op titel of bron").frame(egui::Frame::NONE).desired_width(240.0));
+                    if !self.projects.search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 22.0, false).clicked() {
+                        self.projects.search.clear();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if theme::pill(ui, "Alles", !self.cfg.project_only_favorites).clicked() {
+                self.cfg.project_only_favorites = false;
+                self.cfg.save();
+            }
+            let fav_count = list.iter().filter(|s| self.cfg.is_project_favorite(&s.id)).count();
+            if theme::pill(ui, &format!("Favorieten · {fav_count}"), self.cfg.project_only_favorites).clicked() {
+                self.cfg.project_only_favorites = true;
+                self.cfg.save();
+            }
+        });
+        ui.add_space(10.0);
+        let visible = visible_projects(&list, &self.projects.search, &self.cfg.project_favorites, self.cfg.project_only_favorites);
+        if visible.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.label(theme::dim(if self.cfg.project_only_favorites && self.projects.search.trim().is_empty() {
+                    "Nog geen favorieten. Klik op de ster bij een project."
+                } else {
+                    "Geen projecten gevonden."
+                }))
+            });
+        }
         egui::ScrollArea::vertical().id_salt("projects_list").auto_shrink([false, false]).show(ui, |ui| {
-            for s in &list {
+            for &i in &visible {
+                let s = &list[i];
                 theme::card(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -592,6 +650,11 @@ impl App {
                                     if r.clicked() {
                                         open = Some(s.id.clone());
                                     }
+                                    let fav = self.cfg.is_project_favorite(&s.id);
+                                    let (glyph, tip) = if fav { (icon::STAR_FILL, "Uit favorieten halen") } else { (icon::STAR, "Aan favorieten toevoegen") };
+                                    if theme::icon_button_sized(ui, glyph, tip, 30.0, fav).clicked() {
+                                        toggle_fav = Some(s.id.clone());
+                                    }
                                 }
                             })
                         });
@@ -600,8 +663,13 @@ impl App {
                 ui.add_space(8.0);
             }
         });
+        if let Some(id) = toggle_fav {
+            self.cfg.toggle_project_favorite(&id);
+            self.cfg.save();
+        }
         if let Some(id) = delete {
             self.projects.confirm_delete = None;
+            self.cfg.project_favorites.retain(|f| *f != id);
             match store::delete(&id) {
                 Ok(()) => self.toast_info("Project verwijderd"),
                 Err(e) => self.toast_bad(format!("Verwijderen mislukt: {e}")),
@@ -719,8 +787,12 @@ impl App {
         }
 
         let avail = ui.available_size();
-        let side_w = (avail.x * 0.42).clamp(300.0, 520.0);
-        let pad_size = (avail.y - 10.0).min(avail.x - side_w - 32.0).clamp(220.0, 680.0);
+        let default_side = (avail.x * 0.42).clamp(300.0, 520.0);
+        let pane = PROJECT_SIDE;
+        let room = avail.x - 220.0 - panes::STRIP_W;
+        let side_w = pane.width(&self.cfg, default_side, room);
+        let side_open = pane.is_open(&self.cfg);
+        let pad_size = (avail.y - 10.0).min(if side_open { avail.x - side_w - 32.0 } else { avail.x - panes::STRIP_W - 32.0 }).clamp(220.0, 680.0);
         let mut pad_events: Vec<PadEvent> = Vec::new();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -734,17 +806,19 @@ impl App {
                     pad_events.push(PadEvent { pad: p, pressed: false, velocity: 0 });
                 }
             });
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.set_width(side_w);
-                egui::ScrollArea::vertical().id_salt("project_side").auto_shrink([false, false]).show(ui, |ui| {
-                    self.player_status(ui, &project, &view);
-                    if self.projects.show_diag {
-                        ui.add_space(10.0);
-                        diagnostics(ui, &project, &view);
-                    }
+            pane.splitter(ui, &mut self.cfg, avail.y.min(pad_size + 10.0), side_w.min((ui.available_width() - panes::STRIP_W).max(0.0)), room);
+            if side_open {
+                ui.vertical(|ui| {
+                    ui.set_width(side_w.min(ui.available_width()));
+                    egui::ScrollArea::vertical().id_salt("project_side").auto_shrink([false, false]).show(ui, |ui| {
+                        self.player_status(ui, &project, &view);
+                        if self.projects.show_diag {
+                            ui.add_space(10.0);
+                            diagnostics(ui, &project, &view);
+                        }
+                    });
                 });
-            });
+            }
         });
 
         if let Some(p) = &self.projects.player {
@@ -1086,5 +1160,30 @@ mod tests {
         let running = p("a.zip");
         let new = new_sources(vec![p("a.zip"), p("b.zip"), p("c.als"), p("c.als"), p("d.zip")], &queued, Some(&running));
         assert_eq!(new, [p("c.als"), p("d.zip")]);
+    }
+
+    fn summary(id: &str, title: &str, source: &str) -> Summary {
+        let meta = crate::project::model::Meta { title: title.into(), source: source.into(), source_file: format!("{id}.zip"), ..Default::default() };
+        Summary { id: id.into(), meta, bpm: 120.0, pages: 1, pads: 1, lights: 0, status: Compat::default(), has_tutorial: false, has_autoplay: false }
+    }
+
+    #[test]
+    fn project_search_and_favorites_filter() {
+        let list = vec![summary("a", "Alone Marshmello", "Ableton Live 11"), summary("b", "Faded", "UniPack"), summary("c", "Lost Control", "Ableton Live 12")];
+        let none: Vec<String> = Vec::new();
+        assert_eq!(visible_projects(&list, "", &none, false), [0, 1, 2]);
+        // Hoofdletters maken niet uit; zoeken op titel en op bron.
+        assert_eq!(visible_projects(&list, "FADED", &none, false), [1]);
+        assert_eq!(visible_projects(&list, "ableton", &none, false), [0, 2]);
+        // Alle woorden moeten passen, in willekeurige volgorde.
+        assert_eq!(visible_projects(&list, "live lost", &none, false), [2]);
+        assert!(visible_projects(&list, "bestaat niet", &none, false).is_empty());
+        // Favorieten, alleen of gecombineerd met zoeken.
+        let favs = vec!["b".to_string(), "c".to_string()];
+        assert_eq!(visible_projects(&list, "", &favs, true), [1, 2]);
+        assert_eq!(visible_projects(&list, "ableton", &favs, true), [2]);
+        assert_eq!(visible_projects(&list, "", &favs, false), [0, 1, 2]);
+        // Bronbestand telt ook.
+        assert_eq!(visible_projects(&list, "b.zip", &none, false), [1]);
     }
 }

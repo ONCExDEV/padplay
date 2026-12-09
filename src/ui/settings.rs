@@ -2,7 +2,9 @@
 //! schakelaar of keuze. Uitleg staat in de (i) of bij het aanwijzen, niet in lange zinnen.
 
 use super::App;
+use super::panes::{self, Pane};
 use super::theme::{self, ThemeMode, icon};
+use crate::audio::engine::{BUFFER_CHOICES, buffer_label};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{LinkState, ManualPorts, Model, Rgb};
 use crate::game::{ButtonAction, ButtonMap, GuideColors, HintStyle, IdleStyle};
@@ -52,6 +54,9 @@ impl SettingsPage {
         }
     }
 }
+
+/// Categorielijst links in Instellingen.
+const SETTINGS_NAV: Pane = Pane { id: "settings_nav", min: 150.0, max: 320.0, on_right: false };
 
 /// Eén rij: label links (uitleg bij aanwijzen), bediening rechts.
 fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
@@ -144,18 +149,26 @@ fn shortcuts(ui: &mut egui::Ui) {
 impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
         theme::page_header(ui, "Instellingen", "", |_| {});
+        let pane = SETTINGS_NAV;
+        let avail = ui.available_size();
+        let nav_open = pane.is_open(&self.cfg);
+        let nav_w = pane.width(&self.cfg, 190.0, avail.x - 360.0 - panes::STRIP_W);
         ui.horizontal_top(|ui| {
-            // ---- Categorieën ----
+            // ---- Categorieën (ingeklapt: alleen pictogrammen) ----
             ui.vertical(|ui| {
-                ui.set_width(190.0);
+                ui.set_width(if nav_open { nav_w } else { 36.0 });
                 for p in SettingsPage::ALL {
-                    if theme::nav_item(ui, p.icon(), p.name(), self.settings_page == p).clicked() {
+                    if nav_open {
+                        if theme::nav_item(ui, p.icon(), p.name(), self.settings_page == p).clicked() {
+                            self.settings_page = p;
+                        }
+                    } else if theme::icon_button_sized(ui, p.icon(), p.name(), 34.0, self.settings_page == p).clicked() {
                         self.settings_page = p;
                     }
                     ui.add_space(2.0);
                 }
             });
-            ui.add_space(28.0);
+            pane.splitter(ui, &mut self.cfg, avail.y.max(200.0), nav_w, avail.x - 360.0 - panes::STRIP_W);
             // ---- Inhoud ----
             ui.vertical(|ui| {
                 let w = ui.available_width().min(720.0);
@@ -288,6 +301,7 @@ impl App {
 
     fn audio_settings(&mut self, ui: &mut egui::Ui) {
         let mut dev = self.cfg.audio_device.clone();
+        let mut buffer = self.cfg.audio_buffer;
         let mut refresh = false;
         let mut test = false;
         group(ui, "Uitgang", |ui| {
@@ -319,12 +333,62 @@ impl App {
                     test = true;
                 }
             });
+            row(
+                ui,
+                "Buffer",
+                "Kleiner = minder vertraging, maar meer kans op krakend geluid. Standaard laat het apparaat kiezen. Een apparaat dat de keuze weigert, valt terug op de standaard.",
+                |ui| {
+                    egui::ComboBox::from_id_salt("audio_buffer").width(160.0).selected_text(buffer_label(buffer)).show_ui(ui, |ui| {
+                        for choice in BUFFER_CHOICES {
+                            ui.selectable_value(&mut buffer, choice, buffer_label(choice));
+                        }
+                    });
+                },
+            );
+            if let Some(a) = &self.game.audio {
+                let in_use = match a.buffer_frames {
+                    Some(n) => format!("In gebruik: {n} frames ({:.1} ms bij {} Hz)", n as f64 * 1000.0 / a.sample_rate as f64, a.sample_rate),
+                    None => "In gebruik: standaardbuffer van het apparaat".to_string(),
+                };
+                ui.label(theme::small_label(in_use));
+                if let Some(note) = &a.buffer_note {
+                    theme::dot_label(ui, theme::WARN, note.clone());
+                }
+            }
+        });
+        group(ui, "Verwerkingstijd binnen PadPlay", |ui| {
+            let t = &self.timing;
+            let mut clear = false;
+            row(
+                ui,
+                "Druk → verwerkt (gem. / max)",
+                "Van het binnenkomen van de knop (MIDI) tot PadPlay hem verwerkt heeft; klank en licht zijn dan ingepland. Alleen drukken op de echte Launchpad buiten de Studio en de projectspeler.",
+                |ui| {
+                    ui.label(theme::dim(t.handled.summary().unwrap_or_else(|| "nog geen drukken".into())));
+                },
+            );
+            row(ui, "Druk → lichtbeeld klaar (gem. / max)", "Van het binnenkomen van de knop tot het nieuwe lichtbeeld klaarstaat om naar de Launchpad te gaan.", |ui| {
+                ui.label(theme::dim(t.light.summary().unwrap_or_else(|| "nog geen drukken".into())));
+            });
+            row(ui, "Uitgangsvertraging geluid", "Wat de geluidskaart zelf aangeeft", |ui| {
+                ui.label(theme::dim(self.game.audio.as_ref().map(|a| format!("{:.1} ms", a.output_latency() * 1000.0)).unwrap_or_else(|| "geen geluid".into())));
+            });
+            ui.horizontal(|ui| {
+                ui.label(theme::small_label("Gemeten binnen PadPlay. De USB-verbinding, de Launchpad en de geluidskaart komen er nog bij; dat is niet gemeten."));
+                if theme::icon_button(ui, icon::RESTART, "Metingen wissen").clicked() {
+                    clear = true;
+                }
+            });
+            if clear {
+                self.timing.reset();
+            }
         });
         if refresh {
             self.audio_devices = output_device_names();
         }
-        if dev != self.cfg.audio_device {
+        if dev != self.cfg.audio_device || buffer != self.cfg.audio_buffer {
             self.cfg.audio_device = dev;
+            self.cfg.audio_buffer = buffer;
             self.restart_audio();
         }
         if test {
@@ -340,16 +404,20 @@ impl App {
     fn restart_audio(&mut self) {
         let old_rate = self.game.audio_rate();
         self.game.set_audio(None);
-        match AudioEngine::start(self.cfg.audio_device.as_deref()) {
+        match AudioEngine::start_with(self.cfg.audio_device.as_deref(), self.cfg.audio_buffer) {
             Ok(a) => {
                 a.set_volume(self.cfg.volume);
                 let new_rate = a.sample_rate;
+                let note = a.buffer_note.clone();
                 self.game.set_audio(Some(a));
                 self.audio_error = None;
                 if new_rate != old_rate {
                     self.reload_current();
                 }
-                self.toast_good("Geluidsuitgang gewisseld");
+                match note {
+                    Some(n) => self.toast_info(n),
+                    None => self.toast_good("Geluidsuitgang gewisseld"),
+                }
             }
             Err(e) => {
                 self.audio_error = Some(format!("Geen geluid: {e}"));

@@ -108,7 +108,7 @@ type Tap = Arc<Mutex<Option<Sender<TimedPadEvent>>>>;
 pub struct DeviceManager {
     shared: Arc<Mutex<Shared>>,
     cmd: Sender<Cmd>,
-    events: Receiver<PadEvent>,
+    events: Receiver<TimedPadEvent>,
     tap: Tap,
     wake: Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -178,7 +178,8 @@ impl DeviceManager {
         self.shared.lock().map(|s| s.status.clone()).unwrap_or_default()
     }
 
-    pub fn poll_events(&self) -> Vec<PadEvent> {
+    /// Binnengekomen knoppen, met het moment waarop ze in de MIDI-callback aankwamen.
+    pub fn poll_events(&self) -> Vec<TimedPadEvent> {
         self.events.try_iter().collect()
     }
 
@@ -253,7 +254,7 @@ fn is_inquiry_reply(msg: &[u8]) -> bool {
 struct Worker {
     shared: Arc<Mutex<Shared>>,
     cmd: Receiver<Cmd>,
-    events: Sender<PadEvent>,
+    events: Sender<TimedPadEvent>,
     waker: Waker,
     manual: Option<ManualPorts>,
     prefer: Option<Model>,
@@ -273,7 +274,7 @@ const TICK: Duration = Duration::from_millis(8);
 
 impl Worker {
     #[allow(clippy::too_many_arguments)]
-    fn new(shared: Arc<Mutex<Shared>>, cmd: Receiver<Cmd>, events: Sender<PadEvent>, waker: Waker, manual: Option<ManualPorts>, prefer: Option<Model>, tap: Tap, wake: Receiver<()>) -> Self {
+    fn new(shared: Arc<Mutex<Shared>>, cmd: Receiver<Cmd>, events: Sender<TimedPadEvent>, waker: Waker, manual: Option<ManualPorts>, prefer: Option<Model>, tap: Tap, wake: Receiver<()>) -> Self {
         Self {
             shared,
             cmd,
@@ -464,7 +465,7 @@ impl Worker {
                         // Een speler-thread krijgt de knop direct (zonder op het scherm te wachten).
                         let tapped = tap.lock().ok().and_then(|t| t.as_ref().map(|s| s.send(TimedPadEvent { event: ev, at }).is_ok())).unwrap_or(false);
                         if !tapped {
-                            let _ = tx.send(ev);
+                            let _ = tx.send(TimedPadEvent { event: ev, at });
                         }
                         waker();
                     }
