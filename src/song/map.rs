@@ -1265,6 +1265,112 @@ pub struct CoverFile {
     pub map: SongMap,
 }
 
+impl CoverFile {
+    /// Bewaar de cover en het originele audiobestand samen in een deelbaar ZIP-archief.
+    pub fn save_with_audio(&self, path: &std::path::Path, name: &str, audio_path: &std::path::Path) -> anyhow::Result<()> {
+        use anyhow::Context;
+        use std::{fs::File, io, path::Path};
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let extension = audio_path.extension().and_then(|ext| ext.to_str()).context("Het audiobestand heeft geen geldige extensie")?;
+        let mut audio = File::open(audio_path).context("Het originele audiobestand kan niet worden geopend")?;
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let mut zip = ZipWriter::new(temporary.as_file_mut());
+        zip.start_file(format!("{name}.padplay"), SimpleFileOptions::default())?;
+        serde_json::to_writer(&mut zip, self)?;
+        let audio_options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(audio.metadata()?.len() >= u32::MAX as u64);
+        zip.start_file(format!("{name}.{extension}"), audio_options)?;
+        io::copy(&mut audio, &mut zip).context("Het originele audiobestand kan niet worden gekopieerd")?;
+        zip.finish()?;
+        temporary.persist(path)?;
+        Ok(())
+    }
+}
+
+/// Grootste coverbestand in een cover-ZIP.
+const MAX_COVER_BYTES: u64 = 64 * 1024 * 1024;
+/// Grootste liedje in een cover-ZIP.
+const MAX_COVER_AUDIO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Namen van het coverbestand en het liedje in een cover-ZIP (gemaakt met "Cover met liedje"):
+/// precies één `.padplay` en één audiobestand, beide in de hoofdmap van het archief.
+fn cover_zip_entries<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Option<(usize, usize)> {
+    let (mut cover, mut audio) = (None, None);
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).ok()?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.enclosed_name()?;
+        // Alleen bestanden in de hoofdmap; een Live-project of iets anders is geen cover-ZIP.
+        if name.components().count() != 1 {
+            return None;
+        }
+        if name.extension().is_some_and(|e| e.eq_ignore_ascii_case("padplay")) {
+            if cover.replace(i).is_some() {
+                return None;
+            }
+        } else if crate::audio::is_audio_file(&name) {
+            if audio.replace(i).is_some() {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some((cover?, audio?))
+}
+
+/// Is dit een cover-ZIP (cover + liedje)? Leest alleen de inhoudsopgave.
+pub fn is_cover_zip(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && std::fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(std::io::BufReader::new(f)).ok()).is_some_and(|mut z| cover_zip_entries(&mut z).is_some())
+}
+
+/// Een cover-ZIP uitpakken: het liedje komt in `dest` (een bestaand gelijk bestand wordt
+/// hergebruikt, anders een vrije naam) en de cover wordt gelezen. Geeft de cover en het pad van het
+/// liedje terug.
+pub fn open_cover_zip(path: &std::path::Path, dest: &std::path::Path) -> anyhow::Result<(CoverFile, std::path::PathBuf)> {
+    use anyhow::{Context, bail};
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).context("Het ZIP-bestand kan niet worden geopend")?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).context("Dit is geen geldig ZIP-bestand")?;
+    let Some((cover_i, audio_i)) = cover_zip_entries(&mut zip) else { bail!("Dit ZIP-bestand is geen PadPlay-cover met liedje") };
+    let cover: CoverFile = {
+        let entry = zip.by_index(cover_i)?;
+        if entry.size() > MAX_COVER_BYTES {
+            bail!("Het coverbestand in de ZIP is te groot");
+        }
+        let mut text = Vec::new();
+        entry.take(MAX_COVER_BYTES + 1).read_to_end(&mut text)?;
+        serde_json::from_slice(&text).context("Het coverbestand in de ZIP is beschadigd")?
+    };
+    let mut entry = zip.by_index(audio_i)?;
+    let size = entry.size();
+    if size > MAX_COVER_AUDIO_BYTES {
+        bail!("Het liedje in de ZIP is te groot");
+    }
+    let name = entry.enclosed_name().and_then(|n| n.file_name().map(std::ffi::OsStr::to_os_string)).context("Ongeldige bestandsnaam in de ZIP")?;
+    std::fs::create_dir_all(dest).context("De muziekmap kan niet worden aangemaakt")?;
+    let wanted = dest.join(&name);
+    // Hetzelfde liedje staat er al (zelfde naam en grootte): niet nog eens neerzetten.
+    if std::fs::metadata(&wanted).is_ok_and(|m| m.len() == size) {
+        return Ok((cover, wanted));
+    }
+    let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = wanted.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let target = (1..1000).map(|n| if n == 1 { wanted.clone() } else { dest.join(format!("{stem} ({n}).{ext}")) }).find(|p| !p.exists()).context("Geen vrije bestandsnaam in de muziekmap")?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dest)?;
+    let copied = std::io::copy(&mut (&mut entry).take(MAX_COVER_AUDIO_BYTES + 1), temporary.as_file_mut()).context("Het liedje kan niet worden uitgepakt")?;
+    if copied != size {
+        bail!("Het liedje in de ZIP is beschadigd");
+    }
+    temporary.persist_noclobber(&target)?;
+    Ok((cover, target))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,6 +1379,71 @@ mod tests {
 
     fn song() -> Analysis {
         analysis::analyze(&analysis::tests::synth_song(120.0, 32, 22050))
+    }
+
+    #[test]
+    fn cover_zip_keeps_track_name_and_original_audio() {
+        use std::{fs, io::Read};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("anoniem.flac");
+        let destination = dir.path().join("cover.zip");
+        let audio = b"fLaC original audio";
+        fs::write(&source, audio).unwrap();
+        let a = song();
+        let cover = CoverFile { app: "PadPlay".into(), title: "Liedje".into(), artist: "Artiest".into(), duration: a.duration, map: generate(&a, Difficulty::Normal) };
+        cover.save_with_audio(&destination, "Artiest – Liedje", &source).unwrap();
+        assert!(cover.save_with_audio(&destination, "Artiest – Liedje", &dir.path().join("ontbreekt.flac")).is_err());
+
+        let mut archive = zip::ZipArchive::new(fs::File::open(destination).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        let entry = archive.by_name("Artiest – Liedje.padplay").unwrap();
+        let restored: CoverFile = serde_json::from_reader(entry).unwrap();
+        assert_eq!(restored.title, cover.title);
+        assert_eq!(restored.artist, cover.artist);
+        assert_eq!(restored.map.groups, cover.map.groups);
+        let mut restored_audio = Vec::new();
+        archive.by_name("Artiest – Liedje.flac").unwrap().read_to_end(&mut restored_audio).unwrap();
+        assert_eq!(restored_audio, audio);
+        drop(archive);
+
+        // Terug openen: het liedje komt in de muziekmap, een tweede keer wordt het hergebruikt.
+        let zip = dir.path().join("cover.zip");
+        assert!(is_cover_zip(&zip));
+        let music = dir.path().join("muziek");
+        let (opened, song) = open_cover_zip(&zip, &music).unwrap();
+        assert_eq!(opened.title, "Liedje");
+        assert_eq!(song, music.join("Artiest – Liedje.flac"));
+        assert_eq!(fs::read(&song).unwrap(), audio);
+        let (_, again) = open_cover_zip(&zip, &music).unwrap();
+        assert_eq!(again, song);
+        // Een ander bestand met dezelfde naam blijft staan: het liedje krijgt een vrije naam.
+        fs::write(&song, b"ander liedje").unwrap();
+        let (_, other) = open_cover_zip(&zip, &music).unwrap();
+        assert_eq!(other, music.join("Artiest – Liedje (2).flac"));
+        assert_eq!(fs::read(&song).unwrap(), b"ander liedje");
+    }
+
+    #[test]
+    fn other_zips_are_not_cover_zips() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, entries: &[&str]| {
+            let p = dir.path().join(name);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            for e in entries {
+                z.start_file(*e, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(b"{}").unwrap();
+            }
+            z.finish().unwrap();
+            p
+        };
+        assert!(!is_cover_zip(&make("project.zip", &["Liedje Project/Liedje.als", "Liedje Project/a.wav"])));
+        assert!(!is_cover_zip(&make("los.zip", &["a.padplay"])));
+        assert!(!is_cover_zip(&make("twee.zip", &["a.padplay", "a.wav", "b.wav"])));
+        assert!(!is_cover_zip(&make("pad.zip", &["../a.padplay", "a.wav"])));
+        assert!(is_cover_zip(&make("goed.zip", &["a.padplay", "a.wav"])));
+        assert!(open_cover_zip(&make("kapot.zip", &["a.padplay", "a.wav"]), &dir.path().join("m")).is_err());
     }
 
     fn check_valid(m: &SongMap, a: &Analysis) {
