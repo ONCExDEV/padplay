@@ -270,8 +270,15 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
         // trim positions scale with the buffer and pad triggers need no real-time resampler.
         let render_rate = (f64::from(rate) * 2.0_f64.powf(-f64::from(s.transpose.clamp(-49.0, 49.0)) / 12.0)).round().max(1.0) as u32;
         // Met galm wordt alleen het fragment zelf bewerkt: de staart komt na het eind ervan.
-        let trim = (render_rate != rate || !s.reverb.is_empty()).then_some((s.start, s.end, s.source_rate));
-        let key = (s.file.clone(), s.pan.to_bits(), render_rate, trim, if eq.is_empty() && s.reverb.is_empty() { String::new() } else { format!("{eq:?}{:?}", s.reverb) });
+        // Een gerenderde arrangementclip (Warp, lus, fades) wordt uit de hele bron opgebouwd.
+        let trim = (render_rate != rate || !s.reverb.is_empty() || s.render.is_some()).then_some((s.start, s.end, s.source_rate));
+        let key = (
+            s.file.clone(),
+            s.pan.to_bits(),
+            render_rate,
+            trim,
+            if eq.is_empty() && s.reverb.is_empty() && s.render.is_none() { String::new() } else { format!("{eq:?}{:?}{:?}", s.reverb, s.render) },
+        );
         if !files.contains_key(&key) {
             let decode = || {
                 let path = super::archive::resolve_inside(dir, &s.file).ok_or_else(|| anyhow::anyhow!("ongeldig pad"))?;
@@ -291,7 +298,24 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
             };
             let buf = match decoded {
                 Ok(a) => (|| {
+                    let rendered;
                     let input = match trim {
+                        // Warp, warpmarkers, tempowissels, lus en fades: vooraf op de bronfrequentie
+                        // gerenderd; de transpositie volgt hieronder met de gewone resampling.
+                        Some(_) if s.render.is_some() => {
+                            let clip = s.render.as_ref().expect("gecontroleerd");
+                            if clip.length > limits.max_sample_seconds {
+                                failed.push(format!("{} (te lang of geheugenlimiet bereikt)", s.file));
+                                return None;
+                            }
+                            let scale = 2f64.powf(f64::from(s.transpose.clamp(-49.0, 49.0)) / 12.0);
+                            rendered = crate::audio::warp::render(&a.samples, a.sample_rate, clip, scale);
+                            if rendered.is_empty() {
+                                failed.push(format!("{} (ongeldig fragment)", s.file));
+                                return None;
+                            }
+                            &rendered[..]
+                        }
                         Some((start, end, rate)) => {
                             let scale = f64::from(a.sample_rate) / f64::from(rate.max(1));
                             let start = (start as f64 * scale) as usize;
@@ -430,11 +454,14 @@ struct LightPlay {
     released: Option<Instant>,
     /// Lampjes die de uit-golf al heeft gedoofd.
     gone: Vec<u8>,
+    /// Seconden per tel buiten de tijdlijn: het tempo bij de start van de clip (een Tempo
+    /// Changer bij vrij spelen verandert alleen clips die daarna starten).
+    spb: f64,
 }
 
 impl LightPlay {
-    fn clock<'a>(&self, tempo: &'a TempoMap, spb: f64) -> Clock<'a> {
-        Clock { origin: self.origin, spb, tempo: self.on_timeline.then_some(tempo) }
+    fn clock<'a>(&self, tempo: &'a TempoMap) -> Clock<'a> {
+        Clock { origin: self.origin, spb: self.spb, tempo: self.on_timeline.then_some(tempo) }
     }
 
     /// Wanneer de uit-golf dit lampje dooft: aan het eind van de ronde waarin (of na) de golf
@@ -611,6 +638,43 @@ pub struct Rt {
     step_hits: Vec<u8>,
     /// Laatste verkeerde druk per noot (kort rood knipperen).
     wrong: [Option<Instant>; 128],
+    /// Tempo bij vrij spelen (een Tempo Changer kan het met een druk veranderen).
+    free_bpm: f64,
+    /// Lopende tempo-overgang van een Tempo Changer bij vrij spelen.
+    free_ramp: Option<FreeRamp>,
+    /// Aantal tempowissels bij vrij spelen (diagnose).
+    tempo_changes: u32,
+}
+
+/// Een tempo-overgang zoals Kaskobi's Tempo Changer (2020) hem maakt: na de vertraging telt een
+/// teller per milliseconde; elke 50 ms en aan het eind zet de patch het tempo op
+/// `from + (to − from) × verstreken / duur`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FreeRamp {
+    from: f64,
+    to: f64,
+    start: Instant,
+    ms: f64,
+}
+
+impl FreeRamp {
+    /// Tempo op `now` en of de overgang klaar is.
+    fn bpm_at(&self, now: Instant) -> Option<(f64, bool)> {
+        let elapsed = now.checked_duration_since(self.start)?.as_secs_f64() * 1000.0;
+        if self.ms <= 0.0 || elapsed >= self.ms {
+            return Some((self.to, true));
+        }
+        let step = (elapsed / 50.0).floor() * 50.0;
+        Some((self.from + (self.to - self.from) * step / self.ms, false))
+    }
+
+    /// De volgende tempostap.
+    fn next_step(&self, now: Instant) -> Instant {
+        let Some(elapsed) = now.checked_duration_since(self.start) else { return self.start };
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        let next = (((ms / 50.0).floor() + 1.0) * 50.0).min(self.ms.max(0.0));
+        self.start + Duration::from_secs_f64(next / 1000.0)
+    }
 }
 
 /// Hoe lang een verkeerde pad rood knippert.
@@ -623,6 +687,7 @@ impl Rt {
         let page_notes = project.page_buttons.iter().map(|b| (b.note, b.page)).collect();
         let group_pages = vec![None; project.page_groups.len()];
         let tempo = TempoMap::constant(project.bpm);
+        let project_bpm = project.bpm;
         if let Some(o) = &out {
             o.set_bus(&project.bus);
         }
@@ -672,6 +737,9 @@ impl Rt {
             step: 0,
             step_hits: Vec::new(),
             wrong: [None; 128],
+            free_bpm: project_bpm,
+            free_ramp: None,
+            tempo_changes: 0,
         }
     }
 
@@ -777,8 +845,46 @@ impl Rt {
         &self.leds
     }
 
+    /// Seconden per tel buiten de tijdlijn: het projecttempo, of wat een Tempo Changer bij vrij
+    /// spelen heeft gezet.
     fn spb(&self) -> f64 {
-        60.0 / self.project.bpm.max(1.0)
+        60.0 / self.free_bpm.max(1.0)
+    }
+
+    /// Een Tempo Changer bij vrij spelen: het tempo begint na `delay_ms` naar `bpm` te lopen.
+    fn start_tempo_change(&mut self, bpm: f64, ramp_ms: f64, delay_ms: f64, at: Instant) {
+        if !bpm.is_finite() {
+            return;
+        }
+        let start = at + Duration::from_secs_f64((delay_ms.max(0.0) / 1000.0).min(600.0));
+        self.free_ramp = Some(FreeRamp { from: self.free_bpm, to: bpm.clamp(20.0, 999.0), start, ms: ramp_ms.clamp(0.0, 600_000.0) });
+        self.tick_free_tempo(at);
+    }
+
+    /// De lopende tempo-overgang bijwerken (in stappen van 50 ms).
+    fn tick_free_tempo(&mut self, now: Instant) {
+        let Some(ramp) = self.free_ramp else { return };
+        let Some((bpm, done)) = ramp.bpm_at(now) else { return };
+        if done {
+            self.free_ramp = None;
+        }
+        self.set_free_bpm(bpm, now);
+    }
+
+    /// Nieuw tempo bij vrij spelen. De tellen van knipperen en pulseren lopen zonder sprong door.
+    fn set_free_bpm(&mut self, bpm: f64, now: Instant) {
+        if (bpm - self.free_bpm).abs() < 1e-9 {
+            return;
+        }
+        let beat = self.fx_beat_at(now);
+        self.free_bpm = bpm;
+        let back = Duration::from_secs_f64((beat * self.spb()).abs().min(1e7));
+        let epoch = if beat >= 0.0 { now.checked_sub(back) } else { now.checked_add(back) };
+        if let Some(epoch) = epoch {
+            self.fx_epoch = epoch;
+        }
+        self.tempo_changes += 1;
+        self.dirty = true;
     }
 
     /// Tel van de lopende tijdlijn op tijdstip `at` (met tempowissels; negatief vóór de start).
@@ -965,8 +1071,14 @@ impl Rt {
             Action::StartLight { clip } => self.start_light((group, b.page, note, clip), clip, at),
             Action::StopLight { clip } => self.stop_light((group, b.page, note, clip)),
             Action::SetPage { page: to, delay } => {
-                let when = at + Duration::from_secs_f64(delay.seconds(self.project.bpm).clamp(0.0, 600.0));
+                let when = at + Duration::from_secs_f64(delay.seconds(self.free_bpm).clamp(0.0, 600.0));
                 self.push(when, What::PageAll(to));
+            }
+            // In Automatisch en Leren staat het resultaat al in de tempokaart van het arrangement.
+            Action::SetTempo { bpm, ramp_ms, delay_ms } => {
+                if self.mode == Mode::Play && self.run_start.is_none() && !self.wait {
+                    self.start_tempo_change(bpm, ramp_ms, delay_ms, at);
+                }
             }
             Action::Cycle { .. } | Action::Select { .. } => {}
         }
@@ -1086,7 +1198,10 @@ impl Rt {
             _ => (at, false, 0.0),
         };
         let cursor = super::executor::Cursor::new(c, start_beat);
-        self.plays.push(LightPlay { key, clip, cursor, held: Vec::new(), origin, on_timeline, start_beat, released: None, gone: Vec::new() });
+        // Tellen volgen een tempo dat een Tempo Changer bij vrij spelen zette; vaste tijden
+        // (milliseconden, op het projecttempo omgerekend) niet.
+        let spb = if c.follows_tempo { self.spb() } else { 60.0 / self.project.bpm.max(1.0) };
+        self.plays.push(LightPlay { key, clip, cursor, held: Vec::new(), origin, on_timeline, start_beat, released: None, gone: Vec::new(), spb });
     }
 
     fn set_page(&mut self, page: usize) {
@@ -1271,6 +1386,9 @@ impl Rt {
         self.pages_overridden = false;
         if reset {
             self.cycles.clear();
+            // Opnieuw beginnen: weer het projecttempo.
+            self.free_ramp = None;
+            self.set_free_bpm(self.project.bpm, now);
         }
         self.run_start = None;
         self.mode = Mode::Play;
@@ -1315,6 +1433,7 @@ impl Rt {
                 What::End => self.end_run(),
             }
         }
+        self.tick_free_tempo(now);
         self.advance_lights(now);
         // Uitgedoofd rood knipperen: één keer opnieuw tekenen, zodat ook de Launchpad het uitzet.
         for w in self.wrong.iter_mut() {
@@ -1405,19 +1524,23 @@ impl Rt {
         if let Some(start) = self.run_start {
             return self.beat_since(start, self.now);
         }
+        self.fx_beat_at(self.now)
+    }
+
+    /// Tel van de interne klok (buiten een arrangement) op `t`.
+    fn fx_beat_at(&self, t: Instant) -> f64 {
         let epoch = self.fx_epoch;
-        if self.now >= epoch { self.now.duration_since(epoch).as_secs_f64() / self.spb() } else { -(epoch.duration_since(self.now).as_secs_f64() / self.spb()) }
+        if t >= epoch { t.duration_since(epoch).as_secs_f64() / self.spb() } else { -(epoch.duration_since(t).as_secs_f64() / self.spb()) }
     }
 
     fn advance_lights(&mut self, now: Instant) {
-        let spb = self.spb();
         let project = self.project.clone();
         let tempo = self.tempo.clone();
         let mut i = 0;
         while i < self.plays.len() {
             let p = &mut self.plays[i];
             let clip = &project.lights[p.clip];
-            let clock = p.clock(&tempo, spb);
+            let clock = p.clock(&tempo);
             while let Some(e) = p.cursor.take_due(clip, now, &clock) {
                 // Door de uit-golf gedoofd: blijft uit.
                 if p.gone.contains(&e.note) {
@@ -1480,15 +1603,17 @@ impl Rt {
     }
 
     fn next_wake(&self, now: Instant) -> Option<Instant> {
-        let spb = self.spb();
         let mut best: Option<Instant> = None;
         let mut take = |t: Instant| best = Some(best.map_or(t, |b: Instant| b.min(t)));
         if let Some(top) = self.queue.peek() {
             take(if self.can_schedule_early(top.what) { top.at.checked_sub(LOOKAHEAD).unwrap_or(now) } else { top.at });
         }
+        if let Some(ramp) = &self.free_ramp {
+            take(ramp.next_step(now));
+        }
         for p in &self.plays {
             let clip = &self.project.lights[p.clip];
-            let clock = p.clock(&self.tempo, spb);
+            let clock = p.clock(&self.tempo);
             if let Some(at) = p.cursor.next_at(clip, &clock) {
                 take(at);
             }
@@ -1700,6 +1825,7 @@ mod tests {
             looped: false,
             eq: Vec::new(),
             reverb: Vec::new(),
+            render: None,
         }
     }
 
@@ -2433,6 +2559,54 @@ mod tests {
         assert_eq!((rt.leds()[50], rt.leds()[51]), (9, 5), "volgt het tempo van de tijdlijn");
         rt.process(s + Duration::from_millis(3050));
         assert_eq!(rt.leds()[51], 9, "vaste tijden op het projecttempo");
+    }
+
+    /// Tempo Changer bij vrij spelen: een druk zet het tempo (meteen, of met een overgang in
+    /// stappen van 50 ms na een vertraging). Lichtclips in tellen die daarna starten, volgen het
+    /// nieuwe tempo; clips met vaste tijden niet. In Automatisch doet de druk niets (de tempokaart).
+    #[test]
+    fn a_tempo_changer_press_sets_the_free_tempo() {
+        let (mut rt, _) = rt();
+        let project = Arc::get_mut(&mut rt.project).unwrap();
+        project.bindings.push(Binding { page: 0, note: 44, choke: 0, press: vec![Action::SetTempo { bpm: 240.0, ramp_ms: 0.0, delay_ms: 0.0 }], release: vec![] });
+        project.bindings.push(Binding { page: 0, note: 45, choke: 0, press: vec![Action::SetTempo { bpm: 180.0, ramp_ms: 1000.0, delay_ms: 100.0 }], release: vec![] });
+        let ev = |tick, note, color| LightEvent { tick, note, color, ..Default::default() };
+        let clip = |note: u8, follows_tempo: bool| LightClip { name: "l".into(), ticks_per_beat: 96, events: vec![ev(0, note, 5), ev(96, note, 9)], follows_tempo, ..LightClip::default() };
+        project.lights.push(clip(50, true));
+        project.lights.push(clip(51, false));
+        let (beats, fixed) = (project.lights.len() - 2, project.lights.len() - 1);
+        let t = Instant::now();
+        rt.start(Mode::Play, t);
+        rt.press(44, 127, t);
+        assert_eq!(rt.free_bpm, 240.0);
+        // Knipperen loopt zonder sprong door.
+        rt.process(t);
+        rt.start_light((0, 0, 60, beats), beats, t);
+        rt.start_light((0, 0, 61, fixed), fixed, t);
+        rt.process(t);
+        // Eén tel: 0,25 s op 240 BPM, 0,5 s op het projecttempo (120).
+        rt.process(t + Duration::from_millis(260));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (9, 5));
+        rt.process(t + Duration::from_millis(510));
+        assert_eq!(rt.leds()[51], 9);
+        // Overgang 240 → 180 in 1 s, na 100 ms vertraging, in stappen van 50 ms.
+        let t1 = t + Duration::from_secs(1);
+        rt.press(45, 127, t1);
+        assert_eq!(rt.free_bpm, 240.0);
+        rt.process(t1 + Duration::from_millis(99));
+        assert_eq!(rt.free_bpm, 240.0);
+        assert_eq!(rt.next_wake(t1 + Duration::from_millis(99)).map(|w| w <= t1 + Duration::from_millis(100)), Some(true));
+        rt.process(t1 + Duration::from_millis(100 + 520));
+        assert!((rt.free_bpm - 210.0).abs() < 1e-9, "{}", rt.free_bpm);
+        rt.process(t1 + Duration::from_millis(100 + 1000));
+        assert_eq!(rt.free_bpm, 180.0);
+        assert!(rt.free_ramp.is_none());
+        // Opnieuw starten: weer het projecttempo. In Automatisch verandert een druk niets.
+        rt.stop(t1 + Duration::from_secs(2), true);
+        assert_eq!(rt.free_bpm, 120.0);
+        rt.start(Mode::Autoplay, t1 + Duration::from_secs(2));
+        rt.press(44, 127, t1 + Duration::from_secs(2));
+        assert_eq!(rt.free_bpm, 120.0);
     }
 
     #[test]

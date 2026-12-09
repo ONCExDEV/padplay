@@ -11,6 +11,7 @@
 //! Wat niet herkend of niet nagebootst wordt, komt in het compatibiliteitsrapport.
 
 use super::archive::{rel_path, resolve_inside};
+use super::clip_audio;
 use super::executor::PaletteSequence;
 use super::kaskobi::{self, Kind};
 use super::layout::note_to_pad;
@@ -940,8 +941,84 @@ struct Builder<'r> {
     multi_compiled: HashSet<u32>,
     /// Pitch-devices met een vaste verschuiving in de klankketen van een pad.
     audio_pitch_compiled: HashSet<u32>,
+    /// Tempo Changers in de keten van een pad (een druk zet het tempo bij vrij spelen).
+    tempo_changers_compiled: HashSet<u32>,
     /// Lichten uit een Apollo-project naast de Set: (bestand, knoppen).
     apollo_merged: Option<(String, usize)>,
+}
+
+/// Wat er met de audioclips van het arrangement gebeurd is (voor het rapport).
+#[derive(Default)]
+struct ArrangedAudio {
+    skipped: usize,
+    /// Clips met clipautomatisering (volume, panorama …): niet nagebootst.
+    envelopes: usize,
+    /// Clips die vooraf gerenderd worden (Warp, lus, fades): benaderd.
+    rendered: usize,
+    /// Per Warp-modus het aantal getijdrekte clips.
+    stretched: Vec<(i64, usize)>,
+    varying_rate: usize,
+    looped: usize,
+    faded: usize,
+    curved: usize,
+    crossfaded: usize,
+    declicked: usize,
+}
+
+impl ArrangedAudio {
+    fn note(&mut self, n: clip_audio::Notes) {
+        let rendered = n.stretched.is_some() || n.varying_rate || n.looped || n.faded || n.crossfaded || n.declicked;
+        self.rendered += usize::from(rendered);
+        if let Some(mode) = n.stretched {
+            match self.stretched.iter_mut().find(|(m, _)| *m == mode) {
+                Some((_, c)) => *c += 1,
+                None => self.stretched.push((mode, 1)),
+            }
+        }
+        self.varying_rate += usize::from(n.varying_rate);
+        self.looped += usize::from(n.looped);
+        self.faded += usize::from(n.faded && !n.crossfaded);
+        self.curved += usize::from(n.curved);
+        self.crossfaded += usize::from(n.crossfaded);
+        self.declicked += usize::from(n.declicked);
+    }
+
+    /// Regels in het rapport (als "devices", zodat ze met hun aantal en reden in de lijst staan).
+    fn report(&self, r: &mut Report) {
+        let mut stretched = self.stretched.clone();
+        stretched.sort();
+        for (mode, count) in stretched {
+            let name = clip_audio::warp_mode_name(mode);
+            for _ in 0..count {
+                r.device(
+                    &format!("Warp {name} (tijdrekken)"),
+                    Support::Approximated,
+                    &format!("audioclip in het arrangement op het tempo, de tempokaart en de warpmarkers gerekt met behoud van toonhoogte (eigen WSOLA, vooraf bij het laden); niet Abletons {name}-algoritme, dus transiënten, korrel en klankkleur wijken af bij grote verhoudingen; niet gemeten in Ableton"),
+                );
+            }
+        }
+        let lines: [(usize, &str, &str); 6] = [
+            (
+                self.varying_rate,
+                "Warp Re-Pitch (wisselende snelheid)",
+                "snelheid en toonhoogte volgen per stuk de warpmarkers en de tempokaart (bandbegrensde resampling, vooraf); niet gemeten in Ableton",
+            ),
+            (
+                self.looped,
+                "Cliplus (arrangement)",
+                "van de startpositie tot het lus-einde, daarna steeds van lus-begin tot lus-einde; bij elke sprong 2 ms overvloeiing (of de vensteroverlap bij tijdrekken); niet gemeten in Ableton",
+            ),
+            (self.faded, "Clipfades (arrangement)", "Fade In en Fade Out lineair; lengte gelezen als tellen (Warp aan) of seconden (Warp uit), niet in Ableton nagemeten"),
+            (self.curved, "Fadekromming (arrangement)", "kromming van de fade (Skew/Slope) niet nagebootst: lineair gespeeld"),
+            (self.crossfaded, "Crossfade (arrangement)", "aangenomen symmetrisch rond de clipgrens met de lengte van de Fade In, beide clips lopen door tot over de grens; niet in Ableton nagemeten"),
+            (self.declicked, "Declick (arrangement)", "standaardfade op de clipranden als korte fade van 4 ms (lengte aangenomen)"),
+        ];
+        for (count, name, note) in lines {
+            for _ in 0..count {
+                r.device(name, Support::Approximated, note);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1011,44 +1088,67 @@ impl Builder<'_> {
         }
     }
 
-    fn arrangement_audio(&mut self, tracks: &[Node<'_>]) -> (Vec<TimelineAudio>, usize, usize) {
+    /// Audioclips van het arrangement. `tempo` is de tempokaart in tellen van het arrangement
+    /// (niet verschoven): warpclips volgen die, clips zonder Warp spelen op hun eigen snelheid.
+    fn arrangement_audio(&mut self, tracks: &[Node<'_>], tempo: &TempoMap) -> (Vec<TimelineAudio>, ArrangedAudio) {
         let mut audio = Vec::new();
-        let mut skipped = 0;
-        let mut approximate = 0;
+        let mut stats = ArrangedAudio::default();
         for &track in tracks.iter().filter(|t| t.tag() == "AudioTrack" && t.val_bool("DeviceChain/Mixer/Speaker/Manual") != Some(false)) {
             let Some(events) = track.path("DeviceChain/MainSequencer/Sample/ArrangerAutomation/Events") else { continue };
+            // Op volgorde per spoor: een crossfade hoort bij twee aangrenzende clips.
+            let mut clips = Vec::new();
             for clip in events.children().filter(|c| c.tag() == "AudioClip" && c.val_bool("Disabled") != Some(true)) {
-                if audio.len() < 20_000
-                    && let Some(a) = self.arrangement_clip(track, clip)
+                match clip_audio::span(clip) {
+                    Some((beat, len)) => clips.push((clip, beat, len)),
+                    None => stats.skipped += 1,
+                }
+            }
+            clips.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut edges = vec![clip_audio::Edges::default(); clips.len()];
+            for i in 1..clips.len() {
+                let ((_, prev_beat, prev_len), (clip, beat, len)) = (clips[i - 1], clips[i]);
+                if ((prev_beat + prev_len) - beat).abs() < 1e-6
+                    && let Some(xf) = clip_audio::crossfade(clip, beat, len, tempo)
                 {
-                    if clip.val_bool("Fade") == Some(true) || clip.path("Envelopes/Envelopes").is_some_and(|e| e.children().next().is_some()) {
-                        approximate += 1;
+                    edges[i].lead = xf / 2.0;
+                    edges[i].fade_in = Some(xf);
+                    edges[i - 1].tail = xf / 2.0;
+                    edges[i - 1].fade_out = Some(xf);
+                }
+            }
+            for (&(clip, beat, len), &edge) in clips.iter().zip(&edges) {
+                if audio.len() < 20_000
+                    && let Some(a) = self.arrangement_clip(track, clip, beat, len, tempo, edge, &mut stats)
+                {
+                    if clip.path("Envelopes/Envelopes").is_some_and(|e| e.children().next().is_some()) {
+                        stats.envelopes += 1;
                     }
                     audio.push(a);
                 } else {
-                    skipped += 1;
+                    stats.skipped += 1;
                 }
             }
         }
         audio.sort_by(|a, b| a.beat.total_cmp(&b.beat));
-        (audio, skipped, approximate)
+        (audio, stats)
     }
 
-    fn arrangement_clip(&mut self, track: Node<'_>, clip: Node<'_>) -> Option<TimelineAudio> {
-        let beat = clip.attr("Time")?.parse::<f64>().ok()?;
-        let len = clip.val_f64("CurrentEnd")? - clip.val_f64("CurrentStart")?;
-        if !(-1_000_000.0..=1_000_000.0).contains(&beat) || !(0.0..=1_000_000.0).contains(&len) || len == 0.0 || clip.val_bool("Loop/LoopOn") == Some(true) {
-            return None;
-        }
-        let spb = 60.0 / self.project.bpm;
-        let (start, transpose) = audio_clip_start(clip, len, spb)?;
-        let duration = len * spb * 2f64.powf(transpose / 12.0);
+    #[allow(clippy::too_many_arguments)]
+    fn arrangement_clip(&mut self, track: Node<'_>, clip: Node<'_>, beat: f64, len: f64, tempo: &TempoMap, edges: clip_audio::Edges, stats: &mut ArrangedAudio) -> Option<TimelineAudio> {
+        let planned = clip_audio::plan(clip, beat, len, tempo, edges)?;
         let sample_ref = clip.child("SampleRef")?;
         let rate = sample_ref.val_i64("DefaultSampleRate").filter(|r| (8_000..=384_000).contains(r))? as u32;
         let frames = sample_ref.val_i64("DefaultDuration").filter(|n| *n > 0)? as u64;
-        let start_frame = (start * f64::from(rate)).round() as u64;
-        let end_frame = (((start + duration) * f64::from(rate)).round() as u64).min(frames);
-        if end_frame <= start_frame || start < -0.000_1 {
+        let hz = f64::from(rate);
+        let (start_frame, end_frame, transpose, render) = match planned.sound {
+            clip_audio::ClipSound::Plain { start, consumed, transpose } => ((start * hz).round() as u64, (((start + consumed) * hz).round() as u64).min(frames), transpose, None),
+            clip_audio::ClipSound::Render { clip, transpose } => {
+                // Alleen het gebruikte deel van het bestand (buiten het bestand klinkt stilte).
+                let (lo, hi) = clip.source_range();
+                ((lo * hz).floor().max(0.0) as u64, ((hi * hz).ceil().max(0.0) as u64).min(frames), transpose, Some(clip))
+            }
+        };
+        if end_frame <= start_frame {
             return None;
         }
         let (rel, abs) = file_ref(sample_ref);
@@ -1076,8 +1176,11 @@ impl Builder<'_> {
             looped: false,
             eq,
             reverb,
+            render,
         });
-        Some(TimelineAudio { beat, len, sample })
+        stats.note(planned.notes);
+        // Bij een crossfade begint de klank iets vóór de clip.
+        Some(TimelineAudio { beat: planned.beat, len: len + (beat - planned.beat), sample })
     }
 
     /// Lineaire effecten op spoorniveau (EQ Eight, vaste Auto Filter, Reverb), vooraf in elke klank
@@ -1171,6 +1274,7 @@ impl Builder<'_> {
             looped: false,
             eq: self.eq_stack.clone(),
             reverb: self.reverb_stack.iter().map(|(_, p)| *p).collect(),
+            render: None,
         };
         self.reverb_compiled.extend(self.reverb_stack.iter().map(|(i, _)| *i));
         Some(self.add_sample(s))
@@ -1296,6 +1400,14 @@ impl Builder<'_> {
                         let sending = db.val_i64("BranchInfo/SendingNote").unwrap_or(60).clamp(0, 127) as u8;
                         self.nested_drums += 1;
                         self.pad_chain(inner, gain * branch_volume(db), sending, depth + 1, press);
+                    }
+                }
+                // Tempo Changer in de keten van een pad: bij vrij spelen zet de druk het tempo
+                // (Squid Game: pad 36 op pagina 1 → 150, pad 51 op pagina 2 → 172 in 12 s).
+                t if t.starts_with("MxDevice") && device_name(d).starts_with("Tempo Changer") && !d.child("On").is_some_and(|p| parameter_changes(p, &self.automated_targets)) => {
+                    if let Some((bpm, ramp_ms, delay_ms)) = kaskobi::tempo_changer(d) {
+                        press.push(Action::SetTempo { bpm, ramp_ms, delay_ms });
+                        self.tempo_changers_compiled.insert(d.document_index());
                     }
                 }
                 t if t.starts_with("MxDevice") => {
@@ -2732,44 +2844,6 @@ fn page_changes(initial: Option<f64>, points: &[(f64, f64)], pages: usize) -> (u
     (start, out)
 }
 
-/// Bronpositie en toonhoogte voor één constante afspeelsnelheid. Re-Pitch gebruikt de
-/// verhouding tussen de warpsnelheid en het settempo. Andere warpmodi kunnen hier
-/// alleen op hun eigen tempo zonder transpositie worden afgespeeld.
-fn audio_clip_start(clip: Node<'_>, len: f64, spb: f64) -> Option<(f64, f64)> {
-    let position = clip.val_f64("Loop/LoopStart")? + clip.val_f64("Loop/StartRelative").unwrap_or(0.0);
-    let pitch = clip.val_f64("PitchCoarse").unwrap_or(0.0) + clip.val_f64("PitchFine").unwrap_or(0.0) / 100.0;
-    if clip.val_bool("IsWarped") != Some(true) {
-        return (position.is_finite() && (-49.0..=49.0).contains(&pitch)).then_some((position, pitch));
-    }
-    let repitch = clip.val_i64("WarpMode") == Some(3);
-    if !repitch && pitch != 0.0 {
-        return None;
-    }
-    let mut markers = clip.child("WarpMarkers")?.children().map(|m| {
-        let seconds = m.attr("SecTime")?.parse::<f64>().ok()?;
-        let beats = m.attr("BeatTime")?.parse::<f64>().ok()?;
-        (seconds.is_finite() && beats.is_finite()).then_some((seconds, beats))
-    });
-    let (s0, b0) = markers.next()??;
-    let (s1, b1) = markers.next()??;
-    let slope = (s1 - s0) / (b1 - b0);
-    if b1 <= b0 || !slope.is_finite() || slope <= 0.0 || (!repitch && ((slope - spb) * len).abs() > 0.005) {
-        return None;
-    }
-    let expected = if repitch { slope } else { spb };
-    let mut previous = (s1, b1);
-    for marker in markers {
-        let (seconds, beats) = marker?;
-        if (seconds - (s0 + (beats - b0) * expected)).abs() > 0.005 || (repitch && (seconds <= previous.0 || beats <= previous.1)) {
-            return None;
-        }
-        previous = (seconds, beats);
-    }
-    let start = s0 + (position - b0) * slope;
-    let transpose = if repitch { 12.0 * (slope / spb).log2() } else { 0.0 };
-    (start.is_finite() && (-49.0..=49.0).contains(&transpose)).then_some((start, transpose))
-}
-
 /// Noten uit de arrangement-clips van een spoor (in tellen, absoluut in het arrangement).
 fn arrangement_notes(track: Node<'_>) -> (Vec<TimelineNote>, Option<f64>) {
     let mut out = Vec::new();
@@ -2894,6 +2968,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         twist_compiled: HashSet::new(),
         multi_compiled: HashSet::new(),
         audio_pitch_compiled: HashSet::new(),
+        tempo_changers_compiled: HashSet::new(),
         apollo_merged: None,
     };
     let master = live.child("MasterTrack").or_else(|| live.child("MainTrack"));
@@ -2939,6 +3014,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     // Velocity-devices die elke noot op aanslag 127 zetten.
     let mut full_velocity: HashSet<u32> = HashSet::new();
     let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
+    // Tempo Changers: (documentindex, naam, aan).
+    let mut tempo_changers: Vec<(u32, String, bool)> = Vec::new();
     // (naam in het rapport, extra uitleg).
     let mut apollo_connectors: Vec<(String, String)> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
@@ -3045,19 +3122,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     _ => {}
                 }
                 if name.starts_with("Tempo Changer") {
-                    // Het device zet het tempo van Live; in het arrangement staat het resultaat in de
-                    // mastertempo-automatisering. De patch zelf wordt niet uitgevoerd.
-                    let (support, note) = if !is_on(d) {
-                        (Support::NotNeeded, "device staat uit")
-                    } else if tempo_envelope.is_some() {
-                        (
-                            Support::Approximated,
-                            "tempowissels en -overgangen uit de mastertempo-automatisering van het arrangement worden gevolgd in Automatisch en Leren; een druk bij vrij spelen verandert het tempo niet; lichtclips spelen op het begintempo",
-                        )
-                    } else {
-                        (Support::Unsupported, "geen tempo-automatisering in het arrangement; een druk bij vrij spelen verandert het tempo niet")
-                    };
-                    b.project.report.device(&name, support, note);
+                    // Gemeld zodra de knoppen gebouwd zijn: dan is bekend of een druk het tempo zet.
+                    tempo_changers.push((d.document_index(), name, is_on(d)));
                     return;
                 }
                 let a = kaskobi::adapter(d, &name);
@@ -3578,8 +3644,38 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let tutorial_track = tracks.iter().copied().find(|t| is_tutorial(*t) && Some(*t) != audio_track);
     let (perf, perf_first) = audio_track.map(arrangement_notes).unwrap_or_default();
     let (tut, tut_first) = tutorial_track.map(arrangement_notes).unwrap_or_default();
-    let (mut audio, arranged_skipped, arranged_approximate) = b.arrangement_audio(&tracks);
+    // Tempokaart in tellen van het arrangement (nog niet verschoven) voor de warpclips.
+    let arrangement_tempo = tempo_envelope.as_ref().map_or_else(|| TempoMap::constant(b.project.bpm), |e| TempoMap::new(&tempo_points(e, 0.0), b.project.bpm));
+    let (mut audio, arranged) = b.arrangement_audio(&tracks, &arrangement_tempo);
+    arranged.report(&mut b.project.report);
+    let (arranged_skipped, arranged_approximate, arranged_envelopes) = (arranged.skipped, arranged.rendered + arranged.envelopes, arranged.envelopes);
     // Filters en galm pas nu melden: ook de audioclips op de tijdlijn kunnen ze gebruiken.
+    // Tempo Changer: in het arrangement via de mastertempo-lijn; bij vrij spelen alleen als hij in
+    // de keten van een pad staat (dan zet die druk het tempo). De patch wordt niet uitgevoerd.
+    for (index, name, on) in tempo_changers {
+        let free = b.tempo_changers_compiled.contains(&index);
+        let (support, note) = match (on, tempo_envelope.is_some(), free) {
+            (false, _, _) => (Support::NotNeeded, "device staat uit"),
+            (true, true, true) => (
+                Support::Approximated,
+                "in Automatisch en Leren volgt het tempo de mastertempo-automatisering van het arrangement; bij vrij spelen zet een druk op deze pad het opgeslagen tempo (met overgang en vertraging van de 2020-versie, in stappen van 50 ms); lichtclips in tellen die daarna starten volgen het nieuwe tempo, lopende clips en klanken niet",
+            ),
+            (true, true, false) => (
+                Support::Approximated,
+                "in Automatisch en Leren volgt het tempo de mastertempo-automatisering van het arrangement; bij vrij spelen verandert een druk het tempo niet: het device staat niet in de keten van een pad (bijv. op een eigen MIDI-spoor met een ketenkiezer)",
+            ),
+            (true, false, true) => (
+                Support::Approximated,
+                "geen tempo-automatisering in het arrangement; bij vrij spelen zet een druk op deze pad het opgeslagen tempo (met overgang en vertraging van de 2020-versie, in stappen van 50 ms)",
+            ),
+            (true, false, false) => (Support::Unsupported, "geen tempo-automatisering in het arrangement en niet in de keten van een pad; een druk verandert het tempo niet"),
+        };
+        if free {
+            b.project.report.device(&format!("{name} (vrij spelen)"), support, note);
+        } else {
+            b.project.report.device(&name, support, note);
+        }
+    }
     for (index, name) in filter_devices {
         if b.filter_compiled.contains(&index) {
             b.project.report.device(&format!("{name} (vast)"), Support::Approximated, "vaste laag- of hoogdoorlaat vooraf in de klank (12/24 dB, Clean); resonantie benaderd; niet gemeten in Ableton");
@@ -3878,7 +3974,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     b.project.report.missing_files = b.missing.clone();
     b.flags.automation_not_needed = automation_not_needed;
     b.flags.automation_via_tempo = automation_via_tempo;
-    report(&mut b, audio_track.is_some(), arranged_skipped, arranged_approximate, automation, followed);
+    report(&mut b, audio_track.is_some(), (arranged_skipped, arranged_approximate, arranged_envelopes), automation, followed);
     // Lichtclips die alleen nog als laagkopie gebruikt worden, hoeven niet mee.
     b.project.drop_unused_lights();
     Ok(Converted { project: b.project, assets })
@@ -3935,7 +4031,9 @@ fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[(String,
     report(b, Support::Approximated, &note);
 }
 
-fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, arranged_approximate: usize, automation: usize, followed_pages: usize) {
+/// `arranged`: arrangement-audioclips (overgeslagen, benaderd, met clipautomatisering).
+fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged: (usize, usize, usize), automation: usize, followed_pages: usize) {
+    let (arranged_skipped, arranged_approximate, arranged_envelopes) = arranged;
     let mut report = std::mem::take(&mut b.project.report);
     let p = &b.project;
     let sound_pads = p.bindings.iter().filter(|x| x.press_actions().any(|a| matches!(a, Action::PlaySample { .. }))).count();
@@ -3960,10 +4058,10 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
         r.area(AREA_AUDIO, Level::Full, format!("{} klanken", p.samples.len()));
     }
     if arranged_skipped > 0 {
-        r.issue(Severity::Warning, format!("{arranged_skipped} arrangement-audioclips overgeslagen wegens ontbrekende bestanden, instellingen of warping"));
+        r.issue(Severity::Warning, format!("{arranged_skipped} arrangement-audioclips overgeslagen wegens ontbrekende bestanden, ongeldige instellingen of warpmarkers"));
     }
-    if arranged_approximate > 0 {
-        r.issue(Severity::Warning, format!("{arranged_approximate} arrangement-audioclips spelen zonder opgeslagen fades of clipautomatisering"));
+    if arranged_envelopes > 0 {
+        r.issue(Severity::Warning, format!("{arranged_envelopes} arrangement-audioclips spelen zonder hun clipautomatisering (clip-envelopes)"));
     }
     // Pads
     if sound_pads == 0 {
@@ -4274,20 +4372,91 @@ pub(crate) mod tests {
         let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
         let p = convert(&doc, &Resolver::new(&root), &limits, "Fixture.als").unwrap().project;
         assert!(p.report.status.can_play());
-        assert_eq!(p.report.area_level(AREA_AUDIO), Level::Partial);
+        // Alle clips spelen: ook die met wisselende markers (de clip gebruikt alleen het eerste
+        // stuk, op het tempo van de Set).
+        assert_eq!(p.report.area_level(AREA_AUDIO), Level::Full);
         let timeline = p.timeline(TimelineKind::Performance).unwrap();
         assert_eq!(
             timeline.audio,
             [
                 TimelineAudio { beat: 0.0, len: 4.0, sample: 0 },
-                TimelineAudio { beat: 1.0, len: 3.0, sample: 3 },
-                TimelineAudio { beat: 2.0, len: 2.0, sample: 1 },
-                TimelineAudio { beat: 3.0, len: 1.0, sample: 2 },
+                TimelineAudio { beat: 1.0, len: 3.0, sample: 1 },
+                TimelineAudio { beat: 2.0, len: 2.0, sample: 2 },
+                TimelineAudio { beat: 3.0, len: 1.0, sample: 3 },
+                TimelineAudio { beat: 3.0, len: 1.0, sample: 4 },
             ]
         );
-        assert_eq!(p.samples.iter().map(|s| (s.start, s.end, s.transpose)).collect::<Vec<_>>(), [(48_000, 144_000, 0.0), (48_000, 96_000, 0.0), (48_000, 96_000, 12.0), (72_000, 216_000, 12.0)]);
+        assert_eq!(
+            p.samples.iter().map(|s| (s.start, s.end, s.transpose, s.render.is_some())).collect::<Vec<_>>(),
+            [(48_000, 144_000, 0.0, false), (72_000, 216_000, 12.0, false), (48_000, 96_000, 0.0, false), (48_000, 72_000, 0.0, false), (48_000, 96_000, 12.0, false)]
+        );
         assert!(p.validate().is_ok());
-        assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 4);
+        assert_eq!(super::super::diagnose::simulate(&p, &root, false).autoplay_sounds, 5);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Warp op een ander tempo, een cliplus en een crossfade tussen twee clips: de klanken worden
+    /// bij het laden vooraf gerenderd, met de lengte van het arrangement en de toon van de bron.
+    #[test]
+    fn warped_looped_and_crossfaded_arrangement_clips_are_rendered() {
+        let root = std::env::temp_dir().join(format!("padplay-warp-render-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // 2 s sinus van 400 Hz, opgenomen "op 120" (de markers: 0,5 s per tel).
+        let sine: Vec<f32> = (0..96_000).flat_map(|i| [((std::f64::consts::TAU * 400.0 * i as f64 / 48_000.0).sin() * 0.5) as f32; 2]).collect();
+        crate::audio::engine::write_wav(&root.join("song.wav"), 48_000, &sine).unwrap();
+        let markers = r#"<WarpMarkers><WarpMarker SecTime="0" BeatTime="0"/><WarpMarker SecTime="0.5" BeatTime="1"/></WarpMarkers>"#;
+        let clip = |time: f64, end: f64, inner: &str| {
+            format!(
+                r#"<AudioClip Time="{time}"><CurrentStart Value="{time}"/><CurrentEnd Value="{end}"/>{inner}<IsWarped Value="true"/><SampleRef><FileRef><RelativePath Value="song.wav"/></FileRef><DefaultSampleRate Value="48000"/><DefaultDuration Value="96000"/></SampleRef>{markers}</AudioClip>"#
+            )
+        };
+        let events = [
+            // Complex op 90 BPM: 2 tellen = 1,333 s, toon blijft 400 Hz.
+            clip(0.0, 2.0, r#"<Loop><LoopStart Value="0"/><StartRelative Value="0"/></Loop><WarpMode Value="4"/>"#),
+            // Lus van tel 0 tot 1, 3 tellen lang; daarna een clip met een crossfade ervoor.
+            clip(4.0, 7.0, r#"<Loop><LoopStart Value="0"/><LoopEnd Value="1"/><StartRelative Value="0"/><LoopOn Value="true"/></Loop><WarpMode Value="3"/>"#),
+            clip(7.0, 9.0, r#"<Loop><LoopStart Value="1"/><StartRelative Value="0"/></Loop><WarpMode Value="3"/><Fades><FadeInLength Value="0.5"/><CrossfadeInState Value="1"/></Fades>"#),
+        ]
+        .concat();
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks><AudioTrack><Name><EffectiveName Value="Audio"/></Name><DeviceChain><DeviceChain><Devices/></DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{events}</Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="90"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Warp.als").unwrap().project;
+        assert!(p.validate().is_ok());
+        let t = p.timeline(TimelineKind::Performance).unwrap();
+        assert_eq!(t.audio.len(), 3);
+        // De crossfade (een halve tel op 90 = 1/3 s) begint een kwart tel vóór de clipgrens.
+        assert!((t.audio[2].beat - 6.75).abs() < 1e-9, "{:?}", t.audio);
+        let dev = |name: &str| p.report.devices.iter().find(|d| d.name == name).map(|d| (d.support, d.count));
+        assert_eq!(dev("Warp Complex (tijdrekken)"), Some((Support::Approximated, 1)), "{:?}", p.report.devices);
+        assert_eq!(dev("Cliplus (arrangement)"), Some((Support::Approximated, 1)));
+        assert_eq!(dev("Crossfade (arrangement)"), Some((Support::Approximated, 2)));
+        assert_eq!(p.report.area_level(AREA_AUDIO), Level::Partial);
+        // Zoals na het importeren: het bestand staat in de projectmap onder `assets/`.
+        let file = &p.samples[0].file;
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(root.join("song.wav"), root.join(file)).unwrap();
+        let view = std::sync::Mutex::new(super::super::runtime::View::default());
+        let waker: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let sounds = super::super::runtime::load_sounds(&p, &root, 48_000, &view, &waker);
+        assert!(view.lock().unwrap().samples_failed.is_empty(), "{:?}", view.lock().unwrap().samples_failed);
+        let frames = |i: usize| sounds[t.audio[i].sample].as_ref().map(|s| s.end - s.start).unwrap();
+        assert!((frames(0) as i64 - 64_000).abs() <= 2, "{}", frames(0));
+        // Lus: 3 tellen op 90 = 2 s, plus de halve crossfade erna.
+        assert!((frames(1) as i64 - 104_000).abs() <= 2, "{}", frames(1));
+        let s = sounds[t.audio[0].sample].as_ref().unwrap();
+        let left: Vec<f32> = s.buf[s.start * 2..s.end * 2].as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+        let crossings = left[4_000..60_000].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let hz = crossings as f64 * 48_000.0 / 56_000.0;
+        assert!((hz - 400.0).abs() < 5.0, "toon {hz}");
+        // Re-Pitch op 90 in plaats van 120: drie kwart van de snelheid, dus 300 Hz.
+        let s = sounds[t.audio[1].sample].as_ref().unwrap();
+        let left: Vec<f32> = s.buf[s.start * 2..s.end * 2].as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+        let crossings = left[2_000..30_000].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let hz = crossings as f64 * 48_000.0 / 28_000.0;
+        assert!((hz - 300.0).abs() < 5.0, "toon {hz}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5244,6 +5413,34 @@ pub(crate) mod tests {
         assert!(p.empty_pads.contains(&PadRef { page: 1, note: 40 }), "{:?}", p.empty_pads);
         // Pads met een actie zijn niet leeg.
         assert!(p.empty_pads.iter().all(|e| p.binding(e.page, e.note).is_none()));
+    }
+
+    /// Zoals Squid Game: een Tempo Changer in de keten van een pad zet bij vrij spelen het tempo.
+    /// De 2020-versie bewaart tempo, overgang en vertraging in de blob, v1.0 het tempo als
+    /// parameter. Een Tempo Changer op een eigen spoor (zoals in Save Yourself) niet.
+    #[test]
+    fn a_tempo_changer_in_a_pad_chain_sets_the_tempo_on_a_press() {
+        let s = sample_set();
+        let v2020 = mx("Tempo Changer", "", r#"{"live.dial":[172.0],"live.dial[1]":[11950.45],"live.dial[2]":[0.0037]}"#);
+        let v1 = mx("Tempo Changer", r#"<MxDFloatParameter><Name Value="Multi Sample Cycle Length"/><Timeable><Manual Value="155"/></Timeable></MxDFloatParameter>"#, "");
+        let at = s.rfind("</Branches></DrumGroupDevice>").unwrap();
+        let xml = format!("{}{}{}{}", &s[..at], drum_branch(40, 0, &v2020), drum_branch(41, 0, &format!("{v1}{}", simpler("Samples/a.wav", 99))), &s[at..]);
+        // Ook één op een eigen MIDI-spoor: die verandert bij vrij spelen niets.
+        let at = xml.find("</Tracks>").unwrap();
+        let xml = format!(
+            r#"{}<MidiTrack><Name><EffectiveName Value="Tempo Adjust"/></Name><DeviceChain><DeviceChain><Devices>{v1}</Devices></DeviceChain></DeviceChain></MidiTrack>{}"#,
+            &xml[..at],
+            &xml[at..]
+        );
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&std::env::temp_dir()), &Limits::default(), "Song.als").unwrap().project;
+        assert_eq!(p.binding(1, 40).map(|b| b.press.clone()), Some(vec![Action::SetTempo { bpm: 172.0, ramp_ms: 11950.45, delay_ms: 0.0037 }]));
+        let press = &p.binding(1, 41).unwrap().press;
+        assert!(press.contains(&Action::SetTempo { bpm: 155.0, ramp_ms: 0.0, delay_ms: 0.0 }) && press.iter().any(|a| matches!(a, Action::PlaySample { .. })), "{press:?}");
+        let dev = |name: &str| p.report.devices.iter().find(|d| d.name == name).map(|d| (d.support, d.count));
+        assert_eq!(dev("Tempo Changer (vrij spelen)"), Some((Support::Approximated, 2)), "{:?}", p.report.devices);
+        assert_eq!(dev("Tempo Changer"), Some((Support::Unsupported, 1)));
+        assert!(p.validate().is_ok());
     }
 
     /// Regressie (Dash): een Velocity-effect met Out Low = Out Hi = 57 op het tutorialspoor
