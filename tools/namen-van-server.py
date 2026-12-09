@@ -2,8 +2,8 @@ import base64, os, sqlite3, sys, tempfile
 
 # Draait op de muziekserver (via namen-van-server.ps1). Leest de database alleen (mode=ro) en neemt
 # alleen de namen mee (tracks + assets): geen accounts, sessies of afspeellijsten.
-root = os.path.expanduser('~/muziekserver/server/.data')
-src = sqlite3.connect('file:' + os.path.join(root, 'muziekserver.db') + '?mode=ro', uri=True)
+root = os.path.expanduser('__ROOT__')  # ingevuld door het ps1-script
+src = sqlite3.connect('file:' + os.path.join(root, '__DB__') + '?mode=ro', uri=True)
 fd, tmp = tempfile.mkstemp(suffix='.db')
 os.close(fd)
 dst = sqlite3.connect(tmp)

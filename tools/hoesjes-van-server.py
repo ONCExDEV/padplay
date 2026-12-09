@@ -6,9 +6,9 @@ import io, os, sqlite3, sys, tarfile
 WANTED = set()  # wordt ingevuld door het ps1-script
 HAVE = set()
 
-root = os.path.expanduser('~/muziekserver/server/.data')
+root = os.path.expanduser('__ROOT__')  # ingevuld door het ps1-script
 art = os.path.join(root, 'art')
-c = sqlite3.connect('file:' + os.path.join(root, 'muziekserver.db') + '?mode=ro', uri=True)
+c = sqlite3.connect('file:' + os.path.join(root, '__DB__') + '?mode=ro', uri=True)
 picked = []
 for path, artwork in c.execute('select a.path, t.artwork from assets a join tracks t on t.id = a.track_id'):
     name = path.split('?')[0].replace('\\', '/').rsplit('/', 1)[-1].lower()
