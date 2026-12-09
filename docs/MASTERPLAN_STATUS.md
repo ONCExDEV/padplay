@@ -42,6 +42,48 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Updates via GitHub Releases (2026-12-09)
+
+- Bij elke start controleert PadPlay of er een nieuwere versie is in de publieke repo
+  `ONCExDEV/padplay-releases`. De broncode blijft in de private repo.
+- Bovenin staat dan de balk "Update beschikbaar" met "Bijwerken en herstarten": downloaden,
+  controleren (grootte, MZ, SHA-256), bestanden omwisselen en opnieuw starten.
+- De werking staat in `docs/UPDATES.md`, de release-stappen in `scripts/release.ps1`.
+- Unittests: versies vergelijken, release-JSON lezen, het `.sha256`-bestand lezen en het omwisselen
+  (met terugzetten bij een fout).
+- Echt getest: de GitHub-API geeft nu 404, omdat de releases-repo nog niet bestaat; de app toont dan
+  geen balk.
+- Nog niet getest: de volledige download en herstart met een echte release, want die bestaat nog
+  niet.
+
+## Apollo zonder Connector en namen met plustekens (omzetversie 43)
+
+- **Worry!** (nieuw in de projectmap) toonde "Geen originele lichteffecten".
+  - De lichten zitten in `Worry.approj` (Apollo Studio).
+  - De Set stuurt de padnoten via het MIDI-spoor "1-MIDI" naar de poort "Launchpad Open 2" van
+    Apollo. Er staat geen Apollo Connector-device in.
+- **Nu:** als er een `.approj` naast de Set staat, telt een MIDI-spoor zonder eigen lichtbron dat
+  naar een externe MIDI-poort stuurt ook als Apollo-route. Het Apollo-project wordt dan op dezelfde
+  manier samengevoegd als bij de Connector (Alone).
+  - Devices op dat spoor (hier een Velocity die de aanslag op 1–3 zet) bewerken alleen wat naar
+    Apollo gaat. Apollo's lichten worden per toets doorgerekend, dus ze tellen niet als los
+    lichtdevice.
+  - Zonder `.approj` verandert er niets.
+- **Uitkomst Worry!:**
+  - 200 knoppen krijgen licht (1105 lichtclips).
+  - Apollo heeft 8 pagina's, de Set 4. Apollo-pagina's 5–8 zijn identieke kopieën van een vol
+    raster en vallen weg (368 knoppen); de Set heeft daar geen pagina met klank.
+  - Apollo's Switches op gewone pads (81 en 50) komen overeen met de twee Wormhole+Lite-devices in
+    de Set. Die wisselen de pagina; de paginaknoppen 100–103 van de Set blijven leidend.
+- **Namen met plustekens:** devicenamen worden herkend met `+` als spatie. "Page+Switcher" was
+  "Onbekend" en is nu de Page Switcher.
+- **Compat-rapport** (`target\v43`, tegen `target\v42`):
+  - Alle 18 projecten zijn Speelbaar; niets staat op "Niet ondersteund".
+  - Alleen Worry! is nieuw (24147 lichtgebeurtenissen); de overige 17 zijn ongewijzigd.
+- **Controle:** 365 tests geslaagd (nieuw: `midi_track_to_an_external_port_takes_the_lights_from_the_approj`,
+  herkenning met plustekens); fmt en clippy zijn schoon. Niet tegen Apollo of Ableton gemeten en
+  niet op de Launchpad gecontroleerd.
+
 ## Iris na een rack met Resonator (omzetversie 42)
 
 - **Virtual Riot, pagina 7, toets 36.** De keten is: Note Length → Arpeggiator → Note Length →
