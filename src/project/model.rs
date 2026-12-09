@@ -4,7 +4,7 @@
 //! model; de speler kent alleen dit model. Alles is serialiseerbaar, zodat een geïmporteerd
 //! project zonder het origineel opnieuw geopend kan worden.
 
-pub use crate::audio::mastering::{BusStage, CompressorParams, EqBand, EqDevice, LimiterParams, ReverbParams};
+pub use crate::audio::mastering::{Branch, BusStage, CompressorParams, DelayParams, EqBand, EqDevice, LimiterParams, ReverbParams, SaturatorParams, SoundFx};
 use serde::{Deserialize, Serialize};
 
 /// Versie van het opgeslagen formaat (`project.json`).
@@ -194,6 +194,10 @@ pub struct Sample {
     /// Reverb-devices in de keten van deze klank (na de EQ vooraf toegepast, met staart).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverb: Vec<ReverbParams>,
+    /// Overige bewerkingen na EQ en galm, in volgorde (Delay, Saturator, volumeverloop, effecten
+    /// van groepen en sends naar returnsporen als parallelle takken); vooraf toegepast, met staart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<SoundFx>,
 }
 
 /// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
@@ -1086,6 +1090,7 @@ mod tests {
                 looped: false,
                 eq: Vec::new(),
                 reverb: Vec::new(),
+                fx: Vec::new(),
             }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()

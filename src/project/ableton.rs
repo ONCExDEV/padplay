@@ -301,6 +301,235 @@ fn reverb_device(d: Node<'_>) -> Option<ReverbParams> {
     })
 }
 
+/// Sync-keuzes van Delay en Simple Delay in zestienden; de set bewaart de index (de preset
+/// "Dotted Eighth Note" staat op 2 = 3 zestienden).
+const DELAY_SIXTEENTHS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 16.0];
+
+/// Ableton's Delay (Live 10+, tag `Delay`) of Simple Delay (tag `CrossDelay`) lezen, met de tijden
+/// in ms bij `bpm`. `None` bij Freeze of automatisering van een parameter. Modulatie wordt
+/// genegeerd.
+fn delay_device(d: Node<'_>, bpm: f64, automated: &HashSet<String>) -> Option<DelayParams> {
+    if d.children().any(|p| parameter_changes(p, automated)) {
+        return None;
+    }
+    let f = |k: &str| d.val_f64(&format!("{k}/Manual"));
+    let on = |k: &str| d.val_bool(&format!("{k}/Manual")) == Some(true);
+    let sixteenth_ms = 60_000.0 / bpm.clamp(20.0, 999.0) / 4.0;
+    let synced = |index: Option<f64>, offset: Option<f64>| {
+        let n = DELAY_SIXTEENTHS[index.unwrap_or(2.0).round().clamp(0.0, 7.0) as usize];
+        // Offset (swing) ±33 %: als fractie of als procent bewaard.
+        let o = offset.unwrap_or(0.0);
+        let o = if o.abs() > 1.0 { o / 100.0 } else { o };
+        n * sixteenth_ms * (1.0 + o.clamp(-0.5, 0.5))
+    };
+    let (l, r, ping_pong, filter) = match d.tag() {
+        "Delay" => {
+            if on("Freeze") {
+                return None;
+            }
+            // Vrije tijd in seconden (DelayLine_TimeL 0,0221 = 22,1 ms in dezelfde set).
+            let side = |s: &str| {
+                if on(&format!("DelayLine_Sync{s}")) {
+                    synced(f(&format!("DelayLine_SyncedSixteenth{s}")), f(&format!("DelayLine_Offset{s}")))
+                } else {
+                    f(&format!("DelayLine_Time{s}")).unwrap_or(0.1) * 1000.0
+                }
+            };
+            let l = side("L");
+            let r = if on("DelayLine_Link") { l } else { side("R") };
+            let filter = on("Filter_On").then(|| {
+                let freq = f("Filter_Frequency").unwrap_or(1000.0).clamp(20.0, 20_000.0);
+                let half = 2f64.powf(f("Filter_Bandwidth").unwrap_or(8.0).clamp(0.5, 9.0) / 2.0);
+                ((freq / half) as f32, (freq * half) as f32)
+            });
+            (l, r, on("DelayLine_PingPong"), filter)
+        }
+        "CrossDelay" => {
+            let side = |s: &str| if on(&format!("SyncMode{s}")) { synced(f(&format!("BeatDelayEnum{}", &s[..1])), f(&format!("NoteOffset{s}"))) } else { f(&format!("MsDelay{s}")).unwrap_or(100.0) };
+            let l = side("Left");
+            let r = if on("Linked") { l } else { side("Right") };
+            (l, r, false, None)
+        }
+        _ => return None,
+    };
+    Some(DelayParams {
+        time_ms: [l.clamp(1.0, 5000.0) as f32, r.clamp(1.0, 5000.0) as f32],
+        feedback: f("Feedback").unwrap_or(0.5).clamp(0.0, 0.95) as f32,
+        wet: f("DryWet").unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+        ping_pong,
+        filter,
+    })
+}
+
+/// Ableton's Saturator, eenvoudig: Drive (`PreDrive`, dB), Output (`PostDrive`, dB), Dry/Wet en
+/// het type. Zachte krommen (Analog Clip, Soft Sine, Medium en Hard Curve) worden één tanh-kromme,
+/// Digital Clip een harde grens. `None` bij Sinoid Fold, Waveshaper, automatisering of als de
+/// Drive-parameter ontbreekt (dan is de opbouw van het device onbekend).
+fn saturator_device(d: Node<'_>, automated: &HashSet<String>) -> Option<SaturatorParams> {
+    if d.children().any(|p| parameter_changes(p, automated)) {
+        return None;
+    }
+    let drive = d.val_f64("PreDrive/Manual")?;
+    let hard = match d.val_f64("Type/Manual").unwrap_or(0.0).round() as i64 {
+        0..=3 => false,
+        5 => true,
+        _ => return None,
+    };
+    Some(SaturatorParams {
+        drive_db: drive.clamp(-36.0, 36.0) as f32,
+        hard,
+        output_db: d.val_f64("PostDrive/Manual").unwrap_or(0.0).clamp(-36.0, 36.0) as f32,
+        wet: d.val_f64("DryWet/Manual").unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+    })
+}
+
+/// De fader van een spoor (lineair).
+fn fader(t: Node<'_>) -> f32 {
+    t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32
+}
+
+/// Totale lineaire versterking van een spoor na het optellen (Utility, Limiter-Gain, fader).
+fn chain_gain(t: Node<'_>, automated: &HashSet<String>) -> f32 {
+    bus_chain(&[t], automated).0.iter().map(|s| s.gain).product()
+}
+
+/// Een returnspoor: de keten die PadPlay vooraf in een klank kan rekenen, volume, panorama en of
+/// het klinkt.
+#[derive(Clone, Debug, Default)]
+struct ReturnBus {
+    chain: Vec<SoundFx>,
+    /// Devices in die keten (index, tag); ze tellen als verwerkt zodra een send de return gebruikt.
+    compiled: Vec<(u32, &'static str)>,
+    volume: f32,
+    pan: f32,
+    audible: bool,
+}
+
+/// De lineaire audio-effecten van een keten (EQ Eight, vaste Auto Filter, Reverb, Delay, Utility-
+/// volume) als [`SoundFx`], in volgorde, met de devices die erin zitten. Wat niet lineair of niet
+/// vast is (automatisering, Freeze, racks, dynamiek), blijft eruit en wordt apart gemeld.
+fn linear_chain(devs: Node<'_>, bpm: f64, automated: &HashSet<String>) -> (Vec<SoundFx>, Vec<(u32, &'static str)>) {
+    let mut fx = Vec::new();
+    let mut used = Vec::new();
+    for d in devs.children().filter(|d| is_on(*d)) {
+        let i = d.document_index();
+        match d.tag() {
+            "Eq8" => {
+                if let Some(e) = eq_device(d) {
+                    if !e.is_neutral() {
+                        fx.push(SoundFx::Eq(e));
+                    }
+                    used.push((i, "Eq8"));
+                }
+            }
+            "AutoFilter" => {
+                if let Some(e) = auto_filter_eq(d, automated) {
+                    fx.push(SoundFx::Eq(e));
+                    used.push((i, "AutoFilter"));
+                }
+            }
+            "Reverb" if !d.children().any(|p| parameter_changes(p, automated)) => {
+                if let Some(p) = reverb_device(d) {
+                    fx.push(SoundFx::Reverb(p));
+                    used.push((i, "Reverb"));
+                }
+            }
+            "Delay" | "CrossDelay" => {
+                if let Some(p) = delay_device(d, bpm, automated) {
+                    fx.push(SoundFx::Delay(p));
+                    used.push((i, "Delay"));
+                }
+            }
+            "StereoGain" if !d.children().any(|p| parameter_changes(p, automated)) => {
+                let g = if d.val_bool("Mute/Manual") == Some(true) { 0.0 } else { d.val_f64("Gain/Manual").unwrap_or(1.0).clamp(0.0, 8.0) as f32 };
+                if (g - 1.0).abs() > 1e-6 {
+                    fx.push(SoundFx::Gain(g));
+                }
+                used.push((i, "StereoGain"));
+            }
+            _ => {}
+        }
+    }
+    (fx, used)
+}
+
+/// Alle returnsporen in de volgorde van de sends.
+fn return_buses(tracks: &[Node<'_>], bpm: f64, automated: &HashSet<String>) -> Vec<ReturnBus> {
+    tracks
+        .iter()
+        .filter(|t| t.tag() == "ReturnTrack")
+        .map(|r| {
+            let (chain, compiled) = track_devices(*r).map(|d| linear_chain(d, bpm, automated)).unwrap_or_default();
+            ReturnBus {
+                chain,
+                compiled,
+                volume: fader(*r),
+                pan: r.val_f64("DeviceChain/Mixer/Pan/Manual").unwrap_or(0.0).clamp(-1.0, 1.0) as f32,
+                audible: r.val_bool("DeviceChain/Mixer/Speaker/Manual") != Some(false),
+            }
+        })
+        .collect()
+}
+
+/// De hoorbare sends van een spoor: (return, niveau lineair). Onder −60 dB telt niet (Ableton's
+/// laagste stand is −70 dB, "−inf").
+fn audible_sends(t: Node<'_>) -> Vec<(usize, f32)> {
+    t.path("DeviceChain/Mixer/Sends")
+        .map(|s| {
+            s.children().enumerate().filter(|(_, h)| h.val_bool("Active") != Some(false)).filter_map(|(i, h)| h.val_f64("Send/Manual").map(|v| (i, v as f32))).filter(|(_, v)| *v >= 0.001).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// De groepen rond een spoor, binnenste eerst.
+fn groups_of<'a>(track: Node<'a>, tracks: &[Node<'a>]) -> Vec<Node<'a>> {
+    let mut out = Vec::new();
+    let mut id = track.val_i64("TrackGroupId").unwrap_or(-1);
+    while id >= 0 && out.len() < 16 {
+        let Some(g) = tracks.iter().copied().find(|x| x.tag() == "GroupTrack" && x.attr("Id").and_then(|v| v.parse::<i64>().ok()) == Some(id)) else { break };
+        out.push(g);
+        id = g.val_i64("TrackGroupId").unwrap_or(-1);
+    }
+    out
+}
+
+/// `before`, dan de rest van de route; met sends wordt dat een splitsing: de droge tak (de rest)
+/// plus een tak per send.
+fn with_sends(mut before: Vec<SoundFx>, rest: Vec<SoundFx>, sends: Vec<Branch>) -> Vec<SoundFx> {
+    if sends.is_empty() {
+        before.extend(rest);
+    } else {
+        let mut branches = vec![Branch { level: 1.0, pan: 0.0, chain: rest }];
+        branches.extend(sends);
+        before.push(SoundFx::Split(branches));
+    }
+    before
+}
+
+/// Audio-effecten van Ableton die op een returnspoor als deel van de return-keten gelden.
+const AUDIO_FX_TAGS: &[&str] = &[
+    "Reverb",
+    "Delay",
+    "CrossDelay",
+    "PingPongDelay",
+    "FilterDelay",
+    "Echo",
+    "Eq8",
+    "AutoFilter",
+    "StereoGain",
+    "Saturator",
+    "Compressor2",
+    "GlueCompressor",
+    "Limiter",
+    "Chorus2",
+    "PhaserNew",
+    "AutoPan",
+    "Redux2",
+    "Overdrive",
+    "Gate",
+    "MultibandDynamics",
+];
+
 /// Een vaste Auto Filter (geen LFO, envelop, drive of automatisering; Clean-circuit; laag- of
 /// hoogdoorlaat) als EQ-banden: 12 dB = één tweede-ordestap, 24 dB = twee (Butterworth). De
 /// frequentieknop staat in Ableton als nootwaarde (69 = 440 Hz). Resonantie > 0 wordt benaderd.
@@ -325,11 +554,6 @@ fn auto_filter_eq(d: Node<'_>, automated: &HashSet<String>) -> Option<EqDevice> 
     let n = qs.len();
     let bands = qs.iter().enumerate().map(|(i, q)| EqBand { mode, freq, gain_db: 0.0, q: if i + 1 == n { q * (1.0 + 4.0 * res) } else { *q } }).collect();
     Some(EqDevice { bands, scale: 1.0, out_db: 0.0 })
-}
-
-/// De hoogste send-waarde (lineair) in de set, over alle sporen en returns.
-fn max_send(tracks: &[Node<'_>]) -> f32 {
-    tracks.iter().filter_map(|t| t.path("DeviceChain/Mixer/Sends")).flat_map(|s| s.children()).filter_map(|h| h.val_f64("Send/Manual")).fold(0.0f64, f64::max) as f32
 }
 
 /// Een Limiter-device: (versterking lineair, instellingen).
@@ -890,6 +1114,25 @@ struct Builder<'r> {
     reverb_compiled: HashSet<u32>,
     /// Auto Filters die als vaste filter in een klank zijn verwerkt.
     filter_compiled: HashSet<u32>,
+    /// Effecten (Delay, Saturator) in de ketens rond de klank die nu gelezen wordt (binnenste eerst).
+    fx_stack: Vec<(u32, SoundFx)>,
+    /// Wat na de padketen met elke klank van het padspoor gebeurt: Delay/Saturator op het spoor,
+    /// effecten van de groepen en sends naar returns.
+    track_fx: Vec<SoundFx>,
+    /// Hetzelfde voor de audiosporen op de tijdlijn (alleen groepen en sends), per spoor-index.
+    timeline_fx: HashMap<u32, Vec<SoundFx>>,
+    /// Audio-effecten die in een klank verwerkt zijn, met hun plek voor het rapport.
+    fx_place: HashMap<u32, (&'static str, &'static str)>,
+    /// Returnsporen in de volgorde van de sends.
+    returns: Vec<ReturnBus>,
+    /// Per return: send vóór de fader (`SendsPre`).
+    sends_pre: Vec<bool>,
+    /// Hoorbare sends (spoor-index, return) die als parallelle tak in klanken zitten.
+    sends_compiled: HashSet<(u32, usize)>,
+    /// Hoorbare sends die niet na te bootsen zijn (fader of groep op 0, return naar return).
+    sends_skipped: usize,
+    /// Volume-automatisering van audiosporen die als volumeverloop in de klanken zit.
+    volume_followed: HashSet<String>,
     /// Pads die via een Drum Rack in een pad klinken.
     nested_drums: usize,
     /// Drum-Rack-pads op "All Notes" met een Drum Rack erin.
@@ -1059,7 +1302,7 @@ impl Builder<'_> {
         let file = self.asset(&src);
         let gain = (clip.val_f64("SampleVolume").unwrap_or(1.0) * track.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0)).clamp(0.0, 4.0) as f32;
         let pan = track.val_f64("DeviceChain/Mixer/Pan/Manual").unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
-        let (eq, reverb) = self.track_effects(track);
+        let (eq, reverb, fx) = self.timeline_effects(track, beat);
         let reverb = reverb.into_iter().map(|(_, p)| p).collect();
         let sample = self.add_sample(Sample {
             file,
@@ -1076,6 +1319,7 @@ impl Builder<'_> {
             looped: false,
             eq,
             reverb,
+            fx,
         });
         Some(TimelineAudio { beat, len, sample })
     }
@@ -1083,12 +1327,24 @@ impl Builder<'_> {
     /// Lineaire effecten op spoorniveau (EQ Eight, vaste Auto Filter, Reverb), vooraf in elke klank
     /// van dat spoor te rekenen. Ze zijn lineair en tijdsinvariant: per klank met volledige staart
     /// is gelijk aan op het hele spoor, en de volgorde onderling maakt niet uit. Geautomatiseerde
-    /// galm telt niet mee.
-    fn track_effects(&mut self, track: Node<'_>) -> (Vec<EqDevice>, Vec<(u32, ReverbParams)>) {
-        let (mut eqs, mut revs) = (Vec::new(), Vec::new());
-        let Some(devs) = track_devices(track) else { return (eqs, revs) };
+    /// galm telt niet mee. Delay en Saturator op het spoor komen in de derde lijst (in volgorde).
+    fn track_effects(&mut self, track: Node<'_>) -> (Vec<EqDevice>, Vec<(u32, ReverbParams)>, Vec<SoundFx>) {
+        let (mut eqs, mut revs, mut fx) = (Vec::new(), Vec::new(), Vec::new());
+        let Some(devs) = track_devices(track) else { return (eqs, revs, fx) };
         for d in devs.children().filter(|d| is_on(*d)) {
             match d.tag() {
+                "Delay" | "CrossDelay" => {
+                    if let Some(p) = delay_device(d, self.project.bpm, &self.automated_targets) {
+                        self.fx_place.insert(d.document_index(), ("Delay", "op het spoor"));
+                        fx.push(SoundFx::Delay(p));
+                    }
+                }
+                "Saturator" => {
+                    if let Some(p) = saturator_device(d, &self.automated_targets) {
+                        self.fx_place.insert(d.document_index(), ("Saturator", "op het spoor"));
+                        fx.push(SoundFx::Saturator(p));
+                    }
+                }
                 "Eq8" => eqs.extend(eq_device(d).filter(|e| !e.is_neutral())),
                 "AutoFilter" => {
                     if let Some(e) = auto_filter_eq(d, &self.automated_targets) {
@@ -1105,7 +1361,135 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        (eqs, revs)
+        (eqs, revs, fx)
+    }
+
+    /// Verwerkte devices onthouden voor het rapport (soort, plek).
+    fn mark(&mut self, used: &[(u32, &'static str)], place: &'static str) {
+        for &(i, tag) in used {
+            match tag {
+                "Reverb" => {
+                    self.reverb_compiled.insert(i);
+                }
+                "AutoFilter" => {
+                    self.filter_compiled.insert(i);
+                }
+                _ => {}
+            }
+            self.fx_place.entry(i).or_insert((tag, place));
+        }
+    }
+
+    /// Parallelle takken voor de hoorbare sends van spoor of groep `t`. `after`: de lineaire
+    /// versterking die PadPlay na dit punt nog op de droge klank toepast (de fader van `t`
+    /// meegerekend); `fader`: de fader van `t` zoals PadPlay die toepast. Zo komt bij de return
+    /// send × (klank na de devices van `t`, ná de fader of bij pre-fader ervóór) aan, maal het
+    /// volume en panorama van de return.
+    fn send_branches(&mut self, t: Node<'_>, after: f32, fader: f32) -> Vec<Branch> {
+        let mut out = Vec::new();
+        for (i, level) in audible_sends(t) {
+            let Some(ret) = self.returns.get(i).cloned() else { continue };
+            if !ret.audible || ret.volume <= 0.0 {
+                continue;
+            }
+            if after < 1e-6 {
+                self.sends_skipped += 1;
+                continue;
+            }
+            let pre = self.sends_pre.get(i).copied().unwrap_or(false);
+            let tap = if pre { 1.0 } else { fader };
+            out.push(Branch { level: level * ret.volume * tap / after, pan: ret.pan, chain: ret.chain });
+            self.mark(&ret.compiled, "return");
+            self.sends_compiled.insert((t.document_index(), i));
+        }
+        out
+    }
+
+    /// Wat na de devices van `track` met zijn klank gebeurt en vooraf te rekenen is: de sends van
+    /// het spoor (takken naar returns), dan per groep eromheen (binnenste eerst) de lineaire
+    /// effecten van die groep en haar sends. Effecten van een groep gelden alleen voor de droge
+    /// tak: in Ableton gaat een send rechtstreeks naar de return, buiten de groep om.
+    /// `pad`: klanken van het padspoor; hun fader en de versterking van de groepen zitten dan in
+    /// de bus na het optellen. Bij audiosporen op de tijdlijn zit alleen de fader van het spoor in
+    /// de versterking van de klank.
+    fn outer_fx(&mut self, track: Node<'_>, tracks: &[Node<'_>], pad: bool) -> Vec<SoundFx> {
+        let groups = groups_of(track, tracks);
+        let gains: Vec<f32> = groups.iter().map(|g| if pad { chain_gain(*g, &self.automated_targets) } else { 1.0 }).collect();
+        let after = |k: usize| gains[k.min(gains.len())..].iter().product::<f32>();
+        let mut rest: Vec<SoundFx> = Vec::new();
+        for (k, g) in groups.iter().enumerate().rev() {
+            let (chain, used) = track_devices(*g).map(|d| linear_chain(d, self.project.bpm, &self.automated_targets)).unwrap_or_default();
+            self.mark(&used, "op de groep");
+            let f = if pad { fader(*g) } else { 1.0 };
+            let sends = self.send_branches(*g, f * after(k + 1), f);
+            rest = with_sends(chain, rest, sends);
+        }
+        let f = fader(track);
+        let sends = self.send_branches(track, f * after(0), f);
+        with_sends(Vec::new(), rest, sends)
+    }
+
+    /// Volume-automatisering van een audiospoor als volumeverloop voor een clip die op tel `beat`
+    /// begint, ten opzichte van de opgeslagen fader (die al in de versterking van de klank zit).
+    /// Lineair tussen de punten, op het projecttempo.
+    fn fader_envelope(&mut self, track: Node<'_>, beat: f64) -> Option<SoundFx> {
+        let vol = track.path("DeviceChain/Mixer/Volume")?;
+        let id = vol.path("AutomationTarget")?.attr("Id")?;
+        let env = track.path("AutomationEnvelopes/Envelopes")?.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id))?;
+        let (initial, points) = envelope_points(env)?;
+        let manual = vol.val_f64("Manual").unwrap_or(1.0);
+        // Een fader op −∞ geeft een stille klank; daar helpt geen verhouding meer.
+        if manual < 1e-4 || (initial.is_none() && points.is_empty()) {
+            return None;
+        }
+        let value = |b: f64| -> f64 {
+            let Some(&(b0, v0)) = points.first() else { return initial.unwrap_or(manual) };
+            if b <= b0 {
+                return initial.unwrap_or(v0);
+            }
+            for w in points.windows(2) {
+                let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+                if b <= t1 {
+                    return if t1 - t0 > 1e-9 { v0 + (v1 - v0) * (b - t0) / (t1 - t0) } else { v1 };
+                }
+            }
+            points.last().map_or(manual, |p| p.1)
+        };
+        let spb = 60.0 / self.project.bpm;
+        let ratio = |v: f64| (v.clamp(0.0, 4.0) / manual) as f32;
+        let mut out = vec![(0.0f32, ratio(value(beat)))];
+        out.extend(points.iter().filter(|(b, _)| *b > beat).map(|&(b, v)| (((b - beat) * spb) as f32, ratio(v))));
+        self.volume_followed.insert(id.to_string());
+        if out.iter().all(|(_, g)| (g - 1.0).abs() < 1e-4) {
+            return None;
+        }
+        Some(SoundFx::GainEnvelope(out))
+    }
+
+    /// EQ, galm en overige bewerkingen voor een audioclip op de tijdlijn: de effecten van het
+    /// spoor, het volumeverloop van de fader, dan de groepen en sends.
+    fn timeline_effects(&mut self, track: Node<'_>, beat: f64) -> (Vec<EqDevice>, Vec<(u32, ReverbParams)>, Vec<SoundFx>) {
+        let (eq, reverb, mut fx) = self.track_effects(track);
+        if let Some(env) = self.fader_envelope(track, beat) {
+            fx.push(env);
+        }
+        fx.extend(self.timeline_fx.get(&track.document_index()).cloned().unwrap_or_default());
+        (eq, reverb, fx)
+    }
+
+    /// Delay en Saturator in een padketen (in volgorde), vooraf in de klank.
+    fn chain_sound_fx(&self, devs: Node<'_>) -> Vec<(u32, SoundFx)> {
+        devs.children()
+            .filter(|d| is_on(*d))
+            .filter_map(|d| {
+                match d.tag() {
+                    "Delay" | "CrossDelay" => delay_device(d, self.project.bpm, &self.automated_targets).map(SoundFx::Delay),
+                    "Saturator" => saturator_device(d, &self.automated_targets).map(SoundFx::Saturator),
+                    _ => None,
+                }
+                .map(|f| (d.document_index(), f))
+            })
+            .collect()
     }
 
     /// Een Simpler omzetten naar een klank.
@@ -1171,8 +1555,13 @@ impl Builder<'_> {
             looped: false,
             eq: self.eq_stack.clone(),
             reverb: self.reverb_stack.iter().map(|(_, p)| *p).collect(),
+            fx: self.fx_stack.iter().map(|(_, f)| f.clone()).chain(self.track_fx.iter().cloned()).collect(),
         };
         self.reverb_compiled.extend(self.reverb_stack.iter().map(|(i, _)| *i));
+        for (i, f) in &self.fx_stack {
+            let kind = if matches!(f, SoundFx::Saturator(_)) { "Saturator" } else { "Delay" };
+            self.fx_place.entry(*i).or_insert((kind, "in de klank"));
+        }
         Some(self.add_sample(s))
     }
 
@@ -1214,7 +1603,12 @@ impl Builder<'_> {
         for r in revs {
             self.reverb_stack.insert(0, r);
         }
+        // Delay en Saturator in deze keten: ook vooraf in de klank (binnenste keten eerst).
+        let chain_fx = self.chain_sound_fx(devs);
+        let pushed_fx = chain_fx.len();
+        self.fx_stack.splice(0..0, chain_fx);
         self.pad_chain_devices(devs, gain * util, note, depth, press);
+        self.fx_stack.drain(..pushed_fx);
         self.reverb_stack.drain(..pushed_rev);
         self.eq_stack.truncate(self.eq_stack.len() - pushed);
     }
@@ -1501,10 +1895,14 @@ impl Builder<'_> {
                 for r in revs {
                     self.reverb_stack.insert(0, r);
                 }
+                let chain_fx = self.chain_sound_fx(devs);
+                let pushed_fx = chain_fx.len();
+                self.fx_stack.splice(0..0, chain_fx);
                 for inner in devs.children().filter(|d| d.tag() == "DrumGroupDevice" && is_on(*d)) {
                     self.all_notes_pads += 1;
                     self.drum_rack_depth(page, inner, outer_gain * branch_volume(db), depth + 1);
                 }
+                self.fx_stack.drain(..pushed_fx);
                 self.reverb_stack.drain(..pushed_rev);
                 self.eq_stack.truncate(self.eq_stack.len() - pushed);
                 continue;
@@ -2868,6 +3266,15 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         reverb_compiled: HashSet::new(),
         nested_drums: 0,
         filter_compiled: HashSet::new(),
+        fx_stack: Vec::new(),
+        track_fx: Vec::new(),
+        timeline_fx: HashMap::new(),
+        fx_place: HashMap::new(),
+        returns: Vec::new(),
+        sends_pre: Vec::new(),
+        sends_compiled: HashSet::new(),
+        sends_skipped: 0,
+        volume_followed: HashSet::new(),
         all_notes_pads: 0,
         envelopes: HashMap::new(),
         selected_automations: HashMap::new(),
@@ -2921,6 +3328,21 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         .filter_map(|e| e.val("EnvelopeTarget/PointeeId"))
         .map(str::to_string)
         .collect();
+    // Returnsporen (in de volgorde van de sends) en per return of de sends vóór de fader komen.
+    b.returns = return_buses(&tracks, b.project.bpm, &b.automated_targets);
+    b.sends_pre = live.path("SendsPre").map(|s| s.children().map(|c| c.attr("Value") == Some("true")).collect()).unwrap_or_default();
+    // Hoogste send per return over alle sporen: een return zonder hoorbare send klinkt niet.
+    let mut return_levels = vec![0.0f32; b.returns.len()];
+    for t in &tracks {
+        for (i, level) in audible_sends(*t) {
+            if let Some(m) = return_levels.get_mut(i) {
+                *m = m.max(level);
+            }
+        }
+    }
+    // Sends van een return naar een andere return volgt PadPlay niet.
+    b.sends_skipped += tracks.iter().filter(|t| t.tag() == "ReturnTrack").map(|t| audible_sends(*t).len()).sum::<usize>();
+    let return_tracks: Vec<Node<'_>> = tracks.iter().copied().filter(|t| t.tag() == "ReturnTrack").collect();
 
     // ---- Devices in het hele project (rapport) ----
     let mut manager: Option<String> = None;
@@ -2941,8 +3363,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
     // (naam in het rapport, extra uitleg).
     let mut apollo_connectors: Vec<(String, String)> = Vec::new();
-    // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
-    let sends_silent = max_send(&tracks) < 0.001;
+    // Delay/Simple Delay en Saturator buiten returns, en audio-effecten op returns met hoorbare
+    // sends (return-index erbij): pas na het bouwen van de klanken te melden.
+    let mut delay_devices: Vec<(u32, String)> = Vec::new();
+    let mut saturator_devices: Vec<(u32, String)> = Vec::new();
+    let mut return_devices: Vec<(u32, String, usize)> = Vec::new();
     // Plek van een device (via documentindex) voor de rapportregels die niet volledig werken.
     let anchor = tracks.first().copied();
     let at = move |index: u32| anchor.map(|a| place_of(a, index)).unwrap_or_default();
@@ -3179,6 +3604,17 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     shape_devices.push((d.document_index(), name, tag));
                     return;
                 }
+                // Audio-effecten op een returnspoor: alle sends ernaartoe op −60 dB of lager (Ableton's
+                // standaard is −70 dB) = niet hoorbaar; anders na het bouwen van de klanken melden.
+                if t.tag() == "ReturnTrack" && is_on(d) && AUDIO_FX_TAGS.contains(&d.tag()) {
+                    let ri = return_tracks.iter().position(|r| r == t).unwrap_or(usize::MAX);
+                    if return_levels.get(ri).is_none_or(|l| *l < 0.001) {
+                        b.project.report.device(&format!("{name} (return)"), Support::NotNeeded, "staat op een returnspoor en alle sends staan op −60 dB of lager; in Ableton niet hoorbaar");
+                    } else {
+                        return_devices.push((d.document_index(), name, ri));
+                    }
+                    return;
+                }
                 let (support, note) = match d.tag() {
                     "OriginalSimpler" => (Support::Native, "klank per pad"),
                     // Uitgeschakelde Utility, Limiter of EQ: de klank gaat er ongewijzigd doorheen.
@@ -3201,12 +3637,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         b.flags.eq_other = true;
                         (Support::Unsupported, "L/R- of M/S-stand wordt niet toegepast")
                     }
-                    "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" && sends_silent => {
-                        b.project.report.device(&format!("{name} (return)"), Support::NotNeeded, "staat op een returnspoor en alle sends staan op −60 dB of lager; in Ableton niet hoorbaar");
+                    "Delay" | "CrossDelay" if is_on(d) => {
+                        delay_devices.push((d.document_index(), name));
                         return;
                     }
-                    "Reverb" | "Delay" | "CrossDelay" if t.tag() == "ReturnTrack" => {
-                        (Support::Unsupported, "effect staat op een returnspoor; de parallelle audiostroom via sends en returns wordt niet nagebootst")
+                    "Saturator" if is_on(d) => {
+                        saturator_devices.push((d.document_index(), name));
+                        return;
                     }
                     "Reverb" if is_on(d) => {
                         reverb_devices.push((d.document_index(), name, devs.children().any(|top| top == d)));
@@ -3222,11 +3659,24 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     }
                     // Audio-effecten die uit staan doen in Ableton niets.
                     "AutoFilter" | "Compressor2" | "GlueCompressor" | "Reverb" | "Delay" | "CrossDelay" | "Saturator" | "Chorus2" | "PhaserNew" | "AutoPan" | "Redux2" | "Overdrive" | "Gate"
-                    | "MultibandDynamics"
+                    | "MultibandDynamics" | "PingPongDelay" | "FilterDelay" | "Echo"
                         if !is_on(d) =>
                     {
                         b.project.report.device(&format!("{name} (uit)"), Support::NotNeeded, "staat uit; doet in Ableton niets");
                         return;
+                    }
+                    // Overige audio-effecten: met de reden waarom ze niet vooraf in de klank kunnen.
+                    "GlueCompressor" | "MultibandDynamics" => (
+                        Support::Unsupported,
+                        "dynamiek op de som van het spoor (niet lineair); per klank vooraf rekenen klopt niet bij overlappende klanken, en de parameters zijn in geen set van het corpus gecontroleerd",
+                    ),
+                    "Gate" => (Support::Unsupported, "gate op de som van het spoor (niet lineair, hangt af van alle klanken samen); niet nagebootst"),
+                    "Chorus2" | "PhaserNew" | "AutoPan" => {
+                        (Support::Unsupported, "LFO-modulatie die in Ableton met de tijd doorloopt; vooraf per klank rekenen zou elke druk dezelfde fase geven; niet nagebootst")
+                    }
+                    "Redux2" | "Overdrive" => (Support::Unsupported, "vervorming of bitreductie; de parameters zijn in geen set van het corpus gecontroleerd; niet nagebootst"),
+                    "PingPongDelay" | "FilterDelay" | "Echo" => {
+                        (Support::Unsupported, "deze delay heeft een andere parameterindeling dan Delay/Simple Delay en is in het corpus niet gecontroleerd; niet nagebootst")
                     }
                     // Op het tutorialspoor met één vaste uitkomst: dat is de gidskleur van de tutorial.
                     "MidiVelocity" if on_tutorial && velocity_fixed(d).is_some() => {
@@ -3276,9 +3726,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         b.project.bus = stages;
         b.flags.bus_limiters = limiters;
         // EQ, vaste filters en galm op het spoor zelf gelden voor elke pad (buitenste laag).
-        let (track_eq, track_reverb) = b.track_effects(t);
+        let (track_eq, track_reverb, mut track_fx) = b.track_effects(t);
         b.eq_stack = track_eq;
         b.reverb_stack = track_reverb;
+        // Daarna: Delay/Saturator op het spoor, de effecten van de groepen en de sends.
+        track_fx.extend(b.outer_fx(t, &tracks, true));
+        b.track_fx = track_fx;
         let gain = 1.0;
         let paged = devs.children().find(|d| d.tag() == "InstrumentGroupDevice" && branches(*d).any(|br| branch_devices(br).is_some_and(|x| contains_tag(x, "DrumGroupDevice"))));
         if let Some(rack) = paged {
@@ -3305,6 +3758,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         }
         b.eq_stack.clear();
         b.reverb_stack.clear();
+        b.track_fx.clear();
     }
     // Lichtsporen kunnen pagina's toevoegen, ook in een Live Set zonder sampletrack.
     let light_tracks: Vec<_> = light_tracks(&tracks, audio_track)
@@ -3578,7 +4032,64 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let tutorial_track = tracks.iter().copied().find(|t| is_tutorial(*t) && Some(*t) != audio_track);
     let (perf, perf_first) = audio_track.map(arrangement_notes).unwrap_or_default();
     let (tut, tut_first) = tutorial_track.map(arrangement_notes).unwrap_or_default();
+    // Groepen en sends van audiosporen met clips op de tijdlijn.
+    for &t in tracks.iter().filter(|t| t.tag() == "AudioTrack" && t.path("DeviceChain/MainSequencer/Sample/ArrangerAutomation/Events").is_some_and(|e| e.children().any(|c| c.tag() == "AudioClip"))) {
+        let fx = b.outer_fx(t, &tracks, false);
+        if !fx.is_empty() {
+            b.timeline_fx.insert(t.document_index(), fx);
+        }
+    }
     let (mut audio, arranged_skipped, arranged_approximate) = b.arrangement_audio(&tracks);
+    // Delay en Saturator buiten returns.
+    for (index, name) in delay_devices {
+        match b.fx_place.get(&index) {
+            Some((_, place)) => b.project.report.device(
+                &format!("{name} ({place})"),
+                Support::Approximated,
+                "echo's vooraf in de klank, met staart: tijd (sync op het projecttempo of in ms, met offset), terugkoppeling, Dry/Wet, ping-pong en filter; geen modulatie en geen tempowissels; bij pads breekt loslaten of afknijpen de staart af; niet gemeten in Ableton",
+            ),
+            None => b.project.report.device_at(&name, Support::Unsupported, "Delay met Freeze of automatisering, of op een spoor of in een keten zonder nagebootste klank", at(index)),
+        }
+    }
+    for (index, name) in saturator_devices {
+        match b.fx_place.get(&index) {
+            Some((_, place)) => b.project.report.device(
+                &format!("{name} ({place})"),
+                Support::Approximated,
+                "Drive, Output en Dry/Wet met één zachte kromme (of harde grens bij Digital Clip), per klank vooraf; Color, oversampling en het verschil tussen de krommen niet; niet lineair, dus bij overlappende klanken anders dan op de som; niet gemeten in Ableton",
+            ),
+            None => b.project.report.device_at(
+                &name,
+                Support::Unsupported,
+                "Saturator met Sinoid Fold of Waveshaper, met automatisering, op een groep of return, of in een keten zonder nagebootste klank",
+                at(index),
+            ),
+        }
+    }
+    // Audio-effecten op returns met hoorbare sends.
+    for (index, name, ri) in return_devices {
+        if b.fx_place.get(&index).is_some_and(|(_, place)| *place == "return") {
+            b.project.report.device(
+                &format!("{name} (return met send)"),
+                Support::Approximated,
+                "returnspoor met hoorbare sends: als parallelle stroom vooraf in elke klank die ernaar stuurt (send-niveau, vóór of na de fader, volume en panorama van de return), met staart; niet-lineaire stappen op het spoor of de groep na de send werken in PadPlay ook op de return-tak; niet gemeten in Ableton",
+            );
+        } else if b.sends_compiled.iter().any(|(_, r)| *r == ri) {
+            b.project.report.device_at(
+                &name,
+                Support::Unsupported,
+                "staat op een returnspoor met hoorbare sends, maar dit effect zelf wordt in de return-keten niet nagebootst (niet lineair, automatisering, Freeze of binnen een rack); de rest van de return klinkt wel",
+                at(index),
+            );
+        } else {
+            b.project.report.device_at(
+                &name,
+                Support::Unsupported,
+                "staat op een returnspoor met hoorbare sends vanaf sporen waarvan PadPlay de klank niet nabootst (of vanaf een andere return, of met de fader op −∞)",
+                at(index),
+            );
+        }
+    }
     // Filters en galm pas nu melden: ook de audioclips op de tijdlijn kunnen ze gebruiken.
     for (index, name) in filter_devices {
         if b.filter_compiled.contains(&index) {
@@ -3604,7 +4115,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         }
     }
     for (index, name, on_track) in reverb_devices {
-        if on_track && b.reverb_compiled.contains(&index) {
+        if b.fx_place.get(&index).is_some_and(|(_, place)| *place == "op de groep") {
+            b.project.report.device(
+                &format!("{name} (op de groep)"),
+                Support::Approximated,
+                "galm op een groepsspoor vooraf berekend in elke klank van de sporen in die groep, met staart; alleen op de droge tak (een send gaat in Ableton buiten de groep om); geen vroege reflecties of chorus; niet gemeten in Ableton",
+            );
+        } else if on_track && b.reverb_compiled.contains(&index) {
             b.project.report.device(
                 &format!("{name} (op het spoor)"),
                 Support::Approximated,
@@ -3642,7 +4159,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         }
     }
     // Paginawissels in het arrangement (automatisering van de ketenkiezer van het audiorack).
-    let mut handled: Vec<String> = b.selected_automations.keys().chain(&b.cycled_automations).cloned().collect();
+    let mut handled: Vec<String> = b.selected_automations.keys().chain(&b.cycled_automations).chain(&b.volume_followed).cloned().collect();
     let mut auto_pages: Option<(usize, Vec<PageChange>)> = None;
     // Dezelfde wissels, maar elk punt waar de waarde verandert apart (ook als het op dezelfde
     // pagina uitkomt): de grenzen voor het nakijken van de stukken.
@@ -4100,6 +4617,23 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     if !b.reverb_compiled.is_empty() {
         fx.push(format!("{} Reverb(s) vooraf in de klank berekend, met staart (benaderd)", b.reverb_compiled.len()));
     }
+    let count = |kind: &str| b.fx_place.values().filter(|(k, _)| *k == kind).count();
+    if count("Delay") > 0 {
+        fx.push(format!("{} Delay(s) vooraf in de klank berekend, met staart (benaderd)", count("Delay")));
+    }
+    if count("Saturator") > 0 {
+        fx.push(format!("{} Saturator(s) per klank nagebootst (benaderd)", count("Saturator")));
+    }
+    let on_groups = b.fx_place.values().filter(|(_, p)| *p == "op de groep").count();
+    if on_groups > 0 {
+        fx.push(format!("{on_groups} effect(en) op groepssporen in de klanken van die groep (benaderd)"));
+    }
+    if !b.sends_compiled.is_empty() {
+        fx.push(format!("{} hoorbare send(s) naar returns als parallelle stroom vooraf in de klank (benaderd)", b.sends_compiled.len()));
+    }
+    if b.sends_skipped > 0 {
+        r.issue(Severity::Warning, format!("{} hoorbare send(s) niet nagebootst: van een return naar een andere return, of vanaf een spoor waarvan de fader of groep op −∞ staat", b.sends_skipped));
+    }
     if b.flags.bus_compressors > 0 {
         fx.push(format!("{} Compressor(s) na het optellen nagebootst (benaderd)", b.flags.bus_compressors));
     }
@@ -4125,6 +4659,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     }
     if b.flags.automation_via_tempo > 0 {
         followed.push(format!("{} lijn(en) kiezen tussen Tempo Changers; het tempo volgt via de tempolijn van de master", b.flags.automation_via_tempo));
+    }
+    if !b.volume_followed.is_empty() {
+        followed.push(format!("{} volumelijn(en) van audiosporen zitten als volumeverloop in de clips op de tijdlijn (lineair tussen de punten, benaderd)", b.volume_followed.len()));
     }
     if b.flags.automation_not_needed > 0 {
         followed.push(format!("{} lijn(en) sturen alleen iets dat PadPlay niet nodig heeft (Project Control-functie die uit staat of niet voor de Launchpad is)", b.flags.automation_not_needed));
@@ -5027,6 +5564,169 @@ pub(crate) mod tests {
         assert_eq!(p.samples[0].reverb.len(), 1);
         assert!((p.samples[0].reverb[0].decay_ms - 2000.0).abs() < 1e-3);
         assert!(p.report.devices.iter().any(|d| d.name == "Reverb (op het spoor)" && d.support == Support::Approximated), "{:?}", p.report.devices);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live 11 Delay zoals in Worry! (preset "Dotted Eighth Note": sync-index 2 = 3 zestienden) en
+    /// Simple Delay (`CrossDelay`) in ms; Freeze en automatisering vallen af.
+    #[test]
+    fn delay_devices_are_read_in_ms() {
+        let none = HashSet::new();
+        let live11 = |freeze: bool, extra: &str| {
+            format!(
+                r#"<Delay><On><Manual Value="true"/></On><DelayLine_Link><Manual Value="false"/></DelayLine_Link><DelayLine_PingPong><Manual Value="true"/></DelayLine_PingPong><DelayLine_SyncL><Manual Value="true"/></DelayLine_SyncL><DelayLine_SyncR><Manual Value="false"/></DelayLine_SyncR><DelayLine_TimeL><Manual Value="0.0221"/></DelayLine_TimeL><DelayLine_TimeR><Manual Value="0.0229"/>{extra}</DelayLine_TimeR><DelayLine_SyncedSixteenthL><Manual Value="2"/></DelayLine_SyncedSixteenthL><DelayLine_SyncedSixteenthR><Manual Value="2"/></DelayLine_SyncedSixteenthR><DelayLine_OffsetL><Manual Value="0"/></DelayLine_OffsetL><Feedback><Manual Value="0.21"/></Feedback><Freeze><Manual Value="{freeze}"/></Freeze><Filter_On><Manual Value="true"/></Filter_On><Filter_Frequency><Manual Value="1000"/></Filter_Frequency><Filter_Bandwidth><Manual Value="8"/></Filter_Bandwidth><DryWet><Manual Value="1"/></DryWet></Delay>"#
+            )
+        };
+        let parse = |xml: &str| {
+            let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            delay_device(doc.root(), 120.0, &none)
+        };
+        let p = parse(&live11(false, "")).expect("delay");
+        // Links: 3 zestienden bij 120 BPM = 375 ms; rechts vrij: 0,0229 s.
+        assert!((p.time_ms[0] - 375.0).abs() < 1e-3 && (p.time_ms[1] - 22.9).abs() < 1e-3, "{p:?}");
+        assert!((p.feedback - 0.21).abs() < 1e-6 && p.wet == 1.0 && p.ping_pong);
+        let (lo, hi) = p.filter.unwrap();
+        assert!((lo - 62.5).abs() < 0.01 && (hi - 16_000.0).abs() < 0.5, "{lo} {hi}");
+        assert!(parse(&live11(true, "")).is_none(), "Freeze");
+        assert!(parse(&live11(false, r#"<ArrangerAutomation><Events><FloatEvent Time="4" Value="0.5"/></Events></ArrangerAutomation>"#)).is_none(), "automatisering");
+        let simple = r#"<CrossDelay><On><Manual Value="true"/></On><Linked><Manual Value="true"/></Linked><SyncModeLeft><Manual Value="false"/></SyncModeLeft><BeatDelayEnumL><Manual Value="2"/></BeatDelayEnumL><MsDelayLeft><Manual Value="250"/></MsDelayLeft><SyncModeRight><Manual Value="true"/></SyncModeRight><Feedback><Manual Value="0.4"/></Feedback><DryWet><Manual Value="0.3"/></DryWet></CrossDelay>"#;
+        let p = parse(simple).expect("simple delay");
+        assert_eq!(p.time_ms, [250.0, 250.0], "gekoppeld: rechts = links");
+        assert!(!p.ping_pong && p.filter.is_none() && (p.wet - 0.3).abs() < 1e-6);
+    }
+
+    /// Hoorbare sends van het padspoor naar twee returns (galm + delay; utility op de tweede): elke
+    /// klank krijgt een splitsing met de droge tak en een tak per return. Een return zonder
+    /// hoorbare send blijft "niet nodig".
+    #[test]
+    fn audible_sends_become_parallel_branches_in_the_sound() {
+        let reverb = r#"<Reverb><On><Manual Value="true"/></On><DecayTime><Manual Value="1500"/></DecayTime><MixDirect><Manual Value="1"/></MixDirect></Reverb>"#;
+        let delay = r#"<CrossDelay><On><Manual Value="true"/></On><Linked><Manual Value="true"/></Linked><SyncModeLeft><Manual Value="false"/></SyncModeLeft><MsDelayLeft><Manual Value="250"/></MsDelayLeft><Feedback><Manual Value="0.4"/></Feedback><DryWet><Manual Value="1"/></DryWet></CrossDelay>"#;
+        let util = r#"<StereoGain><On><Manual Value="true"/></On><Gain><Manual Value="0.5"/></Gain></StereoGain>"#;
+        let ret = |name: &str, fx: &str, vol: f64, pan: f64| {
+            format!(
+                r#"<ReturnTrack><Name><EffectiveName Value="{name}"/></Name><DeviceChain><Mixer><Volume><Manual Value="{vol}"/></Volume><Pan><Manual Value="{pan}"/></Pan></Mixer><DeviceChain><Devices>{fx}</Devices></DeviceChain></DeviceChain></ReturnTrack>"#
+            )
+        };
+        let send = |v: f64| format!(r#"<TrackSendHolder><Send><Manual Value="{v}"/></Send><Active Value="true"/></TrackSendHolder>"#);
+        let set = |pre: bool| {
+            mini_set("Samples/a.wav", "Lights/x.mid")
+                .replace(
+                    r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain>"#,
+                    &format!(
+                        r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name><DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume><Sends>{}{}{}</Sends></Mixer>"#,
+                        send(0.5),
+                        send(0.25),
+                        send(0.0003162277571)
+                    ),
+                )
+                .replace(
+                    "</Tracks>",
+                    &format!(
+                        "{}{}{}</Tracks><SendsPre><SendPreBool Value=\"{pre}\"/><SendPreBool Value=\"false\"/><SendPreBool Value=\"false\"/></SendsPre>",
+                        ret("A-Reverb", reverb, 1.0, 0.0),
+                        ret("B-Delay", &format!("{delay}{util}"), 0.8, 0.5),
+                        ret("C-Reverb", reverb, 1.0, 0.0)
+                    ),
+                )
+        };
+        let dir = std::env::temp_dir().join(format!("padplay-sends-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        for pre in [false, true] {
+            let doc = Doc::parse(set(pre).as_bytes(), &Limits::default()).unwrap();
+            let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "Sends.als").unwrap().project;
+            assert_eq!(p.samples.len(), 1);
+            let [SoundFx::Split(branches)] = p.samples[0].fx.as_slice() else { panic!("{:?}", p.samples[0].fx) };
+            assert_eq!(branches.len(), 3, "droog + twee hoorbare sends");
+            assert!(branches[0].chain.is_empty() && branches[0].level == 1.0);
+            // De fader (0,5) zit in de bus. Na de fader: send × return, door de fader gedeeld;
+            // vóór de fader (alleen return A): send × return / fader.
+            let a = if pre { 0.5 / 0.5 } else { 0.5 };
+            assert!((branches[1].level - a).abs() < 1e-6, "{}", branches[1].level);
+            assert!(matches!(branches[1].chain.as_slice(), [SoundFx::Reverb(r)] if (r.decay_ms - 1500.0).abs() < 1e-3));
+            assert!((branches[2].level - 0.25 * 0.8).abs() < 1e-6 && branches[2].pan == 0.5);
+            assert!(matches!(branches[2].chain.as_slice(), [SoundFx::Delay(d), SoundFx::Gain(g)] if d.time_ms == [250.0, 250.0] && *g == 0.5));
+            let dev = |n: &str| p.report.devices.iter().filter(|d| d.name == n).map(|d| d.support).collect::<Vec<_>>();
+            assert_eq!(dev("Reverb (return met send)"), [Support::Approximated], "{:?}", p.report.devices);
+            assert_eq!(dev("Reverb (return)"), [Support::NotNeeded], "return C zonder hoorbare send");
+            assert_eq!(dev("CrossDelay (return met send)"), [Support::Approximated]);
+            assert_eq!(dev("Utility (return met send)"), [Support::Approximated]);
+            let fx = p.report.areas.iter().find(|a| a.name == AREA_AUDIO_FX).unwrap();
+            assert!(fx.detail.contains("2 hoorbare send"), "{}", fx.detail);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Een audiospoor op de tijdlijn in een groep: Delay op het spoor, volume-automatisering van de
+    /// fader, en galm plus EQ op de groep; de groep stuurt ook naar een return.
+    #[test]
+    fn group_effects_and_fader_automation_reach_the_arrangement_audio() {
+        let root = std::env::temp_dir().join(format!("padplay-group-fx-{}", std::process::id()));
+        write(&root, "song.wav", b"RIFF");
+        let clip = r#"<AudioClip Time="0"><CurrentStart Value="0"/><CurrentEnd Value="4"/><Loop><LoopStart Value="0"/><StartRelative Value="0"/></Loop><SampleRef><FileRef><RelativePath Value="song.wav"/></FileRef><DefaultSampleRate Value="48000"/><DefaultDuration Value="480000"/></SampleRef></AudioClip>"#;
+        let delay = r#"<CrossDelay><On><Manual Value="true"/></On><Linked><Manual Value="true"/></Linked><SyncModeLeft><Manual Value="true"/></SyncModeLeft><BeatDelayEnumL><Manual Value="3"/></BeatDelayEnumL><Feedback><Manual Value="0.3"/></Feedback><DryWet><Manual Value="0.5"/></DryWet></CrossDelay>"#;
+        let reverb = r#"<Reverb><On><Manual Value="true"/></On><DecayTime><Manual Value="900"/></DecayTime><MixDirect><Manual Value="0.25"/></MixDirect></Reverb>"#;
+        let eq = r#"<Eq8><On><Manual Value="true"/></On><Mode_global Value="0"/><Bands.0><ParameterA><IsOn><Manual Value="true"/></IsOn><Mode><Manual Value="3"/></Mode><Freq><Manual Value="1000"/></Freq><Gain><Manual Value="3"/></Gain><Q><Manual Value="1"/></Q></ParameterA></Bands.0></Eq8>"#;
+        let chorus = r#"<Chorus2><On><Manual Value="true"/></On></Chorus2>"#;
+        let envelope = r#"<AutomationEnvelopes><Envelopes><AutomationEnvelope><EnvelopeTarget><PointeeId Value="77"/></EnvelopeTarget><Automation><Events><FloatEvent Time="-63072000" Value="0.5"/><FloatEvent Time="2" Value="0.5"/><FloatEvent Time="4" Value="0.25"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>"#;
+        let set = format!(
+            r#"<Ableton><LiveSet><Tracks><GroupTrack Id="9"><Name><EffectiveName Value="Groep"/></Name><TrackGroupId Value="-1"/><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume><Sends><TrackSendHolder><Send><Manual Value="0.5"/></Send><Active Value="true"/></TrackSendHolder></Sends></Mixer><DeviceChain><Devices>{reverb}{eq}{chorus}</Devices></DeviceChain></DeviceChain></GroupTrack><AudioTrack><Name><EffectiveName Value="Zang"/></Name><TrackGroupId Value="9"/>{envelope}<DeviceChain><Mixer><Volume><Manual Value="0.5"/><AutomationTarget Id="77"/></Volume></Mixer><DeviceChain><Devices>{delay}</Devices></DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack><ReturnTrack><Name><EffectiveName Value="A"/></Name><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>{reverb}</Devices></DeviceChain></DeviceChain></ReturnTrack></Tracks><SendsPre><SendPreBool Value="false"/></SendsPre><MasterTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MasterTrack></LiveSet></Ableton>"#
+        );
+        let limits = Limits::default();
+        let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+        let p = convert(&doc, &Resolver::new(&root), &limits, "Groep.als").unwrap().project;
+        assert_eq!(p.samples.len(), 1);
+        let fx = &p.samples[0].fx;
+        // Delay van het spoor (3 → 4 zestienden = 500 ms), dan het faderverloop (0,5 → 0,25 tussen
+        // tel 2 en 4 = 1 s en 2 s), dan de groep: galm en EQ; de send van de groep tapt daarna af
+        // (droge tak leeg, want er is geen groep meer eromheen).
+        let [SoundFx::Delay(d), SoundFx::GainEnvelope(env), SoundFx::Reverb(r), SoundFx::Eq(_), SoundFx::Split(branches)] = fx.as_slice() else { panic!("{fx:?}") };
+        assert_eq!(d.time_ms, [500.0, 500.0]);
+        assert_eq!(env.as_slice(), [(0.0, 1.0), (1.0, 1.0), (2.0, 0.5)]);
+        assert!((r.decay_ms - 900.0).abs() < 1e-3);
+        assert!(branches[0].chain.is_empty() && branches[0].level == 1.0);
+        assert!(matches!(branches[1].chain.as_slice(), [SoundFx::Reverb(_)]) && (branches[1].level - 0.5).abs() < 1e-6);
+        let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| (d.support, d.note.clone()));
+        assert_eq!(dev("Reverb (op de groep)").map(|d| d.0), Some(Support::Approximated), "{:?}", p.report.devices);
+        assert_eq!(dev("CrossDelay (op het spoor)").map(|d| d.0), Some(Support::Approximated));
+        assert_eq!(dev("Reverb (return met send)").map(|d| d.0), Some(Support::Approximated));
+        let chorus = dev("Chorus2").expect("chorus gemeld");
+        assert!(chorus.0 == Support::Unsupported && chorus.1.contains("LFO"), "{chorus:?}");
+        // De volumelijn telt als gevolgd.
+        let auto = p.report.areas.iter().find(|a| a.name == AREA_AUTOMATION).unwrap();
+        assert!(auto.detail.contains("1 volumelijn"), "{}", auto.detail);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Delay en Saturator in de keten van een pad komen vooraf in de klank; een Saturator met
+    /// Sinoid Fold wordt eerlijk niet ondersteund.
+    #[test]
+    fn pad_delay_and_saturator_reach_the_sound() {
+        let sat = |kind: u8| {
+            format!(
+                r#"<Saturator><On><Manual Value="true"/></On><PreDrive><Manual Value="6"/></PreDrive><Type><Manual Value="{kind}"/></Type><PostDrive><Manual Value="-3"/></PostDrive><DryWet><Manual Value="1"/></DryWet></Saturator>"#
+            )
+        };
+        let delay = r#"<CrossDelay><On><Manual Value="true"/></On><Linked><Manual Value="true"/></Linked><SyncModeLeft><Manual Value="false"/></SyncModeLeft><MsDelayLeft><Manual Value="100"/></MsDelayLeft><Feedback><Manual Value="0.2"/></Feedback><DryWet><Manual Value="0.4"/></DryWet></CrossDelay>"#;
+        let dir = std::env::temp_dir().join(format!("padplay-padfx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        for kind in [0u8, 4] {
+            let set = mini_set("Samples/a.wav", "Lights/x.mid").replacen("</OriginalSimpler>", &format!("</OriginalSimpler>{}{delay}", sat(kind)), 1);
+            let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+            let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "PadFx.als").unwrap().project;
+            let fx = &p.samples[0].fx;
+            let dev = |n: &str| p.report.devices.iter().find(|d| d.name == n).map(|d| d.support);
+            assert_eq!(dev("CrossDelay (in de klank)"), Some(Support::Approximated), "{:?}", p.report.devices);
+            if kind == 0 {
+                assert!(matches!(fx.as_slice(), [SoundFx::Saturator(s), SoundFx::Delay(d)] if !s.hard && s.drive_db == 6.0 && s.output_db == -3.0 && d.time_ms == [100.0, 100.0]), "{fx:?}");
+                assert_eq!(dev("Saturator (in de klank)"), Some(Support::Approximated));
+            } else {
+                assert!(matches!(fx.as_slice(), [SoundFx::Delay(_)]), "{fx:?}");
+                assert_eq!(dev("Saturator"), Some(Support::Unsupported));
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

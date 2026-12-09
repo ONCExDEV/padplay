@@ -2,6 +2,8 @@
 //!
 //! - [`EqBand`] / [`apply_eq`]: EQ Eight, vooraf toegepast op de klank (een EQ is lineair en
 //!   tijdsinvariant, dus vooraf rekenen klinkt hetzelfde als live).
+//! - [`SoundFx`] / [`apply_chain`]: Reverb, Delay, Saturator, volumeverloop en parallelle takken
+//!   (sends naar returnsporen) vooraf in een klank, met staart.
 //! - [`BusChain`]: wat er na het optellen van alle klanken gebeurt, zoals in Ableton: per stap een
 //!   versterking en eventueel een Limiter (spoor, groep, master).
 //!
@@ -291,6 +293,179 @@ pub fn apply_reverb(data: &[f32], rate: u32, p: &ReverbParams) -> Vec<f32> {
     let last = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-4).map_or(frames, |i| (i + 1).max(frames));
     out.truncate(last * 2);
     out
+}
+
+/// Instellingen van Ableton's Delay (Live 10+, tag `Delay`) of Simple Delay (tag `CrossDelay`),
+/// met de tijden al omgerekend naar ms.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DelayParams {
+    /// Vertraging links en rechts in ms.
+    pub time_ms: [f32; 2],
+    /// Terugkoppeling 0..0,95.
+    pub feedback: f32,
+    /// Dry/Wet 0..1.
+    pub wet: f32,
+    /// Ping-pong: de echo's wisselen tussen links en rechts.
+    pub ping_pong: bool,
+    /// Banddoorlaat in de echo's (en dus in elke terugkoppeling): (laag, hoog) in Hz.
+    pub filter: Option<(f32, f32)>,
+}
+
+/// Ableton's Delay vooraf toepassen op een stereobuffer (L, R afwisselend), met staart tot de
+/// echo's onder −80 dB zijn (hooguit 12 s). Eigen ontwerp: twee vertragingslijnen met
+/// terugkoppeling; bij ping-pong gaat de invoer (mono) naar links en wisselt elke echo van kant.
+/// Benadering: geen modulatie, geen overgang bij tijdwissels; niet gemeten tegen Ableton.
+pub fn apply_delay(data: &[f32], rate: u32, p: &DelayParams) -> Vec<f32> {
+    let frames = data.len() / 2;
+    let len = |ms: f32| ((ms.clamp(1.0, 5000.0) / 1000.0 * rate as f32).round() as usize).max(1);
+    let (nl, nr) = (len(p.time_ms[0]), len(p.time_ms[1]));
+    let fb = p.feedback.clamp(0.0, 0.95);
+    let round = if p.ping_pong { nl + nr } else { nl.max(nr) };
+    // Aantal echo's tot −80 dB.
+    let repeats = if fb > 1e-4 { ((1e-4f32).ln() / fb.ln()).ceil() as usize + 1 } else { 1 };
+    let tail = (round * repeats).min(rate as usize * 12);
+    let mut filters: Vec<Biquad> = p
+        .filter
+        .map(|(lo, hi)| vec![Biquad::design(0, lo.clamp(20.0, 18_000.0) as f64, 0.0, 0.707, rate as f64), Biquad::design(1, hi.clamp(40.0, 20_000.0) as f64, 0.0, 0.707, rate as f64)])
+        .unwrap_or_default();
+    let wet = p.wet.clamp(0.0, 1.0);
+    let (mut ll, mut lr) = (vec![0.0f32; nl], vec![0.0f32; nr]);
+    let (mut pl, mut pr) = (0usize, 0usize);
+    let mut out = Vec::with_capacity((frames + tail) * 2);
+    for i in 0..frames + tail {
+        let (xl, xr) = if i < frames { (data[i * 2], data[i * 2 + 1]) } else { (0.0, 0.0) };
+        let (yl, yr) = (ll[pl], lr[pr]);
+        let (il, ir) = if p.ping_pong { (0.5 * (xl + xr) + fb * yr, fb * yl) } else { (xl + fb * yl, xr + fb * yr) };
+        let (mut il, mut ir) = (il as f64, ir as f64);
+        for f in &mut filters {
+            il = f.run(0, il);
+            ir = f.run(1, ir);
+        }
+        ll[pl] = il as f32;
+        lr[pr] = ir as f32;
+        pl = (pl + 1) % nl;
+        pr = (pr + 1) % nr;
+        out.push(xl * (1.0 - wet) + yl * wet);
+        out.push(xr * (1.0 - wet) + yr * wet);
+    }
+    let last = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-4).map_or(frames, |i| (i + 1).max(frames));
+    out.truncate(last * 2);
+    out
+}
+
+/// Ableton's Saturator, eenvoudig: Drive (dB) erin, een vaste kromme, Output (dB) eruit, Dry/Wet.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SaturatorParams {
+    pub drive_db: f32,
+    /// `false`: zachte kromme (tanh; voor Analog Clip, Soft Sine, Medium en Hard Curve);
+    /// `true`: harde begrenzing op 0 dBFS (Digital Clip).
+    pub hard: bool,
+    pub output_db: f32,
+    pub wet: f32,
+}
+
+/// Saturator op een stereobuffer. Niet-lineair: per klank vooraf rekenen is niet gelijk aan op de
+/// som van een spoor als klanken elkaar overlappen (benadering).
+pub fn apply_saturator(data: &mut [f32], p: &SaturatorParams) {
+    let drive = 10f32.powf(p.drive_db.clamp(-36.0, 36.0) / 20.0);
+    let out = 10f32.powf(p.output_db.clamp(-36.0, 36.0) / 20.0);
+    let wet = p.wet.clamp(0.0, 1.0);
+    for v in data.iter_mut() {
+        let x = *v * drive;
+        let y = if p.hard { x.clamp(-1.0, 1.0) } else { x.tanh() };
+        *v = *v * (1.0 - wet) + y * out * wet;
+    }
+}
+
+/// Eén tak van een [`SoundFx::Split`]: de keten, dan `level` (lineair) en `pan` (−1..1, zoals
+/// Ableton's panorama: de andere kant zachter).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Branch {
+    pub level: f32,
+    #[serde(default)]
+    pub pan: f32,
+    pub chain: Vec<SoundFx>,
+}
+
+/// Een bewerking die vooraf in een klank gerekend wordt, in volgorde. Lineaire stappen (EQ, galm,
+/// delay, versterking, takken) zijn gelijk aan Ableton op het hele spoor; de rest is benaderd.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SoundFx {
+    Eq(EqDevice),
+    Reverb(ReverbParams),
+    Delay(DelayParams),
+    Saturator(SaturatorParams),
+    /// Vaste versterking (lineair), bijv. een Utility op een returnspoor.
+    Gain(f32),
+    /// Volumeverloop (fader-automatisering): (seconde vanaf het begin van de klank, factor),
+    /// lineair ertussen; vóór het eerste en na het laatste punt blijft de waarde staan.
+    GainEnvelope(Vec<(f32, f32)>),
+    /// Parallelle stromen, opgeteld: bijv. de droge klank (met de effecten van de groep) plus
+    /// sends naar returnsporen met hun eigen keten. De staart van de langste tak telt.
+    Split(Vec<Branch>),
+}
+
+/// Waarde van een volumeverloop op tijd `t` (s).
+fn envelope_at(points: &[(f32, f32)], t: f32) -> f32 {
+    let Some(first) = points.first() else { return 1.0 };
+    if t <= first.0 {
+        return first.1;
+    }
+    for w in points.windows(2) {
+        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+        if t <= t1 {
+            return if t1 - t0 > 1e-9 { v0 + (v1 - v0) * (t - t0) / (t1 - t0) } else { v1 };
+        }
+    }
+    points.last().map_or(1.0, |p| p.1)
+}
+
+/// Een keten van [`SoundFx`] vooraf toepassen op een stereobuffer (L, R afwisselend). Het
+/// resultaat kan langer zijn dan de invoer (staart van galm en echo's).
+pub fn apply_chain(mut data: Vec<f32>, rate: u32, chain: &[SoundFx]) -> Vec<f32> {
+    for fx in chain {
+        data = match fx {
+            SoundFx::Eq(e) => {
+                e.apply(&mut data, rate);
+                data
+            }
+            SoundFx::Reverb(p) => apply_reverb(&data, rate, p),
+            SoundFx::Delay(p) => apply_delay(&data, rate, p),
+            SoundFx::Saturator(p) => {
+                apply_saturator(&mut data, p);
+                data
+            }
+            SoundFx::Gain(g) => {
+                data.iter_mut().for_each(|v| *v *= g);
+                data
+            }
+            SoundFx::GainEnvelope(points) => {
+                for (i, f) in data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let g = envelope_at(points, i as f32 / rate as f32);
+                    f[0] *= g;
+                    f[1] *= g;
+                }
+                data
+            }
+            SoundFx::Split(branches) => {
+                let mut sum: Vec<f32> = Vec::new();
+                for b in branches {
+                    let out = apply_chain(data.clone(), rate, &b.chain);
+                    if sum.len() < out.len() {
+                        sum.resize(out.len(), 0.0);
+                    }
+                    let pan = b.pan.clamp(-1.0, 1.0);
+                    let (l, r) = (b.level * (1.0 - pan).min(1.0), b.level * (1.0 + pan).min(1.0));
+                    for (s, o) in sum.as_chunks_mut::<2>().0.iter_mut().zip(out.as_chunks::<2>().0) {
+                        s[0] += o[0] * l;
+                        s[1] += o[1] * r;
+                    }
+                }
+                sum
+            }
+        };
+    }
+    data
 }
 
 /// Instellingen van Ableton's Limiter (de Gain-knop zit in [`BusStage::gain`]).
@@ -618,6 +793,86 @@ mod tests {
         let rms = |v: &[f32]| (v.iter().map(|x| (x * x) as f64).sum::<f64>() / v.len() as f64).sqrt();
         let ratio = rms(&all_wet[2400 * 2..4800 * 2]) / rms(&input[2400 * 2..]);
         assert!((0.3..3.0).contains(&ratio), "{ratio}");
+    }
+
+    fn impulse(frames: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; frames * 2];
+        v[0] = 1.0;
+        v[1] = 1.0;
+        v
+    }
+
+    #[test]
+    fn delay_repeats_with_feedback_and_rings_out() {
+        // 100 ms, terugkoppeling 0,5, volledig nat: echo's op 100, 200, 300 ms met 1, ½, ¼.
+        let p = DelayParams { time_ms: [100.0, 100.0], feedback: 0.5, wet: 1.0, ping_pong: false, filter: None };
+        let out = apply_delay(&impulse(480), RATE, &p);
+        let at = |ms: usize| out[ms * 48 * 2];
+        assert!(out[0].abs() < 1e-6, "geen droog signaal bij 100 % nat");
+        assert!((at(100) - 1.0).abs() < 1e-6 && (at(200) - 0.5).abs() < 1e-6 && (at(300) - 0.25).abs() < 1e-6);
+        // Staart tot de echo's onder −80 dB zijn: 0,5^14 ≈ −84 dB, dus ruim een seconde.
+        assert!(out.len() / 2 > RATE as usize, "{}", out.len());
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+        // Dry/Wet 0: de klank blijft gelijk en er komt geen staart bij.
+        let dry = apply_delay(&impulse(480), RATE, &DelayParams { wet: 0.0, ..p });
+        assert_eq!(dry, impulse(480));
+    }
+
+    #[test]
+    fn ping_pong_delay_alternates_sides() {
+        let p = DelayParams { time_ms: [50.0, 50.0], feedback: 0.5, wet: 1.0, ping_pong: true, filter: None };
+        let out = apply_delay(&impulse(10), RATE, &p);
+        let frame = |ms: usize| (out[ms * 48 * 2], out[ms * 48 * 2 + 1]);
+        // Mono in: eerste echo links (½ + ½ = 1), de tweede rechts met de terugkoppeling.
+        assert_eq!(frame(50), (1.0, 0.0));
+        assert_eq!(frame(100), (0.0, 0.5));
+        assert_eq!(frame(150), (0.25, 0.0));
+    }
+
+    #[test]
+    fn delay_filter_takes_low_tones_out_of_the_echoes() {
+        let p = DelayParams { time_ms: [10.0, 10.0], feedback: 0.0, wet: 1.0, ping_pong: false, filter: Some((500.0, 8000.0)) };
+        let low = apply_delay(&sine(60.0, 24_000, 0.5), RATE, &p);
+        let mid = apply_delay(&sine(2000.0, 24_000, 0.5), RATE, &p);
+        assert!(rms_db(&low[..48_000]) < rms_db(&mid[..48_000]) - 15.0);
+    }
+
+    #[test]
+    fn saturator_rounds_off_loud_peaks() {
+        let p = SaturatorParams { drive_db: 12.0, hard: false, output_db: 0.0, wet: 1.0 };
+        let mut v = vec![0.01f32, 0.5, -2.0];
+        apply_saturator(&mut v, &p);
+        // Zacht signaal: vrijwel ×4 (12 dB); luid signaal: nooit boven 1.
+        assert!((v[0] - 0.0398).abs() < 1e-3, "{v:?}");
+        assert!(v[1] < 1.0 && v[1] > 0.9 && v[2] >= -1.0 && v[2] < -0.99);
+        let mut h = vec![3.0f32, 0.2];
+        apply_saturator(&mut h, &SaturatorParams { drive_db: 0.0, hard: true, output_db: -6.0, wet: 1.0 });
+        assert!((h[0] - 0.501).abs() < 1e-3 && (h[1] - 0.1002).abs() < 1e-3, "{h:?}");
+    }
+
+    #[test]
+    fn split_adds_a_return_branch_to_the_dry_sound() {
+        // Droog (tak 1) + een send op −6 dB naar een return met 100 % natte delay, uiterst rechts.
+        let delay = DelayParams { time_ms: [20.0, 20.0], feedback: 0.0, wet: 1.0, ping_pong: false, filter: None };
+        let chain = [SoundFx::Split(vec![Branch { level: 1.0, pan: 0.0, chain: Vec::new() }, Branch { level: 0.5, pan: 1.0, chain: vec![SoundFx::Delay(delay)] }])];
+        let out = apply_chain(impulse(10), RATE, &chain);
+        assert_eq!((out[0], out[1]), (1.0, 1.0), "droog ongewijzigd");
+        let i = 20 * 48 * 2;
+        assert_eq!((out[i], out[i + 1]), (0.0, 0.5), "echo alleen rechts, op het send-niveau");
+        assert!(out.len() > 20 * 48 * 2, "de staart van de return-tak telt");
+    }
+
+    #[test]
+    fn gain_envelope_follows_the_fader_line() {
+        let data = vec![1.0f32; 2 * 48_000];
+        let out = apply_chain(data, RATE, &[SoundFx::GainEnvelope(vec![(0.25, 1.0), (0.75, 0.0)])]);
+        let at = |s: f32| out[(s * RATE as f32) as usize * 2];
+        assert_eq!(at(0.1), 1.0);
+        assert!((at(0.5) - 0.5).abs() < 1e-3);
+        assert_eq!(at(0.9), 0.0);
+        // Gewone versterking en een lege keten.
+        assert_eq!(apply_chain(vec![0.5, 0.5], RATE, &[SoundFx::Gain(0.5)]), vec![0.25, 0.25]);
+        assert_eq!(apply_chain(vec![0.5, 0.5], RATE, &[]), vec![0.5, 0.5]);
     }
 
     /// De Compressor uit Alone: drempel 0 dB, ratio 2, knie 6 dB, attack 2 ms, release 50 ms.
