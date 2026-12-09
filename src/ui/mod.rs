@@ -16,6 +16,7 @@ mod settings;
 mod studio;
 mod take;
 mod theme;
+mod updater;
 mod versions;
 
 use crate::audio::{AudioEngine, engine::output_device_names};
@@ -173,6 +174,8 @@ pub struct App {
     drawer: Option<drawing::DrawEditor>,
     /// Geïmporteerde Launchpad-projecten: bibliotheek, import, speler.
     projects: projects::ProjectsState,
+    /// Nieuwere versie op GitHub (controle bij het opstarten).
+    update: updater::UpdateState,
 }
 
 impl App {
@@ -253,6 +256,7 @@ impl App {
             profile_pick: None,
             pending_profile: None,
             projects: projects::ProjectsState::default(),
+            update: updater::UpdateState::start_check(&cc.egui_ctx),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
@@ -1240,6 +1244,7 @@ impl eframe::App for App {
         // Het menu klapt vloeiend in en uit (alleen pictogrammen geeft meer ruimte aan de rest).
         let target = if self.cfg.nav_compact { 84.0 } else { 260.0 };
         let nav_w = ctx.animate_value_with_time(egui::Id::unique("nav_width"), target, 0.16);
+        self.update_bar(ui);
         egui::Panel::left("nav").resizable(false).exact_size(nav_w).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP })).show(ui, |ui| {
             let compact = nav_w < 170.0;
             let side = if compact { 8 } else { 12 };

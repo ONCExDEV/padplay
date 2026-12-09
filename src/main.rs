@@ -13,6 +13,7 @@ mod logo;
 mod project;
 mod song;
 mod ui;
+mod update;
 mod util;
 
 use eframe::egui;
@@ -42,10 +43,23 @@ fn main() {
     let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {
         return;
     };
-    if lock.try_lock().is_err() {
+    // Net bijgewerkt: de oude versie sluit nog af; even op het slot wachten.
+    let after_update = args.iter().any(|a| a == update::AFTER_UPDATE);
+    let mut locked = lock.try_lock().is_ok();
+    if !locked && after_update {
+        for _ in 0..150 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if lock.try_lock().is_ok() {
+                locked = true;
+                break;
+            }
+        }
+    }
+    if !locked {
         focus_existing(TITLE);
         return;
     }
+    update::cleanup();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
