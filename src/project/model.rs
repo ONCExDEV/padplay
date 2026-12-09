@@ -226,6 +226,10 @@ pub struct LightClip {
     /// Max-device, die in Ableton ook niet met het tempo meegaan).
     #[serde(default, skip_serializing_if = "is_false")]
     pub follows_tempo: bool,
+    /// Neemt bij de start zijn lampjes over van andere lichtclips van dezelfde pad (de uit-golf
+    /// van een Resonator bij loslaten): die clips laten deze lampjes los en zetten ze niet meer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub takes_over: bool,
 }
 
 fn is_zero(v: &u32) -> bool {

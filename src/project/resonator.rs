@@ -1,24 +1,17 @@
 //! Resonator (Kaskobi): gegenereerde lichtpatronen rond de ingedrukte pad.
 //!
-//! PadPlay voert de Max-patch niet uit. De vorm komt uit de opgeslagen instellingen (welke
-//! richtingsknoppen aan staan); kleuren en tijden zijn gemeten in de MIDI-uitvoer van Ableton
-//! (opnames `ableton-main-out.mid` en `ableton-right-corner.mid`, 96 ticks per tel, 145 BPM) en
-//! in een schermopname. De regel die daaruit volgt:
+//! PadPlay voert de Max-patches niet uit; alles komt statisch uit de patch-JSON en de opgeslagen
+//! instellingen.
 //!
-//! - **De kleurfamilie hangt af van de pad die het effect start**, niet van het exemplaar (alle
-//!   exemplaren hebben dezelfde instellingen): een start in de linkerhelft (kolom 1–4) geeft cyaan,
-//!   in de rechterhelft (kolom 5–8) geel. Alle pads van één effect krijgen de familie van de start,
-//!   ook als ze in de andere helft liggen (lijn vanaf noot 67 tot in de rechterhelft: cyaan).
-//! - **De vorm bepaalt de reeks**: lijn en losse puls lopen door een lange reeks van zeven kleuren,
-//!   het kruis door een korte reeks van vier (licht → vol → donker van dezelfde tint).
-//! - Vormen:
-//!   - geen richting: alleen de pad zelf;
-//!   - richtingen 8 en 9: lijn vanaf de pad naar links en rechts, één stap per kleurstap;
-//!   - richtingen 8, 9, 10 en 11: kruis. Gemeten links: de armen lopen vanaf afstand 7 naar de pad
-//!     toe, de pad als laatste. Gemeten rechts: de pad zelf, één kleurstap later de vier buren.
-//!
-//! Voor v3.0 blijven andere richtingscombinaties en afwijkende tabellen open. Het aparte
-//! v3.0.1-profiel gebruikt de opgeslagen kleuren, richtingen en gesynchroniseerde snelheden.
+//! - **v3.0 en v3.0.1** zijn dezelfde patch met andere parameternamen (zie [`Names`]). Eén model
+//!   ([`SyncedGradient`]) bootst beide na: richtingen, ruit, vierkant en cirkel, naar buiten of
+//!   naar binnen, met het opgeslagen palet en de opgeslagen tijden.
+//! - Voor v3.0 bestaan opnames uit Ableton (`ableton-main-out.mid` en
+//!   `ableton-right-corner.mid`, xenogenesis, 96 ticks per tel, 145 BPM). Het model met de
+//!   opgeslagen instellingen van die exemplaren geeft dezelfde kleuren, starttijden en herhaling
+//!   (NoteOnLoop). Alleen het laatste "uit" komt in Ableton ongeveer 22 ms later dan de patch
+//!   voorspelt; dat is voor v3.0 als gemeten vertraging overgenomen ([`V30_OFF_LAG_US`]).
+//! - v1.0 ([`Ripple`]) en v2.0 ([`Sweep`]) hebben een eigen patch.
 
 use super::executor::PaletteSequence;
 use super::kaskobi;
@@ -36,21 +29,14 @@ pub const TPB: u16 = 192;
 /// zoals ze in alle zeven exemplaren in xenogenesis en alle 45 in Bilewater staan.
 const DEFAULT_TABLES: u64 = 0x9c20_3afb_9665_624e;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Shape {
-    /// Geen richting: alleen de pad zelf.
-    Single,
-    /// Lijn vanaf de pad naar links en rechts.
-    Lines,
-    /// Eén horizontale pijl. Links = aflopende kolomnummers.
-    Horizontal { left: bool },
-    /// Kruis (rij en kolom van de pad).
-    Cross,
-}
+/// Gemeten in de v3.0-opnames: het laatste "uit" van een kleurronde komt 3–6 tick (96 per tel,
+/// 145 BPM), gemiddeld ongeveer 5 tick = 21,5 ms, later dan het eind van de ronde. Een herstart
+/// van de ronde (NoteOnLoop) heeft die vertraging niet. De patch verklaart het niet.
+const V30_OFF_LAG_US: u32 = 21_500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Resonator {
-    V30(Shape),
+    V30(SyncedGradient),
     V301(SyncedGradient),
     V1(Ripple),
     V2(Sweep),
@@ -412,24 +398,112 @@ impl Sweep {
     }
 }
 
-/// v3.0.1-patronen op één Launchpad: richtingen, ruit en cirkel, naar buiten of naar binnen,
-/// met het opgeslagen palet en de opgeslagen tijden.
+/// v3.0- en v3.0.1-patronen op één Launchpad: richtingen, ruit, vierkant en cirkel, naar buiten
+/// of naar binnen, met het opgeslagen palet en de opgeslagen tijden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SyncedGradient {
     directions: u8,
     diamond: bool,
     circle: bool,
+    /// `Square` (`p Square`): ring k = alle pads op Chebyshev-afstand k.
+    square: bool,
     /// `NoteOnStyle` "Inwards": de verste stap eerst, de pad zelf als laatste.
     inwards: bool,
     /// `NoteOffStyle`: richting van de uit-golf na een noot-uit (zelfde vormen en spreiding).
     off_inwards: bool,
     steps: u8,
+    /// `AutoStep` (`p GetDistenceFromEdge`): het aantal stappen per pad tot de rand.
+    auto_steps: bool,
+    /// `LPEdges`: ook de randknoppen (anders alleen noten 36–99, `split 36 99`).
+    edges: bool,
+    /// `ColourMode` 0: de golfnoten gaan zonder `p Colour` naar `midiformat`; de aanslag is de kleur.
+    pass_through: bool,
+    /// `TriggerMode` 1 (`p PressBehaviour`): een noot-uit van de golf wordt een noot-aan met
+    /// aanslag 127 en de makenote-duur.
+    retrigger: bool,
+    /// `InputMode` "Hold": de noot-uit komt bij loslaten (anders na de makenote-duur).
+    hold: bool,
+    /// `NoteOnLoop`: een ronde begint opnieuw zolang het lampje actief is (`ActiveButtons`).
+    looped: bool,
     spread: Timing,
     color_step: Timing,
+    /// Makenote-duur (`TimeMode1`), alleen gelezen als hij iets uitmaakt.
+    length: Option<Timing>,
     colors: [u8; 16],
     color_count: u8,
-    repeat: Repeat,
+    /// Vertraging van het laatste "uit" van een ronde (alleen v3.0, gemeten).
+    off_lag: Timing,
+    v30: bool,
 }
+
+/// Parameternamen van v3.0.1 en v3.0 (dezelfde patch). `blob` staat in de opgeslagen
+/// toestand van het device, de rest in de Live-parameters.
+struct Names {
+    position: &'static str,
+    colour_mode: &'static str,
+    auto_step: &'static str,
+    edges: &'static str,
+    trigger: &'static str,
+    square: &'static str,
+    off_style: &'static str,
+    on_style: &'static str,
+    input_mode: &'static str,
+    on_loop: &'static str,
+    circle: &'static str,
+    diamond: &'static str,
+    /// In de volgorde van [`DIRECTIONS`].
+    directions: [&'static str; 8],
+    colour_steps: &'static str,
+    steps: &'static str,
+    /// (schakelaar, ms-vak, notenwaarde) van de drie timingblokken (bpatcher obj-41, obj-42, obj-109).
+    spread: (&'static str, &'static str, &'static str),
+    colour: (&'static str, &'static str, &'static str),
+    length: (&'static str, &'static str, &'static str),
+}
+
+const V301_NAMES: Names = Names {
+    position: "Launchpad Position",
+    colour_mode: "ColourMode",
+    auto_step: "AutoStep",
+    edges: "LPEdges",
+    trigger: "TriggerMode",
+    square: "Square",
+    off_style: "NoteOffStyle",
+    on_style: "NoteOnStyle",
+    input_mode: "InputMode",
+    on_loop: "NoteOnLoop",
+    circle: "Circle",
+    diamond: "Diamond",
+    directions: ["Left", "Right", "Up", "Down", "UpLeft", "UpRight", "DownLeft", "DownRight"],
+    colour_steps: "ColourSteps",
+    steps: "Steps",
+    spread: ("live.text[40]", "TimeMode3ms", "TimeMode3sync"),
+    colour: ("live.text[42]", "TimeMode2ms", "TimeMode2sync"),
+    length: ("TimeMode1", "TimeMode1ms", "TimeMode1sync"),
+};
+
+/// v3.0: `parameter_longname` per object, uit de patch gelezen (bijv. `lppos` = `live.numbox[1]`,
+/// `left` = `pictctrl[8]`, `NoteOnLoop`-knop obj-365 = `live.text[34]`).
+const V30_NAMES: Names = Names {
+    position: "live.numbox[1]",
+    colour_mode: "live.text[33]",
+    auto_step: "live.text[43]",
+    edges: "live.text[41]",
+    trigger: "live.text[60]",
+    square: "pictctrl[12]",
+    off_style: "live.text[62]",
+    on_style: "live.text[61]",
+    input_mode: "live.text[3]",
+    on_loop: "live.text[34]",
+    circle: "pictctrl[13]",
+    diamond: "pictctrl[15]",
+    directions: ["pictctrl[8]", "pictctrl[9]", "pictctrl[11]", "pictctrl[10]", "pictctrl[3]", "pictctrl[5]", "pictctrl[6]", "pictctrl[4]"],
+    colour_steps: "live.numbox[40]",
+    steps: "live.numbox",
+    spread: ("live.text[40]", "live.numbox[42]", "live.numbox[41]"),
+    colour: ("live.text[42]", "live.numbox[47]", "live.numbox[46]"),
+    length: ("live.text[39]", "live.numbox[44]", "live.numbox[43]"),
+};
 
 /// Een tijd uit een timingblok van de patch: `Time` (ms-vak) of `Sync` (notenwaarde).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -447,16 +521,6 @@ impl Timing {
     }
 }
 
-/// `NoteOnLoop`: de kleurreeks van een lampje begint opnieuw zolang zijn eigen pad actief is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Repeat {
-    Once,
-    /// `InputMode` "Hold": actief zolang de pad wordt vastgehouden.
-    WhileHeld,
-    /// `InputMode` "Time": actief gedurende de makenote-tijd.
-    For(Timing),
-}
-
 /// Opgeslagen waarde van een `live.numbox` met bereik 10–60000 ms en exponent 10. Live bewaart
 /// de lineaire stand van de knop; de standaardwaarde 100 ms staat er als 31320,877.
 fn exponential_ms(saved: f64) -> Option<f64> {
@@ -467,127 +531,254 @@ const DIRECTIONS: [(&str, i16, i16); 8] = [("Left", -1, 0), ("Right", 1, 0), ("U
 
 impl Resonator {
     pub fn from_device(name: &str, device: Node<'_>) -> Option<Self> {
+        Self::read(name, device).ok()
+    }
+
+    /// Zoals [`Resonator::from_device`], met bij een weigering de reden in gewone taal.
+    pub fn read(name: &str, device: Node<'_>) -> Result<Self, &'static str> {
         let b = kaskobi::blob(device);
-        if name.eq_ignore_ascii_case("Resonator v3.0.1") {
-            return SyncedGradient::from_device(&b, device).map(Self::V301);
-        }
         let plain = name.replace('+', " ");
+        if plain.eq_ignore_ascii_case("Resonator v3.0.1") {
+            return SyncedGradient::from_device(&b, device, &V301_NAMES).map(Self::V301);
+        }
         if plain.eq_ignore_ascii_case("Resonator v1.0") {
-            return Ripple::from_device(&b, device).map(Self::V1);
+            return Ripple::from_device(&b, device).map(Self::V1).ok_or("afwijkende tabellen of instellingen van Resonator v1.0");
         }
         if plain.eq_ignore_ascii_case("Resonator v2.0") {
-            return Sweep::from_device(&b, device).map(Self::V2);
+            return Sweep::from_device(&b, device).map(Self::V2).ok_or("alleen menu First, geen Inverse, Time en Gradients met losse rechte richtingen worden nagebootst");
         }
-        shape(name, &b).ok().map(Self::V30)
+        let lower = plain.to_ascii_lowercase();
+        if lower.contains("resonator v3.0") && !lower.contains("v3.0.") {
+            if b.as_object().is_none() {
+                return Err("geen opgeslagen instellingen");
+            }
+            if tables_hash(&b) != DEFAULT_TABLES {
+                return Err("afwijkende kleur- of vormtabellen");
+            }
+            return SyncedGradient::from_device(&b, device, &V30_NAMES).map(Self::V30);
+        }
+        Err("onbekende Resonator-versie")
     }
 
-    /// Lichtclips voor één pad bij het projecttempo.
-    pub fn make_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
+    /// Lichtclips bij het indrukken van één pad bij het projecttempo. `velocity`: de aanslag die
+    /// de Resonator binnenkrijgt (alleen van belang als de golf de aanslag als kleur doorgeeft).
+    pub fn make_clips(self, note: u8, velocity: u8, bpm: f64) -> Vec<LightClip> {
         match self {
-            Self::V30(shape) => clip(shape, note).into_iter().collect(),
-            Self::V301(config) => config.make_clips(note, bpm),
-            Self::V1(_) | Self::V2(_) => self.note_clip(note, bpm, None).into_iter().collect(),
+            Self::V30(config) | Self::V301(config) => config.make_clips(note, velocity, bpm),
+            Self::V1(_) | Self::V2(_) => self.note_clip(note, velocity, bpm, None).into_iter().collect(),
         }
     }
 
-    /// v1.0 en v2.0 sturen noten uit: een Iris erna kleurt ze. `None` voor de andere versies.
-    pub(super) fn note_clip(self, note: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+    /// Lichtclips bij het loslaten (de uit-golf van v3.0/v3.0.1 met `InputMode` Hold, als die
+    /// iets aan de lampjes doet). Ze nemen hun lampjes over van de clip van de druk.
+    pub fn release_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
+        match self {
+            Self::V30(config) | Self::V301(config) => config.release_clips(note, bpm),
+            Self::V1(_) | Self::V2(_) => Vec::new(),
+        }
+    }
+
+    /// Resonators die noten uitsturen: een Iris erna kleurt ze. `None` voor de andere.
+    pub(super) fn note_clip(self, note: u8, velocity: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
         match self {
             Self::V1(ripple) => ripple.clip(note, bpm, iris),
             Self::V2(sweep) => sweep.clip(note, bpm, iris),
+            Self::V30(config) | Self::V301(config) if config.sends_notes() => config.note_clip(note, velocity, bpm, iris),
             _ => None,
         }
     }
 
     /// Stuurt deze Resonator noten uit (die een Iris of Velocity erna nog kan omvormen)?
     pub fn sends_notes(self) -> bool {
-        matches!(self, Self::V1(_) | Self::V2(_))
+        match self {
+            Self::V1(_) | Self::V2(_) => true,
+            Self::V30(config) | Self::V301(config) => config.sends_notes(),
+        }
     }
 }
 
 impl SyncedGradient {
-    fn from_device(blob: &Value, device: Node<'_>) -> Option<Self> {
+    fn from_device(blob: &Value, device: Node<'_>, names: &Names) -> Result<Self, &'static str> {
+        const UNKNOWN: &str = "onbekende of ongeldige instelling";
         let param = |name: &str| kaskobi::param(device, name);
         let saved = |name| kaskobi::blob_num(blob, name);
-        if saved("Launchpad Position") != Some(13.0) || saved("Device") != Some(0.0) || param("ColourMode") != Some(1.0) {
-            return None;
-        }
-        if ["AutoStep", "LPEdges", "TriggerMode"].iter().any(|name| param(name) != Some(0.0)) || ["Square", "SingleLED", "pictctrl[16]"].iter().any(|name| saved(name) != Some(0.0)) {
-            return None;
-        }
-        let switch = |n: Option<f64>| match n? {
-            0.0 => Some(false),
-            1.0 => Some(true),
-            _ => None,
+        let switch = |n: Option<f64>| match n {
+            Some(0.0) => Ok(false),
+            Some(1.0) => Ok(true),
+            _ => Err(UNKNOWN),
         };
+        // `p PositionCorrection` telt de positie in een 5×5-opstelling (13 = midden) op bij de
+        // coördinaten en bij de grenzen van de generatoren; daarbuiten hangt het af van hoe Max'
+        // `table` een index buiten bereik behandelt. Niet eenduidig.
+        if saved(names.position) != Some(13.0) {
+            return Err("Launchpad Position is niet 13 (midden): verschoven coördinaten in een opstelling met meer Launchpads worden niet nagebootst");
+        }
+        // `live.menu` Device: 0 = Launchpad; Extended, Piano en Raw MIDI gebruiken een andere
+        // indeling (`---ResonatorMode`).
+        if saved("Device") != Some(0.0) {
+            return Err("Device is niet Launchpad (Launchpad Extended, Piano of Raw MIDI)");
+        }
+        // Menu's in de timingblokken.
+        if ["umenu[2]", "umenu[3]", "umenu[4]"].iter().any(|k| saved(k).is_some_and(|v| v != 0.0)) {
+            return Err("afwijkende menu-instelling in een timingblok");
+        }
+        // `SingleLED` en `pictctrl[16]` (v3.0: `pictctrl[17]`, `pictctrl[16]`) hebben in de patch
+        // geen patchkabels: ze veranderen niets aan de uitvoer en worden niet gelezen.
+        let pass_through = !switch(param(names.colour_mode))?;
+        let retrigger = switch(param(names.trigger))?;
+        let auto_steps = switch(param(names.auto_step))?;
+        let edges = switch(param(names.edges))?;
         // Een noot-uit (aanslag 0) loopt als eigen golf door dezelfde generatoren, in de richting
         // van `NoteOffStyle`. In `p Colour` valt die golf weg; hij zet alleen per lampje
         // `ActiveButtons` op 0, en dat telt alleen voor de lus (`NoteOnLoop`).
-        let off_inwards = switch(param("NoteOffStyle"))?;
-        let inwards = switch(param("NoteOnStyle"))?;
-        let hold = switch(param("InputMode"))?;
-        let looped = switch(param("NoteOnLoop"))?;
-        let circle = switch(saved("Circle"))?;
+        let off_inwards = switch(param(names.off_style))?;
+        let inwards = switch(param(names.on_style))?;
+        let hold = switch(param(names.input_mode))?;
+        let looped = switch(param(names.on_loop))?;
+        let circle = switch(saved(names.circle))?;
+        let square = switch(saved(names.square))?;
+        let diamond = switch(saved(names.diamond))?;
         let mut directions = 0;
-        for (i, (name, _, _)) in DIRECTIONS.iter().enumerate() {
-            match saved(name)? {
-                0.0 => {}
-                1.0 => directions |= 1 << i,
-                _ => return None,
+        for (i, name) in names.directions.iter().enumerate() {
+            if switch(saved(name))? {
+                directions |= 1 << i;
             }
         }
-        let diamond = switch(saved("Diamond"))?;
-        let integer = |n: f64, max: u8| (n.fract() == 0.0 && (0.0..=f64::from(max)).contains(&n)).then_some(n as u8);
-        // De genummerde kleurvakken in de patch lopen van nu1 tot nu16. De tabel in de
-        // BlobSlot kan achterlopen op de actuele automatable parameters in de Live Set.
-        let color_fields = [33, 21, 32, 31, 30, 20, 29, 28, 27, 19, 18, 17, 37, 36, 35, 34];
-        let color_count = integer(param("ColourSteps")?, 16)?;
-        let steps = integer(param("Steps")?, 64)?;
-        if color_count == 0 || steps == 0 {
-            return None;
+        let integer = |n: Option<f64>, max: u8| n.filter(|n| n.fract() == 0.0 && (0.0..=f64::from(max)).contains(n)).map(|n| n as u8).ok_or(UNKNOWN);
+        // Met AutoStep zet de patch het aantal stappen per pad; het vak telt dan niet.
+        let steps = if auto_steps { 0 } else { integer(param(names.steps), 64)? };
+        if steps == 0 && !auto_steps {
+            return Err(UNKNOWN);
         }
+        // De genummerde kleurvakken in de patch lopen van nu1 tot nu16 (in v3.0 en v3.0.1 dezelfde
+        // namen). De tabel in de BlobSlot kan achterlopen op de actuele automatable parameters.
+        let color_fields = [33, 21, 32, 31, 30, 20, 29, 28, 27, 19, 18, 17, 37, 36, 35, 34];
         let mut colors = [0; 16];
-        for (color, field) in colors.iter_mut().zip(color_fields).take(usize::from(color_count)) {
-            *color = integer(kaskobi::param(device, &format!("live.numbox[{field}]"))?, 127)?;
+        let mut color_count = 0;
+        if !pass_through {
+            color_count = integer(param(names.colour_steps), 16)?;
+            if color_count == 0 {
+                return Err(UNKNOWN);
+            }
+            for (color, field) in colors.iter_mut().zip(color_fields).take(usize::from(color_count)) {
+                *color = integer(kaskobi::param(device, &format!("live.numbox[{field}]")), 127)?;
+            }
         }
         // Drie timingblokken in de patch (bpatcher obj-41, obj-42, obj-109): de schakelaar kiest
         // met 0 ("Time") het ms-vak en met 1 de notenwaarde `(60000/tempo)/(deling/4)`.
-        let timing = |toggle: &str, ms: &str, sync: &str| match switch(param(toggle))? {
-            false => Some(Timing::Micros((exponential_ms(param(ms)?)? * 1000.0).round() as u32)),
-            true => {
-                let divisions = [128, 64, 48, 32, 24, 16, 12, 8, 4, 2, 1];
-                let index = usize::from(integer(param(sync)?, 10)?);
-                Some(Timing::Ticks(4 * u32::from(TPB) / divisions[index]))
+        let timing = |(toggle, ms, sync): (&str, &str, &str)| -> Result<Timing, &'static str> {
+            match switch(param(toggle))? {
+                false => Ok(Timing::Micros((param(ms).and_then(exponential_ms).ok_or(UNKNOWN)? * 1000.0).round() as u32)),
+                true => {
+                    let divisions = [128, 64, 48, 32, 24, 16, 12, 8, 4, 2, 1];
+                    let index = usize::from(integer(param(sync), 10)?);
+                    Ok(Timing::Ticks(4 * u32::from(TPB) / divisions[index]))
+                }
             }
         };
-        let spread = timing("live.text[40]", "TimeMode3ms", "TimeMode3sync")?;
-        let color_step = timing("live.text[42]", "TimeMode2ms", "TimeMode2sync")?;
-        let repeat = match (looped, hold) {
-            (false, _) => Repeat::Once,
-            (true, true) => Repeat::WhileHeld,
-            (true, false) => Repeat::For(timing("TimeMode1", "TimeMode1ms", "TimeMode1sync")?),
-        };
-        // Naar binnen zonder vorm: niet nagebootst.
-        if inwards && directions == 0 && !diamond && !circle {
-            return None;
-        }
-        Some(Self { directions, diamond, circle, inwards, off_inwards, steps, spread, color_step, colors, color_count, repeat })
+        let spread = timing(names.spread)?;
+        let color_step = if pass_through { Timing::Ticks(1) } else { timing(names.colour)? };
+        // De makenote-duur: de noot-uit bij `Time`, en de duur van een omgezette noot-uit
+        // (`TriggerMode`). Zonder lus, zonder omzetten en in de kleurstand maakt hij niets uit.
+        let needs_length = (!hold && (looped || pass_through || retrigger)) || retrigger;
+        let length = if needs_length { Some(timing(names.length)?) } else { None };
+        let off_lag = Timing::Micros(if names.position == V30_NAMES.position { V30_OFF_LAG_US } else { 0 });
+        Ok(Self {
+            directions,
+            diamond,
+            circle,
+            square,
+            inwards,
+            off_inwards,
+            steps,
+            auto_steps,
+            edges,
+            pass_through,
+            retrigger,
+            hold,
+            looped,
+            spread,
+            color_step,
+            length,
+            colors,
+            color_count,
+            off_lag,
+            v30: names.position == V30_NAMES.position,
+        })
     }
 
     /// Stand van de lus voor het rapport: geen, met de makenote-tijd, of tijdens vasthouden.
     pub fn loop_label(self) -> &'static str {
-        match self.repeat {
-            Repeat::Once => "eenmalig",
-            Repeat::For(_) => "herhalend, tijd",
-            Repeat::WhileHeld => "herhalend",
+        match (self.looped && !self.pass_through, self.hold) {
+            (false, _) => "eenmalig",
+            (true, false) => "herhalend, tijd",
+            (true, true) => "herhalend",
         }
+    }
+
+    /// Vorm voor het rapport (de namen die PadPlay voor v3.0 al gebruikte).
+    pub fn shape_label(self) -> &'static str {
+        const LEFT_RIGHT: u8 = 0b11;
+        const CROSS: u8 = 0b1111;
+        let shapes = self.diamond || self.circle || self.square;
+        match self.directions {
+            _ if shapes => "vorm",
+            0 => "puls",
+            LEFT_RIGHT => "lijn",
+            CROSS => "kruis",
+            d if d.count_ones() == 1 => "één richting",
+            _ => "richtingen",
+        }
+    }
+
+    /// Bijzondere standen voor het rapport, in gewone taal.
+    pub fn extras(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.pass_through {
+            out.push("aanslag als kleur");
+        }
+        if self.retrigger {
+            out.push("noot-uit start opnieuw");
+        }
+        if self.square {
+            out.push("vierkant");
+        }
+        if self.auto_steps {
+            out.push("stappen tot de rand");
+        }
+        if self.edges {
+            out.push("randknoppen");
+        }
+        out
+    }
+
+    /// Stuurt de golf noten met de binnenkomende aanslag uit (`ColourMode` 0), zodat een Iris
+    /// erna ze kleurt? Alleen bij `Time`: bij `Hold` hangt de uit-golf aan het loslaten.
+    fn sends_notes(self) -> bool {
+        self.pass_through && !self.hold
+    }
+
+    /// Aantal stappen voor een golf vanaf `origin`. Met AutoStep (`p GetDistanceFromEdge`): het
+    /// grootste van x+1 (links), 10−x (rechts), 10−y (omhoog) en y+1 (omlaag), alleen voor de
+    /// assen die `p AxisMeasurement` openzet (een richting erlangs, of cirkel, ruit of vierkant).
+    fn steps_at(self, origin: Pad) -> u8 {
+        if !self.auto_steps {
+            return self.steps;
+        }
+        let on = |bits: &[usize]| bits.iter().any(|&i| self.directions & (1 << i) != 0) || self.diamond || self.circle || self.square;
+        let (x, y) = (origin.x % 10, origin.y % 10);
+        [(on(&[0, 4, 6]), x + 1), (on(&[1, 5, 7]), 10 - x), (on(&[2, 4, 5]), 10 - y), (on(&[3, 6, 7]), y + 1)].iter().filter(|(open, _)| *open).map(|&(_, d)| d).max().unwrap_or(0)
     }
 
     /// Stapnummers van de generatoren die dit lampje raken (de pad zelf is stap 0). Ringen van
     /// de cirkel overlappen (`(k-0,75)² < afstand² < (k+0,75)²`), dus een lampje kan vaker starten.
-    fn distances(self, dx: i16, dy: i16) -> Vec<i16> {
+    /// Naar buiten geeft `p Single` de pad zelf altijd; naar binnen komt hij alleen uit de
+    /// generatoren van een gekozen vorm (`p InvLeft` …), als laatste stap.
+    fn distances(self, dx: i16, dy: i16, steps: u8, inwards: bool) -> Vec<i16> {
+        let steps = i16::from(steps);
+        let shapes = self.directions != 0 || self.diamond || self.circle || self.square;
         if (dx, dy) == (0, 0) {
-            return vec![0];
+            return if !inwards || (shapes && steps > 0) { vec![0] } else { Vec::new() };
         }
         let mut out = Vec::new();
         let radius = dx.abs().max(dy.abs());
@@ -597,12 +788,151 @@ impl SyncedGradient {
         if self.diamond {
             out.push(dx.abs() + dy.abs());
         }
+        // `p Square`: |dx| = k en |dy| ≤ k, of |dy| = k en |dx| ≤ k (de hoeken twee keer, op
+        // hetzelfde moment).
+        if self.square {
+            out.push(radius);
+        }
         if self.circle {
             let r2 = f64::from(dx * dx + dy * dy);
-            out.extend((1..i16::from(self.steps)).filter(|&k| (f64::from(k) - 0.75).powi(2) < r2 && r2 < (f64::from(k) + 0.75).powi(2)));
+            out.extend((1..steps).filter(|&k| (f64::from(k) - 0.75).powi(2) < r2 && r2 < (f64::from(k) + 0.75).powi(2)));
         }
-        out.retain(|&d| d < i16::from(self.steps));
+        out.retain(|&d| d < steps);
         out
+    }
+
+    /// Per lampje van een golf vanaf `note`: (noot, vertragingen van de aan-golf, vertragingen van
+    /// de uit-golf), in ticks van [`TPB`]. Zonder `LPEdges` alleen noten 36–99 (`split 36 99`),
+    /// met `LPEdges` ook de randknoppen die de tabel van `p XYtonote` kent en PadPlay kan tonen.
+    fn wave(self, note: u8, bpm: f64) -> Vec<(u8, Vec<u64>, Vec<u64>)> {
+        // `p notetoXY` (`table[8]`) kent ook de randknoppen als startpunt.
+        let Some(origin) = note_to_pad(note) else { return Vec::new() };
+        if !(bpm.is_finite() && bpm > 0.0) {
+            return Vec::new();
+        }
+        let steps = self.steps_at(origin);
+        let spread = self.spread.ticks(bpm);
+        let delay = |d: i16, inwards: bool| (f64::from(if inwards { i16::from(steps) - 1 - d } else { d }) * spread).round().clamp(0.0, 1e9) as u64;
+        let targets: Vec<u8> = if self.edges { (0..=9u8).flat_map(|y| (0..=9u8).filter_map(move |x| pad_to_note(Pad::new(x, y)))).collect() } else { (36..=99).collect() };
+        let mut leds = Vec::new();
+        for target in targets {
+            let pad = note_to_pad(target).unwrap();
+            let (dx, dy) = (i16::from(pad.x) - i16::from(origin.x), i16::from(pad.y) - i16::from(origin.y));
+            let mut on: Vec<u64> = self.distances(dx, dy, steps, self.inwards).iter().map(|&d| delay(d, self.inwards)).collect();
+            if on.is_empty() {
+                continue;
+            }
+            on.sort_unstable();
+            on.dedup();
+            let off = self.distances(dx, dy, steps, self.off_inwards).iter().map(|&d| delay(d, self.off_inwards)).collect();
+            leds.push((target, on, off));
+        }
+        leds
+    }
+
+    /// Kleurrondes van één lampje volgens `p Colour`: elke start begint de reeks opnieuw. Aan het
+    /// eind van een ronde begint hij opnieuw als `NoteOnLoop` aan staat en het lampje actief is
+    /// (geen `deacts` tussen de start en het eind; `None` = altijd actief, zolang vastgehouden),
+    /// anders gaat het lampje uit. Niets op of na `cut`.
+    fn rounds(self, starts: &[u64], deacts: Option<&[u64]>, cut: u64, bpm: f64, put: &mut impl FnMut(u64, u8)) {
+        /// Rondes per start: daarna gaat het lampje uit (een lus van 60 s met rondes van 10 ms
+        /// zou anders tienduizenden gebeurtenissen geven).
+        const MAX_ROUNDS: u32 = 256;
+        let step = self.color_step.ticks(bpm).round().clamp(1.0, 1e9) as u64;
+        let lag = self.off_lag.ticks(bpm).round().clamp(0.0, 1e9) as u64;
+        let colors = &self.colors[..usize::from(self.color_count)];
+        let pass = step * colors.len() as u64;
+        for (j, &start) in starts.iter().enumerate() {
+            let until = starts.get(j + 1).copied().unwrap_or(u64::MAX).min(cut);
+            let (mut begin, mut rounds) = (start, 1);
+            loop {
+                for (i, &color) in colors.iter().enumerate() {
+                    let t = begin + i as u64 * step;
+                    if t < until {
+                        put(t, color);
+                    }
+                }
+                let end = begin + pass;
+                if end >= until {
+                    break;
+                }
+                let active = self.looped && deacts.is_none_or(|d| !d.iter().any(|t| (start..=end).contains(t)));
+                if active && rounds < MAX_ROUNDS {
+                    begin = end;
+                    rounds += 1;
+                } else {
+                    if end + lag < until {
+                        put(end + lag, 0);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Wat de golf per lampje uitstuurt (`p PressBehaviour`), in ticks na de druk: (activeringen,
+    /// deactiveringen, aanslag per moment). `Time`: de noot-uit komt na de makenote-duur `D`.
+    /// Een uit-golf die het lampje na `o` bereikt, geeft op `D+o` een noot-uit, of met
+    /// `TriggerMode` een noot-aan 127 op `D+o` en een noot-uit op `2D+o`.
+    fn timed_messages(self, on: &[u64], off: &[u64], velocity: u8, bpm: f64) -> Vec<(u64, u8)> {
+        let d = self.length.map_or(0, |l| l.ticks(bpm).round().clamp(0.0, 1e9) as u64);
+        let mut out: Vec<(u64, u8)> = on.iter().map(|&s| (s, velocity)).collect();
+        for &o in off {
+            if self.retrigger {
+                out.extend([(d + o, 127), (2 * d + o, 0)]);
+            } else {
+                out.push((d + o, 0));
+            }
+        }
+        out
+    }
+
+    /// Wat de uit-golf bij loslaten per lampje uitstuurt, in ticks na het loslaten.
+    fn release_messages(self, off: &[u64], bpm: f64) -> Vec<(u64, u8)> {
+        let d = self.length.map_or(0, |l| l.ticks(bpm).round().clamp(0.0, 1e9) as u64);
+        off.iter().flat_map(|&o| if self.retrigger { vec![(o, 127), (o + d, 0)] } else { vec![(o, 0)] }).collect()
+    }
+
+    /// Lichtclip van noten (aanslag = kleur, of de kleurreeks van een Iris erna).
+    fn note_render(self, name: String, messages: Vec<(u8, u64, u8)>, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        let ms = |t: u64| t as f64 * 60_000.0 / (bpm * f64::from(TPB));
+        render(name, messages.into_iter().map(|(n, t, v)| (n, ms(t), v)), bpm, iris)
+    }
+
+    /// `ColourMode` 0 bij `Time`: de noten van de golf, voor een Iris erna of als eigen kleur.
+    fn note_clip(self, note: u8, velocity: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        let messages = self.wave(note, bpm).into_iter().flat_map(|(n, on, off)| self.timed_messages(&on, &off, velocity, bpm).into_iter().map(move |(t, v)| (n, t, v))).collect();
+        self.note_render(format!("{} {note}", self.title()), messages, bpm, iris)
+    }
+
+    fn title(self) -> &'static str {
+        if self.v30 { "Resonator v3.0" } else { "Resonator v3.0.1" }
+    }
+
+    /// Clips bij het loslaten (`Hold`): alleen als de uit-golf iets zichtbaars doet, namelijk bij
+    /// `ColourMode` 0 (de aanslag 0 zet het lampje uit) of `TriggerMode` 1 (een nieuwe ronde).
+    fn release_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
+        if !self.hold || !(self.pass_through || self.retrigger) {
+            return Vec::new();
+        }
+        let wave = self.wave(note, bpm);
+        let clip = if self.pass_through {
+            let messages = wave.into_iter().flat_map(|(n, _, off)| self.release_messages(&off, bpm).into_iter().map(move |(t, v)| (n, t, v))).collect();
+            self.note_render(format!("{} {note} los", self.title()), messages, bpm, None)
+        } else {
+            let mut events = Vec::new();
+            for (n, _, off) in wave {
+                let messages = self.release_messages(&off, bpm);
+                let mut starts: Vec<u64> = messages.iter().filter(|m| m.1 != 0).map(|m| m.0).collect();
+                starts.sort_unstable();
+                starts.dedup();
+                let deacts: Vec<u64> = messages.iter().filter(|m| m.1 == 0).map(|m| m.0).collect();
+                self.rounds(&starts, Some(&deacts), u64::MAX, bpm, &mut |t, color| events.push(LightEvent { tick: tick(t), note: n, color, ..Default::default() }));
+            }
+            events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
+            (!events.is_empty()).then(|| LightClip { name: format!("{} {note} los", self.title()), ticks_per_beat: TPB, events, ..LightClip::default() })
+        };
+        clip.map(|c| LightClip { takes_over: true, ..c }).into_iter().collect()
     }
 
     /// De golf van één pad, volgens `p Colour` in de patch:
@@ -613,94 +943,61 @@ impl SyncedGradient {
     ///   noot-uit: na de makenote-tijd (`Time`) of bij loslaten (`Hold`).
     /// - Bij `Hold` wordt dat één clip die eerst de golf opbouwt en daarna herhaalt
     ///   (`loop_from`), met per lampje de uit-golf (`release_wave`) voor de speler.
-    fn make_clips(self, note: u8, bpm: f64) -> Vec<LightClip> {
-        /// Rondes per start bij `Time`: daarna gaat het lampje uit (een lus van 60 s met
-        /// rondes van 10 ms zou anders tienduizenden gebeurtenissen geven).
-        const MAX_ROUNDS: u32 = 256;
-        let Some(origin) = note_to_pad(note) else { return Vec::new() };
-        if !(1..=8).contains(&origin.x) || !(1..=8).contains(&origin.y) || !(bpm.is_finite() && bpm > 0.0) {
-            return Vec::new();
+    fn make_clips(self, note: u8, velocity: u8, bpm: f64) -> Vec<LightClip> {
+        let leds = self.wave(note, bpm);
+        if self.pass_through {
+            // Zonder `p Colour`: de aanslag is de kleur, een noot-uit zet het lampje uit. Bij
+            // `Hold` komt de uit-golf pas bij loslaten (zie `release_clips`).
+            let messages = leds
+                .into_iter()
+                .flat_map(|(n, on, off)| {
+                    let messages = if self.hold { on.iter().map(|&s| (s, velocity)).collect() } else { self.timed_messages(&on, &off, velocity, bpm) };
+                    messages.into_iter().map(move |(t, v)| (n, t, v))
+                })
+                .collect();
+            return self.note_render(format!("{} {note}", self.title()), messages, bpm, None).into_iter().collect();
         }
-        let spread = self.spread.ticks(bpm);
         let step = self.color_step.ticks(bpm).round().clamp(1.0, 1e9) as u64;
         let pass = step * u64::from(self.color_count);
         let colors = &self.colors[..usize::from(self.color_count)];
-        let delay = |d: i16, inwards: bool| (f64::from(if inwards { i16::from(self.steps) - 1 - d } else { d }) * spread).round().clamp(0.0, 1e9) as u64;
-        // Per lampje: de starts van de aan-golf en de vertragingen van de uit-golf.
-        let mut leds: Vec<(u8, Vec<u64>, Vec<u64>)> = Vec::new();
-        for target in 36..=99 {
-            let pad = note_to_pad(target).unwrap();
-            let distances = self.distances(i16::from(pad.x) - i16::from(origin.x), i16::from(pad.y) - i16::from(origin.y));
-            if distances.is_empty() {
-                continue;
-            }
-            let mut starts: Vec<u64> = distances.iter().map(|&d| delay(d, self.inwards)).collect();
-            starts.sort_unstable();
-            starts.dedup();
-            let offs = distances.iter().map(|&d| delay(d, self.off_inwards)).collect();
-            leds.push((target, starts, offs));
-        }
-        // Bij `Hold` begint de lus zodra elk lampje zijn laatste start heeft gehad.
-        let loop_from = match self.repeat {
-            Repeat::WhileHeld => leds.iter().map(|(_, s, _)| s[s.len() - 1]).max().unwrap_or(0),
-            _ => u64::MAX,
-        };
-        let release = match self.repeat {
-            Repeat::For(duration) => Some(duration.ticks(bpm).round().clamp(0.0, 1e9) as u64),
-            _ => None,
-        };
+        // Bij `Hold` met lus begint de lus zodra elk lampje zijn laatste start heeft gehad.
+        let held_loop = self.hold && self.looped;
+        let loop_from = if held_loop { leds.iter().map(|(_, s, _)| s[s.len() - 1]).max().unwrap_or(0) } else { u64::MAX };
         let mut events = Vec::new();
         let mut wave = Vec::new();
-        let tick = |t: u64| t.min(u64::from(u32::MAX)) as u32;
-        for (target, starts, offs) in &leds {
+        for (target, on, off) in &leds {
             let mut put = |t: u64, color: u8| events.push(LightEvent { tick: tick(t), note: *target, color, ..Default::default() });
-            for (j, &start) in starts.iter().enumerate() {
-                let until = starts.get(j + 1).copied().unwrap_or(u64::MAX).min(loop_from);
-                let mut begin = start;
-                let mut rounds = 1;
-                loop {
-                    for (i, &color) in colors.iter().enumerate() {
-                        let t = begin + i as u64 * step;
-                        if t < until {
-                            put(t, color);
-                        }
-                    }
-                    let end = begin + pass;
-                    if end >= until {
-                        break;
-                    }
-                    // Nog actief: geen uit-golf tussen deze start en het eind van de ronde.
-                    let active = match (self.repeat, release) {
-                        (Repeat::Once, _) => false,
-                        (Repeat::WhileHeld, _) => true,
-                        (Repeat::For(_), Some(r)) => !offs.iter().any(|&o| (start..=end).contains(&(r + o))),
-                        (Repeat::For(_), None) => false,
-                    };
-                    if active && rounds < MAX_ROUNDS {
-                        begin = end;
-                        rounds += 1;
-                    } else {
-                        put(end, 0);
-                        break;
-                    }
-                }
+            if self.hold {
+                // Actief zolang de pad wordt vastgehouden; het loslaten regelt de speler.
+                self.rounds(on, None, loop_from, bpm, &mut put);
+            } else {
+                // `p Colour` gebruikt van de aanslag alleen aan/uit.
+                let messages = self.timed_messages(on, off, 127, bpm);
+                let mut starts: Vec<u64> = messages.iter().filter(|m| m.1 != 0).map(|m| m.0).collect();
+                starts.sort_unstable();
+                starts.dedup();
+                let deacts: Vec<u64> = messages.iter().filter(|m| m.1 == 0).map(|m| m.0).collect();
+                self.rounds(&starts, Some(&deacts), u64::MAX, bpm, &mut put);
             }
-            if self.repeat == Repeat::WhileHeld {
+            if held_loop {
                 // De lus: dezelfde kleurreeks met de fase van de laatste start, binnen één periode.
-                let phase = starts[starts.len() - 1];
+                let phase = on[on.len() - 1];
                 for (i, &color) in colors.iter().enumerate() {
                     let base = phase + i as u64 * step;
                     let t = loop_from + (base + pass - loop_from % pass) % pass;
                     put(t, color);
                 }
-                let delay = offs.iter().copied().min().unwrap_or(0);
+                let delay = off.iter().copied().min().unwrap_or(0);
                 wave.push(ReleaseLed { note: *target, phase: tick(phase), delay: tick(delay) });
             }
         }
+        if events.is_empty() {
+            return Vec::new();
+        }
         events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
-        let looped = self.repeat == Repeat::WhileHeld && pass > 0;
+        let looped = held_loop && pass > 0;
         vec![LightClip {
-            name: format!("Resonator v3.0.1 {note}"),
+            name: format!("{} {note}", self.title()),
             ticks_per_beat: TPB,
             events,
             repeat_ticks: looped.then_some(tick(pass)),
@@ -711,35 +1008,9 @@ impl SyncedGradient {
     }
 }
 
-/// Lees de vorm uit de opgeslagen toestand van een Resonator-device.
-/// `Err` geeft in gewone taal aan waarom deze instantie niet nagebootst wordt.
-pub fn shape(patch: &str, blob: &Value) -> Result<Shape, &'static str> {
-    let p = patch.to_ascii_lowercase();
-    if !p.contains("resonator v3.0") || p.contains("v3.0.") {
-        return Err("alleen Resonator v3.0 wordt nagebootst");
-    }
-    let Some(obj) = blob.as_object() else { return Err("geen opgeslagen instellingen") };
-    if tables_hash(blob) != DEFAULT_TABLES {
-        return Err("afwijkende kleur- of vormtabellen");
-    }
-    let num = |k: &str| super::kaskobi::blob_num(blob, k);
-    if num("live.numbox[1]") != Some(13.0) {
-        return Err("afwijkende instelling (live.numbox[1])");
-    }
-    if ["umenu[2]", "umenu[3]", "umenu[4]"].iter().any(|k| num(k).is_some_and(|v| v != 0.0)) {
-        return Err("afwijkende menu-instelling");
-    }
-    let mut on: Vec<u32> =
-        obj.keys().filter_map(|k| k.strip_prefix("pictctrl[")?.strip_suffix(']')?.parse::<u32>().ok()).filter(|i| num(&format!("pictctrl[{i}]")).is_some_and(|v| v >= 0.5)).collect();
-    on.sort_unstable();
-    match on.as_slice() {
-        [8] => Ok(Shape::Horizontal { left: true }),
-        [9] => Ok(Shape::Horizontal { left: false }),
-        [8, 9] => Ok(Shape::Lines),
-        [8, 9, 10, 11] => Ok(Shape::Cross),
-        [] => Ok(Shape::Single),
-        _ => Err("deze combinatie van richtingen is nog niet nagebootst"),
-    }
+/// Tick als `u32` (begrensd).
+fn tick(t: u64) -> u32 {
+    t.min(u64::from(u32::MAX)) as u32
 }
 
 /// FNV-1a over alle `table…`-sleutels (gesorteerd) en hun waarden.
@@ -761,117 +1032,6 @@ pub fn tables_hash(blob: &Value) -> u64 {
         eat(b";");
     }
     h
-}
-
-/// Kleurfamilie, gekozen door de kolom van de pad die het effect start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family {
-    /// Start in kolom 1–4.
-    Cyan,
-    /// Start in kolom 5–8.
-    Yellow,
-}
-
-impl Family {
-    pub fn of(origin: Pad) -> Family {
-        if origin.x <= 4 { Family::Cyan } else { Family::Yellow }
-    }
-}
-
-/// Kleurverloop van één pad, in ticks van [`TPB`] (dus twee keer de gemeten waarde).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Look {
-    /// Paletkleuren, elk `step` ticks lang.
-    pub colors: &'static [u8],
-    pub step: u32,
-    /// Moment van de Note Off na de start.
-    pub off: u32,
-}
-
-/// Lange reeks (lijn en losse puls). Geel: `3,113,13,9,5,57,51` om de 8 tick, uit op 60–62
-/// (zeven keer gemeten, noten 96–99). Cyaan: `3,36,37,41,81,57,7` om de 13–14 tick, laatste kleur
-/// ongeveer 19 tick (lijn vanaf noot 67, twee keer gemeten).
-const LONG_YELLOW: Look = Look { colors: &[3, 113, 13, 9, 5, 57, 51], step: 16, off: 122 };
-const LONG_CYAN: Look = Look { colors: &[3, 36, 37, 41, 81, 57, 7], step: 27, off: 200 };
-/// Korte reeks (kruis). Geel: `3,113,13,15` om de 9 tick, uit op 41–42 (noten 94, 95, 99).
-/// Cyaan: `3,36,37,39` om de 20 tick, uit op 85–88 (kruis vanaf noot 36).
-const SHORT_YELLOW: Look = Look { colors: &[3, 113, 13, 15], step: 18, off: 83 };
-const SHORT_CYAN: Look = Look { colors: &[3, 36, 37, 39], step: 40, off: 172 };
-
-/// Het kleurverloop voor een vorm en kleurfamilie.
-pub fn look(shape: Shape, family: Family) -> &'static Look {
-    match (shape, family) {
-        (Shape::Cross, Family::Cyan) => &SHORT_CYAN,
-        (Shape::Cross, Family::Yellow) => &SHORT_YELLOW,
-        (_, Family::Cyan) => &LONG_CYAN,
-        (_, Family::Yellow) => &LONG_YELLOW,
-    }
-}
-
-/// Stap per afstand bij het naar binnen lopende kruis (gemeten 11,9 tick).
-const CROSS_INWARD_STEP: u32 = 24;
-
-/// Welke pads oplichten en wanneer (ticks na de druk).
-fn hits(shape: Shape, origin: Pad, family: Family) -> Vec<(Pad, u32)> {
-    let mut out = Vec::new();
-    match shape {
-        Shape::Single => out.push((origin, 0)),
-        Shape::Lines | Shape::Horizontal { .. } => {
-            let step = look(shape, family).step;
-            let range = match shape {
-                Shape::Horizontal { left: true } => 1..=origin.x,
-                Shape::Horizontal { left: false } => origin.x..=8,
-                _ => 1..=8,
-            };
-            for x in range {
-                out.push((Pad::new(x, origin.y), x.abs_diff(origin.x) as u32 * step));
-            }
-        }
-        Shape::Cross if family == Family::Cyan => {
-            let at = |d: u8| (7 - d as u32) * CROSS_INWARD_STEP;
-            for x in 1..=8u8 {
-                out.push((Pad::new(x, origin.y), at(x.abs_diff(origin.x))));
-            }
-            for y in (1..=8u8).filter(|&y| y != origin.y) {
-                out.push((Pad::new(origin.x, y), at(y.abs_diff(origin.y))));
-            }
-        }
-        Shape::Cross => {
-            let step = look(shape, family).step;
-            out.push((origin, 0));
-            for (dx, dy) in [(-1i8, 0i8), (1, 0), (0, -1), (0, 1)] {
-                let (x, y) = (origin.x as i8 + dx, origin.y as i8 + dy);
-                if (1..=8).contains(&x) && (1..=8).contains(&y) {
-                    out.push((Pad::new(x as u8, y as u8), step));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// De lichtclip die hoort bij een druk op `note` (alleen pads van het 8×8-veld).
-pub fn clip(shape: Shape, note: u8) -> Option<LightClip> {
-    let origin = note_to_pad(note).filter(|p| (1..=8).contains(&p.x) && (1..=8).contains(&p.y))?;
-    let family = Family::of(origin);
-    let look = look(shape, family);
-    let mut events = Vec::new();
-    for (pad, start) in hits(shape, origin, family) {
-        let Some(n) = pad_to_note(pad) else { continue };
-        for (i, &color) in look.colors.iter().enumerate() {
-            events.push(LightEvent { tick: start + i as u32 * look.step, note: n, color, rgb: None, ..Default::default() });
-        }
-        events.push(LightEvent { tick: start + look.off, note: n, color: 0, rgb: None, ..Default::default() });
-    }
-    events.sort_by_key(|e| (e.tick, e.color != 0, e.note));
-    let name = match shape {
-        Shape::Single => "puls",
-        Shape::Lines => "lijn",
-        Shape::Horizontal { left: true } => "naar links",
-        Shape::Horizontal { left: false } => "naar rechts",
-        Shape::Cross => "kruis",
-    };
-    Some(LightClip { name: format!("Resonator {name} {note}"), ticks_per_beat: TPB, events, ..LightClip::default() })
 }
 
 #[cfg(test)]
@@ -899,7 +1059,7 @@ mod tests {
         m
     }
 
-    /// Vingerafdrukken van alle Resonators in een uitgepakte Live Set (`PADPLAY_XML`).
+    /// Uitkomst van alle Resonators in een uitgepakte Live Set (`PADPLAY_XML`).
     #[test]
     #[ignore]
     fn print_table_hashes() {
@@ -909,33 +1069,119 @@ mod tests {
         for d in doc.root().descendants("MxDeviceMidiEffect") {
             let name = crate::project::ableton::device_name(d);
             let b = crate::project::kaskobi::blob(d);
-            println!("{name}: {:#018x} {:?}", tables_hash(&b), shape(&name, &b));
+            println!("{name}: {:#018x} {:?}", tables_hash(&b), Resonator::read(&name, d));
         }
     }
 
+    /// Een Max-device zoals in een Live Set: Live-parameters en de opgeslagen toestand.
+    fn device_xml(params: &[(&str, f64)], blob: &Value) -> String {
+        let p: String = params.iter().map(|(n, v)| format!(r#"<MxDFloatParameter><Name Value="{n}"/><Timeable><Manual Value="{v}"/></Timeable></MxDFloatParameter>"#)).collect();
+        let hex: String = serde_json::to_string(blob).unwrap().bytes().map(|b| format!("{b:02x}")).collect();
+        format!(r#"<MxDeviceMidiEffect><ParameterList>{p}</ParameterList><MxDBlob><Blob>{hex}</Blob></MxDBlob></MxDeviceMidiEffect>"#)
+    }
+
+    fn read_device(names: &Names, params: &[(&str, f64)], blob: &Value) -> Result<SyncedGradient, &'static str> {
+        let xml = device_xml(params, blob);
+        let doc = crate::project::xml::Doc::parse(xml.as_bytes(), &crate::project::limits::Limits::default()).unwrap();
+        SyncedGradient::from_device(blob, doc.root(), names)
+    }
+
+    /// Instellingen van een v3.0.1-exemplaar zoals in Bilewater (ms-tijden, één richting).
+    fn v301_params() -> Vec<(&'static str, f64)> {
+        vec![
+            ("ColourMode", 1.0),
+            ("AutoStep", 0.0),
+            ("LPEdges", 0.0),
+            ("TriggerMode", 0.0),
+            ("NoteOffStyle", 0.0),
+            ("NoteOnStyle", 0.0),
+            ("InputMode", 0.0),
+            ("NoteOnLoop", 0.0),
+            ("ColourSteps", 2.0),
+            ("Steps", 3.0),
+            ("live.text[40]", 0.0),
+            ("TimeMode3ms", 31320.877),
+            ("live.text[42]", 0.0),
+            ("TimeMode2ms", 31320.877),
+            ("TimeMode1", 0.0),
+            ("TimeMode1ms", 31320.877),
+            ("live.numbox[33]", 5.0),
+            ("live.numbox[21]", 9.0),
+        ]
+    }
+
+    fn v301_blob() -> Value {
+        json!({"Launchpad Position": [13], "Device": [0], "Left": [1], "Right": [0], "Up": [0], "Down": [0], "UpLeft": [0], "UpRight": [0],
+               "DownLeft": [0], "DownRight": [0], "Square": [0], "Circle": [0], "SingleLED": [0], "pictctrl[16]": [0], "Diamond": [0]})
+    }
+
     #[test]
-    fn shape_from_toggles() {
-        // Zonder standaardtabellen: nooit nabootsen.
-        assert!(shape("Resonator v3.0", &blob(&[8, 9])).is_err());
+    fn v301_settings_are_read_and_unclear_ones_refused_with_a_reason() {
+        let params = v301_params();
+        let g = read_device(&V301_NAMES, &params, &v301_blob()).unwrap();
+        assert_eq!((g.directions, g.steps, g.color_count, g.length), (1, 3, 2, None));
+        // SingleLED en pictctrl[16] hebben geen patchkabels: elke waarde is goed.
+        let mut b = v301_blob();
+        b["SingleLED"] = json!([1]);
+        b["pictctrl[16]"] = json!([1]);
+        assert_eq!(read_device(&V301_NAMES, &params, &b), Ok(g));
+        // Vierkant, randknoppen, automatische stappen, aanslag als kleur en omzetten.
+        b["Square"] = json!([1]);
+        let mut p = params.clone();
+        for (name, value) in [("LPEdges", 1.0), ("AutoStep", 1.0), ("ColourMode", 0.0), ("TriggerMode", 1.0), ("Steps", 99.0)] {
+            p.retain(|(n, _)| *n != name);
+            p.push((name, value));
+        }
+        let all = read_device(&V301_NAMES, &p, &b).unwrap();
+        assert!(all.square && all.edges && all.auto_steps && all.pass_through && all.retrigger);
+        assert_eq!(all.length, Some(Timing::Micros(100_000)), "TriggerMode heeft de makenote-duur nodig");
+        assert_eq!(all.extras(), ["aanslag als kleur", "noot-uit start opnieuw", "vierkant", "stappen tot de rand", "randknoppen"]);
+        // Niet eenduidig: een andere Launchpad Position of een ander Device.
+        let mut far = v301_blob();
+        far["Launchpad Position"] = json!([7]);
+        assert!(read_device(&V301_NAMES, &params, &far).unwrap_err().contains("Launchpad Position"));
+        let mut piano = v301_blob();
+        piano["Device"] = json!([2]);
+        assert!(read_device(&V301_NAMES, &params, &piano).unwrap_err().contains("Device"));
+    }
+
+    /// v3.0 heeft dezelfde patch met andere parameternamen (xenogenesis, kruis naar binnen).
+    #[test]
+    fn v30_names_read_the_same_settings() {
+        let params = [
+            ("live.text[33]", 1.0),
+            ("live.text[43]", 0.0),
+            ("live.text[41]", 0.0),
+            ("live.text[60]", 0.0),
+            ("live.text[62]", 1.0),
+            ("live.text[61]", 1.0),
+            ("live.text[3]", 0.0),
+            ("live.text[34]", 0.0),
+            ("live.numbox[40]", 4.0),
+            ("live.numbox", 8.0),
+            ("live.text[40]", 0.0),
+            ("live.numbox[42]", 28959.0645),
+            ("live.text[42]", 0.0),
+            ("live.numbox[47]", 30848.5156),
+            ("live.text[39]", 0.0),
+            ("live.numbox[44]", 31320.877),
+            ("live.numbox[33]", 3.0),
+            ("live.numbox[21]", 36.0),
+            ("live.numbox[32]", 37.0),
+            ("live.numbox[31]", 39.0),
+        ];
+        let mut b = blob(&[8, 9, 10, 11]);
+        let g = read_device(&V30_NAMES, &params, &b).unwrap();
+        assert_eq!((g.directions, g.steps, g.inwards, g.off_inwards, g.looped, g.v30), (0b1111, 8, true, true, false, true));
+        assert_eq!(&g.colors[..4], [3, 36, 37, 39]);
+        assert_eq!(g.shape_label(), "kruis");
+        // Zonder de standaardtabellen weigert de versie zelf (zie `Resonator::read`).
+        let doc_xml = device_xml(&params, &b);
+        let doc = crate::project::xml::Doc::parse(doc_xml.as_bytes(), &crate::project::limits::Limits::default()).unwrap();
+        assert_eq!(Resonator::read("Resonator v3.0", doc.root()), Err("afwijkende kleur- of vormtabellen"));
+        b["live.numbox[1]"] = json!([12]);
+        assert!(read_device(&V30_NAMES, &params, &b).is_err());
         assert_eq!(tables_hash(&blob(&[8, 9])), tables_hash(&blob(&[8, 9, 10, 11])));
-    }
-
-    #[test]
-    fn one_horizontal_direction_is_the_matching_half_of_the_line() {
-        let note = pad_to_note(Pad::new(4, 4)).unwrap();
-        let full = starts(&clip(Shape::Lines, note).unwrap());
-        for left in [true, false] {
-            let half = starts(&clip(Shape::Horizontal { left }, note).unwrap());
-            let expected = full.iter().filter(|((x, _), _)| if left { *x <= 4 } else { *x >= 4 }).map(|(&pad, &at)| (pad, at)).collect();
-            assert_eq!(half, expected);
-        }
-    }
-
-    #[test]
-    fn version_and_combinations() {
-        assert!(shape("Resonator v3.0.1", &blob(&[8, 9])).is_err());
-        assert!(shape("Iets", &blob(&[8, 9])).is_err());
-        assert!(shape("Resonator v3.0", &Value::Null).is_err());
     }
 
     /// (tick in 96 per tel, kleur) van één noot, zoals in de Ableton-opnames.
@@ -943,73 +1189,76 @@ mod tests {
         c.events.iter().filter(|e| e.note == note).map(|e| (e.tick as f64 * 96.0 / c.ticks_per_beat as f64, e.color)).collect()
     }
 
-    /// Kleuren van één noot (zonder tijden).
-    fn colors(c: &LightClip, note: u8) -> Vec<u8> {
-        c.events.iter().filter(|e| e.note == note).map(|e| e.color).collect()
-    }
-
-    #[test]
-    fn no_directions_is_a_single_pulse() {
-        assert_eq!(shape("Resonator v3.0", &blob(&[])), Err("afwijkende kleur- of vormtabellen"));
-        let c = clip(Shape::Single, 99).unwrap();
-        assert_eq!(starts(&c).len(), 1);
-    }
-
-    /// Regressie: rechtsboven (noot 99) is in Ableton een gele puls, geen wit-blauw.
-    /// Gemeten in `ableton-right-corner.mid` (tick 6836 en 6921) en `ableton-main-out.mid`.
-    #[test]
-    fn top_right_pad_matches_ableton_trace() {
-        // Losse puls (geen richting): 3,113,13,9,5,57,51 om de 8 tick, uit op 60–62.
-        let c = clip(Shape::Single, 99).unwrap();
-        let s = seq96(&c, 99);
-        let want = [3, 113, 13, 9, 5, 57, 51];
-        assert_eq!(s.iter().map(|p| p.1).collect::<Vec<_>>(), [&want[..], &[0]].concat());
-        for (i, (t, _)) in s.iter().take(7).enumerate() {
-            assert_eq!(*t, i as f64 * 8.0);
+    /// Een v3.0-exemplaar uit xenogenesis met de opgeslagen instellingen (ms omgerekend).
+    /// `shape`: (richtingen, stappen, naar binnen); `times`: spreiding, kleurstap en makenote in µs.
+    fn xeno((directions, steps, inwards): (u8, u8, bool), (spread_us, colour_us, length_us): (u32, u32, u32), looped: bool, palette: &[u8]) -> SyncedGradient {
+        let mut colors = [0; 16];
+        colors[..palette.len()].copy_from_slice(palette);
+        SyncedGradient {
+            directions,
+            steps,
+            inwards,
+            off_inwards: inwards,
+            looped,
+            spread: Timing::Micros(spread_us),
+            color_step: Timing::Micros(colour_us),
+            length: Some(Timing::Micros(length_us)),
+            colors,
+            color_count: palette.len() as u8,
+            off_lag: Timing::Micros(V30_OFF_LAG_US),
+            v30: true,
+            ..gradient()
         }
-        assert!((60.0..=62.0).contains(&s[7].0));
+    }
 
-        // Kruis (richtingen 8–11): 99 zelf 3,113,13,15 om de 9 tick, uit op 41–42;
-        // de buren 98 (links) en 95 (onder) een stap later, verder niets.
-        let c = clip(Shape::Cross, 99).unwrap();
-        let s = seq96(&c, 99);
-        assert_eq!(s, vec![(0.0, 3), (9.0, 113), (18.0, 13), (27.0, 15), (41.5, 0)]);
-        let lit = starts(&c);
+    fn close(a: f64, b: f64, tolerance: f64) -> bool {
+        (a - b).abs() <= tolerance
+    }
+
+    /// De opgeslagen instellingen van xenogenesis geven met dit model de opnames uit Ableton
+    /// (`ableton-main-out.mid`, `ableton-right-corner.mid`, 96 per tel, 145 BPM): dezelfde
+    /// kleuren, starttijden op ±1 tick en het laatste uit op ±1 tick (met de gemeten vertraging).
+    #[test]
+    fn v30_model_matches_the_ableton_recordings() {
+        const YELLOW: [u8; 7] = [3, 113, 13, 9, 5, 57, 51];
+        // Losse puls rechtsboven (noot 99): NoteOnLoop aan, maar de uit-golf (100 ms) komt vóór
+        // het eind van de ronde; om de 8 tick, uit op 60–62.
+        let c = &xeno((0, 10, false), (27_500, 34_900, 100_000), true, &YELLOW).make_clips(99, 127, 145.0)[0];
+        let s = seq96(c, 99);
+        assert_eq!(s.iter().map(|p| p.1).collect::<Vec<_>>(), [&YELLOW[..], &[0]].concat());
+        assert!(s.iter().take(7).enumerate().all(|(i, (t, _))| close(*t, i as f64 * 8.1, 1.0)), "{s:?}");
+        assert!((60.0..=62.5).contains(&s[7].0), "{s:?}");
+        // Kruis met twee stappen vanaf 99: de pad 3,113,13,15 om de 9 tick, uit op 41,5; de buren
+        // 98 en 95 een stap (9 tick) later, verder niets.
+        let c = &xeno((0b1111, 2, false), (39_500, 39_500, 100_000), false, &[3, 113, 13, 15]).make_clips(99, 127, 145.0)[0];
+        let s = seq96(c, 99);
+        for ((t, color), (want_t, want_color)) in s.iter().zip([(0.0, 3), (9.0, 113), (18.0, 13), (27.0, 15), (41.5, 0)]) {
+            assert!(close(*t, want_t, 1.0) && *color == want_color, "{s:?}");
+        }
+        let lit = starts(c);
         assert_eq!(lit.len(), 3);
-        assert_eq!(lit[&(8, 8)], 0);
-        assert_eq!(lit[&(7, 8)] as f64 * 96.0 / TPB as f64, 9.0);
-        assert_eq!(lit[&(8, 7)] as f64 * 96.0 / TPB as f64, 9.0);
-        // Geen enkele cyaan- of blauwwaarde meer op die pad.
-        assert!(c.events.iter().all(|e| ![36, 37, 39, 40, 41, 119].contains(&e.color)));
-    }
-
-    #[test]
-    fn family_follows_the_starting_pad() {
-        // Lijn vanaf noot 67 (x4,y8): cyaan op de hele rij, ook in de rechterhelft (noot 99).
-        let c = clip(Shape::Lines, 67).unwrap();
-        assert_eq!(colors(&c, 99), vec![3, 36, 37, 41, 81, 57, 7, 0]);
-        let s = seq96(&c, 99);
-        assert_eq!(s[0].0, 4.0 * 13.5);
-        // Lijn vanaf noot 75 (x8,y2): geel, ook op x1 (noot 40).
-        let c = clip(Shape::Lines, 75).unwrap();
-        assert_eq!(colors(&c, 40), vec![3, 113, 13, 9, 5, 57, 51, 0]);
-        // Grens: kolom 4 cyaan, kolom 5 geel.
-        assert_eq!(Family::of(Pad::new(4, 1)), Family::Cyan);
-        assert_eq!(Family::of(Pad::new(5, 1)), Family::Yellow);
-    }
-
-    #[test]
-    fn cyan_cross_converges_on_the_pad() {
-        // Noot 36 (x1,y1) in `ableton-main-out.mid`: 71 en 64 op tick 0, dan elke ~12 tick een
-        // stap naar binnen, 36 als laatste op tick 83; per pad 3,36,37,39 om de 20 tick.
-        let c = clip(Shape::Cross, 36).unwrap();
-        let s = starts(&c);
-        assert_eq!(s.len(), 15);
-        assert_eq!(s[&(8, 1)], 0);
-        assert_eq!(s[&(1, 8)], 0);
-        assert_eq!(s[&(1, 1)] as f64 * 96.0 / TPB as f64, 84.0);
-        assert_eq!(seq96(&c, 36).iter().map(|p| p.1).collect::<Vec<_>>(), vec![3, 36, 37, 39, 0]);
-        assert_eq!(seq96(&c, 71), vec![(0.0, 3), (20.0, 36), (40.0, 37), (60.0, 39), (86.0, 0)]);
+        assert!(close(f64::from(lit[&(7, 8)]) / 2.0, 9.0, 1.0) && close(f64::from(lit[&(8, 7)]) / 2.0, 9.0, 1.0));
+        // Kruis naar binnen vanaf 36: 71 en 64 op 0, 36 als laatste op 83; per pad 3,36,37,39 om
+        // de 20 tick, uit op 86.
+        let c = &xeno((0b1111, 8, true), (51_100, 87_300, 100_000), false, &[3, 36, 37, 39]).make_clips(36, 127, 145.0)[0];
+        let lit = starts(c);
+        assert_eq!(lit.len(), 15);
+        assert_eq!((lit[&(8, 1)], lit[&(1, 8)]), (0, 0));
+        assert!(close(f64::from(lit[&(1, 1)]) / 2.0, 83.0, 1.0));
+        // 87,3 ms = 20,26 tick; PadPlay rondt de kleurstap af op 1/192 tel (20,5), dus de derde
+        // kleur ligt 1,5 tick naast de opname.
+        let s = seq96(c, 71);
+        for ((t, color), (want_t, want_color)) in s.iter().zip([(0.0, 3), (20.0, 36), (40.0, 37), (60.0, 39), (86.0, 0)]) {
+            assert!(close(*t, want_t, 2.0) && *color == want_color, "{s:?}");
+        }
+        // Lijn vanaf 67 met NoteOnLoop en 485 ms: noot 99 (vier stappen) start op 54 en draait
+        // twee rondes, want de uit-golf bereikt hem pas na het eind van de eerste. Gemeten: start
+        // 356 − 302 = 54, herstart 450 − 302 = 148, uit 550 − 302 = 248.
+        let cyan = [3, 36, 37, 41, 81, 57, 7];
+        let c = &xeno((0b11, 10, false), (58_300, 58_300, 485_200), true, &cyan).make_clips(67, 127, 145.0)[0];
+        let s = seq96(c, 99);
+        assert_eq!(s.iter().map(|p| p.1).collect::<Vec<_>>(), [&cyan[..], &cyan[..], &[0]].concat());
+        assert!(close(s[0].0, 54.0, 1.0) && close(s[7].0, 148.0, 1.0) && close(s[14].0, 248.0, 1.0), "{s:?}");
     }
 
     fn gradient() -> SyncedGradient {
@@ -1019,14 +1268,23 @@ mod tests {
             directions: 0,
             diamond: false,
             circle: false,
+            square: false,
             inwards: false,
             off_inwards: false,
             steps: 3,
+            auto_steps: false,
+            edges: false,
+            pass_through: false,
+            retrigger: false,
+            hold: false,
+            looped: false,
             spread: Timing::Ticks(10),
             color_step: Timing::Ticks(4),
+            length: None,
             colors,
             color_count: 2,
-            repeat: Repeat::Once,
+            off_lag: Timing::Micros(0),
+            v30: false,
         }
     }
 
@@ -1054,36 +1312,143 @@ mod tests {
     #[test]
     fn inwards_runs_from_the_last_step_to_the_pad() {
         // Start op (4,4); ruit met 3 stappen.
-        let out = SyncedGradient { diamond: true, ..gradient() }.make_clips(n(4, 4), 120.0);
+        let out = SyncedGradient { diamond: true, ..gradient() }.make_clips(n(4, 4), 127, 120.0);
         assert_eq!(out.len(), 1);
         assert_eq!(seq(&out[0], n(4, 4)), vec![(0, 5), (4, 9), (8, 0)]);
         assert_eq!(seq(&out[0], n(3, 4))[0], (10, 5));
-        let inw = SyncedGradient { diamond: true, inwards: true, ..gradient() }.make_clips(n(4, 4), 120.0);
+        let inw = SyncedGradient { diamond: true, inwards: true, ..gradient() }.make_clips(n(4, 4), 127, 120.0);
         assert_eq!(seq(&inw[0], n(4, 4)), vec![(20, 5), (24, 9), (28, 0)], "de pad zelf als laatste");
         assert_eq!(seq(&inw[0], n(3, 4))[0], (10, 5));
         // Twee stappen ver (recht en diagonaal in de ruit): als eerste.
         assert_eq!(seq(&inw[0], n(2, 4))[0], (0, 5));
         assert_eq!(seq(&inw[0], n(5, 5))[0], (0, 5));
         assert!(seq(&inw[0], n(1, 4)).is_empty());
+        // Naar binnen zonder vorm: `p Single` geeft de pad alleen naar buiten; er gebeurt niets.
+        assert!(SyncedGradient { inwards: true, ..gradient() }.make_clips(n(4, 4), 127, 120.0).is_empty());
+        assert_eq!(SyncedGradient { ..gradient() }.make_clips(n(4, 4), 127, 120.0)[0].events.len(), 3, "naar buiten: de puls");
     }
 
     #[test]
     fn circle_rings_overlap_and_restart_the_colours() {
         // Diagonale buur (r² = 2) zit in ring 1 én ring 2: twee starts, de tweede begint opnieuw.
         let g = SyncedGradient { circle: true, color_step: Timing::Ticks(8), ..gradient() };
-        assert_eq!(g.distances(1, 1), vec![1, 2]);
-        assert_eq!(g.distances(1, 0), vec![1]);
-        assert_eq!(g.distances(2, 0), vec![2]);
-        let c = &g.make_clips(n(4, 4), 120.0)[0];
+        assert_eq!(g.distances(1, 1, 3, false), vec![1, 2]);
+        assert_eq!(g.distances(1, 0, 3, false), vec![1]);
+        assert_eq!(g.distances(2, 0, 3, false), vec![2]);
+        let c = &g.make_clips(n(4, 4), 127, 120.0)[0];
         assert_eq!(seq(c, n(5, 5)), vec![(10, 5), (18, 9), (20, 5), (28, 9), (36, 0)]);
+    }
+
+    #[test]
+    fn square_rings_are_chebyshev_distances() {
+        // `p Square`: ring k = |dx| = k of |dy| = k, de andere ≤ k. Diagonaal dus op afstand 1.
+        let g = SyncedGradient { square: true, ..gradient() };
+        assert_eq!(g.distances(1, 1, 3, false), vec![1]);
+        assert_eq!(g.distances(2, -1, 3, false), vec![2]);
+        assert!(g.distances(3, 0, 3, false).is_empty());
+        let c = &g.make_clips(n(4, 4), 127, 120.0)[0];
+        let lit = starts(c);
+        assert_eq!(lit.len(), 25, "vierkant van 5×5");
+        assert_eq!((lit[&(5, 5)], lit[&(6, 2)], lit[&(4, 4)]), (10, 20, 0));
+        // Samen met de ruit: twee generatoren met dezelfde stap, één start.
+        let both = SyncedGradient { square: true, diamond: true, ..gradient() };
+        assert_eq!(both.distances(1, 0, 3, false), vec![1, 1]);
+        assert_eq!(seq(&both.make_clips(n(4, 4), 127, 120.0)[0], n(5, 4)), vec![(10, 5), (14, 9), (18, 0)]);
+    }
+
+    #[test]
+    fn auto_steps_reach_the_edge_on_the_open_axes() {
+        // `p GetDistanceFromEdge`: links x+1, rechts 10−x, omhoog 10−y, omlaag y+1.
+        let right = SyncedGradient { directions: 0b10, auto_steps: true, steps: 0, ..gradient() };
+        assert_eq!(right.steps_at(Pad::new(4, 4)), 6);
+        let left = SyncedGradient { directions: 0b01, ..right };
+        assert_eq!(left.steps_at(Pad::new(4, 4)), 5);
+        // Een gesloten as telt niet mee (omlaag zou 5 geven, omhoog 6).
+        let down = SyncedGradient { directions: 0b1000, ..right };
+        assert_eq!(down.steps_at(Pad::new(2, 4)), 5);
+        // Ruit opent alle assen.
+        assert_eq!(SyncedGradient { directions: 0, diamond: true, ..right }.steps_at(Pad::new(2, 3)), 8);
+        // Zonder vorm: alleen de pad zelf (0 stappen, `p Single` geeft de pad toch).
+        let none = SyncedGradient { directions: 0, ..right };
+        assert_eq!(none.steps_at(Pad::new(4, 4)), 0);
+        assert_eq!(starts(&none.make_clips(n(4, 4), 127, 120.0)[0]).len(), 1);
+        // Rechts vanaf (4,4): 4 … 8 op het veld (stap 0–4); stap 5 is de rechterrand, zonder
+        // `LPEdges` weg (`split 36 99`).
+        let lit = starts(&right.make_clips(n(4, 4), 127, 120.0)[0]);
+        assert_eq!(lit.keys().copied().collect::<Vec<_>>(), vec![(4, 4), (5, 4), (6, 4), (7, 4), (8, 4)]);
+        let edges = starts(&SyncedGradient { edges: true, ..right }.make_clips(n(4, 4), 127, 120.0)[0]);
+        assert_eq!(edges.get(&(9, 4)), Some(&50), "met LPEdges ook de rechterrandknop");
+    }
+
+    #[test]
+    fn edges_start_and_light_the_border_buttons() {
+        let pad = n(4, 4);
+        let g = SyncedGradient { directions: 0b1111, steps: 10, ..gradient() };
+        // Zonder LPEdges komt een randknop niet bij de golf (`split 36 99`) …
+        assert!(starts(&g.make_clips(pad, 127, 120.0)[0]).keys().all(|&(x, y)| (1..=8).contains(&x) && (1..=8).contains(&y)));
+        // … met LPEdges wel, en een randknop kan zelf starten.
+        let e = SyncedGradient { edges: true, ..g };
+        let lit = starts(&e.make_clips(pad, 127, 120.0)[0]);
+        for edge in [(0, 4), (9, 4), (4, 0), (4, 9)] {
+            assert!(lit.contains_key(&edge), "{edge:?}");
+        }
+        let from_top = starts(&e.make_clips(n(3, 9), 127, 120.0)[0]);
+        assert_eq!((from_top[&(3, 9)], from_top[&(3, 8)]), (0, 10));
+        // Een noot zonder plek op de Launchpad doet niets.
+        assert!(e.make_clips(12, 127, 120.0).is_empty());
+    }
+
+    #[test]
+    fn colour_mode_zero_passes_the_velocity_as_colour() {
+        // `ColourMode` 0, Time 20 tick: per lampje aan met de aanslag, uit na de makenote-duur
+        // plus de vertraging van de uit-golf (zelfde richting: zelfde vertraging).
+        let g = SyncedGradient { directions: 0b10, pass_through: true, color_count: 0, length: Some(Timing::Ticks(20)), ..gradient() };
+        assert!(g.sends_notes());
+        let c = &g.make_clips(n(4, 4), 45, 120.0)[0];
+        let at = |t: u32| (u64::from(t) * 960 / u64::from(TPB)) as u32;
+        assert_eq!(c.ticks_per_beat, 960);
+        assert_eq!(seq(c, n(4, 4)), vec![(0, 45), (at(20), 0)]);
+        assert_eq!(seq(c, n(5, 4)), vec![(at(10), 45), (at(30), 0)]);
+        // TriggerMode: het uit van de golf wordt aan met 127, de makenote-duur later uit.
+        let r = SyncedGradient { retrigger: true, ..g };
+        assert_eq!(seq(&r.make_clips(n(4, 4), 45, 120.0)[0], n(4, 4)), vec![(0, 45), (at(20), 127), (at(40), 0)]);
+        // Hold: aan bij de druk, uit met de uit-golf na het loslaten (een eigen clip).
+        let held = SyncedGradient { hold: true, ..g };
+        assert!(!held.sends_notes());
+        assert_eq!(seq(&held.make_clips(n(4, 4), 45, 120.0)[0], n(5, 4)), vec![(at(10), 45)]);
+        let release = held.release_clips(n(4, 4), 120.0);
+        assert_eq!(release.len(), 1);
+        assert!(release[0].takes_over);
+        assert_eq!(seq(&release[0], n(5, 4)), vec![(at(10), 0)]);
+    }
+
+    #[test]
+    fn trigger_mode_restarts_the_colours_when_the_off_wave_arrives() {
+        let pad = n(4, 4);
+        // Time 20 tick, kleurstand: ronde 0–8 (uit op 8); op 20 + 0 opnieuw met 127; uit op 40
+        // komt na het eind van die ronde (28) en doet dus niets meer.
+        let g = SyncedGradient { retrigger: true, length: Some(Timing::Ticks(20)), ..gradient() };
+        assert_eq!(seq(&g.make_clips(pad, 127, 120.0)[0], pad), vec![(0, 5), (4, 9), (8, 0), (20, 5), (24, 9), (28, 0)]);
+        // Met lus: de tweede start blijft herhalen tot het uit op 2·20 = 40.
+        let looped = SyncedGradient { looped: true, ..g };
+        assert_eq!(seq(&looped.make_clips(pad, 127, 120.0)[0], pad).last(), Some(&(44, 0)));
+        // Hold: het loslaten geeft een nieuwe ronde met de uit-golf (eigen clip die de lampjes
+        // overneemt).
+        let held = SyncedGradient { hold: true, ..g };
+        assert!(held.release_clips(pad, 120.0)[0].takes_over);
+        assert_eq!(seq(&held.release_clips(pad, 120.0)[0], pad), vec![(0, 5), (4, 9), (8, 0)]);
+        // Zonder TriggerMode en in de kleurstand doet het loslaten niets aan de lampjes.
+        assert!(SyncedGradient { retrigger: false, ..held }.release_clips(pad, 120.0).is_empty());
     }
 
     #[test]
     fn note_on_loop_repeats_every_led_until_the_off_wave() {
         let pad = n(4, 4);
+        let hold = |g: SyncedGradient| SyncedGradient { hold: true, looped: true, ..g };
+        let timed = |g: SyncedGradient, d: u32| SyncedGradient { looped: true, length: Some(Timing::Ticks(d)), ..g };
         // Hold: één clip; de golf bouwt zich op tot tick 20 (laatste start), daarna herhaalt elk
         // lampje met zijn eigen fase.
-        let held = SyncedGradient { diamond: true, repeat: Repeat::WhileHeld, ..gradient() }.make_clips(pad, 120.0);
+        let held = hold(SyncedGradient { diamond: true, ..gradient() }).make_clips(pad, 127, 120.0);
         assert_eq!(held.len(), 1);
         let c = &held[0];
         assert_eq!((c.repeat_ticks, c.loop_from), (Some(8), 20));
@@ -1094,26 +1459,33 @@ mod tests {
         assert_eq!(led(pad), ReleaseLed { note: pad, phase: 0, delay: 0 });
         assert_eq!(led(n(3, 4)), ReleaseLed { note: n(3, 4), phase: 10, delay: 10 });
         // Uit-golf naar binnen: de verste stap eerst.
-        let inward_off = SyncedGradient { diamond: true, off_inwards: true, repeat: Repeat::WhileHeld, ..gradient() }.make_clips(pad, 120.0);
+        let inward_off = hold(SyncedGradient { diamond: true, off_inwards: true, ..gradient() }).make_clips(pad, 127, 120.0);
         assert_eq!(inward_off[0].release_wave.iter().find(|l| l.note == pad).unwrap().delay, 20);
         // Time (20 tick): de pad is actief tot de uit-golf op 20 → rondes op 0, 8 en 16.
-        let timed = SyncedGradient { repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
-        assert_eq!(timed.len(), 1);
-        assert_eq!(seq(&timed[0], pad), vec![(0, 5), (4, 9), (8, 5), (12, 9), (16, 5), (20, 9), (24, 0)]);
-        assert_eq!(timed[0].repeat_ticks, None);
+        let t = timed(gradient(), 20).make_clips(pad, 127, 120.0);
+        assert_eq!(t.len(), 1);
+        assert_eq!(seq(&t[0], pad), vec![(0, 5), (4, 9), (8, 5), (12, 9), (16, 5), (20, 9), (24, 0)]);
+        assert_eq!(t[0].repeat_ticks, None);
         // Met ruit: de uit-golf bereikt (3,4) pas op 30, dus ook dat lampje herhaalt (start 10).
-        let timed = SyncedGradient { diamond: true, repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
-        assert_eq!(seq(&timed[0], n(3, 4)), vec![(10, 5), (14, 9), (18, 5), (22, 9), (26, 5), (30, 9), (34, 0)]);
+        let t = timed(SyncedGradient { diamond: true, ..gradient() }, 20).make_clips(pad, 127, 120.0);
+        assert_eq!(seq(&t[0], n(3, 4)), vec![(10, 5), (14, 9), (18, 5), (22, 9), (26, 5), (30, 9), (34, 0)]);
         // Uit-golf naar binnen bereikt de pad pas op 20 + 20: twee rondes meer.
-        let late = SyncedGradient { off_inwards: true, repeat: Repeat::For(Timing::Ticks(20)), ..gradient() }.make_clips(pad, 120.0);
+        let late = timed(SyncedGradient { diamond: true, off_inwards: true, ..gradient() }, 20).make_clips(pad, 127, 120.0);
         assert_eq!(seq(&late[0], pad).last(), Some(&(40, 0)));
+        // Zonder vorm bereikt een uit-golf naar binnen de pad nooit (`p Single` alleen naar
+        // buiten): de lus loopt door tot de grens van PadPlay (256 rondes).
+        let endless = timed(SyncedGradient { off_inwards: true, ..gradient() }, 20).make_clips(pad, 127, 120.0);
+        assert_eq!(seq(&endless[0], pad).last(), Some(&(256 * 8, 0)));
         // Korter dan één ronde: eenmalig.
-        let short = SyncedGradient { repeat: Repeat::For(Timing::Ticks(5)), ..gradient() }.make_clips(pad, 120.0);
+        let short = timed(gradient(), 5).make_clips(pad, 127, 120.0);
         assert_eq!(seq(&short[0], pad), vec![(0, 5), (4, 9), (8, 0)]);
         // Zonder lus: een ronde die voor de volgende start eindigt, gaat eerst uit.
         let g = SyncedGradient { circle: true, steps: 4, spread: Timing::Ticks(20), ..gradient() };
-        assert_eq!(g.distances(1, 1), vec![1, 2]);
-        assert_eq!(seq(&g.make_clips(pad, 120.0)[0], n(5, 5)), vec![(20, 5), (24, 9), (28, 0), (40, 5), (44, 9), (48, 0)]);
+        assert_eq!(g.distances(1, 1, 4, false), vec![1, 2]);
+        assert_eq!(seq(&g.make_clips(pad, 127, 120.0)[0], n(5, 5)), vec![(20, 5), (24, 9), (28, 0), (40, 5), (44, 9), (48, 0)]);
+        // v3.0: het laatste uit komt de gemeten vertraging later, een herstart niet.
+        let lag = SyncedGradient { off_lag: Timing::Ticks(3), ..timed(gradient(), 20) };
+        assert_eq!(seq(&lag.make_clips(pad, 127, 120.0)[0], pad), vec![(0, 5), (4, 9), (8, 5), (12, 9), (16, 5), (20, 9), (27, 0)]);
     }
 
     fn ripple(lines: &[usize]) -> Ripple {
@@ -1274,18 +1646,28 @@ mod tests {
 
     #[test]
     fn every_pad_ends_dark_and_events_are_ordered() {
-        for shape in [Shape::Single, Shape::Lines, Shape::Cross] {
-            for note in [36, 50, 60, 67, 68, 83, 94, 99] {
-                let c = clip(shape, note).unwrap();
+        let base = gradient();
+        let shapes = [
+            base,
+            SyncedGradient { directions: 0b11, steps: 10, ..base },
+            SyncedGradient { directions: 0b1111, steps: 10, inwards: true, ..base },
+            SyncedGradient { square: true, circle: true, auto_steps: true, edges: true, ..base },
+            SyncedGradient { diamond: true, retrigger: true, looped: true, length: Some(Timing::Ticks(30)), ..base },
+        ];
+        for g in shapes {
+            for note in [28, 36, 50, 60, 67, 68, 83, 94, 99, 100, 116] {
+                let Some(c) = g.make_clips(note, 127, 120.0).pop() else { continue };
                 let mut last = std::collections::BTreeMap::new();
                 for e in &c.events {
                     assert!(e.color <= 127);
                     last.insert(e.note, e.color);
                 }
-                assert!(last.values().all(|&v| v == 0), "{shape:?} {note}");
+                assert!(last.values().all(|&v| v == 0), "{g:?} {note}");
                 assert!(c.events.windows(2).all(|w| w[0].tick <= w[1].tick));
             }
         }
-        assert!(clip(Shape::Lines, 100).is_none());
+        // Zonder LPEdges start een randknop wel (`p notetoXY` kent hem), maar licht alleen het veld:
+        // een puls op de randknop zelf blijft dus donker.
+        assert!(base.make_clips(100, 127, 120.0).is_empty());
     }
 }
