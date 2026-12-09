@@ -158,6 +158,28 @@ pub struct Config {
     pub kit_zone: Zone,
     /// Projecten-tab: instellingen voor Leren en Automatisch.
     pub learn: crate::project::learn::LearnOptions,
+    /// Verschuifbare en inklapbare zijpanelen per scherm (alleen wat de gebruiker wijzigde).
+    pub panes: std::collections::BTreeMap<String, PaneState>,
+    /// Gewenste audiobuffer in frames (`None` = standaard van het apparaat).
+    pub audio_buffer: Option<u32>,
+    /// Projecten-tab: favoriete projecten (project-id's).
+    pub project_favorites: Vec<String>,
+    /// Projecten-tab: alleen favorieten tonen.
+    pub project_only_favorites: bool,
+}
+
+/// Stand van een zijpaneel: eigen breedte (`None` = standaardbreedte) en open of ingeklapt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneState {
+    pub width: Option<f32>,
+    pub open: bool,
+}
+
+impl Default for PaneState {
+    fn default() -> Self {
+        Self { width: None, open: true }
+    }
 }
 
 impl Default for Config {
@@ -203,6 +225,10 @@ impl Default for Config {
             rec_style: Default::default(),
             kit_zone: Zone::default(),
             learn: Default::default(),
+            panes: Default::default(),
+            audio_buffer: None,
+            project_favorites: Vec::new(),
+            project_only_favorites: false,
         }
     }
 }
@@ -247,6 +273,37 @@ impl Config {
         }
     }
 
+    /// Eigen breedte van een paneel (`None` = standaard).
+    pub fn pane_width(&self, id: &str) -> Option<f32> {
+        self.panes.get(id).and_then(|p| p.width).filter(|w| w.is_finite() && *w > 0.0)
+    }
+
+    /// Is het paneel open? Zonder bewaarde stand: open.
+    pub fn pane_open(&self, id: &str) -> bool {
+        self.panes.get(id).is_none_or(|p| p.open)
+    }
+
+    /// Breedte en open/dicht van een paneel bewaren. Alles op standaard wist de regel weer.
+    pub fn set_pane(&mut self, id: &str, width: Option<f32>, open: bool) {
+        if width.is_none() && open {
+            self.panes.remove(id);
+        } else {
+            self.panes.insert(id.to_owned(), PaneState { width, open });
+        }
+    }
+
+    pub fn is_project_favorite(&self, id: &str) -> bool {
+        self.project_favorites.iter().any(|f| f == id)
+    }
+
+    pub fn toggle_project_favorite(&mut self, id: &str) {
+        if let Some(i) = self.project_favorites.iter().position(|f| f == id) {
+            self.project_favorites.remove(i);
+        } else {
+            self.project_favorites.push(id.to_owned());
+        }
+    }
+
     pub fn push_recent(&mut self, p: &PathBuf) {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.clone());
@@ -269,6 +326,49 @@ mod tests {
         assert_eq!(partial.volume, 0.3);
         assert_eq!(partial.difficulty, Difficulty::Normal);
         assert_eq!(partial.buttons, ButtonMap::standard());
+    }
+
+    #[test]
+    fn old_config_gets_new_defaults() {
+        let c: Config = serde_json::from_str(r#"{"volume":0.3,"nav_compact":true}"#).unwrap();
+        assert!(c.panes.is_empty());
+        assert_eq!(c.audio_buffer, None);
+        assert!(c.project_favorites.is_empty());
+        assert!(!c.project_only_favorites);
+        assert!(c.pane_open("play_side"));
+        assert_eq!(c.pane_width("play_side"), None);
+        // Een paneel met alleen een breedte (zonder "open") blijft open.
+        let c: Config = serde_json::from_str(r#"{"panes":{"x":{"width":333.0}}}"#).unwrap();
+        assert_eq!(c.pane_width("x"), Some(333.0));
+        assert!(c.pane_open("x"));
+    }
+
+    #[test]
+    fn pane_state_roundtrip_and_reset() {
+        let mut c = Config::default();
+        c.set_pane("play_side", Some(410.0), true);
+        c.set_pane("settings_nav", None, false);
+        let back: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(back.pane_width("play_side"), Some(410.0));
+        assert!(back.pane_open("play_side"));
+        assert!(!back.pane_open("settings_nav"));
+        // Terug naar de standaard haalt de regel weg.
+        c.set_pane("play_side", None, true);
+        assert!(!c.panes.contains_key("play_side"));
+        // Een onzinnige breedte telt als standaard.
+        c.set_pane("bad", Some(f32::NAN), true);
+        assert_eq!(c.pane_width("bad"), None);
+    }
+
+    #[test]
+    fn project_favorites_toggle() {
+        let mut c = Config::default();
+        c.toggle_project_favorite("a");
+        c.toggle_project_favorite("b");
+        assert!(c.is_project_favorite("a"));
+        c.toggle_project_favorite("a");
+        assert!(!c.is_project_favorite("a"));
+        assert!(c.is_project_favorite("b"));
     }
 
     #[test]

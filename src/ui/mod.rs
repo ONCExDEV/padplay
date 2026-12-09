@@ -9,6 +9,7 @@ mod editor;
 mod fx_search;
 mod library;
 mod pad_view;
+mod panes;
 mod play;
 mod profiles;
 mod projects;
@@ -16,6 +17,7 @@ mod settings;
 mod studio;
 mod take;
 mod theme;
+mod timing;
 mod updater;
 mod versions;
 
@@ -145,6 +147,8 @@ pub struct App {
     studio_frame: Option<Frame>,
     /// Drukken op de echte Launchpad terwijl de Studio open is.
     studio_events: Vec<PadEvent>,
+    /// Verwerkingstijd binnen PadPlay (Instellingen → Geluid).
+    timing: timing::InternalTiming,
     /// Tabblad van de vorige frame (om bij het openen van de Studio het spel te pauzeren).
     prev_tab: Tab,
     covers: covers::Covers,
@@ -188,7 +192,7 @@ impl App {
         let waker_ctx = ctx.clone();
         let device = DeviceManager::start(Arc::new(move || waker_ctx.request_repaint()), cfg.manual_ports.clone(), cfg.preferred_model);
         device.set_brightness(cfg.brightness);
-        let (audio, audio_error) = match AudioEngine::start(cfg.audio_device.as_deref()) {
+        let (audio, audio_error) = match AudioEngine::start_with(cfg.audio_device.as_deref(), cfg.audio_buffer) {
             Ok(a) => {
                 a.set_volume(cfg.volume);
                 (Some(a), None)
@@ -242,6 +246,7 @@ impl App {
             editor: editor::EditorState::default(),
             studio_frame: None,
             studio_events: Vec::new(),
+            timing: Default::default(),
             prev_tab: Tab::Library,
             versions: Versions::default(),
             versions_dirty: false,
@@ -681,7 +686,8 @@ impl App {
         self.cfg.loop_quantize = self.game.looper.quantize;
         let studio = self.studio_owns_device();
         self.projects_tick();
-        for ev in self.device.poll_events() {
+        for timed in self.device.poll_events() {
+            let ev = timed.event;
             // Teken-editor open: pads op de Launchpad tekenen mee.
             if studio && self.drawer_event(ev) {
                 continue;
@@ -695,6 +701,9 @@ impl App {
             } else if !studio {
                 // In de Studio gaan ook de bovenste knoppen niet naar het (gepauzeerde) spel.
                 self.game.handle(ev, now);
+                if ev.pressed {
+                    self.timing.handled_press(timed.at);
+                }
             }
         }
         self.handle_actions();
@@ -714,6 +723,7 @@ impl App {
         if !self.project_owns_device() {
             self.device.set_frame(&dev);
         }
+        self.timing.light_ready();
         self.device_frame = dev;
         self.screen_frame = scr;
         // Status van de Launchpad af en toe ophalen.

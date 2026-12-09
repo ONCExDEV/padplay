@@ -141,7 +141,42 @@ pub struct AudioEngine {
     started: Instant,
     pub sample_rate: u32,
     pub device_name: String,
+    /// Vaste buffergrootte in frames die echt gebruikt wordt (`None` = standaard van het apparaat).
+    pub buffer_frames: Option<u32>,
+    /// Uitleg als de gevraagde buffer niet kon en PadPlay is teruggevallen.
+    pub buffer_note: Option<String>,
     stop: Option<Sender<()>>,
+}
+
+/// Keuzes voor de audiobuffer in Instellingen (frames; `None` = standaard van het apparaat).
+pub const BUFFER_CHOICES: [Option<u32>; 5] = [None, Some(128), Some(256), Some(512), Some(1024)];
+
+/// Naam van een bufferkeuze voor in de interface.
+pub fn buffer_label(frames: Option<u32>) -> String {
+    match frames {
+        None => "Standaard".into(),
+        Some(n) => format!("{n} frames"),
+    }
+}
+
+/// Wat er met een gevraagde buffer gebeurt voor een apparaat dat `range` (min, max) ondersteunt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BufferPlan {
+    /// Standaard van het apparaat.
+    Default,
+    /// Deze vaste grootte proberen.
+    Fixed(u32),
+    /// Past niet bij het apparaat: standaard gebruiken, met deze uitleg.
+    Fallback(String),
+}
+
+/// Bepaalt of een gevraagde bufferkeuze past bij het bereik van het apparaat.
+pub fn plan_buffer(wanted: Option<u32>, range: Option<(u32, u32)>) -> BufferPlan {
+    let Some(n) = wanted else { return BufferPlan::Default };
+    match range {
+        Some((min, max)) if n < min || n > max => BufferPlan::Fallback(format!("Buffer van {n} frames past niet bij dit apparaat (toegestaan: {min} tot {max}); de standaardbuffer wordt gebruikt")),
+        _ => BufferPlan::Fixed(n),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -599,16 +634,25 @@ pub fn output_device_names() -> Vec<String> {
 
 impl AudioEngine {
     /// Start het geluid op het gekozen apparaat (of het standaardapparaat).
+    #[allow(dead_code)]
     pub fn start(device_name: Option<&str>) -> anyhow::Result<Self> {
+        Self::start_with(device_name, None)
+    }
+
+    /// Zoals `start`, met een gevraagde vaste buffer (frames). Past die niet bij het apparaat of
+    /// weigert het apparaat hem, dan start het geluid met de standaardbuffer en staat de reden
+    /// in `buffer_note`.
+    pub fn start_with(device_name: Option<&str>, buffer: Option<u32>) -> anyhow::Result<Self> {
         let (cmd_tx, cmd_rx) = unbounded();
         let info = Arc::new(EngineInfo { playhead: AtomicU64::new(0), stamp_nanos: AtomicU64::new(0), latency_nanos: AtomicU64::new(0), level: AtomicU32::new(0), active: AtomicBool::new(false) });
         let started = Instant::now();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<(u32, String)>>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<(u32, String, Option<u32>, Option<String>)>>();
         let (stop_tx, stop_rx) = unbounded::<()>();
         let wanted = device_name.map(|s| s.to_string());
         let info2 = info.clone();
         std::thread::Builder::new().name("audio".into()).spawn(move || {
-            let result = (|| -> anyhow::Result<(cpal::Stream, u32, String)> {
+            type Started = (cpal::Stream, u32, String, Option<u32>, Option<String>);
+            let result = (|| -> anyhow::Result<Started> {
                 let host = cpal::default_host();
                 let device = wanted
                     .as_ref()
@@ -618,25 +662,48 @@ impl AudioEngine {
                 let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Standaard".into());
                 let supported = device.default_output_config()?;
                 let format = supported.sample_format();
+                let range = match supported.buffer_size() {
+                    cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                    _ => None,
+                };
                 let config: cpal::StreamConfig = supported.into();
                 let rate = config.sample_rate;
-                let mut core = MixCore::new(rate);
-                core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
-                let mixer = Mixer { rx: cmd_rx, info: info2, started, core, level: 0.0 };
-                let stream = match format {
-                    cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer)?,
-                    cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer)?,
-                    cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer)?,
-                    cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer)?,
-                    cpal::SampleFormat::F64 => build::<f64>(&device, config, mixer)?,
-                    other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
+                let new_mixer = || {
+                    let mut core = MixCore::new(rate);
+                    core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
+                    Mixer { rx: cmd_rx.clone(), info: info2.clone(), started, core, level: 0.0 }
                 };
-                stream.play()?;
-                Ok((stream, rate, name))
+                let mut note = None;
+                let mut used = None;
+                let mut stream = None;
+                match plan_buffer(buffer, range) {
+                    BufferPlan::Default => {}
+                    BufferPlan::Fallback(why) => note = Some(why),
+                    BufferPlan::Fixed(n) => {
+                        let fixed = cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(n), ..config };
+                        // Het apparaat kan de buffer alsnog weigeren (bouwen of starten).
+                        match build_any(&device, format, fixed, new_mixer()).and_then(|s| s.play().map(|_| s).map_err(Into::into)) {
+                            Ok(s) => {
+                                stream = Some(s);
+                                used = Some(n);
+                            }
+                            Err(e) => note = Some(format!("Het apparaat weigerde een buffer van {n} frames ({e}); de standaardbuffer wordt gebruikt")),
+                        }
+                    }
+                }
+                let stream = match stream {
+                    Some(s) => s,
+                    None => {
+                        let s = build_any(&device, format, config, new_mixer())?;
+                        s.play()?;
+                        s
+                    }
+                };
+                Ok((stream, rate, name, used, note))
             })();
             match result {
-                Ok((stream, rate, name)) => {
-                    let _ = ready_tx.send(Ok((rate, name)));
+                Ok((stream, rate, name, used, note)) => {
+                    let _ = ready_tx.send(Ok((rate, name, used, note)));
                     let _ = stop_rx.recv();
                     drop(stream);
                 }
@@ -645,8 +712,8 @@ impl AudioEngine {
                 }
             }
         })?;
-        let (sample_rate, device_name) = ready_rx.recv()??;
-        Ok(Self { cmd: cmd_tx, info, started, sample_rate, device_name, stop: Some(stop_tx) })
+        let (sample_rate, device_name, buffer_frames, buffer_note) = ready_rx.recv()??;
+        Ok(Self { cmd: cmd_tx, info, started, sample_rate, device_name, buffer_frames, buffer_note, stop: Some(stop_tx) })
     }
 
     pub fn set_song(&self, song: SongBuffer) {
@@ -919,6 +986,18 @@ pub fn write_wav(path: &std::path::Path, rate: u32, stereo: &[f32]) -> std::io::
     f.flush()
 }
 
+/// Stream bouwen in het sampleformaat van het apparaat.
+fn build_any(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::StreamConfig, mixer: Mixer) -> anyhow::Result<cpal::Stream> {
+    match format {
+        cpal::SampleFormat::F32 => build::<f32>(device, config, mixer),
+        cpal::SampleFormat::I16 => build::<i16>(device, config, mixer),
+        cpal::SampleFormat::I32 => build::<i32>(device, config, mixer),
+        cpal::SampleFormat::U16 => build::<u16>(device, config, mixer),
+        cpal::SampleFormat::F64 => build::<f64>(device, config, mixer),
+        other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
+    }
+}
+
 fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, mut mixer: Mixer) -> anyhow::Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32> + 'static,
@@ -943,6 +1022,19 @@ mod tests {
 
     fn tone(frames: usize, v: f32) -> SongBuffer {
         Arc::new(vec![v; frames * 2])
+    }
+
+    #[test]
+    fn buffer_plan_follows_device_range() {
+        assert_eq!(plan_buffer(None, Some((64, 512))), BufferPlan::Default);
+        assert_eq!(plan_buffer(Some(256), Some((64, 512))), BufferPlan::Fixed(256));
+        // Onbekend bereik: gewoon proberen; mislukt het, dan valt de engine zelf terug.
+        assert_eq!(plan_buffer(Some(128), None), BufferPlan::Fixed(128));
+        assert!(matches!(plan_buffer(Some(1024), Some((64, 512))), BufferPlan::Fallback(m) if m.contains("1024") && m.contains("512")));
+        assert!(matches!(plan_buffer(Some(128), Some((256, 512))), BufferPlan::Fallback(_)));
+        assert_eq!(buffer_label(None), "Standaard");
+        assert_eq!(buffer_label(Some(256)), "256 frames");
+        assert_eq!(BUFFER_CHOICES.len(), 5);
     }
 
     #[test]

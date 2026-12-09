@@ -191,6 +191,8 @@ pub mod icon {
     pub const SLIDERS: &str = "\u{E9E9}";
     pub const HEART: &str = "\u{EB51}";
     pub const HEART_FILL: &str = "\u{EB52}";
+    pub const STAR: &str = "\u{E734}";
+    pub const STAR_FILL: &str = "\u{E735}";
     pub const RECORD: &str = "\u{E7C8}";
     pub const LOOP: &str = "\u{E8EE}";
     pub const DRUM: &str = "\u{E8D6}";

@@ -3,12 +3,16 @@
 
 use super::App;
 use super::pad_view::{self, Guide, PadOptions};
+use super::panes::{self, Pane};
 use super::theme::{self, icon};
 use crate::device::{Pad, Rgb};
 use crate::game::{Judgement, LoopState, Mode, Quantize};
 use crate::song::Difficulty;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+/// Rechterkolom van het speelscherm.
+const PLAY_SIDE: Pane = Pane { id: "play_side", min: 320.0, max: 760.0, on_right: true };
 
 pub fn mode_icon(m: Mode) -> &'static str {
     match m {
@@ -35,7 +39,13 @@ impl App {
         let avail = ui.available_size();
         let lane_h = 116.0;
         let side_w = (avail.x * 0.4).clamp(330.0, 480.0);
-        let pad_size = (avail.y - lane_h - 36.0).min(avail.x - side_w - 32.0).clamp(240.0, 720.0);
+        // Rechterkolom: verschuifbaar en inklapbaar; standaard zoals voorheen.
+        let pane = PLAY_SIDE;
+        let room = avail.x - 240.0 - panes::STRIP_W;
+        let panel_w = pane.width(&self.cfg, side_w + 140.0, room);
+        let open = pane.is_open(&self.cfg);
+        let pad_size =
+            if open { (avail.y - lane_h - 36.0).min(avail.x - (panel_w - 140.0).max(0.0) - 32.0) } else { (avail.y - lane_h - 36.0).min(avail.x - panes::STRIP_W - 32.0) }.clamp(240.0, 720.0);
 
         ui.horizontal_top(|ui| {
             // ---- Virtuele Launchpad ----
@@ -50,24 +60,28 @@ impl App {
                 let help = r.hovered.map(|h| self.hover_help(h)).unwrap_or_default();
                 ui.label(theme::small_label(if help.is_empty() { " ".to_string() } else { help }));
             });
-            ui.add_space(24.0);
+            // Scheiding: slepen, dubbelklik = standaard, pijltje = in-/uitklappen.
+            let shown_w = panel_w.min((ui.available_width() - panes::STRIP_W).max(0.0));
+            pane.splitter(ui, &mut self.cfg, pad_size + 24.0, shown_w, room);
             // ---- Rechterkant ----
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(side_w + 140.0));
-                egui::ScrollArea::vertical().id_salt("play_side").max_height(pad_size + 24.0).auto_shrink([false, true]).show(ui, |ui| {
-                    self.song_header(ui);
-                    ui.add_space(18.0);
-                    self.mode_picker(ui, now);
-                    ui.add_space(14.0);
-                    if self.game.finished && self.game.song.is_some() {
-                        self.results(ui);
-                    } else if self.game.mode == Mode::Free {
-                        self.looper_card(ui, now);
-                    } else {
-                        self.stats_card(ui, now);
-                    }
+            if open {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width().min(panel_w));
+                    egui::ScrollArea::vertical().id_salt("play_side").max_height(pad_size + 24.0).auto_shrink([false, true]).show(ui, |ui| {
+                        self.song_header(ui);
+                        ui.add_space(18.0);
+                        self.mode_picker(ui, now);
+                        ui.add_space(14.0);
+                        if self.game.finished && self.game.song.is_some() {
+                            self.results(ui);
+                        } else if self.game.mode == Mode::Free {
+                            self.looper_card(ui, now);
+                        } else {
+                            self.stats_card(ui, now);
+                        }
+                    });
                 });
-            });
+            }
         });
         ui.add_space(12.0);
         self.note_lane(ui, now, lane_h);
