@@ -1418,10 +1418,15 @@ impl Rt {
             let p = &mut self.plays[i];
             let clip = &project.lights[p.clip];
             let clock = p.clock(&tempo, spb);
+            // Lampjes die deze clip overneemt van andere clips van dezelfde pad.
+            let mut taken: Vec<u8> = Vec::new();
             while let Some(e) = p.cursor.take_due(clip, now, &clock) {
                 // Door de uit-golf gedoofd: blijft uit.
                 if p.gone.contains(&e.note) {
                     continue;
+                }
+                if clip.takes_over && !taken.contains(&e.note) {
+                    taken.push(e.note);
                 }
                 let n = e.note as usize & 0x7F;
                 let (color, c) = match e.rgb {
@@ -1451,8 +1456,23 @@ impl Rt {
                 self.light_events += 1;
                 self.dirty = true;
             }
+            // Overgenomen lampjes (uit-golf van een Resonator bij loslaten): de andere clips van
+            // dezelfde pad zetten ze niet meer en laten ze bij hun eigen einde ook niet uit.
+            if !taken.is_empty() {
+                let (group, page, note, _) = self.plays[i].key;
+                for (j, other) in self.plays.iter_mut().enumerate() {
+                    if j != i && (other.key.0, other.key.1, other.key.2) == (group, page, note) {
+                        other.held.retain(|h| !taken.contains(h));
+                        for &n in &taken {
+                            if !other.gone.contains(&n) {
+                                other.gone.push(n);
+                            }
+                        }
+                    }
+                }
+            }
             // Uit-golf: lampjes die hij heeft bereikt gaan aan het eind van hun ronde uit.
-            if let Some(released) = p.released {
+            if let Some(released) = self.plays[i].released {
                 let p = &mut self.plays[i];
                 let due: Vec<u8> = p.held.iter().copied().filter(|&n| p.off_at(clip, n, released, &clock) <= now).collect();
                 for n in due {
@@ -2257,6 +2277,34 @@ mod tests {
         assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0));
         rt.process(tick(80.0));
         assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0), "daarna niets meer");
+    }
+
+    /// Resonator met `Hold` en `ColourMode` 0: de druk zet de lampjes aan (zonder einde), de clip
+    /// van het loslaten neemt elk lampje over zodra de uit-golf het bereikt en zet het uit. Een
+    /// lampje dat de uit-golf nog niet bereikte, houdt de clip van de druk.
+    #[test]
+    fn release_clip_takes_over_the_leds_of_the_press() {
+        let mut p = project();
+        let ev = |tick, note, color| LightEvent { tick, note, color, ..Default::default() };
+        p.lights.push(LightClip { name: "druk".into(), ticks_per_beat: 96, events: vec![ev(0, 50, 45), ev(10, 51, 45), ev(50, 51, 7)], ..LightClip::default() });
+        p.lights.push(LightClip { name: "los".into(), ticks_per_beat: 96, events: vec![ev(0, 50, 0), ev(30, 51, 0)], takes_over: true, ..LightClip::default() });
+        let (press, release) = (p.lights.len() - 2, p.lights.len() - 1);
+        p.bindings.push(Binding { page: 0, note: 60, choke: 0, press: vec![Action::StartLight { clip: press }], release: vec![Action::StartLight { clip: release }] });
+        p.validate().unwrap();
+        let mut rt = Rt::new(Arc::new(p), vec![None, None], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        let tick = |x: f64| t + Duration::from_secs_f64(x * 0.5 / 96.0);
+        rt.press(60, 127, t);
+        rt.process(tick(12.0));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (45, 45));
+        rt.release(60, tick(12.0));
+        rt.process(tick(13.0));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 45), "50 meteen uit, 51 nog niet bereikt");
+        rt.process(tick(43.0));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0), "51 overgenomen en uit; de druk zet hem niet meer aan");
+        rt.process(tick(90.0));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0));
+        assert!(rt.plays.is_empty(), "beide clips klaar");
     }
 
     /// Depths: een lagere laag onder een brandende hogere blijft onzichtbaar; gaat de hogere uit,
