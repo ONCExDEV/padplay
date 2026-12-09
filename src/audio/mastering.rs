@@ -303,11 +303,80 @@ pub struct LimiterParams {
     pub auto_release: bool,
 }
 
-/// Eén stap na het optellen: eerst `gain` (lineair), dan eventueel een limiter.
+/// Eén stap na het optellen: eerst `gain` (lineair), dan eventueel een compressor en een limiter.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BusStage {
     pub gain: f32,
     pub limiter: Option<LimiterParams>,
+    #[serde(default)]
+    pub compressor: Option<CompressorParams>,
+}
+
+/// Instellingen van Ableton's Compressor (Peak-stand).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompressorParams {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub knee_db: f32,
+    /// Uitgangsversterking in dB (Gain plus automatische makeup).
+    pub makeup_db: f32,
+    /// 0..=1.
+    pub dry_wet: f32,
+}
+
+impl CompressorParams {
+    /// Statische kromme in dB: hoeveel dB eraf bij dit ingangsniveau (≤ 0), met zachte knie.
+    pub fn reduction_db(&self, level_db: f32) -> f32 {
+        let slope = 1.0 / self.ratio.max(1.0) - 1.0;
+        let over = level_db - self.threshold_db;
+        let w = self.knee_db.max(0.0);
+        if w > 0.0 && 2.0 * over.abs() <= w {
+            slope * (over + w / 2.0).powi(2) / (2.0 * w)
+        } else if over > 0.0 {
+            slope * over
+        } else {
+            0.0
+        }
+    }
+
+    /// Ableton's automatische makeup is niet gedocumenteerd; aangenomen: een signaal op 0 dBFS
+    /// komt er weer op 0 dBFS uit.
+    pub fn auto_makeup_db(&self) -> f32 {
+        -self.reduction_db(0.0)
+    }
+}
+
+/// Feed-forward compressor op de piek van links/rechts (gekoppeld), log-envelop met attack en
+/// release, zachte knie.
+pub struct Compressor {
+    p: CompressorParams,
+    att: f32,
+    rel: f32,
+    /// Huidige verlaging in dB (≤ 0).
+    env_db: f32,
+    makeup: f32,
+}
+
+impl Compressor {
+    pub fn new(p: CompressorParams, rate: u32) -> Self {
+        let coef = |ms: f32| 1.0 - (-1.0 / (ms.clamp(0.01, 5000.0) / 1000.0 * rate as f32)).exp();
+        Self { p, att: coef(p.attack_ms), rel: coef(p.release_ms), env_db: 0.0, makeup: 10f32.powf(p.makeup_db / 20.0) }
+    }
+
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let peak = l.abs().max(r.abs()).max(1e-9);
+        let target = self.p.reduction_db(20.0 * peak.log10());
+        // Meer verlaging = attack, minder = release.
+        let k = if target < self.env_db { self.att } else { self.rel };
+        self.env_db += (target - self.env_db) * k;
+        let g = 10f32.powf(self.env_db / 20.0) * self.makeup;
+        let wet = self.p.dry_wet.clamp(0.0, 1.0);
+        let mix = |x: f32| x * (1.0 - wet) + x * g * wet;
+        (mix(l), mix(r))
+    }
 }
 
 /// Begrenzer met vooruitkijken: komt nooit boven het plafond en zet de versterking al vóór een
@@ -379,20 +448,23 @@ impl Limiter {
 
 /// De hele keten na het optellen.
 pub struct BusChain {
-    stages: Vec<(f32, Option<Limiter>)>,
+    stages: Vec<(f32, Option<Compressor>, Option<Limiter>)>,
 }
 
 impl BusChain {
     pub fn new(stages: &[BusStage], rate: u32) -> Self {
-        Self { stages: stages.iter().map(|s| (s.gain, s.limiter.map(|p| Limiter::new(p, rate)))).collect() }
+        Self { stages: stages.iter().map(|s| (s.gain, s.compressor.map(|p| Compressor::new(p, rate)), s.limiter.map(|p| Limiter::new(p, rate)))).collect() }
     }
 
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
         let (mut l, mut r) = (l, r);
-        for (g, lim) in &mut self.stages {
+        for (g, comp, lim) in &mut self.stages {
             l *= *g;
             r *= *g;
+            if let Some(comp) = comp {
+                (l, r) = comp.process(l, r);
+            }
             if let Some(lim) = lim {
                 (l, r) = lim.process(l, r);
             }
@@ -403,7 +475,7 @@ impl BusChain {
     /// Totale vertraging in frames.
     #[allow(dead_code)]
     pub fn latency(&self) -> usize {
-        self.stages.iter().filter_map(|(_, l)| l.as_ref().map(Limiter::latency)).sum()
+        self.stages.iter().filter_map(|(_, _, l)| l.as_ref().map(Limiter::latency)).sum()
     }
 }
 
@@ -548,10 +620,43 @@ mod tests {
         assert!((0.3..3.0).contains(&ratio), "{ratio}");
     }
 
+    /// De Compressor uit Alone: drempel 0 dB, ratio 2, knie 6 dB, attack 2 ms, release 50 ms.
+    fn alone_compressor() -> CompressorParams {
+        let mut p = CompressorParams { threshold_db: 0.0, ratio: 2.0, attack_ms: 2.0, release_ms: 50.0, knee_db: 6.0, makeup_db: 0.0, dry_wet: 1.0 };
+        p.makeup_db = p.auto_makeup_db();
+        p
+    }
+
+    #[test]
+    fn compressor_follows_its_static_curve_with_a_soft_knee() {
+        let p = alone_compressor();
+        // Ver onder de knie: niets eraf; midden in de knie: kwart van de helling × halve knie.
+        assert_eq!(p.reduction_db(-12.0), 0.0);
+        assert!((p.reduction_db(0.0) - (-0.375)).abs() < 1e-4);
+        // Boven de knie: (niveau − drempel) × (1/ratio − 1).
+        assert!((p.reduction_db(6.0) - (-3.0)).abs() < 1e-4);
+        // Een stil signaal blijft na de makeup (0,375 dB) vrijwel gelijk; een luid signaal wordt zachter.
+        let mut c = Compressor::new(p, RATE);
+        let mut quiet = (0.0, 0.0);
+        for _ in 0..RATE {
+            quiet = c.process(0.1, 0.1);
+        }
+        assert!((20.0 * (quiet.0 / 0.1f32).log10() - 0.375).abs() < 0.01, "{quiet:?}");
+        let mut c = Compressor::new(p, RATE);
+        let mut loud = (0.0, 0.0);
+        for _ in 0..RATE {
+            loud = c.process(2.0, 2.0);
+        }
+        // 2,0 ≈ +6,02 dB: ruim 3 dB eraf, 0,375 dB erbij.
+        let expected = p.reduction_db(20.0 * 2.0f32.log10()) + p.makeup_db;
+        assert!((expected - (-2.635)).abs() < 0.01, "{expected}");
+        assert!((20.0 * (loud.0 / 2.0f32).log10() - expected).abs() < 0.01, "{loud:?}");
+    }
+
     #[test]
     fn chain_applies_gain_before_the_limiter() {
         let p = params();
-        let mut c = BusChain::new(&[BusStage { gain: 10f32.powf(3.0 / 20.0), limiter: Some(p) }, BusStage { gain: 0.5, limiter: None }], RATE);
+        let mut c = BusChain::new(&[BusStage { gain: 10f32.powf(3.0 / 20.0), limiter: Some(p), compressor: None }, BusStage { gain: 0.5, limiter: None, compressor: None }], RATE);
         assert_eq!(c.latency(), 144);
         let mut last = (0.0, 0.0);
         for _ in 0..500 {

@@ -346,20 +346,58 @@ fn limiter(d: Node<'_>) -> (f32, LimiterParams) {
     (gain, p)
 }
 
-/// De keten na het optellen: devices (Limiter, Utility) en fader van het audiospoor, dan van de
-/// groepen waar het in zit, dan van de master. Lineaire versterking tussen twee Limiters wordt
-/// samengevoegd in de stap van de volgende Limiter.
-fn bus_chain(chain: &[Node<'_>]) -> (Vec<BusStage>, usize) {
+/// Ableton's Compressor in de Peak-stand, zonder automatisering of externe sidechain-bron.
+/// Drempel staat lineair in de set (1 = 0 dB), attack en release in ms, knie in dB.
+fn compressor(d: Node<'_>, automated: &HashSet<String>) -> Option<CompressorParams> {
+    if d.val_i64("Model/Manual").unwrap_or(0) != 0 || d.children().any(|p| parameter_automated(p, automated)) {
+        return None;
+    }
+    // Een sidechain met een echte bron (ander spoor) kan PadPlay niet volgen.
+    let side = d.path("SideChain");
+    if side.is_some_and(|s| s.val_bool("OnOff/Manual") == Some(true) && s.val("RoutedInput/Routable/Target").is_some_and(|t| !t.ends_with("/None"))) {
+        return None;
+    }
+    let threshold = d.val_f64("Threshold/Manual")?;
+    if threshold <= 0.0 {
+        return None;
+    }
+    let mut p = CompressorParams {
+        threshold_db: (20.0 * threshold.log10()) as f32,
+        ratio: d.val_f64("Ratio/Manual").unwrap_or(4.0).clamp(1.0, 1000.0) as f32,
+        attack_ms: d.val_f64("Attack/Manual").unwrap_or(2.0).clamp(0.01, 1000.0) as f32,
+        release_ms: d.val_f64("Release/Manual").unwrap_or(50.0).clamp(1.0, 3000.0) as f32,
+        knee_db: d.val_f64("Knee/Manual").unwrap_or(6.0).clamp(0.0, 18.0) as f32,
+        makeup_db: d.val_f64("Gain/Manual").unwrap_or(0.0).clamp(-36.0, 36.0) as f32,
+        dry_wet: d.val_f64("DryWet/Manual").unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+    };
+    if d.val_bool("GainCompensation/Manual") == Some(true) {
+        p.makeup_db += p.auto_makeup_db();
+    }
+    Some(p)
+}
+
+/// De keten na het optellen: devices (Compressor, Limiter, Utility) en fader van het audiospoor,
+/// dan van de groepen waar het in zit, dan van de master. Lineaire versterking tussen twee
+/// stappen wordt samengevoegd in de volgende stap.
+fn bus_chain(chain: &[Node<'_>], automated: &HashSet<String>) -> (Vec<BusStage>, usize, Vec<u32>) {
     let mut stages = Vec::new();
     let mut pending = 1.0f32;
     let mut limiters = 0;
+    let mut compressors = Vec::new();
     for t in chain {
         if let Some(devs) = track_devices(*t).or_else(|| t.path("DeviceChain/Devices")) {
             for d in devs.children().filter(|d| is_on(*d)) {
                 match d.tag() {
+                    "Compressor2" => {
+                        if let Some(p) = compressor(d, automated) {
+                            stages.push(BusStage { gain: pending, limiter: None, compressor: Some(p) });
+                            pending = 1.0;
+                            compressors.push(d.document_index());
+                        }
+                    }
                     "Limiter" => {
                         let (g, p) = limiter(d);
-                        stages.push(BusStage { gain: pending * g, limiter: Some(p) });
+                        stages.push(BusStage { gain: pending * g, limiter: Some(p), compressor: None });
                         pending = 1.0;
                         limiters += 1;
                     }
@@ -373,9 +411,9 @@ fn bus_chain(chain: &[Node<'_>]) -> (Vec<BusStage>, usize) {
         pending *= t.val_f64("DeviceChain/Mixer/Volume/Manual").unwrap_or(1.0).clamp(0.0, 4.0) as f32;
     }
     if (pending - 1.0).abs() > 1e-6 || stages.is_empty() {
-        stages.push(BusStage { gain: pending, limiter: None });
+        stages.push(BusStage { gain: pending, limiter: None, compressor: None });
     }
-    (stages, limiters)
+    (stages, limiters, compressors)
 }
 
 /// De devices van een rack-keten.
@@ -385,6 +423,94 @@ fn branch_devices<'a>(branch: Node<'a>) -> Option<Node<'a>> {
 
 fn track_devices<'a>(track: Node<'a>) -> Option<Node<'a>> {
     track.path("DeviceChain/DeviceChain/Devices")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutomationKind {
+    /// Wordt niet gevolgd.
+    Other,
+    /// Stuurt iets dat PadPlay niet nodig heeft (bijv. de Video Palette-trigger van Project Control).
+    NotNeeded,
+    /// Kiest tussen ketens met alleen Tempo Changers; het tempo zelf volgt uit de mastertempo-lijn.
+    ViaTempo,
+}
+
+/// Wat een automatiseringslijn (via haar doel-id) bestuurt.
+fn automation_kind(root: Node<'_>, id: &str, has_tempo_map: bool) -> AutomationKind {
+    let Some(param) = root.descendants("AutomationTarget").find(|n| n.attr("Id") == Some(id)).and_then(|n| n.parent()) else {
+        return AutomationKind::Other;
+    };
+    // Max-parameter: <MxDIntParameter><Name/><Timeable><AutomationTarget/></Timeable>.
+    if param.tag() == "Timeable"
+        && let Some(mx) = param.parent()
+        && let Some(name) = mx.val("Name")
+    {
+        let mut up = mx.parent();
+        while let Some(n) = up {
+            if n.tag().starts_with("MxDevice") {
+                if device_name(n).starts_with("Project Control") && !kaskobi::project_control_action_parameter(name) {
+                    return AutomationKind::NotNeeded;
+                }
+                break;
+            }
+            up = n.parent();
+        }
+        return AutomationKind::Other;
+    }
+    if has_tempo_map
+        && param.tag().starts_with("MacroControls")
+        && let Some(rack) = param.parent().filter(|r| r.tag().ends_with("GroupDevice"))
+    {
+        let mut devices = branches(rack).filter_map(branch_devices).flat_map(|d| d.children()).peekable();
+        if devices.peek().is_some() && devices.all(|d| d.tag().starts_with("MxDevice") && device_name(d).starts_with("Tempo Changer")) {
+            return AutomationKind::ViaTempo;
+        }
+    }
+    AutomationKind::Other
+}
+
+const INACTIVE_NOTE: &str = "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets";
+
+/// Waar een device in het project staat, voor het rapport: "spoor › rack › keten (toetsen) › …".
+fn place(d: Node<'_>) -> String {
+    let mut parts = Vec::new();
+    let mut node = d.parent();
+    while let Some(n) = node {
+        let tag = n.tag();
+        let named = |n: Node<'_>| n.val("Name/EffectiveName").or_else(|| n.val("Name")).or_else(|| n.val("UserName")).filter(|s| !s.trim().is_empty()).map(str::to_string);
+        if tag.ends_with("Track") && tag != "MasterTrack" {
+            parts.push(format!("spoor \"{}\"", named(n).unwrap_or_else(|| "?".into())));
+            break;
+        } else if tag.ends_with("GroupDevice") {
+            let label = device_name(n);
+            parts.push(match n.val("UserName").filter(|s| !s.trim().is_empty()) {
+                Some(user) => format!("{label} \"{user}\""),
+                None => label,
+            });
+        } else if tag.ends_with("Branch") {
+            let mut label = named(n).map(|s| format!("keten \"{s}\"")).unwrap_or_else(|| "keten".into());
+            if let Some(rn) = n.val_i64("BranchInfo/ReceivingNote") {
+                label.push_str(&format!(" (pad noot {})", 128 - rn));
+            } else {
+                let (lo, hi) = key_range(n);
+                if (lo, hi) != (0, 127) {
+                    label.push_str(&if lo == hi { format!(" (toets {lo})") } else { format!(" (toetsen {lo}–{hi})") });
+                }
+                if let Some((s, e)) = selector(n).filter(|&r| r != (0, 127)) {
+                    label.push_str(&if s == e { format!(" [kiezer {s}]") } else { format!(" [kiezer {s}–{e}]") });
+                }
+            }
+            parts.push(label);
+        }
+        node = n.parent();
+    }
+    parts.reverse();
+    parts.join(" › ")
+}
+
+/// [`place`] van een device via zijn documentindex.
+fn place_of(any: Node<'_>, index: u32) -> String {
+    any.sibling_at(index).map(place).unwrap_or_default()
 }
 
 fn branches<'a>(rack: Node<'a>) -> impl Iterator<Item = Node<'a>> {
@@ -793,6 +919,10 @@ struct Builder<'r> {
     /// Devices in een lichtketen die uit staat of die een vaste ketenkiezer niet kiest.
     inactive_devices: HashSet<u32>,
     multi_light_compiled: HashSet<u32>,
+    /// Note Length-devices in een klankketen waarvan de timing een paginawissel verschuift.
+    audio_lengths_compiled: HashSet<u32>,
+    /// Plekken van Iris-devices die niet nagebootst konden worden (voor het rapport).
+    iris_gaps: Vec<String>,
     twist_pages: Vec<PageButton>,
     twist_compiled: HashSet<u32>,
     /// Multi-devices (Note-stand) die als wisselende noten in de klanken zijn verwerkt.
@@ -817,6 +947,11 @@ struct Flags {
     limiter: bool,
     /// Limiters in de keten na het optellen (nagebootst).
     bus_limiters: usize,
+    bus_compressors: usize,
+    /// Automatiseringslijnen die niets sturen wat PadPlay nodig heeft.
+    automation_not_needed: usize,
+    /// Lijnen op een rack met alleen Tempo Changers (het tempo volgt via de master).
+    automation_via_tempo: usize,
     warped: bool,
     transpose_out_of_range: bool,
     sliced: bool,
@@ -1083,10 +1218,24 @@ impl Builder<'_> {
         // Multi Effect vóór een Instrument Rack: per druk de volgende keten van dat rack.
         let mut cycle_next_rack = false;
         let mut direct = true;
+        // Wanneer de noot na Note Length-devices begint (Disciple: Note Length → Note Length (bij
+        // noot-uit) → Twist = paginawissel 100 ms na de druk). Leeg = onbekend.
+        let mut timed = Some(notefx::Timed::held(note));
+        let mut lengths: Vec<u32> = Vec::new();
         let mut i = 0;
         while let Some(&d) = list.get(i) {
             i += 1;
             match d.tag() {
+                "MidiNoteLength" => match (timed, self.length_fx(d)) {
+                    (Some(t), Some(l)) => {
+                        timed = Some(l.apply(t));
+                        lengths.push(d.document_index());
+                    }
+                    _ => {
+                        timed = None;
+                        direct = false;
+                    }
+                },
                 "MidiRandom" if !cycle_next_rack => {
                     if let Some(offsets) = alternate_offsets(d, &self.automated_targets)
                         && let Some(&rack) = list.get(i).filter(|next| next.tag() == "InstrumentGroupDevice")
@@ -1147,8 +1296,16 @@ impl Builder<'_> {
                             }
                         }
                         Kind::Twist if direct => {
-                            if let Some(page) = self.twist_page(d) {
-                                press.push(Action::SetPage { page, delay: Delay::None });
+                            let delay = match timed.map(|t| t.start) {
+                                Some(notefx::Moment::Press(0.0)) => Some(Delay::None),
+                                Some(notefx::Moment::Press(t)) => Some(Delay::Beats(t)),
+                                _ => None,
+                            };
+                            if let Some(delay) = delay
+                                && let Some(page) = self.twist_page(d)
+                            {
+                                press.push(Action::SetPage { page, delay });
+                                self.audio_lengths_compiled.extend(lengths.iter().copied());
                             }
                         }
                         Kind::MultiEffect if kaskobi::multi_effect_cycles(d) => cycle_next_rack = true,
@@ -2300,7 +2457,15 @@ impl Builder<'_> {
                                 }
                                 direct = false;
                             } else {
+                                // Bijvoorbeeld een Iris ná een rack waarin Resonators hun golf als noten
+                                // uitsturen (Virtual Riot, pagina 7): die kleuring volgt PadPlay niet.
                                 self.flags.iris = true;
+                                if self.iris_gaps.len() < 4 {
+                                    let at = format!("pagina {}: {}", page + 1, place(d));
+                                    if !self.iris_gaps.contains(&at) {
+                                        self.iris_gaps.push(at);
+                                    }
+                                }
                                 direct = false;
                             }
                         }
@@ -2675,6 +2840,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         racked_pads: 0,
         inactive_devices: HashSet::new(),
         multi_light_compiled: HashSet::new(),
+        audio_lengths_compiled: HashSet::new(),
+        iris_gaps: Vec::new(),
         twist_pages: Vec::new(),
         twist_compiled: HashSet::new(),
         multi_compiled: HashSet::new(),
@@ -2719,12 +2886,17 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut filter_devices: Vec<(u32, String)> = Vec::new();
     let mut multi_devices: Vec<(u32, String)> = Vec::new();
     let mut multi_effect_midi_devices: Vec<(u32, String)> = Vec::new();
+    let mut compressor_devices: Vec<(u32, String)> = Vec::new();
+    let mut bus_compressors: Vec<u32> = Vec::new();
     // Velocity-devices die elke noot op aanslag 127 zetten.
     let mut full_velocity: HashSet<u32> = HashSet::new();
     let mut multi_reset_devices: Vec<(u32, String, bool)> = Vec::new();
     let mut apollo_connectors: Vec<String> = Vec::new();
     // Alle sends op −60 dB of lager (Ableton's standaard is −70 dB): returns zijn dan niet hoorbaar.
     let sends_silent = max_send(&tracks) < 0.001;
+    // Plek van een device (via documentindex) voor de rapportregels die niet volledig werken.
+    let anchor = tracks.first().copied();
+    let at = move |index: u32| anchor.map(|a| place_of(a, index)).unwrap_or_default();
     let named = |want: &str| tracks.iter().copied().find(|t| name_of(*t).eq_ignore_ascii_case(want));
     let has_drums = |t: Node<'_>| track_devices(t).is_some_and(|d| d.descendants("DrumGroupDevice").next().is_some());
     let audio_track = named("Audio Channel").filter(|t| has_drums(*t)).or_else(|| tracks.iter().copied().find(|t| has_drums(*t)));
@@ -2897,7 +3069,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                     b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);
                     return;
                 }
-                b.project.report.device(&name, a.support, a.note);
+                if matches!(a.support, Support::Unsupported | Support::Unknown) {
+                    b.project.report.device_at(&name, a.support, a.note, place(d));
+                } else {
+                    b.project.report.device(&name, a.support, a.note);
+                }
             } else {
                 // Velocity en Note Length worden na de lichtketens gemeld: dan is bekend of ze daar
                 // zijn nagebootst. Velocity op het tutorialspoor is de gidskleur (hieronder).
@@ -2946,6 +3122,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         filter_devices.push((d.document_index(), name));
                         return;
                     }
+                    "Compressor2" if is_on(d) => {
+                        compressor_devices.push((d.document_index(), name));
+                        return;
+                    }
                     // Audio-effecten die uit staan doen in Ableton niets.
                     "AutoFilter" | "Compressor2" | "GlueCompressor" | "Reverb" | "Delay" | "CrossDelay" | "Saturator" | "Chorus2" | "PhaserNew" | "AutoPan" | "Redux2" | "Overdrive" | "Gate"
                     | "MultibandDynamics"
@@ -2964,7 +3144,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 if d.tag() == "Limiter" {
                     b.flags.limiter = true;
                 }
-                b.project.report.device(&name, support, note);
+                if matches!(support, Support::Unsupported | Support::Unknown) {
+                    b.project.report.device_at(&name, support, note, place(d));
+                } else {
+                    b.project.report.device(&name, support, note);
+                }
             }
         });
     }
@@ -2992,7 +3176,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             group = g.val_i64("TrackGroupId").unwrap_or(-1);
         }
         chain.extend(master);
-        let (stages, limiters) = bus_chain(&chain);
+        let (stages, limiters, compressors) = bus_chain(&chain, &b.automated_targets);
+        b.flags.bus_compressors = compressors.len();
+        bus_compressors = compressors;
         b.project.bus = stages;
         b.flags.bus_limiters = limiters;
         // EQ, vaste filters en galm op het spoor zelf gelden voor elke pad (buitenste laag).
@@ -3106,8 +3292,10 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     for (index, name) in random_devices {
         if b.alternate_compiled.contains(&index) {
             b.project.report.device(&format!("{name} (Alternate)"), Support::Approximated, "oplopende varianten per pad en toetszone; volgorde en fase niet gemeten in Ableton");
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, INACTIVE_NOTE);
         } else {
-            b.project.report.device(&name, Support::Unsupported, "de instellingen of volgende MIDI-keten worden niet nagebootst");
+            b.project.report.device_at(&name, Support::Unsupported, "de instellingen of volgende MIDI-keten worden niet nagebootst", at(index));
         }
     }
     for (index, name) in iris_devices {
@@ -3117,14 +3305,16 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
         } else {
             b.flags.iris = true;
-            b.project.report.device(&name, Support::Unsupported, "Iris vereist hier nog ontbrekende MIDI-routering, of gebruikt onbekende instellingen");
+            b.project.report.device_at(&name, Support::Unsupported, "Iris vereist hier nog ontbrekende MIDI-routering, of gebruikt onbekende instellingen", at(index));
         }
     }
     for (index, name) in twist_devices {
         if b.twist_compiled.contains(&index) {
             b.project.report.device(&name, Support::Approximated, "directe macro-0-wissel van de pagina; volgorde en timing niet in Ableton gemeten");
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, INACTIVE_NOTE);
         } else {
-            b.project.report.device(&name, Support::Unsupported, "vloeiende stand, onbekende macro of niet rechtstreeks bereikbare padtrigger");
+            b.project.report.device_at(&name, Support::Unsupported, "vloeiende stand, onbekende macro of niet rechtstreeks bereikbare padtrigger", at(index));
         }
     }
     for (index, name) in multi_devices {
@@ -3135,7 +3325,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 "per druk de volgende noot (toonhoogte + 0, + 1 … tot Count), zoals de patch telt; teller per pad en per pagina; resetten via Multi Reset; niet in Ableton gemeten",
             );
         } else {
-            b.project.report.device(&name, Support::Unsupported, "Macro-stand, onbekende instellingen of geen klank na het device");
+            b.project.report.device_at(&name, Support::Unsupported, "Macro-stand, onbekende instellingen of geen klank na het device", at(index));
         }
     }
     for (index, name) in multi_effect_midi_devices {
@@ -3146,7 +3336,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 "per druk de volgende noot (toonhoogte + 0, + 1 … tot Cycle Length), zoals de patch telt; teller per pad en per pagina; resetten via Multi Reset; aanslag 127 en 150 ms niet apart nagebootst; niet in Ableton gemeten",
             );
         } else {
-            b.project.report.device(&name, Support::Unsupported, "MIDI-stand zonder klank of MIDI Effect Rack als laatste device erna");
+            b.project.report.device_at(&name, Support::Unsupported, "MIDI-stand zonder klank of MIDI Effect Rack als laatste device erna", at(index));
         }
     }
     let reset_notes = audio_track.and_then(track_devices).map(multi_reset_notes).unwrap_or_default();
@@ -3161,14 +3351,16 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 let place = note_to_pad(note).map_or_else(|| format!("noot {note}"), |_| format!("knop {note}"));
                 b.project.report.device(&name, Support::Approximated, &format!("{place} zet de Multi-tellers terug naar de eerste variant; PadPlay zet daarbij ook andere wisselende varianten terug"));
             }
-            None => b.project.report.device(&name, Support::Unsupported, "staat niet in een keten met één vaste toets"),
+            None => b.project.report.device_at(&name, Support::Unsupported, "staat niet in een keten met één vaste toets", at(index)),
         }
     }
     for (index, name) in multi_light_devices {
         if b.multi_light_compiled.contains(&index) {
             b.project.report.device(&name, Support::Approximated, "vaste volgorde van de opgeslagen slots bij indrukken, inclusief lege slots; fase en lichtreset niet in Ableton gemeten");
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, INACTIVE_NOTE);
         } else {
-            b.project.report.device(&name, Support::Unsupported, "geen ondersteunde cyclus met één inkomende noot en leesbare lichtbestanden");
+            b.project.report.device_at(&name, Support::Unsupported, "geen ondersteunde cyclus met één inkomende noot en leesbare lichtbestanden", at(index));
         }
     }
     if b.all_notes_pads > 0 {
@@ -3190,6 +3382,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 _ => "lengte en start bij indrukken of loslaten in een lichtketen, ook via rackmacro's; gesynchroniseerde lengtes afgeleid (alleen 1/16 bevestigd), niet gemeten in Ableton",
             };
             b.project.report.device(&format!("{name} (licht)"), Support::Approximated, note);
+        } else if b.audio_lengths_compiled.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (paginawissel)"),
+                Support::Approximated,
+                "verschuift een paginawissel (Twist) erna: start bij indrukken of bij het einde van de vorige noot, lengte × Gate; niet gemeten in Ableton",
+            );
         } else if b.inactive_devices.contains(&index) {
             b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
         } else if full_velocity.contains(&index) {
@@ -3204,7 +3402,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 "MidiArpeggiator" => "speelt noten na elkaar; deze stijl, gesynchroniseerde snelheid of plek in de keten wordt niet nagebootst",
                 _ => "verandert de nootlengte; hier niet nagebootst (dynamische instelling of onbekende plek in de keten)",
             };
-            b.project.report.device(&name, Support::Unsupported, note);
+            b.project.report.device_at(&name, Support::Unsupported, note, at(index));
         }
     }
     for (index, name, neutral) in note_devices {
@@ -3218,9 +3416,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 Support::Approximated,
                 "vaste verschuiving: de noot kiest daarna een andere pad of toetszone in het rack erna; de toonhoogte van een Simpler zelf verandert in PadPlay niet mee",
             );
+        } else if b.inactive_devices.contains(&index) {
+            b.project.report.device(&name, Support::NotNeeded, INACTIVE_NOTE);
         } else {
             let label = if name == "MidiPitcher" { format!("{name} (transponeert)") } else { name };
-            b.project.report.device(&label, Support::Unsupported, "de instellingen of positie in de MIDI-keten worden niet nagebootst");
+            b.project.report.device_at(&label, Support::Unsupported, "de instellingen of positie in de MIDI-keten worden niet nagebootst", at(index));
         }
     }
 
@@ -3249,7 +3449,23 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         if b.filter_compiled.contains(&index) {
             b.project.report.device(&format!("{name} (vast)"), Support::Approximated, "vaste laag- of hoogdoorlaat vooraf in de klank (12/24 dB, Clean); resonantie benaderd; niet gemeten in Ableton");
         } else {
-            b.project.report.device(&name, Support::Unsupported, "Auto Filter met LFO, envelop, drive, ander circuit of filtertype, automatisering, of buiten de keten van een pad");
+            b.project.report.device_at(&name, Support::Unsupported, "Auto Filter met LFO, envelop, drive, ander circuit of filtertype, automatisering, of buiten de keten van een pad", at(index));
+        }
+    }
+    for (index, name) in compressor_devices {
+        if bus_compressors.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (na het optellen)"),
+                Support::Approximated,
+                "Peak-compressor op de som van het spoor: drempel, ratio, zachte knie, attack, release, Dry/Wet en makeup; automatische makeup aangenomen (0 dBFS blijft 0 dBFS); een sidechain zonder bron telt als uit; niet gemeten in Ableton",
+            );
+        } else {
+            b.project.report.device_at(
+                &name,
+                Support::Unsupported,
+                "Compressor buiten de som van het audiospoor, in RMS- of Expand-stand, met automatisering of met een sidechain van een ander spoor",
+                at(index),
+            );
         }
     }
     for (index, name, on_track) in reverb_devices {
@@ -3260,7 +3476,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 "galm op spoorniveau vooraf berekend in elke klank van dat spoor (pads of audioclips op de tijdlijn), met staart; galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus; niet-lineaire effecten ervoor (Compressor, Phaser) tellen niet mee; niet gemeten in Ableton",
             );
         } else if on_track {
-            b.project.report.device(&name, Support::Unsupported, "galm op een spoor zonder nagebootste klanken, met Freeze of met automatisering");
+            b.project.report.device_at(&name, Support::Unsupported, "galm op een spoor zonder nagebootste klanken, met Freeze of met automatisering", at(index));
         } else if b.reverb_compiled.contains(&index) {
             b.project.report.device(
                 &format!("{name} (in de klank)"),
@@ -3268,7 +3484,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 "galm vooraf berekend in de klank van de pad, met staart: galmtijd, voorvertraging, grootte, Dry/Wet, invoerfilter en high shelf; geen vroege reflecties of chorus, en loslaten of afknijpen breekt de staart af; niet gemeten in Ableton",
             );
         } else {
-            b.project.report.device(&name, Support::Unsupported, "galm staat in een rackketen die geen klank van een pad is; vereist een eigen audiobus voor die keten");
+            b.project.report.device_at(&name, Support::Unsupported, "galm staat in een rackketen die geen klank van een pad is; vereist een eigen audiobus voor die keten", at(index));
         }
     }
     let origin = [perf_first, tut_first, audio.first().map(|a| a.beat)].into_iter().flatten().fold(f64::INFINITY, f64::min);
@@ -3353,6 +3569,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         b.project.report.issue(Severity::Info, "Paginawissels van Automatisch overgenomen uit de tutorial: de opname zelf bevat geen paginaknoppen");
     }
     let tempo_points = tempo_envelope.as_ref().map(|e| tempo_points(e, origin)).unwrap_or_default();
+    let has_tempo_map = !tempo_points.is_empty();
     if !tempo_points.is_empty() {
         let map = TempoMap::new(&tempo_points, b.project.bpm);
         let (start, saved) = (b.project.bpm, saved_bpm);
@@ -3393,17 +3610,25 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             tempo: tempo_points,
         });
     }
-    // Overige automatisering (niet constant) wordt niet afgespeeld.
+    // Overige automatisering (niet constant) wordt niet afgespeeld, tenzij ze niets doet wat
+    // PadPlay nodig heeft of al via een andere lijn gevolgd wordt.
     let mut automation = 0usize;
+    let mut automation_not_needed = 0usize;
+    let mut automation_via_tempo = 0usize;
     for t in &tracks {
         let Some(envs) = t.path("AutomationEnvelopes/Envelopes") else { continue };
         for e in envs.children() {
-            if e.val("EnvelopeTarget/PointeeId").is_some_and(|id| handled.iter().any(|h| h == id)) {
+            let id = e.val("EnvelopeTarget/PointeeId");
+            if id.is_some_and(|id| handled.iter().any(|h| h == id)) {
                 continue;
             }
             let values: Vec<&str> = e.path("Automation/Events").map(|ev| ev.children().filter_map(|x| x.attr("Value")).collect()).unwrap_or_default();
             if values.windows(2).any(|w| w[0] != w[1]) {
-                automation += 1;
+                match id.map(|id| automation_kind(doc.root(), id, has_tempo_map)) {
+                    Some(AutomationKind::NotNeeded) => automation_not_needed += 1,
+                    Some(AutomationKind::ViaTempo) => automation_via_tempo += 1,
+                    _ => automation += 1,
+                }
             }
         }
     }
@@ -3467,6 +3692,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         merge_apollo(&mut b, resolver, &apollo_connectors, als_name);
     }
     b.project.report.missing_files = b.missing.clone();
+    b.flags.automation_not_needed = automation_not_needed;
+    b.flags.automation_via_tempo = automation_via_tempo;
     report(&mut b, audio_track.is_some(), arranged_skipped, arranged_approximate, automation, followed);
     // Lichtclips die alleen nog als laagkopie gebruikt worden, hoeven niet mee.
     b.project.drop_unused_lights();
@@ -3596,7 +3823,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
         if !b.iris_clips.is_empty() {
             notes.push(format!("Iris-kleurreeksen benaderd in {} lichtclips", b.iris_clips.len()));
         }
-        if b.flags.iris {
+        if b.flags.iris && !b.iris_gaps.is_empty() {
+            notes.push(format!("Iris na een route die PadPlay niet volgt, niet nagebootst ({})", b.iris_gaps.join("; ")));
+        } else if b.flags.iris {
             notes.push("Iris-routes of instellingen ontbreken".into());
         }
         if b.shaped_pads > 0 {
@@ -3680,6 +3909,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     if !b.reverb_compiled.is_empty() {
         fx.push(format!("{} Reverb(s) vooraf in de klank berekend, met staart (benaderd)", b.reverb_compiled.len()));
     }
+    if b.flags.bus_compressors > 0 {
+        fx.push(format!("{} Compressor(s) na het optellen nagebootst (benaderd)", b.flags.bus_compressors));
+    }
     if b.flags.bus_limiters > 0 {
         fx.push(format!("{} Limiter(s) na het optellen nagebootst (release benaderd)", b.flags.bus_limiters));
     } else if b.flags.limiter {
@@ -3699,6 +3931,12 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
     }
     if !b.cycled_automations.is_empty() {
         followed.push(format!("{} lijn(en) op ketenkiezers zijn opnames van Multi Effect en volgen uit het wisselen per druk", b.cycled_automations.len()));
+    }
+    if b.flags.automation_via_tempo > 0 {
+        followed.push(format!("{} lijn(en) kiezen tussen Tempo Changers; het tempo volgt via de tempolijn van de master", b.flags.automation_via_tempo));
+    }
+    if b.flags.automation_not_needed > 0 {
+        followed.push(format!("{} lijn(en) sturen alleen iets dat PadPlay niet nodig heeft (Project Control-functie die uit staat of niet voor de Launchpad is)", b.flags.automation_not_needed));
     }
     let followed = followed.join("; ");
     match (automation, followed.is_empty()) {
@@ -3756,6 +3994,62 @@ pub(crate) mod tests {
 
     fn hex(s: &str) -> String {
         s.bytes().map(|b| format!("{b:02X}")).collect::<String>() + "00"
+    }
+
+    /// Zoals Alone: een Compressor op het audiospoor; drempel lineair, automatische makeup aan en
+    /// een sidechain zonder bron (telt als uit). Een echte sidechain of de RMS-stand niet.
+    #[test]
+    fn track_compressor_becomes_a_bus_stage() {
+        let comp = |model: u8, side: &str| {
+            format!(
+                r#"<Compressor2><On><Manual Value="true"/></On><Threshold><Manual Value="1"/></Threshold><Ratio><Manual Value="2"/></Ratio><Attack><Manual Value="2"/></Attack><Release><Manual Value="50"/></Release><Knee><Manual Value="6"/></Knee><Gain><Manual Value="0"/></Gain><DryWet><Manual Value="1"/></DryWet><GainCompensation><Manual Value="true"/></GainCompensation><Model><Manual Value="{model}"/></Model><SideChain><OnOff><Manual Value="true"/></OnOff><RoutedInput><Routable><Target Value="{side}"/></Routable></RoutedInput></SideChain></Compressor2>"#
+            )
+        };
+        let set =
+            |fx: String| format!(r#"<AudioTrack><DeviceChain><DeviceChain><Devices>{fx}</Devices></DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume></Mixer></DeviceChain></AudioTrack>"#);
+        let limits = Limits::default();
+        let none = HashSet::new();
+        let xml = set(comp(0, "AudioIn/None"));
+        let doc = Doc::parse(xml.as_bytes(), &limits).unwrap();
+        let (stages, limiters, compressors) = bus_chain(&[doc.root()], &none);
+        assert_eq!((limiters, compressors.len()), (0, 1));
+        let p = stages[0].compressor.expect("compressor");
+        assert_eq!((p.threshold_db, p.ratio, p.knee_db), (0.0, 2.0, 6.0));
+        assert!((p.makeup_db - 0.375).abs() < 1e-4, "{}", p.makeup_db);
+        // De fader van het spoor komt ná de compressor.
+        assert_eq!(stages.last().map(|s| (s.gain, s.compressor.is_none())), Some((0.5, true)));
+        for xml in [set(comp(1, "AudioIn/None")), set(comp(0, "AudioIn/Track.3/PostFxOut"))] {
+            let doc = Doc::parse(xml.as_bytes(), &limits).unwrap();
+            let (stages, _, compressors) = bus_chain(&[doc.root()], &none);
+            assert!(compressors.is_empty() && stages.iter().all(|s| s.compressor.is_none()), "{xml}");
+        }
+    }
+
+    /// Automatisering die niets stuurt wat PadPlay nodig heeft (Project Control-menu voor Video
+    /// Palette) of die tussen ketens met alleen Tempo Changers kiest (het tempo volgt al via de
+    /// master), telt als gevolgd.
+    #[test]
+    fn automation_lines_that_padplay_does_not_need_or_follows_elsewhere() {
+        let changer = |n: u32| {
+            format!(
+                r#"<MidiEffectBranch><DeviceChain><MidiToMidiDeviceChain><Devices><MxDeviceMidiEffect Id="{n}"><PatchSlot><Value><MxDPatchRef><FileRef><RelativePath Value="Presets/Tempo Changer.amxd"/></FileRef></MxDPatchRef></Value></PatchSlot></MxDeviceMidiEffect></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch>"#
+            )
+        };
+        let xml = format!(
+            r#"<Ableton><MidiEffectGroupDevice><Branches>{}{}</Branches><MacroControls.0><AutomationTarget Id="11"/></MacroControls.0></MidiEffectGroupDevice><MidiEffectGroupDevice><Branches><MidiEffectBranch><DeviceChain><MidiToMidiDeviceChain><Devices><MidiPitcher/></Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch></Branches><MacroControls.0><AutomationTarget Id="12"/></MacroControls.0></MidiEffectGroupDevice><MxDeviceMidiEffect><PatchSlot><Value><MxDPatchRef><FileRef><RelativePath Value="Project Control.amxd"/></FileRef></MxDPatchRef></Value></PatchSlot><ParameterList><MxDIntParameter><Name Value="umenu[10]"/><Timeable><AutomationTarget Id="13"/></Timeable></MxDIntParameter><MxDIntParameter><Name Value="umenu[8]"/><Timeable><AutomationTarget Id="14"/></Timeable></MxDIntParameter></ParameterList></MxDeviceMidiEffect></Ableton>"#,
+            changer(1),
+            changer(2)
+        );
+        let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let kind = |id, tempo| automation_kind(doc.root(), id, tempo);
+        assert_eq!(kind("11", true), AutomationKind::ViaTempo);
+        // Zonder tempolijn volgt het tempo nergens uit.
+        assert_eq!(kind("11", false), AutomationKind::Other);
+        assert_eq!(kind("12", true), AutomationKind::Other);
+        assert_eq!(kind("13", true), AutomationKind::NotNeeded);
+        // "Naar pagina"-trigger: dat doet wel iets.
+        assert_eq!(kind("14", true), AutomationKind::Other);
+        assert_eq!(kind("99", true), AutomationKind::Other);
     }
 
     #[test]

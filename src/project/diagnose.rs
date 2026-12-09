@@ -70,6 +70,9 @@ pub struct DeviceLine {
     pub support: String,
     pub count: usize,
     pub note: String,
+    /// Waar het device staat (spoor › rack › keten), bij wat niet werkt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -172,7 +175,7 @@ pub fn check_project(path: &Path, library: &Path, decode: bool) -> ProjectResult
     r.light_clips = project.lights.len();
     r.missing_files = project.report.missing_files.clone();
     r.areas = project.report.areas.iter().map(|a| (a.name.clone(), a.level.label().to_string(), a.detail.clone())).collect();
-    r.devices = project.report.devices.iter().map(|d| DeviceLine { name: d.name.clone(), support: d.support.label().into(), count: d.count, note: d.note.clone() }).collect();
+    r.devices = project.report.devices.iter().map(|d| DeviceLine { name: d.name.clone(), support: d.support.label().into(), count: d.count, note: d.note.clone(), places: d.places.clone() }).collect();
     r.warnings = project.report.issues.iter().filter(|i| i.severity >= Severity::Warning).map(|i| i.text.clone()).collect();
     let dir2 = dir.clone();
     let sim = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| simulate(&project, &dir2, decode)));
@@ -363,7 +366,11 @@ pub fn group_causes(projects: &[ProjectResult]) -> Vec<RootCause> {
                 _ => continue,
             };
             let base = device_base(&d.name);
-            add(format!("device:{base}"), impact, format!("{what}: {base}"), name, format!("{} · {}× · {}", d.name, d.count, d.note));
+            let mut detail = format!("{} · {}× · {}", d.name, d.count, d.note);
+            if !d.places.is_empty() {
+                detail.push_str(&format!(" · waar: {}", d.places.join("; ")));
+            }
+            add(format!("device:{base}"), impact, format!("{what}: {base}"), name, detail);
         }
         if !p.missing_files.is_empty() {
             add("missing-files".into(), "blocker", "Bestanden uit het project niet gevonden".into(), name, format!("{} bestand(en), bv. {}", p.missing_files.len(), p.missing_files[0]));
@@ -568,7 +575,11 @@ pub fn to_markdown(r: &BatchReport) -> String {
         if !p.devices.is_empty() {
             let _ = writeln!(s, "\n| Device | Ondersteuning | Aantal | Toelichting |\n|---|---|---|---|");
             for d in &p.devices {
-                let _ = writeln!(s, "| {} | {} | {} | {} |", d.name, d.support, d.count, d.note.replace('|', "/"));
+                let mut note = d.note.replace('|', "/");
+                if !d.places.is_empty() {
+                    note.push_str(&format!("<br>waar: {}", d.places.join("; ").replace('|', "/")));
+                }
+                let _ = writeln!(s, "| {} | {} | {} | {} |", d.name, d.support, d.count, note);
             }
         }
         if !p.missing_files.is_empty() {
@@ -591,7 +602,7 @@ mod tests {
             source: name.into(),
             title: name.into(),
             status_code: Some(Compat::Playable),
-            devices: devices.iter().map(|(n, s)| DeviceLine { name: n.to_string(), support: s.label().into(), count: 1, note: String::new() }).collect(),
+            devices: devices.iter().map(|(n, s)| DeviceLine { name: n.to_string(), support: s.label().into(), count: 1, note: String::new(), places: Vec::new() }).collect(),
             simulation: Some(Simulation::default()),
             ..Default::default()
         }
