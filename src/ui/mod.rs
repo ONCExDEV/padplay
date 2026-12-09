@@ -65,7 +65,7 @@ impl Nav {
     fn name(self) -> &'static str {
         match self {
             Nav::Tab(t) => t.name(),
-            Nav::Studio(editor::StudioTab::Light) => "Licht-editor",
+            Nav::Studio(editor::StudioTab::Light) => "Studio",
             Nav::Studio(s) => s.name(),
         }
     }
@@ -73,7 +73,7 @@ impl Nav {
     fn icon(self) -> &'static str {
         match self {
             Nav::Tab(t) => t.icon(),
-            Nav::Studio(editor::StudioTab::Light) => icon::PALETTE,
+            Nav::Studio(editor::StudioTab::Light) => icon::STUDIO,
             Nav::Studio(editor::StudioTab::Arrange) => icon::EDIT,
             Nav::Studio(editor::StudioTab::Record) => icon::RECORD,
             Nav::Studio(editor::StudioTab::Drums) => icon::DRUM,

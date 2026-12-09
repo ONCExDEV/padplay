@@ -1477,48 +1477,43 @@ impl App {
         for ev in events.into_iter().filter(|e| e.pressed) {
             self.studio_press(ev.pad, false, now);
         }
+        // Indeling: boven de Launchpad in het midden met links de pad en zijn lichtlagen en rechts
+        // de instellingen van de gekozen laag; daaronder over de hele breedte de presets.
         let avail = ui.available_size();
-        let insp_w = self.cfg.studio_inspector_w.clamp(260.0, 520.0);
-        let gap = 20.0;
-        let browser_min = 300.0;
-        let grid = (avail.y - 70.0).min(avail.x - insp_w - browser_min - 2.0 * gap).clamp(240.0, 600.0);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(grid);
-                self.studio_grid(ui, grid, now);
+        let gap = 18.0;
+        let side_min = 250.0;
+        // Ruimte onder de Launchpad voor de paginaknoppen.
+        let below_grid = 56.0;
+        let grid = (avail.y * 0.56 - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(220.0, 540.0);
+        let top_h = grid + below_grid;
+        let side_w = ((avail.x - grid - 2.0 * gap) / 2.0).max(side_min);
+        let origin = ui.cursor().min;
+        let left_rect = Rect::from_min_size(origin, Vec2::new(side_w, top_h));
+        let grid_rect = Rect::from_min_size(origin + Vec2::new(side_w + gap, 0.0), Vec2::new(grid, top_h));
+        let right_rect = Rect::from_min_size(origin + Vec2::new(side_w + gap + grid + gap, 0.0), Vec2::new(side_w, top_h));
+        ui.allocate_rect(Rect::from_min_size(origin, Vec2::new(avail.x, top_h)), Sense::hover());
+        let column = |ui: &mut egui::Ui, r: Rect, id: &str| {
+            let clip = r.intersect(ui.clip_rect());
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(id));
+            c.set_clip_rect(clip);
+            c
+        };
+        let mut center = column(ui, grid_rect, "studio_center");
+        self.studio_grid(&mut center, grid, now);
+        let mut left = column(ui, left_rect, "studio_left");
+        let mut right = column(ui, right_rect, "studio_right");
+        egui::ScrollArea::vertical().id_salt("studio_inspector").auto_shrink([false, false]).max_height(top_h).show(&mut left, |l| {
+            egui::ScrollArea::vertical().id_salt("studio_layer").auto_shrink([false, false]).max_height(top_h).show(&mut right, |r| {
+                self.inspector(l, r, now);
             });
-            ui.add_space(gap);
-            ui.vertical(|ui| {
-                ui.set_width(insp_w);
-                ui.set_min_height(avail.y);
-                egui::ScrollArea::vertical().id_salt("studio_inspector").auto_shrink([false, false]).show(ui, |ui| {
-                    self.inspector(ui, now);
-                });
-            });
-            // Verschuifbare scheiding tussen instellingen en presets (dubbelklik = standaard).
-            let max_w = (avail.x - grid - browser_min - 2.0 * gap).clamp(260.0, 520.0);
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(gap, avail.y.max(200.0)), Sense::click_and_drag());
-            let hot = resp.hovered() || resp.dragged();
-            if hot {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-            let mid = r.center().x;
-            ui.painter()
-                .line_segment([Pos2::new(mid, r.top() + 8.0), Pos2::new(mid, r.bottom() - 8.0)], Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { theme::ACCENT() } else { theme::line(0.12) }));
-            if resp.dragged() {
-                self.cfg.studio_inspector_w = (insp_w + resp.drag_delta().x).clamp(260.0, max_w);
-            }
-            if resp.drag_stopped() {
-                self.cfg.save();
-            }
-            if resp.double_clicked() {
-                self.cfg.studio_inspector_w = 300.0;
-                self.cfg.save();
-            }
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                self.preset_browser(ui, now);
-            });
+        });
+        ui.add_space(gap);
+        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, theme::line(0.10)));
+        ui.add_space(gap * 0.7);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            self.preset_browser(ui, now);
         });
     }
 
@@ -2112,12 +2107,20 @@ impl App {
         self.preview_selection(now);
     }
 
-    fn inspector(&mut self, ui: &mut egui::Ui, now: f64) {
+    /// Links: de gekozen pad(s), padkleur en lichtlagen. Rechts (`right`): de gekozen laag.
+    fn inspector(&mut self, ui: &mut egui::Ui, right: &mut egui::Ui, now: f64) {
         if self.editor.sel_pads.is_empty() && !self.editor.sel_edges.is_empty() {
             self.edge_inspector(ui);
             return;
         }
         let groups = self.selected_groups();
+        if groups.is_empty() || self.game.song.as_ref().is_some_and(|s| groups.first().and_then(|&g| s.map.groups.get(g)).is_some_and(|g| g.lights.is_empty())) {
+            theme::card(right, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(theme::strong("Lichteffect"));
+                ui.label(theme::small_label(if groups.is_empty() { "Kies een pad om zijn lichtlagen te bewerken" } else { "Voeg links een laag toe of sleep een preset op de pad" }));
+            });
+        }
         let Some(&primary) = groups.first() else {
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2398,11 +2401,11 @@ impl App {
                 self.editor.layer_sel = layer_sel;
             });
 
-            // ---- Laag bewerken ----
+            // ---- Laag bewerken (rechterkolom) ----
+            let ui = &mut *right;
             let layer = self.editor.layer;
             if let Some(before) = m.groups[primary].lights.get(layer).copied() {
                 let mut fx = before;
-                ui.add_space(8.0);
                 let mut replace_layer = None;
                 let extra = self.editor.layer_sel.iter().filter(|&&k| k != layer).count();
                 let title = if extra > 0 { format!("Laag {} + {extra} andere", layer + 1) } else { format!("Laag {}", layer + 1) };
