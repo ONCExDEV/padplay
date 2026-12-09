@@ -1287,6 +1287,10 @@ fn contains_tag(devices: Node<'_>, tag: &str) -> bool {
     devices.children().any(|d| d.tag() == tag)
 }
 
+/// Cachesleutel van Resonator-clips: vorm, Iris erna, noot, aanslag en of het de clips van het
+/// loslaten zijn.
+type ResonatorKey = (resonator::Resonator, Option<u32>, u8, u8, bool);
+
 struct Builder<'r> {
     limits: &'r Limits,
     resolver: &'r Resolver,
@@ -1306,7 +1310,8 @@ struct Builder<'r> {
     midiext_shifted: usize,
     midiext_other: usize,
     /// Gegenereerde Resonator-clips per (vorm, noot) en het aantal pads dat er een start.
-    resonator_clips: HashMap<(resonator::Resonator, Option<u32>, u8), Vec<usize>>,
+    /// Sleutel: vorm, Iris erna, noot, aanslag en of het de clips van het loslaten zijn.
+    resonator_clips: HashMap<ResonatorKey, Vec<usize>>,
     resonator_pads: usize,
     iris_clips: std::collections::BTreeSet<usize>,
     iris_compiled: std::collections::BTreeSet<u32>,
@@ -1361,6 +1366,9 @@ struct Builder<'r> {
     macro_stack: Vec<[Option<f64>; 8]>,
     /// Velocity- en Note Length-devices die in een lichtketen zijn nagebootst.
     shape_compiled: HashSet<u32>,
+    /// Velocity-devices met een dynamische instelling vlak voor een Iris: de Iris gebruikt van de
+    /// aanslag alleen aan/uit, dus de instelling maakt voor het licht niets uit.
+    velocity_before_iris: HashSet<u32>,
     /// Lichtclips uit gevormde noten, met een cache op inhoud.
     shaped_clips: std::collections::BTreeSet<usize>,
     shaped_cache: HashMap<Vec<(u32, u8, u8)>, usize>,
@@ -2521,15 +2529,17 @@ impl Builder<'_> {
         i
     }
 
-    /// Gegenereerde Resonator-clips voor één pad (één keer per vorm, Iris erna en noot).
-    fn resonator_clips(&mut self, config: resonator::Resonator, iris: Option<(u32, &PaletteSequence)>, note: u8) -> Vec<usize> {
-        let key = (config, iris.map(|(index, _)| index), note);
+    /// Gegenereerde Resonator-clips voor één pad (één keer per vorm, Iris erna, noot en aanslag).
+    /// `release`: de clips van het loslaten (uit-golf van v3.0/v3.0.1 bij `Hold`).
+    fn resonator_clips(&mut self, config: resonator::Resonator, iris: Option<(u32, &PaletteSequence)>, note: u8, velocity: u8, release: bool) -> Vec<usize> {
+        let key = (config, iris.map(|(index, _)| index), note, velocity, release);
         if let Some(clips) = self.resonator_clips.get(&key) {
             return clips.clone();
         }
-        let clips = match iris {
-            Some((_, seq)) => config.note_clip(note, self.project.bpm, Some(seq)).into_iter().collect(),
-            None => config.make_clips(note, self.project.bpm),
+        let clips = match (iris, release) {
+            (_, true) => config.release_clips(note, self.project.bpm),
+            (Some((_, seq)), false) => config.note_clip(note, velocity, self.project.bpm, Some(seq)).into_iter().collect(),
+            (None, false) => config.make_clips(note, velocity, self.project.bpm),
         };
         if clips.is_empty() || self.project.lights.len() + clips.len() > self.limits.max_light_clips {
             return Vec::new();
@@ -2729,6 +2739,20 @@ impl Builder<'_> {
             Some(&Action::StartLight { clip }) => self.project.lights.get(clip).is_none_or(|c| c.events.iter().filter(|e| e.rgb.is_none() && e.color != 0).all(|e| v.exact(e.color))),
             _ => true,
         })
+    }
+
+    /// Een Velocity die PadPlay niet kan volgen (Random, Drive, Compand, een geautomatiseerde of
+    /// via een macro bewogen instelling), maar waarvan de noten alleen nog via vaste
+    /// notenbewerkingen naar een Iris gaan. De Iris-patch gebruikt de aanslag alleen als aan/uit
+    /// (`> 0`) en haalt de kleuren uit zijn tabellen. Zolang de stand vast niet Gate is, laat de
+    /// Velocity geen noot weg en blijft elke aanslag 1–127 (Live-noten hebben geen aanslag 0); de
+    /// timing verandert hij nooit. Dan maakt de Velocity voor het licht niets uit.
+    fn velocity_only_feeds_iris<'a>(&self, d: Node<'a>, mut rest: impl Iterator<Item = Node<'a>>) -> bool {
+        // `Mode` 1 = Gate (kan noten weglaten); `Operation` kiest alleen noot-aan of loslaten.
+        if d.tag() != "MidiVelocity" || self.device_value(d, "Mode", 0.0).is_none_or(|mode| mode.round() == 1.0) {
+            return false;
+        }
+        rest.find(|n| NoteTransform::read(*n, &self.automated_targets).is_none()).is_some_and(|n| kaskobi::identify(&device_name(n)).kind == Kind::Iris)
     }
 
     /// Een lichtclip met een Velocity erachter: elke kleur (aanslag) door het effect.
@@ -3003,8 +3027,16 @@ impl Builder<'_> {
                     None => direct = false,
                 },
                 "MidiVelocity" | "MidiNoteLength" | "MidiArpeggiator" if direct => {
-                    if self.shape_route(d, &mut route) {
+                    // Een willekeurige aanslag vlak voor een Iris: de Iris leest alleen aan/uit, dus
+                    // geen benadering nodig (anders zou de Velocity "benaderd" heten).
+                    let random = d.tag() == "MidiVelocity" && self.device_value(d, "Random", 0.0).is_some_and(|r| r != 0.0);
+                    if random && self.velocity_only_feeds_iris(d, devices.clone()) {
+                        self.velocity_before_iris.insert(d.document_index());
+                    } else if self.shape_route(d, &mut route) {
                         self.shape_compiled.insert(d.document_index());
+                    } else if self.velocity_only_feeds_iris(d, devices.clone()) {
+                        // De route blijft zoals hij is: de Iris erna leest alleen aan/uit.
+                        self.velocity_before_iris.insert(d.document_index());
                     } else {
                         direct = false;
                         route.drop_shaped();
@@ -3182,8 +3214,11 @@ impl Builder<'_> {
                                         let starts = resonator_starts(&route.notes[usize::from(note)]);
                                         let mut counted = 0u128;
                                         for (pitch, at) in starts {
-                                            let clips = self.resonator_clips(config, colors, pitch);
-                                            if !clips.is_empty() && counted & pitch_bit(i16::from(pitch)) == 0 {
+                                            // De aanslag telt alleen als de golf hem als kleur doorgeeft (v3.0/v3.0.1, `ColourMode` 0).
+                                            let velocity = route.notes[usize::from(note)].iter().find(|n| n.pitch == pitch).map_or(127, |n| n.velocity.max(1));
+                                            let clips = self.resonator_clips(config, colors, pitch, velocity, false);
+                                            let first = counted & pitch_bit(i16::from(pitch)) == 0;
+                                            if !clips.is_empty() && first {
                                                 self.resonator_pads += 1;
                                             }
                                             counted |= pitch_bit(i16::from(pitch));
@@ -3207,9 +3242,16 @@ impl Builder<'_> {
                                                 };
                                                 let b = self.binding(page, note);
                                                 b.press.push(Action::StartLight { clip });
-                                                // Een Velocity na v1.0/v2.0 kleurt de golf om.
+                                                // Een Velocity na de Resonator kleurt de golf om.
                                                 if config.sends_notes() && colors.is_none() {
                                                     generated.push((note, b.press.len() - 1));
+                                                }
+                                            }
+                                            // v3.0/v3.0.1 met `Hold`: de uit-golf bij loslaten, als die iets aan de
+                                            // lampjes doet (één keer per toonhoogte).
+                                            if first {
+                                                for clip in self.resonator_clips(config, None, pitch, velocity, true) {
+                                                    self.binding(page, note).release.push(Action::StartLight { clip });
                                                 }
                                             }
                                         }
@@ -3649,6 +3691,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         cycled_automations: Default::default(),
         macro_stack: Vec::new(),
         shape_compiled: HashSet::new(),
+        velocity_before_iris: HashSet::new(),
         shaped_clips: Default::default(),
         shaped_cache: HashMap::new(),
         shaped_pads: 0,
@@ -3913,16 +3956,21 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 // Resonator met bekende instellingen wordt nagebootst; per profiel een eigen regel,
                 // zodat niet-nagebootste exemplaren apart in het rapport blijven staan.
                 if a.kind == Kind::Resonator
+                    && let Err(reason) = resonator::Resonator::read(&name, d)
+                {
+                    let note = format!("{}: {reason}", a.note);
+                    b.project.report.device_at(&name, Support::Unsupported, &note, place(d));
+                    return;
+                }
+                if a.kind == Kind::Resonator
                     && let Some(config) = resonator::Resonator::from_device(&name, d)
                 {
-                    use resonator::{Resonator, Shape};
+                    use resonator::Resonator;
                     let (label, note) = match config {
-                        Resonator::V30(Shape::Single) => ("puls", "puls op de pad zelf; kleurreeks per helft gemeten in Ableton"),
-                        Resonator::V30(Shape::Lines) => ("lijn", "lijn vanaf de pad naar links en rechts; kleurreeks per helft gemeten in Ableton"),
-                        Resonator::V30(Shape::Horizontal { .. }) => {
-                            ("één richting", "lijn naar links of rechts volgens de opgeslagen pijl; timing en kleuren afgeleid uit de gemeten tweerichtingslijn, niet apart gemeten")
-                        }
-                        Resonator::V30(Shape::Cross) => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
+                        Resonator::V30(g) => (
+                            g.shape_label(),
+                            "richtingen, ruit, vierkant en cirkel met de opgeslagen kleuren, tijden en NoteOnLoop (zelfde patch als v3.0.1, statisch afgeleid); vergeleken met de Ableton-opnames van xenogenesis: zelfde kleuren, starttijden en herhaling, het laatste uit ongeveer 22 ms later zoals gemeten",
+                        ),
                         Resonator::V301(g) if g.loop_label() == "herhalend" => (
                             "herhalend",
                             "richtingen, ruit en cirkel met opgeslagen palet en tijden; de hele golf herhaalt zolang de pad wordt vastgehouden (NoteOnLoop) en bij loslaten dooft de uit-golf (NoteOffStyle) elk lampje aan het eind van zijn ronde (statisch uit de patch afgeleid); niet gemeten in Ableton",
@@ -3944,7 +3992,14 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                             "richtingen, ruit en cirkel, naar buiten of naar binnen, met opgeslagen palet en tijden (statisch uit de patch afgeleid); zonder NoteOnLoop verandert de uit-golf na een noot-uit niets aan de lampjes; niet gemeten in Ableton",
                         ),
                     };
-                    b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);
+                    // Bijzondere standen (vierkant, randknoppen, aanslag als kleur …) in de uitleg,
+                    // zodat de naam in het rapport per vorm gelijk blijft.
+                    let extras = match config {
+                        Resonator::V30(g) | Resonator::V301(g) => g.extras(),
+                        _ => Vec::new(),
+                    };
+                    let note = if extras.is_empty() { note.to_string() } else { format!("{note}; ook: {}", extras.join(", ")) };
+                    b.project.report.device(&format!("{name} ({label})"), Support::Approximated, &note);
                     return;
                 }
                 if matches!(a.support, Support::Unsupported | Support::Unknown) {
@@ -4357,6 +4412,12 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 &format!("{name} (paginawissel)"),
                 Support::Approximated,
                 "verschuift een paginawissel (Twist) erna: start bij indrukken of bij het einde van de vorige noot, lengte × Gate; niet gemeten in Ableton",
+            );
+        } else if b.velocity_before_iris.contains(&index) {
+            b.project.report.device(
+                &format!("{name} (voor Iris)"),
+                Support::NotNeeded,
+                "dynamische aanslag vlak voor een Iris: de Iris gebruikt van de aanslag alleen aan/uit en de vaste stand (geen Gate) laat geen noot weg, dus het licht verandert niet (statisch uit de patch afgeleid)",
             );
         } else if b.inactive_devices.contains(&index) {
             b.project.report.device(&name, Support::NotNeeded, "staat in een lichtketen die uit staat of die de vaste ketenkiezer niet kiest; doet in Ableton niets");
@@ -5821,6 +5882,40 @@ pub(crate) mod tests {
             } else {
                 assert!(project.lights.is_empty());
                 assert!(project.report.devices.iter().any(|d| d.name == "Iris" && d.support == Support::Unsupported));
+            }
+        }
+    }
+
+    /// Een Velocity met Random vlak voor een Iris: de Iris leest van de aanslag alleen aan/uit,
+    /// dus het licht is hetzelfde als zonder Velocity ("Niet nodig"). In de stand Gate kan de
+    /// Velocity noten weglaten: dan niet.
+    #[test]
+    fn dynamic_velocity_before_iris_does_not_change_the_light() {
+        let iris = mx("Iris", "", r#"{"table":[0,3,13,0,0],"Rate":[7],"Rate[2]":[1000],"live.text":[1],"live.text[1]":[0]}"#);
+        let set = mini_set("Samples/a.wav", "Lights/x.mid");
+        let start = set.find("<MxDeviceMidiEffect>").unwrap();
+        let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+        let limits = Limits::default();
+        // `Mode` 0 Clip, 1 Gate, 2 Fixed; `Operation` 1 (alleen loslaataanslag) laat de noot-aan met rust.
+        let velocity = |mode: u8| {
+            format!(
+                r#"<MidiVelocity><On><Manual Value="true"/></On><Random><Manual Value="40"/></Random><Mode><Manual Value="{mode}"/></Mode><Operation><Manual Value="2"/></Operation></MidiVelocity>"#
+            )
+        };
+        // Gate met het volle bereik laat bij aanslag 127 niets weg: dan volgt de gewone
+        // (benaderde) Velocity-nabootsing, niet de Iris-uitzondering.
+        for (mode, before_iris) in [(0, true), (2, true), (1, false)] {
+            let mut set = set.clone();
+            set.replace_range(start..end, &format!("{}<MidiPitcher/>{iris}", velocity(mode)));
+            let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+            let project = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Iris.als").unwrap().project;
+            let iris_ok = project.report.devices.iter().any(|d| d.name == "Iris (direct)");
+            assert!(iris_ok, "Mode {mode}: {:?}", project.report.devices);
+            let velocity_note = project.report.devices.iter().any(|d| d.name == "MidiVelocity (voor Iris)" && d.support == Support::NotNeeded);
+            assert_eq!(velocity_note, before_iris, "{:?}", project.report.devices);
+            {
+                let clip = &project.lights[0];
+                assert_eq!(clip.events.iter().map(|e| (e.tick, e.note, e.color)).collect::<Vec<_>>(), [(0, 36, 3), (480, 36, 13), (960, 36, 0)]);
             }
         }
     }
