@@ -690,6 +690,7 @@ mod tests {
                 looped: false,
                 eq: Vec::new(),
                 reverb: Vec::new(),
+                fx: Vec::new(),
             }],
             lights: vec![LightClip {
                 name: "l".into(),
