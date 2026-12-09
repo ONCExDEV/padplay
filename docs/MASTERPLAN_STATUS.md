@@ -42,6 +42,53 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Vijf onderdelen tegelijk (omzetversie 46, 2026-12-09)
+
+Gebouwd door vijf agents in eigen worktrees, daarna samengevoegd en samen getest. Volledige
+verslagen per onderdeel in `docs/rondes/agent1..5-*.md`.
+
+- **Arrangement-audio (agent 1).** Gewarpte clips worden bij het laden vooraf gerenderd op het
+  tempo en de tempokaart: Beats/Tones/Texture/Complex/Complex Pro met eigen WSOLA (toonhoogte
+  blijft), Re-Pitch en clips zonder Warp met wisselende snelheid. Warpmarkers per stuk, cliplussen
+  (overgang 2 ms), Fade In/Out lineair, crossfades tussen aangrenzende clips, declick 4 ms.
+  Tempo Changer in de keten van een pad zet bij vrij spelen het tempo (Squid Game: pad 36 → 150
+  BPM, pad 51 → 172 BPM in 12 s). Benaderd: geen Ableton-algoritmen, fadekromming niet,
+  lopende klanken schuiven niet mee met een tempowissel.
+- **Audio-effecten (agent 2).** Sends naar returns als parallelle stroom vooraf in de klank
+  (send-niveau, pre/post, volume, panorama en aan/uit van de return); Delay en Simple Delay op
+  spoor, padketen, groep en return, met staart; effecten van een groep in de klanken van alle
+  sporen erin; volumeverloop van audiosporen met tijdlijnclips; Saturator benaderd. Overige
+  effecten met eigen reden "Niet ondersteund". Beperking: loslaten van een pad breekt ook de
+  return-staart af. Het corpus heeft geen hoorbare sends: alleen synthetische tests.
+- **Kaskobi-lichtdevices (agent 3).** Resonator v3.0.1: Square, AutoStep, LPEdges, TriggerMode 1,
+  ColourMode 0 en de uit-golf bij Hold (nieuw clipveld `takes_over`). Resonator v3.0 draait nu op
+  dezelfde motor met de eigen paletten per project (het oude xenogenesis-profiel gaf Carol, Fork
+  Funeral en Squid Game de verkeerde zeven kleuren); vergeleken met de xenogenesis-opname: kleuren,
+  starttijden en herstart kloppen, 21,5 ms naloop voor v3.0 toegevoegd. Velocity met Random vóór
+  een Iris telt als "Niet nodig". Geweigerd met reden: Launchpad Position ≠ 13, Device ≠ 0.
+- **Project Control en MIDI (agent 5).** Play Mode Start/Stop/Toggle (`start_transport`,
+  `toggle_transport`); triggermenu's eenduidig gelezen; Velocity Drive/Compand alleen waar de
+  kromme vastligt, Random als middenwaarde (benaderd); Chord-factoren en Scale Fold. Save
+  Yourself pagina 7: 53 Resonator-golven starten op de tijd van hun arp-noot. De lichtnoot 125
+  (door toetszone-transpositie) wordt eerlijk weggelaten met een melding. Diagnose: per device
+  welke knoppen geraakt worden, niet afgespeelde automatisering per lijn, ongebruikte MIDI-sporen.
+- **Interface (agent 4).** Verschuifbare en inklapbare panelen (Spelen, projectspeler,
+  Instellingen) met onthouden stand; zoeken en favorieten bij Projecten; audiobuffer instelbaar
+  met nette terugval; verwerkingstijd binnen PadPlay in Instellingen → Geluid.
+- **Samenvoegen.** Conflicten in `ableton.rs`, `runtime.rs`, `model.rs` opgelost (beide velden
+  `fx` en `render`; cachesleutel met beide). Eén echte tegenstrijdigheid: agent 3 las Gate uit
+  `Operation`, maar dat is noot-aan/loslaten; Gate is `Mode`. Gecorrigeerd met test.
+- **Compat-rapport `target/v46`** (basislijn v45): alle 18 Speelbaar. Verschillen: Carol
+  83.122 → 84.187 en xenogenesis 33.911 → 34.687 (eigen paletten); Fork Funeral 73.150 → 72.978
+  (gemeld als regressie, verklaard: 3 kleuren i.p.v. 7, randknoppen pulseren nu ook, knoppen
+  254 → 279); Squid Game 51.844 → 52.208 (+520 Tempo Changer, −156 palet); Save Yourself lichtclips
+  315 → 360, gebeurtenissen 74.010 → 75.554, noot zonder knop 1 → 0. Extra waarschuwingen over
+  ongebruikte sporen in Disciple, Bella Ciao, Squid Game, Somebody, Save Yourself en Vize.
+- 415 tests geslaagd, 7 genegeerd. Niets hiervan is in Ableton nagemeten of op hardware gehoord,
+  behalve de Resonator v3.0-vormen tegen de xenogenesis-opname.
+- Open: Grid Filter wisselen tijdens het spelen (agent 6 loopt), Use Current Scale, Ping Pong /
+  Filter Delay uit Live 9, effectautomatisering, Resonator Launchpad Position ≠ 13.
+
 ## Lichtbestanden volgen het tempo van het arrangement (omzetversie 45)
 
 - Tot nu toe liepen lichtclips altijd op het begintempo, ook in Automatisch en Leren met een
@@ -1609,7 +1656,7 @@ Niet in Ableton nagemeten.
 | WAV, MP3, FLAC, OGG, AIFF | Gebouwd | Tests | – |
 | `.amxd` (Max for Live) | Deels | Tests | Wordt nooit uitgevoerd (masterplan §23); bekende Kaskobi-devices worden uit hun opgeslagen instellingen nagebootst; los `.amxd` wordt geweigerd |
 | Automatisch type, versie en structuur herkennen | Gebouwd | Tests | – |
-| Niets stil weglaten | Deels | Rapport per device | Instrument/lichtrouting van andere tracks en locaties van getroffen pads zijn niet volledig gedekt |
+| Niets stil weglaten | Gebouwd | Rapport per device, compat-rapport v46 | Per device welke knoppen geraakt worden, niet afgespeelde automatisering per lijn en ongebruikte MIDI-sporen met clips, instrumenten of lichtdevices (v46) |
 
 ## 6–7. Kaskobi- en Ableton-compatibiliteit
 
@@ -1622,23 +1669,23 @@ Niet in Ableton nagemeten.
 | Choke-groepen, polyfonie | Gebouwd | Tests | – |
 | Paginawissels (Page Switcher, Auto-Page, Wormhole, automatisering) | Gebouwd | Gesimuleerd | – |
 | Macro's en geautomatiseerde ketenkiezers | Gebouwd | Tests + Carol | Andere macro-doelen dan de ketenkiezer niet |
-| Automatiseringslijnen (overige) | Deels | Unittests, compat-rapport | Paginawissels, ketenkiezers (Select) en mastertempo gevolgd; overige lijnen geclassificeerd als niet nodig of elders gevolgd (v40). Volume- en effectautomatisering open |
-| Tempowijzigingen | Deels | Unittests `tempo::*`, compat-rapport v45 | Tempokaart uit de mastertempo-automatisering (v37); klanken, pagina's, stippen en lichtbestanden volgen hem in Automatisch/Leren (v45). Tempo Changer bij vrij spelen open |
+| Automatiseringslijnen (overige) | Deels | Unittests, compat-rapport | Paginawissels, ketenkiezers (Select) en mastertempo gevolgd; overige lijnen geclassificeerd als niet nodig of elders gevolgd (v40); volume van audiosporen met tijdlijnclips (v46). Effectautomatisering en padspoorvolume open |
+| Tempowijzigingen | Deels | Unittests `tempo::*`, compat-rapport v45 | Tempokaart uit de mastertempo-automatisering (v37); klanken, pagina's, stippen en lichtbestanden volgen hem in Automatisch/Leren (v45); Tempo Changer in een padketen bij vrij spelen en warpclips op de tempokaart (v46). Lopende klanken schuiven niet mee |
 | Pitch | Deels | Import- en simulatietests | Vaste transpositie en ingangsbereik in ondersteunde lichtketens. Dynamische instellingen en audioketens staan open |
-| Velocity | Deels | Import- en simulatietests | Vaste waarde op het tutorialspoor (gidskleur); in lichtketens en notenracks na een lichtbestand nagebootst (v34); 127 op de Mini MK3 "Niet nodig" (v38). Dynamische instellingen (bereik, willekeur) open |
+| Velocity | Deels | Import- en simulatietests | Vaste waarde op het tutorialspoor (gidskleur); in lichtketens en notenracks na een lichtbestand nagebootst (v34); 127 op de Mini MK3 "Niet nodig" (v38); Drive/Compand waar exact, Random als middenwaarde, vóór een Iris "Niet nodig" (v46). Drive/Compand tussen de uiteinden open |
 | Chord, Scale | Deels | Import- en simulatietests | Vaste nootmapping in ondersteunde lichtketens. Aanslagfactoren van Chord, Fold en projecttoonladder bij Scale staan open |
 | Arpeggiator, Note Length | Deels | Import- en simulatietests | Nagebootst in lichtketens en notenracks na een lichtbestand (v34/v35), Note Length vóór Twist (v40); niet tegen Ableton gemeten |
 | Random | Deels | Import- en simulatietests | Vaste oplopende Alternate-instellingen voor ondersteunde racks |
 | MIDI-kanaalfilter | Deels | Gesimuleerd | Andere kanalen tellen als "knipperen/pulseren" en worden vaste kleur |
 | Audio-effecten: Limiter, EQ Eight, Utility (volume) | Gebouwd | Tests + gesimuleerd | Niet tegen Ableton-audio vergeleken |
-| Andere audio-effecten (compressor, filter, galm) | Deels | Unittests, compat-rapport | Reverb en vaste Auto Filter vooraf in de klank (v31/v36), Compressor na het optellen (v40); uitgeschakelde effecten "Niet nodig". Sends/returns en Delay open |
+| Andere audio-effecten (compressor, filter, galm) | Deels | Unittests, compat-rapport | Reverb en vaste Auto Filter vooraf in de klank (v31/v36), Compressor na het optellen (v40); uitgeschakelde effecten "Niet nodig"; sends/returns, Delay, groepseffecten en Saturator benaderd (v46). Glue, Chorus, Phaser e.d. met reden "Niet ondersteund" |
 | Kaskobi: MIDI Launcher, MIDIext, MultiMIDI, Multi Effect | Gebouwd / benaderd | Gesimuleerd | Volgorde MultiMIDI/Multi Effect afgeleid uit projecten |
 | Kaskobi: Resonator v3.0 (puls, lijn, kruis) | Deels | Gemeten in Ableton, gesimuleerd | Kleur en tempo benaderd; herhalen bij vasthouden niet |
 | Kaskobi: Depths Mixer/Selector | Gebouwd | Tests + gesimuleerd | Afgeleid uit de patch, niet gemeten |
 | Kaskobi: Resonator v3.0.1 | Deels | Statisch uit de patch, importregressie en simulatie met Bilewater (45 van 45) | Richtingen, ruit, cirkel, naar binnen, NoteOnLoop (Time/Hold) voor de hele golf, uit-golf (omzetversie 44) en ms-timing. Square, AutoStep, LPEdges, TriggerMode en referentiemeting staan open |
 | Kaskobi: Grid Filter | Deels | Importregressie en statische patchinspectie | Vaste Filter-stand volgt de matrix. Vaste Toggle-stand verbruikt noten. Wisselen en bewerken tijdens afspelen staan open |
 | Kaskobi: Iris | Deels | Import- en runtimetests | Paletstappen op oorspronkelijke of gerouteerde noten. Dynamische MIDI-apparaten en Ableton-referentiemetingen staan open |
-| Kaskobi: Project Control | Deels | Import- en runtimetests, replay van vijf sets | Knoptriggers voor transportstop, licht- en tellerreset werken. Start, Toggle, gebeurtenistriggers en overige acties ontbreken |
+| Kaskobi: Project Control | Deels | Import- en runtimetests, replay van vijf sets | Knoptriggers voor transportstop, licht- en tellerreset werken; Start en Toggle (v46). Spoorkeuze-trigger en transport bij afspeelgebeurtenissen "Niet nodig" met reden; Reset Tempo naar ander tempo ontbreekt |
 | Device-register (nieuwe devices los toevoegen) | Gebouwd | Tests | – |
 
 ## 8. Lichtengine
