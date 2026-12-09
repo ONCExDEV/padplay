@@ -6588,7 +6588,11 @@ pub(crate) mod tests {
             &xml[at..]
         );
         let doc = Doc::parse(xml.as_bytes(), &Limits::default()).unwrap();
-        let p = convert(&doc, &Resolver::new(&std::env::temp_dir()), &Limits::default(), "Song.als").unwrap().project;
+        // Eigen map met het sample: niet afhankelijk van wat andere tests in de tijdelijke map zetten.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Samples")).unwrap();
+        std::fs::write(dir.path().join("Samples/a.wav"), b"RIFF").unwrap();
+        let p = convert(&doc, &Resolver::new(dir.path()), &Limits::default(), "Song.als").unwrap().project;
         assert_eq!(p.binding(1, 40).map(|b| b.press.clone()), Some(vec![Action::SetTempo { bpm: 172.0, ramp_ms: 11950.45, delay_ms: 0.0037 }]));
         let press = &p.binding(1, 41).unwrap().press;
         assert!(press.contains(&Action::SetTempo { bpm: 155.0, ramp_ms: 0.0, delay_ms: 0.0 }) && press.iter().any(|a| matches!(a, Action::PlaySample { .. })), "{press:?}");
