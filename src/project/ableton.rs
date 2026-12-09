@@ -3133,9 +3133,13 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                             ("één richting", "lijn naar links of rechts volgens de opgeslagen pijl; timing en kleuren afgeleid uit de gemeten tweerichtingslijn, niet apart gemeten")
                         }
                         Resonator::V30(Shape::Cross) => ("kruis", "kruis rond de pad; kleurreeks en vorm per helft gemeten in Ableton"),
-                        Resonator::V301(g) if g.repeats() => (
+                        Resonator::V301(g) if g.loop_label() == "herhalend" => (
                             "herhalend",
-                            "richtingen, ruit en cirkel met opgeslagen palet en tijden; de kleurreeks van de pad zelf herhaalt zoals NoteOnLoop, maar stopt bij loslaten meteen (Max maakt de ronde af) en de uit-golf bij loslaten wordt niet nagebootst; niet gemeten in Ableton",
+                            "richtingen, ruit en cirkel met opgeslagen palet en tijden; de hele golf herhaalt zolang de pad wordt vastgehouden (NoteOnLoop) en bij loslaten dooft de uit-golf (NoteOffStyle) elk lampje aan het eind van zijn ronde (statisch uit de patch afgeleid); niet gemeten in Ableton",
+                        ),
+                        Resonator::V301(g) if g.loop_label() == "herhalend, tijd" => (
+                            "herhalend, tijd",
+                            "richtingen, ruit en cirkel met opgeslagen palet en tijden; elk lampje herhaalt zijn kleurreeks tot de uit-golf (NoteOffStyle) na de makenote-tijd het bereikt (statisch uit de patch afgeleid); niet gemeten in Ableton",
                         ),
                         Resonator::V2(_) => (
                             "lijnen",
@@ -3147,7 +3151,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                         ),
                         Resonator::V301(_) => (
                             "eenmalig",
-                            "richtingen, ruit en cirkel, naar buiten of naar binnen, met opgeslagen palet en tijden (statisch uit de patch afgeleid); de uit-golf na een noot-uit wordt niet nagebootst; niet gemeten in Ableton",
+                            "richtingen, ruit en cirkel, naar buiten of naar binnen, met opgeslagen palet en tijden (statisch uit de patch afgeleid); zonder NoteOnLoop verandert de uit-golf na een noot-uit niets aan de lampjes; niet gemeten in Ableton",
                         ),
                     };
                     b.project.report.device(&format!("{name} ({label})"), Support::Approximated, note);

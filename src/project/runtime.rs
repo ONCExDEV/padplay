@@ -419,6 +419,31 @@ struct LightPlay {
     clip: usize,
     cursor: super::executor::Cursor,
     held: Vec<u8>,
+    /// Begin van deze clip (de cursor schuift bij elke herhaling op).
+    started: Instant,
+    /// Losgelaten tijdens een uit-golf: lampjes gaan één voor één uit.
+    released: Option<Instant>,
+    /// Lampjes die de uit-golf al heeft gedoofd.
+    gone: Vec<u8>,
+}
+
+impl LightPlay {
+    /// Wanneer de uit-golf dit lampje dooft: aan het eind van de ronde waarin (of na) de golf
+    /// het bereikt. Lampjes buiten de golf gaan meteen bij loslaten uit.
+    fn off_at(&self, clip: &LightClip, note: u8, released: Instant, spb: f64) -> Instant {
+        let Some(led) = clip.release_wave.iter().find(|l| l.note == note) else { return released };
+        let tick_secs = spb / f64::from(clip.ticks_per_beat.max(1));
+        let period = f64::from(clip.repeat_ticks.unwrap_or(0).max(1));
+        let reached = released.saturating_duration_since(self.started).as_secs_f64() / tick_secs + f64::from(led.delay);
+        let phase = f64::from(led.phase);
+        let rounds = ((reached - phase) / period).ceil().max(1.0);
+        self.started + Duration::from_secs_f64((phase + rounds * period) * tick_secs)
+    }
+
+    /// Laatste moment van de uit-golf: daarna is de clip helemaal uit.
+    fn wave_end(&self, clip: &LightClip, released: Instant, spb: f64) -> Instant {
+        clip.release_wave.iter().map(|l| self.off_at(clip, l.note, released, spb)).max().unwrap_or(released)
+    }
 }
 
 struct Groups {
@@ -962,7 +987,13 @@ impl Rt {
         let project = self.project.clone();
         let repeats: Vec<_> = self.plays.iter().filter(|p| p.key.2 == note && project.lights[p.clip].repeat_ticks.is_some()).map(|p| p.key).collect();
         for key in repeats {
-            self.stop_light(key);
+            // Met een uit-golf loopt de lus per lampje nog door tot de golf het bereikt.
+            match self.plays.iter_mut().find(|p| p.key == key) {
+                Some(p) if !project.lights[p.clip].release_wave.is_empty() => {
+                    p.released.get_or_insert(at);
+                }
+                _ => self.stop_light(key),
+            }
         }
         // Loslaten hoort bij de knoppen van de druk, ook als de pagina intussen wisselde.
         let Some(pressed) = self.held.remove(&note) else { return };
@@ -1039,7 +1070,7 @@ impl Rt {
             self.stop_light(key);
         }
         let c = &self.project.lights[clip];
-        self.plays.push(LightPlay { key, clip, cursor: super::executor::Cursor::new(c, at), held: Vec::new() });
+        self.plays.push(LightPlay { key, clip, cursor: super::executor::Cursor::new(c, at), held: Vec::new(), started: at, released: None, gone: Vec::new() });
     }
 
     fn set_page(&mut self, page: usize) {
@@ -1370,6 +1401,10 @@ impl Rt {
             let p = &mut self.plays[i];
             let clip = &project.lights[p.clip];
             while let Some(e) = p.cursor.take_due(clip, now, spb) {
+                // Door de uit-golf gedoofd: blijft uit.
+                if p.gone.contains(&e.note) {
+                    continue;
+                }
                 let n = e.note as usize & 0x7F;
                 let (color, c) = match e.rgb {
                     Some(c) if c != [0, 0, 0] => (RGB_LED, c),
@@ -1398,6 +1433,24 @@ impl Rt {
                 self.light_events += 1;
                 self.dirty = true;
             }
+            // Uit-golf: lampjes die hij heeft bereikt gaan aan het eind van hun ronde uit.
+            if let Some(released) = p.released {
+                let p = &mut self.plays[i];
+                let due: Vec<u8> = p.held.iter().copied().filter(|&n| p.off_at(clip, n, released, spb) <= now).collect();
+                for n in due {
+                    p.held.retain(|h| *h != n);
+                    p.gone.push(n);
+                    self.fx[n as usize & 0x7F] = Fx::None;
+                    put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n as usize & 0x7F, clip.depth, 0, [0; 3]);
+                    self.dirty = true;
+                }
+                if now >= p.wave_end(clip, released, spb) {
+                    let key = p.key;
+                    self.stop_light(key);
+                    continue;
+                }
+            }
+            let p = &self.plays[i];
             // Klaar en niets meer aan: weg. Lampjes die nog aan staan blijven tot de volgende start
             // van dit effect ze uitzet (zoals in het origineel).
             if p.cursor.finished(clip) && p.held.is_empty() {
@@ -1419,6 +1472,12 @@ impl Rt {
             let clip = &self.project.lights[p.clip];
             if let Some(at) = p.cursor.next_at(clip, spb) {
                 take(at);
+            }
+            if let Some(released) = p.released {
+                for &n in &p.held {
+                    take(p.off_at(clip, n, released, spb));
+                }
+                take(p.wave_end(clip, released, spb));
             }
         }
         if self.run_start.is_some() || self.animating() {
@@ -1649,6 +1708,7 @@ mod tests {
                     LightEvent { tick: 200, note: 40, color: 5, rgb: Some([63, 0, 0]), ..Default::default() },
                     LightEvent { tick: 210, note: 40, color: 0, rgb: None, ..Default::default() },
                 ],
+                ..LightClip::default()
             }],
             bindings: vec![
                 Binding { page: 0, note: 36, choke: 1, press: vec![Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }], release: vec![] },
@@ -2124,6 +2184,62 @@ mod tests {
         assert_eq!(rec.releases.lock().unwrap().len(), 2, "alleen de gate-variant geeft een release");
     }
 
+    /// Resonator v3.0.1 met NoteOnLoop en Hold: de golf bouwt zich op, herhaalt vanaf `loop_from`,
+    /// en bij loslaten gaat elk lampje uit aan het eind van de ronde waarin de uit-golf het bereikt.
+    #[test]
+    fn release_wave_lets_each_led_finish_its_round() {
+        let mut p = project();
+        let ev = |tick, note, color| LightEvent { tick, note, color, ..Default::default() };
+        // Lampje 50 vanaf tick 0, lampje 51 vanaf tick 10; rondes van 8 tick (5, dan 9); lus vanaf 20.
+        p.lights.push(LightClip {
+            name: "golf".into(),
+            ticks_per_beat: 96,
+            events: vec![
+                ev(0, 50, 5),
+                ev(4, 50, 9),
+                ev(8, 50, 5),
+                ev(10, 51, 5),
+                ev(12, 50, 9),
+                ev(14, 51, 9),
+                ev(16, 50, 5),
+                ev(18, 51, 5),
+                ev(20, 50, 9),
+                ev(22, 51, 9),
+                ev(24, 50, 5),
+                ev(26, 51, 5),
+            ],
+            repeat_ticks: Some(8),
+            loop_from: 20,
+            release_wave: vec![ReleaseLed { note: 50, phase: 0, delay: 0 }, ReleaseLed { note: 51, phase: 10, delay: 10 }],
+            ..LightClip::default()
+        });
+        let clip = p.lights.len() - 1;
+        p.bindings.push(Binding { page: 0, note: 60, choke: 0, press: vec![Action::StartLight { clip }], release: vec![] });
+        p.validate().unwrap();
+        let mut rt = Rt::new(Arc::new(p), vec![None, None], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        // 120 BPM, 96 tick per tel: één tick is 500/96 ms.
+        let tick = |x: f64| t + Duration::from_secs_f64(x * 0.5 / 96.0);
+        rt.press(60, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds()[50], 5);
+        rt.process(tick(25.5));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (5, 9));
+        // Tweede ronde van de lus: alles 8 tick later.
+        rt.process(tick(30.5));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (9, 9));
+        // Loslaten op tick 30,5: 50 dooft op 32 (eind van zijn ronde), 51 pas op 42.
+        rt.release(60, tick(30.5));
+        rt.process(tick(33.5));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 9));
+        rt.process(tick(36.5));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 5), "51 loopt door tot de uit-golf het bereikt");
+        rt.process(tick(42.5));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0));
+        rt.process(tick(80.0));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (0, 0), "daarna niets meer");
+    }
+
     /// Depths: een lagere laag onder een brandende hogere blijft onzichtbaar; gaat de hogere uit,
     /// dan komt de lagere terug. Een ander kanaal is los daarvan (laatste schrijver wint).
     #[test]
@@ -2137,6 +2253,7 @@ mod tests {
             repeat_ticks: None,
             choke_group: None,
             events: vec![LightEvent { tick: 0, note: 50, color, rgb: None, ..Default::default() }, LightEvent { tick: off_tick, note: 50, color: 0, rgb: None, ..Default::default() }],
+            ..LightClip::default()
         };
         // Clip 1: laag 2 (boven), kleur 5, uit na 2 tellen. Clip 2: laag -1, kleur 9, uit na 8 tellen.
         // Clip 3: kanaal 2, kleur 21, uit na 1 tel.

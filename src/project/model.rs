@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 43;
+pub const CONVERTER_VERSION: u32 = 44;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -213,6 +213,28 @@ pub struct LightClip {
     /// Een nieuwe clip stopt andere actieve lichtclips met hetzelfde groepsnummer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choke_group: Option<u8>,
+    /// Bij herhalen terug naar deze tick in plaats van naar het begin: wat ervoor ligt speelt één
+    /// keer (een golf die zich eerst opbouwt), daarna herhaalt `loop_from .. loop_from + repeat_ticks`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub loop_from: u32,
+    /// Uit-golf bij loslaten (Resonator v3.0.1): elk genoemd lampje loopt door tot het eind van
+    /// zijn ronde na zijn vertraging en gaat dan uit; andere lampjes van de clip meteen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_wave: Vec<ReleaseLed>,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Eén lampje in een uit-golf. Tijden in ticks van de clip, gerekend vanaf de start van de clip.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReleaseLed {
+    pub note: u8,
+    /// Begin van de laatste kleurronde vóór de lus; rondes eindigen op `phase + k × repeat_ticks`.
+    pub phase: u32,
+    /// Hoe lang na het loslaten de uit-golf dit lampje bereikt.
+    pub delay: u32,
 }
 
 /// Een lichtlaag zoals Depths Selector/Mixer: per kanaal en noot zijn er zeven lagen (-3..=3);
@@ -841,9 +863,18 @@ impl Project {
             if let Some(period) = clip.repeat_ticks {
                 let origin = if clip.skip_silence { clip.first_tick() } else { 0 };
                 let span = clip.events.last().map_or(0, |event| event.tick.saturating_sub(origin));
-                if clip.events.is_empty() || period < span || f64::from(period) / f64::from(clip.ticks_per_beat.max(1)) * 60.0 / self.bpm < 0.001 {
+                let lead = clip.loop_from.saturating_sub(origin);
+                if clip.events.is_empty() || period.saturating_add(lead) < span || f64::from(period) / f64::from(clip.ticks_per_beat.max(1)) * 60.0 / self.bpm < 0.001 {
                     return Err("lichtlus met ongeldige lengte".into());
                 }
+                if clip.loop_from > 0 && (clip.skip_silence || clip.events.iter().all(|e| e.tick < clip.loop_from) || clip.events.windows(2).any(|w| w[1].tick < w[0].tick)) {
+                    return Err("lichtlus met ongeldig herhaalpunt".into());
+                }
+            } else if clip.loop_from > 0 || !clip.release_wave.is_empty() {
+                return Err("herhaalpunt of uit-golf zonder lus".into());
+            }
+            if clip.release_wave.len() > 128 {
+                return Err("te grote uit-golf".into());
             }
         }
         for s in &self.samples {

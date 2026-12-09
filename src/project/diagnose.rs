@@ -699,6 +699,7 @@ mod tests {
                 repeat_ticks: None,
                 choke_group: None,
                 events: vec![LightEvent { tick: 0, note: 36, color: 5, rgb: None, ..Default::default() }, LightEvent { tick: 1000, note: 37, color: 9, rgb: None, ..Default::default() }],
+                ..LightClip::default()
             }],
             bindings: vec![
                 Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }], release: vec![] },
