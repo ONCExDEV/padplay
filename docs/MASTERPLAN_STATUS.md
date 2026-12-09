@@ -42,6 +42,29 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Lichtbestanden volgen het tempo van het arrangement (omzetversie 45)
+
+- Tot nu toe liepen lichtclips altijd op het begintempo, ook in Automatisch en Leren met een
+  tempolijn. Klanken, paginawissels en stippen volgden die lijn al wel.
+- **Nu volgt een clip de tempokaart** als hij in tellen is geschreven en er een tijdlijn met
+  tempowissels loopt. Dat geldt voor:
+  - originele lichtbestanden (`follows_tempo`): Lightweight, MIDI Launcher, MIDIext en Kaskobi;
+  - noten uit Note Length en Arpeggiator.
+  - De clip volgt de kaart vanaf de tel van de druk.
+- **Vaste tijden blijven op het projecttempo,** zoals in Ableton: Resonator, Iris, Apollo en
+  andere clips in milliseconden.
+- Bij vrij spelen verandert er niets.
+- Speler: de cursor rekent in tellen met een klok (vast tempo of tempokaart). De herhaling en de
+  uit-golf van v44 gebruiken dezelfde klok.
+- Compat-rapport `target/v45` (basislijn v44): geen regressies.
+  - Alleen Senorita verandert. Die heeft een tempolijn op de master; lichtgebeurtenissen gingen van
+    87.339 naar 89.529, met 0 lampjes na Stop.
+  - Squid Game en Save Yourself veranderen niet. Hun Tempo Changer werkt per druk; hun lichtclips
+    vallen niet onder deze regel of lopen niet over een wissel.
+- Test: `light_files_follow_the_tempo_of_the_timeline`. 371 tests geslaagd.
+- Niet in Ableton nagemeten of de Max-spelers van lichtbestanden het tempo van Live volgen.
+  Aangenomen, omdat ze in tellen lezen.
+
 ## Randlicht uit bij Spelen (2026-12-09)
 
 - **Nieuwe instelling** "Randlicht op de Launchpad" (Instellingen → Spelen), standaard uit.

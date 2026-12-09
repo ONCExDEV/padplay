@@ -1652,6 +1652,7 @@ impl Builder<'_> {
             events,
             skip_silence: settings.skip_silence,
             choke_group: settings.choke_group,
+            follows_tempo: true,
             ..LightClip::default()
         });
         let i = self.project.lights.len() - 1;

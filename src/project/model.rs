@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 44;
+pub const CONVERTER_VERSION: u32 = 45;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -221,10 +221,19 @@ pub struct LightClip {
     /// zijn ronde na zijn vertraging en gaat dan uit; andere lampjes van de clip meteen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release_wave: Vec<ReleaseLed>,
+    /// Tellen van een origineel lichtbestand: volgt in Automatisch en Leren de tempowissels van
+    /// het arrangement. Uit = vaste tijden op het projecttempo (bijv. milliseconden uit een
+    /// Max-device, die in Ableton ook niet met het tempo meegaan).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub follows_tempo: bool,
 }
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Eén lampje in een uit-golf. Tijden in ticks van de clip, gerekend vanaf de start van de clip.

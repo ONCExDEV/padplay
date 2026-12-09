@@ -8,6 +8,7 @@
 //! - Originele lichtbestanden gebruiken het palet van de Launchpad: de paletnummers gaan
 //!   onveranderd naar het apparaat; het scherm toont een benadering.
 
+use super::executor::Clock;
 use super::layout::note_to_pad;
 pub use super::learn::LearnOptions;
 use super::learn::{Step, steps};
@@ -419,8 +420,12 @@ struct LightPlay {
     clip: usize,
     cursor: super::executor::Cursor,
     held: Vec<u8>,
-    /// Begin van deze clip (de cursor schuift bij elke herhaling op).
-    started: Instant,
+    /// Nulpunt van de klok: de start van de clip, of bij `on_timeline` het begin van de tijdlijn.
+    origin: Instant,
+    /// Volgt de tempokaart van de lopende tijdlijn (originele lichtbestanden in Automatisch).
+    on_timeline: bool,
+    /// Tel waarop de clip begon (de cursor schuift bij elke herhaling op).
+    start_beat: f64,
     /// Losgelaten tijdens een uit-golf: lampjes gaan één voor één uit.
     released: Option<Instant>,
     /// Lampjes die de uit-golf al heeft gedoofd.
@@ -428,21 +433,25 @@ struct LightPlay {
 }
 
 impl LightPlay {
+    fn clock<'a>(&self, tempo: &'a TempoMap, spb: f64) -> Clock<'a> {
+        Clock { origin: self.origin, spb, tempo: self.on_timeline.then_some(tempo) }
+    }
+
     /// Wanneer de uit-golf dit lampje dooft: aan het eind van de ronde waarin (of na) de golf
     /// het bereikt. Lampjes buiten de golf gaan meteen bij loslaten uit.
-    fn off_at(&self, clip: &LightClip, note: u8, released: Instant, spb: f64) -> Instant {
+    fn off_at(&self, clip: &LightClip, note: u8, released: Instant, clock: &Clock) -> Instant {
         let Some(led) = clip.release_wave.iter().find(|l| l.note == note) else { return released };
-        let tick_secs = spb / f64::from(clip.ticks_per_beat.max(1));
+        let tpb = f64::from(clip.ticks_per_beat.max(1));
         let period = f64::from(clip.repeat_ticks.unwrap_or(0).max(1));
-        let reached = released.saturating_duration_since(self.started).as_secs_f64() / tick_secs + f64::from(led.delay);
+        let reached = (clock.beat(released) - self.start_beat).max(0.0) * tpb + f64::from(led.delay);
         let phase = f64::from(led.phase);
         let rounds = ((reached - phase) / period).ceil().max(1.0);
-        self.started + Duration::from_secs_f64((phase + rounds * period) * tick_secs)
+        clock.time(self.start_beat + (phase + rounds * period) / tpb)
     }
 
     /// Laatste moment van de uit-golf: daarna is de clip helemaal uit.
-    fn wave_end(&self, clip: &LightClip, released: Instant, spb: f64) -> Instant {
-        clip.release_wave.iter().map(|l| self.off_at(clip, l.note, released, spb)).max().unwrap_or(released)
+    fn wave_end(&self, clip: &LightClip, released: Instant, clock: &Clock) -> Instant {
+        clip.release_wave.iter().map(|l| self.off_at(clip, l.note, released, clock)).max().unwrap_or(released)
     }
 }
 
@@ -1070,7 +1079,14 @@ impl Rt {
             self.stop_light(key);
         }
         let c = &self.project.lights[clip];
-        self.plays.push(LightPlay { key, clip, cursor: super::executor::Cursor::new(c, at), held: Vec::new(), started: at, released: None, gone: Vec::new() });
+        // Originele lichtbestanden lopen in tellen: tijdens een tijdlijn met tempowissels volgen
+        // ze de tempokaart vanaf de tel van de druk. Anders een vast tempo vanaf de druk.
+        let (origin, on_timeline, start_beat) = match self.run_start {
+            Some(run) if c.follows_tempo && self.tempo.varies() => (run, true, self.beat_since(run, at)),
+            _ => (at, false, 0.0),
+        };
+        let cursor = super::executor::Cursor::new(c, start_beat);
+        self.plays.push(LightPlay { key, clip, cursor, held: Vec::new(), origin, on_timeline, start_beat, released: None, gone: Vec::new() });
     }
 
     fn set_page(&mut self, page: usize) {
@@ -1396,11 +1412,13 @@ impl Rt {
     fn advance_lights(&mut self, now: Instant) {
         let spb = self.spb();
         let project = self.project.clone();
+        let tempo = self.tempo.clone();
         let mut i = 0;
         while i < self.plays.len() {
             let p = &mut self.plays[i];
             let clip = &project.lights[p.clip];
-            while let Some(e) = p.cursor.take_due(clip, now, spb) {
+            let clock = p.clock(&tempo, spb);
+            while let Some(e) = p.cursor.take_due(clip, now, &clock) {
                 // Door de uit-golf gedoofd: blijft uit.
                 if p.gone.contains(&e.note) {
                     continue;
@@ -1436,7 +1454,7 @@ impl Rt {
             // Uit-golf: lampjes die hij heeft bereikt gaan aan het eind van hun ronde uit.
             if let Some(released) = p.released {
                 let p = &mut self.plays[i];
-                let due: Vec<u8> = p.held.iter().copied().filter(|&n| p.off_at(clip, n, released, spb) <= now).collect();
+                let due: Vec<u8> = p.held.iter().copied().filter(|&n| p.off_at(clip, n, released, &clock) <= now).collect();
                 for n in due {
                     p.held.retain(|h| *h != n);
                     p.gone.push(n);
@@ -1444,7 +1462,7 @@ impl Rt {
                     put_led(&mut self.leds, &mut self.rgb, &mut self.layers, n as usize & 0x7F, clip.depth, 0, [0; 3]);
                     self.dirty = true;
                 }
-                if now >= p.wave_end(clip, released, spb) {
+                if now >= p.wave_end(clip, released, &clock) {
                     let key = p.key;
                     self.stop_light(key);
                     continue;
@@ -1470,14 +1488,15 @@ impl Rt {
         }
         for p in &self.plays {
             let clip = &self.project.lights[p.clip];
-            if let Some(at) = p.cursor.next_at(clip, spb) {
+            let clock = p.clock(&self.tempo, spb);
+            if let Some(at) = p.cursor.next_at(clip, &clock) {
                 take(at);
             }
             if let Some(released) = p.released {
                 for &n in &p.held {
-                    take(p.off_at(clip, n, released, spb));
+                    take(p.off_at(clip, n, released, &clock));
                 }
-                take(p.wave_end(clip, released, spb));
+                take(p.wave_end(clip, released, &clock));
             }
         }
         if self.run_start.is_some() || self.animating() {
@@ -2385,6 +2404,35 @@ mod tests {
         rt.stop(s + Duration::from_secs(4), true);
         rt.start(Mode::Play, s + Duration::from_secs(4));
         assert!((rt.tempo.seconds_at(4.0) - 4.0 * rt.spb()).abs() < 1e-9);
+    }
+
+    /// Een origineel lichtbestand (tellen) volgt in de tijdlijn de tempowissel; een clip met vaste
+    /// tijden (zoals milliseconden uit een Max-device) niet.
+    #[test]
+    fn light_files_follow_the_tempo_of_the_timeline() {
+        use super::super::tempo::TempoPoint;
+        let mut rt = learn_rt(&[(0.0, 36), (16.0, 37)], LearnOptions::default());
+        let project = Arc::get_mut(&mut rt.project).unwrap();
+        project.timelines.last_mut().unwrap().tempo = vec![TempoPoint { beat: 0.0, bpm: 120.0 }, TempoPoint { beat: 4.0, bpm: 120.0 }, TempoPoint { beat: 4.0, bpm: 240.0 }];
+        let ev = |tick, note, color| LightEvent { tick, note, color, ..Default::default() };
+        let clip = |note: u8, follows_tempo: bool| LightClip { name: "l".into(), ticks_per_beat: 96, events: vec![ev(0, note, 5), ev(6 * 96, note, 9)], follows_tempo, ..LightClip::default() };
+        project.lights.push(clip(50, true));
+        project.lights.push(clip(51, false));
+        let (beats, fixed) = (project.lights.len() - 2, project.lights.len() - 1);
+        let t = Instant::now();
+        rt.start(Mode::Learn, t);
+        let s = rt.run_start.unwrap();
+        rt.start_light((0, 0, 60, beats), beats, s);
+        rt.start_light((0, 0, 61, fixed), fixed, s);
+        rt.process(s);
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (5, 5));
+        // Tel 6 valt na de wissel naar 240 BPM op 2 s + 2 × 0,25 s = 2,5 s; vast tempo: 3 s.
+        rt.process(s + Duration::from_millis(2450));
+        assert_eq!(rt.leds()[50], 5);
+        rt.process(s + Duration::from_millis(2550));
+        assert_eq!((rt.leds()[50], rt.leds()[51]), (9, 5), "volgt het tempo van de tijdlijn");
+        rt.process(s + Duration::from_millis(3050));
+        assert_eq!(rt.leds()[51], 9, "vaste tijden op het projecttempo");
     }
 
     #[test]
