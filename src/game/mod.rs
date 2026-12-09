@@ -284,6 +284,9 @@ pub struct GameSettings {
     /// Alle pads met een stukje zwak laten branden op de Launchpad. Uit = een lege Launchpad:
     /// alleen pads met een eigen kleur, je lichteffecten en de aanwijzing voor de volgende pad.
     pub device_layout: bool,
+    /// Bovenrij, rechterkolom en logo op de Launchpad laten branden tijdens het spelen
+    /// (knopkleuren, VU-meter, randlicht). Uit = de rand blijft donker; de knoppen werken wel.
+    pub edge_lights: bool,
 }
 
 impl Default for GameSettings {
@@ -301,6 +304,7 @@ impl Default for GameSettings {
             hold_to_play: true,
             retrigger: true,
             device_layout: false,
+            edge_lights: false,
         }
     }
 }
@@ -1657,6 +1661,10 @@ impl Game {
             song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
             song.map.edge.draw_under(&mut screen, &ctx, &pad_edges);
         }
+        // Randlicht uit: alleen op de Launchpad; het scherm blijft de knoppen tonen.
+        if !self.settings.edge_lights {
+            clear_edge(&mut device);
+        }
         (device, screen)
     }
 
@@ -1896,6 +1904,15 @@ impl Game {
             f.set(Pad::right(i as u8), self.button_color(*a, now));
         }
     }
+}
+
+/// Bovenrij, rechterkolom en logo uit.
+fn clear_edge(f: &mut Frame) {
+    for i in 0..8u8 {
+        f.set(Pad::top(i), Rgb::BLACK);
+        f.set(Pad::right(i), Rgb::BLACK);
+    }
+    f.set(Pad::new(9, 9), Rgb::BLACK);
 }
 
 /// Melodie, drums en eigen samples naar de geluidskaart sturen.
@@ -2533,7 +2550,14 @@ mod tests {
             t += 1.0 / 60.0;
         }
         assert!(g.last_slice.is_some(), "loop speelt het stukje opnieuw");
-        // Lampje van loop 1 is groen.
+        // Randlicht uit (standaard): de rand op de Launchpad blijft donker, het scherm toont loop 1 groen.
+        let (dev, screen) = g.render(t, 0.0);
+        assert_eq!(dev.get(Pad::right(0)), Rgb::BLACK);
+        assert_eq!(dev.get(Pad::top(TOP_PLAY)), Rgb::BLACK);
+        let c = screen.get(Pad::right(0));
+        assert!(c.g > c.r && c.g > 100, "{c:?}");
+        // Randlicht aan: ook op de Launchpad groen.
+        g.settings.edge_lights = true;
         let (dev, _) = g.render(t, 0.0);
         let c = dev.get(Pad::right(0));
         assert!(c.g > c.r && c.g > 100, "{c:?}");

@@ -377,6 +377,12 @@ impl App {
                 switch(ui, "Pad daarna zwak tonen", "Op het scherm, en op de Launchpad als de indeling daar aan staat", &mut gs.show_next_next);
             });
             switch(ui, "Indeling op de Launchpad", "Alle pads met een stukje zwak laten branden. Uit = een lege Launchpad: alleen pads met een eigen kleur en je lichteffecten", &mut gs.device_layout);
+            switch(
+                ui,
+                "Randlicht op de Launchpad",
+                "Bovenrij, rechterkolom en logo laten branden tijdens het spelen (knopkleuren, VU-meter, randlicht). Uit = de rand blijft donker; de knoppen werken wel",
+                &mut gs.edge_lights,
+            );
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
             switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);
