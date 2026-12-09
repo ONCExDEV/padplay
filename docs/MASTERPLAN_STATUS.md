@@ -183,7 +183,8 @@ Niet bewezen:
 ## Updates via GitHub Releases (2026-12-09)
 
 - Bij elke start controleert PadPlay of er een nieuwere versie is in de publieke repo
-  `ONCExDEV/padplay-releases`. De broncode blijft in de private repo.
+  `ONCExDEV/padplay` (broncode en releases samen; eerder gepland als aparte repo
+  `padplay-releases`). `scripts\release.ps1 -Publish` bouwt en zet een release met de exe.
 - Bovenin staat dan de balk "Update beschikbaar" met "Bijwerken en herstarten": downloaden,
   controleren (grootte, MZ, SHA-256), bestanden omwisselen en opnieuw starten.
 - De werking staat in `docs/UPDATES.md`, de release-stappen in `scripts/release.ps1`.

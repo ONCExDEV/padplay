@@ -1,7 +1,7 @@
 //! Updates via GitHub Releases.
 //!
-//! De broncode blijft privé; de releases staan in een aparte publieke repo ([`REPO`]) met alleen
-//! `padplay.exe` (en eventueel `padplay.exe.sha256`). Bij het opstarten vraagt PadPlay de laatste
+//! De releases staan in de publieke repo [`REPO`], met `padplay.exe` (en eventueel
+//! `padplay.exe.sha256`). Bij het opstarten vraagt PadPlay de laatste
 //! release op. Is die nieuwer dan deze versie, dan toont de app een knop. Die downloadt de nieuwe
 //! exe naast de huidige, controleert hem, wisselt de bestanden om en start opnieuw.
 //!
@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Publieke repo met alleen de releases (zonder broncode).
-pub const REPO: &str = "ONCExDEV/padplay-releases";
+/// Publieke repo met de broncode en de releases.
+pub const REPO: &str = "ONCExDEV/padplay";
 /// Naam van het bestand in een release.
 const ASSET: &str = "padplay.exe";
 /// Startargument van een nieuwe versie die op het afsluiten van de oude moet wachten.
@@ -207,8 +207,8 @@ mod tests {
     #[test]
     fn release_json_needs_a_newer_tag_and_the_exe() {
         let json = |tag: &str, assets: &str| format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[{assets}]}}"#);
-        let exe = r#"{"name":"padplay.exe","size":1234,"browser_download_url":"https://github.com/ONCExDEV/padplay-releases/releases/download/v0.2.0/padplay.exe"}"#;
-        let sum = r#"{"name":"padplay.exe.sha256","size":80,"browser_download_url":"https://github.com/ONCExDEV/padplay-releases/releases/download/v0.2.0/padplay.exe.sha256"}"#;
+        let exe = r#"{"name":"padplay.exe","size":1234,"browser_download_url":"https://github.com/ONCExDEV/padplay/releases/download/v0.2.0/padplay.exe"}"#;
+        let sum = r#"{"name":"padplay.exe.sha256","size":80,"browser_download_url":"https://github.com/ONCExDEV/padplay/releases/download/v0.2.0/padplay.exe.sha256"}"#;
         let r = release_from_json(&json("v0.2.0", &format!("{exe},{sum}")), "0.1.0").unwrap().unwrap();
         assert_eq!((r.tag.as_str(), r.size), ("v0.2.0", 1234));
         assert!(r.sha256_url.is_some());

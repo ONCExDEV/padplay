@@ -1,12 +1,17 @@
 # Zet een release van PadPlay klaar in target\dist: padplay.exe en padplay.exe.sha256.
-# Publiceert niets: upload die twee bestanden zelf naar een nieuwe release in de publieke repo
-# ONCExDEV/padplay-releases, met als tag de versie uit Cargo.toml (bijv. v0.2.0).
+# Met -Publish wordt die ook als GitHub-release in ONCExDEV/padplay gezet (tag = versie uit
+# Cargo.toml, bijv. v0.2.0). Daarvoor moet de GitHub CLI (gh) ingelogd zijn en moet de commit van
+# deze versie al gepusht zijn. Zonder -Publish wordt niets gepubliceerd.
 #
 # Gebruik (vanuit de projectmap, met PadPlay gesloten):
 #   powershell -ExecutionPolicy Bypass -File scripts\release.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Publish
+
+param([switch]$Publish)
 
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
+$repo = "ONCExDEV/padplay"
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 Write-Host "PadPlay $version bouwen..."
@@ -23,6 +28,18 @@ Write-Host ""
 Write-Host "Klaar in $dist :"
 Write-Host "  padplay.exe         $((Get-Item "$dist\padplay.exe").Length) bytes"
 Write-Host "  padplay.exe.sha256  $hash"
-Write-Host ""
-Write-Host "Volgende stap: maak op GitHub in ONCExDEV/padplay-releases een release met tag v$version"
-Write-Host "en upload beide bestanden. PadPlay-installaties met een oudere versie zien dan de update."
+
+if (-not $Publish) {
+    Write-Host ""
+    Write-Host "Niet gepubliceerd. Gebruik -Publish om release v$version in $repo te maken."
+    return
+}
+
+$gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
+if (-not $gh) { $gh = "$env:ProgramFiles\GitHub CLI\gh.exe" }
+if (-not (Test-Path $gh)) { throw "GitHub CLI (gh) niet gevonden" }
+& $gh release view "v$version" --repo $repo *> $null
+if ($LASTEXITCODE -eq 0) { throw "release v$version bestaat al; verhoog eerst de versie in Cargo.toml" }
+& $gh release create "v$version" "$dist\padplay.exe" "$dist\padplay.exe.sha256" --repo $repo --title "PadPlay $version" --notes "PadPlay $version. Bestaande installaties werken zichzelf bij via Bijwerken en herstarten."
+if ($LASTEXITCODE -ne 0) { throw "release maken mislukt" }
+Write-Host "Release v$version staat in $repo. PadPlay-installaties met een oudere versie zien de update."

@@ -3,19 +3,17 @@
 PadPlay kijkt bij elke start of er een nieuwere versie is. Is die er, dan verschijnt bovenin de balk
 **Update beschikbaar** met de knoppen **Bijwerken en herstarten** en **Later**.
 
-## Privé broncode, publieke releases
+## Repo
 
-- De broncode blijft in de **private** repo `ONCExDEV/padplay`.
-- De releases staan in een aparte **publieke** repo `ONCExDEV/padplay-releases`, met alleen
-  `padplay.exe` en `padplay.exe.sha256`. Daar staat geen broncode in.
-- Waarom niet de private repo zelf: bestanden van een private repo kun je alleen met een token
-  downloaden. Dat token zou in de `.exe` moeten zitten, en iedereen met de `.exe` zou er je
-  broncode mee kunnen lezen.
+- Broncode en releases staan samen in de **publieke** repo `ONCExDEV/padplay`. Elke release heeft
+  `padplay.exe` en `padplay.exe.sha256`.
+- Omdat de repo publiek is, kan PadPlay de release zonder token ophalen. Er zit geen sleutel in de
+  `.exe`.
 
 ## Hoe de app bijwerkt (`src/update.rs`, `src/ui/updater.rs`)
 
 1. **Bij het opstarten:** een achtergrondvraag aan
-   `https://api.github.com/repos/ONCExDEV/padplay-releases/releases/latest`.
+   `https://api.github.com/repos/ONCExDEV/padplay/releases/latest`.
    - De vraag gaat via `curl.exe` uit Windows (`System32`), zonder token en met als User-Agent
      alleen "PadPlay-updater".
    - Geen internet of nog geen release (404): geen balk en geen foutmelding.
@@ -36,12 +34,13 @@ PadPlay kijkt bij elke start of er een nieuwere versie is. Is die er, dan versch
 
 ## Een release maken
 
-1. Verhoog `version` in `Cargo.toml` (bijv. `0.1.0` → `0.2.0`) en bouw één keer zonder `--locked`,
-   zodat `Cargo.lock` de nieuwe versie krijgt.
-2. Sluit PadPlay en voer `scripts\release.ps1` uit. In `target\dist` komen `padplay.exe` en
-   `padplay.exe.sha256`.
-3. Maak op GitHub in `ONCExDEV/padplay-releases` een nieuwe release met tag `v0.2.0` en upload
-   beide bestanden.
+1. Verhoog `version` in `Cargo.toml` (bijv. `0.2.0` → `0.3.0`) en bouw één keer zonder `--locked`,
+   zodat `Cargo.lock` de nieuwe versie krijgt. Commit en push.
+2. Sluit PadPlay en voer uit:
+   `powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Publish`
+   Dat bouwt de exe, maakt `padplay.exe.sha256` en zet release `v0.3.0` met beide bestanden in
+   `ONCExDEV/padplay` (via de ingelogde GitHub CLI). Zonder `-Publish` komen de bestanden alleen
+   in `target\dist`.
 
 ## Beperkingen
 
