@@ -38,8 +38,12 @@ if (-not $Publish) {
 $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
 if (-not $gh) { $gh = "$env:ProgramFiles\GitHub CLI\gh.exe" }
 if (-not (Test-Path $gh)) { throw "GitHub CLI (gh) niet gevonden" }
-& $gh release view "v$version" --repo $repo *> $null
-if ($LASTEXITCODE -eq 0) { throw "release v$version bestaat al; verhoog eerst de versie in Cargo.toml" }
+# Foutuitvoer van gh ("release not found") mag het script hier niet stoppen.
+$ErrorActionPreference = "Continue"
+& $gh release view "v$version" --repo $repo 2>&1 | Out-Null
+$exists = $LASTEXITCODE -eq 0
+$ErrorActionPreference = "Stop"
+if ($exists) { throw "release v$version bestaat al; verhoog eerst de versie in Cargo.toml" }
 & $gh release create "v$version" "$dist\padplay.exe" "$dist\padplay.exe.sha256" --repo $repo --title "PadPlay $version" --notes "PadPlay $version. Bestaande installaties werken zichzelf bij via Bijwerken en herstarten."
 if ($LASTEXITCODE -ne 0) { throw "release maken mislukt" }
 Write-Host "Release v$version staat in $repo. PadPlay-installaties met een oudere versie zien de update."
