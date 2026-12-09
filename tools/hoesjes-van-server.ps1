@@ -5,12 +5,11 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\hoesjes-van-server.ps1
 
-param(
-    [string]$Server = "mijnserver",
-    [string]$Data = "C:\Users/gebruiker\Downloads\All Projects\server\muziekserver.nl\muziekapp\server\.data"
-)
+param([string]$Server, [string]$Data, [string]$RemoteRoot, [string]$RemoteDb)
 
 $ErrorActionPreference = "Stop"
+# Instellingen in tools\server.local.ps1 (zie tools\server.example.ps1) of als parameters.
+. (Join-Path $PSScriptRoot "server-instellingen.ps1")
 $audio = Join-Path $Data "audio"
 $art = Join-Path $Data "art"
 New-Item -ItemType Directory -Force $art | Out-Null
@@ -20,6 +19,7 @@ $quote = { param($names) ($names | ForEach-Object { "'" + $_.ToLower().Replace("
 $wanted = & $quote (Get-ChildItem $audio -File | ForEach-Object Name)
 $have = & $quote (Get-ChildItem $art -File | ForEach-Object Name)
 $py = Get-Content (Join-Path $PSScriptRoot "hoesjes-van-server.py") -Raw
+$py = $py.Replace("__ROOT__", $RemoteRoot).Replace("__DB__", $RemoteDb)
 $py = $py.Replace("WANTED = set()", "WANTED = {$wanted}").Replace("HAVE = set()", "HAVE = {$($have)}")
 if (-not $have) { $py = $py.Replace("HAVE = {}", "HAVE = set()") }
 $tmpPy = Join-Path $env:TEMP "padplay-hoesjes.py"

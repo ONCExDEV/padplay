@@ -2,17 +2,17 @@
 # padplay-namen.db naast de lokale database. PadPlay ziet dat vanzelf en vult de namen in.
 # Alleen-lezen op de server; daar wordt niets aangepast of achtergelaten.
 #
+# Instellingen in tools\server.local.ps1 (zie tools\server.example.ps1) of als parameters.
+#
 #   powershell -ExecutionPolicy Bypass -File tools\namen-van-server.ps1
-#   powershell -ExecutionPolicy Bypass -File tools\namen-van-server.ps1 -Server dev -Data "D:\ergens\.data"
+#   powershell -ExecutionPolicy Bypass -File tools\namen-van-server.ps1 -Server mijnserver -Data "D:\ergens\.data"
 
-param(
-    [string]$Server = "mijnserver",
-    [string]$Data = "C:\Users/gebruiker\Downloads\All Projects\server\muziekserver.nl\muziekapp\server\.data"
-)
+param([string]$Server, [string]$Data, [string]$RemoteRoot, [string]$RemoteDb)
 
 $ErrorActionPreference = "Stop"
-$script = Join-Path $PSScriptRoot "namen-van-server.py"
-$b64 = Get-Content $script -Raw | ssh -o BatchMode=yes -o ConnectTimeout=10 $Server "python3 -"
+. (Join-Path $PSScriptRoot "server-instellingen.ps1")
+$py = (Get-Content (Join-Path $PSScriptRoot "namen-van-server.py") -Raw).Replace("__ROOT__", $RemoteRoot).Replace("__DB__", $RemoteDb)
+$b64 = $py | ssh -o BatchMode=yes -o ConnectTimeout=10 $Server "python3 -"
 if ($LASTEXITCODE -ne 0 -or -not $b64) {
     Write-Error "Ophalen van $Server is niet gelukt (staat de server aan en werkt ssh $Server?)"
 }

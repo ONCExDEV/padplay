@@ -35,7 +35,7 @@ Supported formats: mp3, flac, wav, ogg, m4a/aac, aiff.
   loose songs. Older libraries with several folders keep only the folder that was linked last.
 - **Names from a database**: files with a meaningless name (like `085a20…de2c.mp3`) get their real title and artist
   from a SQLite database in the folder or up to two folders above it, with the tables `assets(path, track_id)` and
-  `tracks(id, title, artist, artwork)` (like the music server of muziekserver). The database is only read, never changed.
+  `tracks(id, title, artist, artwork)` (like a typical self-hosted music server). The database is only read, never changed.
   Covers that are already stored next to it in an `art` folder are used too. When there are several such databases
   in that folder, they are combined: the newest wins and older ones fill in what it lacks (like a cover).
   The file names are SHA-256 fingerprints of the file contents, so only the music server's own database knows which
