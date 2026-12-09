@@ -1622,16 +1622,16 @@ Niet in Ableton nagemeten.
 | Choke-groepen, polyfonie | Gebouwd | Tests | – |
 | Paginawissels (Page Switcher, Auto-Page, Wormhole, automatisering) | Gebouwd | Gesimuleerd | – |
 | Macro's en geautomatiseerde ketenkiezers | Gebouwd | Tests + Carol | Andere macro-doelen dan de ketenkiezer niet |
-| Automatiseringslijnen (overige) | Niet gebouwd | – | Volume, effectparameters, Project Control |
-| Tempowijzigingen | Niet gebouwd | – | Vast tempo |
+| Automatiseringslijnen (overige) | Deels | Unittests, compat-rapport | Paginawissels, ketenkiezers (Select) en mastertempo gevolgd; overige lijnen geclassificeerd als niet nodig of elders gevolgd (v40). Volume- en effectautomatisering open |
+| Tempowijzigingen | Deels | Unittests `tempo::*`, compat-rapport v45 | Tempokaart uit de mastertempo-automatisering (v37); klanken, pagina's, stippen en lichtbestanden volgen hem in Automatisch/Leren (v45). Tempo Changer bij vrij spelen open |
 | Pitch | Deels | Import- en simulatietests | Vaste transpositie en ingangsbereik in ondersteunde lichtketens. Dynamische instellingen en audioketens staan open |
-| Velocity | Deels | Gesimuleerd | Alleen vaste waarde op het tutorialspoor (gidskleur) |
+| Velocity | Deels | Import- en simulatietests | Vaste waarde op het tutorialspoor (gidskleur); in lichtketens en notenracks na een lichtbestand nagebootst (v34); 127 op de Mini MK3 "Niet nodig" (v38). Dynamische instellingen (bereik, willekeur) open |
 | Chord, Scale | Deels | Import- en simulatietests | Vaste nootmapping in ondersteunde lichtketens. Aanslagfactoren van Chord, Fold en projecttoonladder bij Scale staan open |
-| Arpeggiator, Note Length | Niet gebouwd | – | Note Length komt onder meer voor in Bella Ciao en Bring Me Joy |
+| Arpeggiator, Note Length | Deels | Import- en simulatietests | Nagebootst in lichtketens en notenracks na een lichtbestand (v34/v35), Note Length vóór Twist (v40); niet tegen Ableton gemeten |
 | Random | Deels | Import- en simulatietests | Vaste oplopende Alternate-instellingen voor ondersteunde racks |
 | MIDI-kanaalfilter | Deels | Gesimuleerd | Andere kanalen tellen als "knipperen/pulseren" en worden vaste kleur |
 | Audio-effecten: Limiter, EQ Eight, Utility (volume) | Gebouwd | Tests + gesimuleerd | Niet tegen Ableton-audio vergeleken |
-| Andere audio-effecten (compressor, filter, galm) | Niet gebouwd | – | – |
+| Andere audio-effecten (compressor, filter, galm) | Deels | Unittests, compat-rapport | Reverb en vaste Auto Filter vooraf in de klank (v31/v36), Compressor na het optellen (v40); uitgeschakelde effecten "Niet nodig". Sends/returns en Delay open |
 | Kaskobi: MIDI Launcher, MIDIext, MultiMIDI, Multi Effect | Gebouwd / benaderd | Gesimuleerd | Volgorde MultiMIDI/Multi Effect afgeleid uit projecten |
 | Kaskobi: Resonator v3.0 (puls, lijn, kruis) | Deels | Gemeten in Ableton, gesimuleerd | Kleur en tempo benaderd; herhalen bij vasthouden niet |
 | Kaskobi: Depths Mixer/Selector | Gebouwd | Tests + gesimuleerd | Afgeleid uit de patch, niet gemeten |
@@ -1650,7 +1650,7 @@ Niet in Ableton nagemeten.
 | Originele lichtbestanden op projecttempo | Gebouwd | Gesimuleerd | – |
 | Lagen (Depths), gelijktijdige en overlappende effecten | Gebouwd | Tests | – |
 | Fades, patronen, keyframes, lussen, vertragingen (Apollo) | Gebouwd | Tests | Pinch en lus-stand benaderd |
-| Pulseren, knipperen (MIDI-kanalen) | Niet gebouwd | – | Getoond als vaste kleur |
+| Pulseren, knipperen (MIDI-kanalen) | Deels | Runtimetests | Kanaal 2 knipperen, kanaal 3 pulseren op het projecttempo (v24); pulsvorm benaderd, niet op hardware vergeleken |
 | Rotatie, spiegelen, schalen | Deels | Tests | Alleen via Apollo (Flip, Rotate) en eigen liedjes |
 | Licht bij loslaten, per pagina | Gebouwd | Tests | – |
 | Lampjes uit na Stop, effect afbreken | Gebouwd | Gesimuleerd: 0 lampjes aan in alle 5 | – |
