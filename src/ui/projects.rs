@@ -47,6 +47,11 @@ pub struct ProjectsState {
     sent_learn: Option<LearnOptions>,
     /// Kaart met instellingen voor Leren en Automatisch uitgeklapt.
     show_learn: bool,
+    /// Open project: id en de lichtsets voor andere Launchpads (naam, uitgang).
+    open_id: Option<String>,
+    light_sets: Vec<(String, String)>,
+    /// Gekozen lichtset in plaats van de hoofdlichten (`None` = hoofdlichten).
+    light_set: Option<usize>,
 }
 
 /// Een reeks imports: hoeveel er in totaal zijn, wat lukte en wat niet.
@@ -326,12 +331,23 @@ impl App {
     }
 
     fn open_project(&mut self, id: &str) {
+        self.open_project_with_lights(id, None);
+    }
+
+    /// Project openen; met `light_set` de lichten van die lichtset (een spoor voor een andere
+    /// Launchpad) in plaats van de hoofdlichten.
+    fn open_project_with_lights(&mut self, id: &str, light_set: Option<usize>) {
         let project = match store::load(id) {
             Ok(p) => p,
             Err(e) => {
                 self.toast_bad(format!("Kan het project niet openen: {e}"));
                 return;
             }
+        };
+        let sets: Vec<(String, String)> = project.light_sets.iter().map(|s| (s.name.clone(), s.port.clone())).collect();
+        let (project, light_set) = match light_set.and_then(|i| project.with_light_set(i).map(|p| (p, i))) {
+            Some((p, i)) => (p, Some(i)),
+            None => (project, None),
         };
         let Some(dir) = store::dir(id) else { return };
         self.game.stop();
@@ -340,6 +356,9 @@ impl App {
         let ctx = self.ctx.clone();
         let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         self.projects.player = Some(Player::start(project, dir, engine, Some(self.device.link()), waker));
+        self.projects.open_id = Some(id.to_string());
+        self.projects.light_sets = sets;
+        self.projects.light_set = light_set;
         // De instellingen voor Leren en Automatisch gaan bij de eerste frame naar de nieuwe speler.
         self.projects.sent_learn = None;
         self.projects.show_diag = false;
@@ -602,6 +621,7 @@ impl App {
         let project: Arc<Project> = player.project.clone();
         let mut back = false;
         let mut action: Option<PlayerAction> = None;
+        let mut relight: Option<Option<usize>> = None;
 
         // Kop.
         ui.horizontal(|ui| {
@@ -614,6 +634,29 @@ impl App {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 theme::chip(ui, compat_color(project.report.status), project.report.status.label());
+                // Projecten voor meerdere Launchpads: kies welke lichten deze Launchpad toont.
+                if !self.projects.light_sets.is_empty() {
+                    let label = |i: Option<usize>| match i.and_then(|i| self.projects.light_sets.get(i)) {
+                        Some((name, port)) => format!("{name} (voor {port})"),
+                        None => "Hoofdlichten".to_string(),
+                    };
+                    let current = self.projects.light_set;
+                    let mut pick = current;
+                    egui::ComboBox::from_id_salt("light_set")
+                        .selected_text(label(current))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, None, label(None));
+                            for i in 0..self.projects.light_sets.len() {
+                                ui.selectable_value(&mut pick, Some(i), label(Some(i)));
+                            }
+                        })
+                        .response
+                        .on_hover_text("Dit project stuurt lichten naar meerdere Launchpads. Kies welke lichten op jouw Launchpad komen; de klanken blijven gelijk.");
+                    ui.label(theme::dim("Lichten"));
+                    if pick != current {
+                        relight = Some(pick);
+                    }
+                }
             });
         });
         ui.add_space(12.0);
@@ -720,6 +763,11 @@ impl App {
         if back {
             self.close_player();
             self.projects.list = None;
+        } else if let Some(set) = relight
+            && let Some(id) = self.projects.open_id.clone()
+        {
+            // Opnieuw openen met de andere lichten; de speler begint dan opnieuw.
+            self.open_project_with_lights(&id, set);
         }
     }
 

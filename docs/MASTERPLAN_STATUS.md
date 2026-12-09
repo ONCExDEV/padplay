@@ -42,6 +42,36 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Lichtsets voor andere Launchpads en uitgeschakelde Utility (omzetversie 41)
+
+- **Lichtsporen voor een andere Launchpad** (Somebody: Lights LL, LR, ML, MR naar Launchpad Pro 2
+  en 3) worden nu omgezet als aparte **lichtsets** (`Project.light_sets`). Eerst kregen ze "Niet
+  ondersteund".
+  - Ze worden niet vanzelf gespeeld. In de speler (Projecten-tab) staat rechtsboven een keuzelijst
+    **Lichten**: "Hoofdlichten" of een van de sets.
+  - Bij een set maakt `Project::with_light_set` een afgeleid project:
+    - de klanken, paginawissels en tijdlijnen blijven;
+    - alle lichtacties van de gewone knoppen vervallen;
+    - de lichten van de set komen erbij, met een eigen paginakeuze als het spoor die heeft.
+  - Er wordt niets stil samengevoegd. De hoofdlichten blijven de standaard.
+  - Een set bevat alleen licht. Een paginawissel uit zo'n spoor hoort bij die andere Launchpad en
+    vervalt. `validate` weigert een set met iets anders dan licht.
+  - Somebody: 7–8 knoppen per set. Die sporen lichten alleen "wormhole"-pads op; de keten voor het
+    hele bereik staat uit.
+  - LL en LR luisteren in Ableton naar de knoppen van de tweede Launchpad. Hier luisteren ze naar
+    dezelfde knoppen van de eigen Launchpad; het rapport zegt dat.
+  - Status Benaderd.
+- **Uitgeschakelde Utility, Limiter of EQ Eight** krijgt "Niet nodig" (Disciple, El Profesor,
+  Somebody). Eerst stond er "alleen het volume". Ook de oudere Utility-parameters (Panorama,
+  StereoSeparation, Source) tellen nu mee bij "alleen volume".
+- **Compat-rapport** (`target\v41`, tegen `target\v40`):
+  - Alle 17 projecten blijven Speelbaar.
+  - **"Niet ondersteund" in het hele corpus: 0** (was 4).
+- **Controle:**
+  - 363 tests geslaagd (nieuw: `a_light_set_replaces_only_the_lights`); fmt en clippy zijn schoon.
+  - De keuzelijst in de speler is niet in de app bekeken, want PadPlay draaide al. Niet op de
+    Launchpad gecontroleerd.
+
 ## Compressor, Note Length vóór Twist, uitgeschakelde ketens en "waar" in het rapport (omzetversie 40)
 
 - **Compressor op de som** (Alone, spoor "Samples"): Ableton's Compressor in de Peak-stand wordt

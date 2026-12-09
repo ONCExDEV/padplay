@@ -243,7 +243,11 @@ fn is_on(d: Node<'_>) -> bool {
 fn utility_is_plain(d: Node<'_>) -> bool {
     let f = |p: &str, want: f64| d.val_f64(p).is_none_or(|v| (v - want).abs() < 1e-4);
     let off = |p: &str| d.val_bool(p) != Some(true);
+    // Oudere Live-versies: Panorama, StereoSeparation en Source (1 = stereo).
     f("Balance/Manual", 0.0)
+        && f("Panorama/Manual", 0.0)
+        && f("StereoSeparation/Manual", 1.0)
+        && d.val_i64("Source/Manual").is_none_or(|m| m == 1)
         && f("StereoWidth/Manual", 1.0)
         && f("MidSideBalance/Manual", 1.0)
         && d.val_i64("ChannelMode/Manual").is_none_or(|m| m == 1)
@@ -2902,14 +2906,20 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let audio_track = named("Audio Channel").filter(|t| has_drums(*t)).or_else(|| tracks.iter().copied().find(|t| has_drums(*t)));
     let elsewhere = other_controller_tracks(&tracks, audio_track);
     b.other_controller_tracks = elsewhere.len();
+    // (spoor, aantal devices, MIDI-ingang als die anders is dan die van de hoofdlichten).
+    let mut elsewhere_devices: Vec<(String, usize, Option<String>)> = Vec::new();
     for t in &tracks {
         let Some(devs) = track_devices(*t) else { continue };
-        if let Some((_, port)) = elsewhere.iter().find(|(o, _)| o == t) {
+        // Gemeld zodra bekend is of de lichtset gelukt is (bij het afronden).
+        if elsewhere.iter().any(|(o, _)| o == t) {
             let mut count = 0;
             walk(devs, &mut |_| count += 1);
-            let target = if port.to_ascii_lowercase().contains("launchpad") { "een andere Launchpad" } else { "een ander MIDI-apparaat" };
-            let note = format!("stuurt zijn lichten naar {target} ({port}); PadPlay speelt één Launchpad, de {count} devices op dit spoor worden niet nagebootst");
-            b.project.report.device(&format!("Lichtspoor {}", name_of(*t)), Support::Unsupported, &note);
+            let main_input = light_tracks(&tracks, audio_track).first().and_then(|(m, _)| midi_route(*m, "DeviceChain/MidiInputRouting/Target"));
+            let input = midi_route(*t, "DeviceChain/MidiInputRouting/Target").filter(|i| main_input.is_some_and(|m| m != *i)).map(|i| {
+                let device = i.rsplit_once('/').map_or(i, |(d, _)| d);
+                device.trim_start_matches("MidiIn/External.Dev:").to_string()
+            });
+            elsewhere_devices.push((name_of(*t), count, input));
             continue;
         }
         let on_tutorial = is_tutorial(*t);
@@ -3092,6 +3102,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 }
                 let (support, note) = match d.tag() {
                     "OriginalSimpler" => (Support::Native, "klank per pad"),
+                    // Uitgeschakelde Utility, Limiter of EQ: de klank gaat er ongewijzigd doorheen.
+                    "StereoGain" | "Limiter" | "Eq8" if !is_on(d) => {
+                        b.project.report.device(&format!("{name} (uit)"), Support::NotNeeded, "staat uit; doet in Ableton niets");
+                        return;
+                    }
                     "DrumGroupDevice" | "InstrumentGroupDevice" | "MidiEffectGroupDevice" | "AudioEffectGroupDevice" => (Support::Native, "pagina's en pads"),
                     "StereoGain" if utility_is_plain(d) => (Support::Native, "volume"),
                     "StereoGain" => {
@@ -3288,6 +3303,47 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
                 b.emit_shaped(page, &output);
             }
         }
+    }
+    // Lichtsporen voor een andere Launchpad: apart omzetten als kiesbare lichtset. De meldingen
+    // over devices op die sporen horen niet bij de hoofdlichten, dus de vlaggen blijven zoals ze waren.
+    type LightSetBuild = (String, String, HashMap<(usize, u8), Binding>, Option<(usize, Vec<PageChange>)>);
+    let mut light_set_builds: Vec<LightSetBuild> = Vec::new();
+    {
+        let flags = std::mem::take(&mut b.flags);
+        let saved = std::mem::take(&mut b.bindings);
+        for (t, port) in &elsewhere {
+            let Some(devs) = track_devices(*t) else { continue };
+            let paged = devs.children().find(|d| {
+                if !is_on(*d) || d.tag() != "MidiEffectGroupDevice" {
+                    return false;
+                }
+                let pages = page_branches(*d, limits.max_pages);
+                pages.first().is_some_and(|(first, _)| pages.iter().any(|(page, _)| page != first))
+            });
+            let mut own = None;
+            if let Some(rack) = paged {
+                own = schedule(*t, rack).filter(|s| Some(s) != shared_schedule.as_ref());
+                b.enter_rack(rack);
+                for (page, br) in page_branches(rack, limits.max_pages) {
+                    if page < n_pages
+                        && branch_audible(br)
+                        && let Some(inner) = branch_devices(br)
+                    {
+                        let output = b.lights(page, inner, NoteRoute::new(range_mask(key_range(br))), true);
+                        b.emit_shaped(page, &output);
+                    }
+                }
+                b.leave_rack();
+            } else {
+                for page in 0..n_pages {
+                    let output = b.lights(page, devs, NoteRoute::new(u128::MAX), true);
+                    b.emit_shaped(page, &output);
+                }
+            }
+            light_set_builds.push((name_of(*t), port.clone(), std::mem::take(&mut b.bindings), own));
+        }
+        b.bindings = saved;
+        b.flags = flags;
     }
     for (index, name) in random_devices {
         if b.alternate_compiled.contains(&index) {
@@ -3547,6 +3603,55 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             c.beat = (c.beat - origin).max(0.0);
         }
         b.project.page_groups.push(PageGroup { name: g.names.join(", "), bindings, start_page, page_changes });
+    }
+    for (name, port, bindings, own) in light_set_builds {
+        let mut bindings: Vec<Binding> = bindings
+            .into_values()
+            .filter(|v| v.page < n_pages)
+            .filter_map(|mut v| {
+                // Alleen licht: een paginawissel uit zo'n spoor hoort bij die andere Launchpad.
+                fn lights_only(actions: &mut Vec<Action>) {
+                    actions.retain_mut(|a| match a {
+                        Action::StartLight { .. } | Action::StopLight { .. } => true,
+                        Action::Cycle { variants } | Action::Select { variants, .. } => {
+                            variants.iter_mut().for_each(lights_only);
+                            variants.iter().any(|v| !v.is_empty())
+                        }
+                        _ => false,
+                    });
+                }
+                lights_only(&mut v.press);
+                lights_only(&mut v.release);
+                (!v.press.is_empty() || !v.release.is_empty()).then_some(v)
+            })
+            .collect();
+        bindings.sort_by_key(|x| (x.page, x.note));
+        let (devices, input) = elsewhere_devices.iter().find(|(n, _, _)| *n == name).map_or((0, None), |(_, c, i)| (*c, i.clone()));
+        let input = input.map(|i| format!("; in Ableton reageert het op de knoppen van {i}, hier op dezelfde knoppen van jouw Launchpad")).unwrap_or_default();
+        let target = if port.to_ascii_lowercase().contains("launchpad") { "een andere Launchpad" } else { "een ander MIDI-apparaat" };
+        if bindings.is_empty() {
+            b.project.report.device(
+                &format!("Lichtspoor {name}"),
+                Support::Unsupported,
+                &format!("stuurt zijn lichten naar {target} ({port}); de {devices} devices op dit spoor gaven geen lichten die PadPlay kan omzetten"),
+            );
+            continue;
+        }
+        let own_pages = own.map(|(start, mut changes)| {
+            for c in &mut changes {
+                c.beat = (c.beat - origin).max(0.0);
+            }
+            (start.min(n_pages - 1), changes)
+        });
+        b.project.report.device(
+            &format!("Lichtspoor {name}"),
+            Support::Approximated,
+            &format!(
+                "stuurt zijn lichten naar {target} ({port}); omgezet als aparte lichtset ({} knoppen) die je in de speler kunt kiezen in plaats van de hoofdlichten; standaard niet gespeeld{input}",
+                bindings.len()
+            ),
+        );
+        b.project.light_sets.push(LightSet { name, port, bindings, own_pages });
     }
     if !b.project.page_groups.is_empty() {
         let names: Vec<&str> = b.project.page_groups.iter().map(|g| g.name.as_str()).collect();
@@ -3849,8 +3954,12 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
             let n = layers.len();
             notes.push(format!("Depths-lichtlagen nagebootst ({n} {}, afgeleid uit de patch)", if n == 1 { "laag" } else { "lagen" }));
         }
-        if b.other_controller_tracks > 0 {
-            notes.push(format!("{} lichtsporen voor andere Launchpads of MIDI-apparaten niet getoond", b.other_controller_tracks));
+        let sets = b.project.light_sets.len();
+        if sets > 0 {
+            notes.push(format!("{sets} lichtspo(o)r(en) voor andere Launchpads als aparte lichtset te kiezen in de speler (standaard de hoofdlichten)"));
+        }
+        if b.other_controller_tracks > sets {
+            notes.push(format!("{} lichtsporen voor andere Launchpads of MIDI-apparaten niet getoond", b.other_controller_tracks - sets));
         }
         if let Some((file, buttons)) = &b.apollo_merged {
             notes.push(format!("lichten van {buttons} knoppen uit het Apollo-project {file} (vooraf doorgerekend)"));

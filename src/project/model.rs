@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 40;
+pub const CONVERTER_VERSION: u32 = 41;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
@@ -49,6 +49,24 @@ pub struct Project {
     /// Knopacties die op iedere pagina gelden, naast de gewone padbinding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<ProjectControl>,
+    /// Lichtsporen voor een andere Launchpad (projecten voor meerdere Launchpads). Worden niet
+    /// vanzelf gespeeld; in de speler te kiezen in plaats van de hoofdlichten
+    /// (`Project::with_light_set`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub light_sets: Vec<LightSet>,
+}
+
+/// Lichten van één spoor dat in Ableton naar een andere Launchpad stuurt.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LightSet {
+    /// Naam van het spoor.
+    pub name: String,
+    /// MIDI-uitgang in Ableton (bijv. "Launchpad Pro 3").
+    pub port: String,
+    pub bindings: Vec<Binding>,
+    /// Eigen paginakeuze in het arrangement; `None` = de gedeelde pagina.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_pages: Option<(usize, Vec<PageChange>)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,6 +678,51 @@ pub const AREA_AUDIO_FX: &str = "Audio-effecten";
 pub const AREA_AUTOMATION: &str = "Automatisering";
 
 impl Project {
+    /// Het project met de lichten van `light_sets[set]` in plaats van de hoofdlichten: de klanken,
+    /// paginawissels en tijdlijnen blijven, alle lichtacties van de gewone knoppen vervallen en de
+    /// knoppen van de lichtset komen erbij (met hun eigen paginakeuze als ze die hebben).
+    /// `None` als de set niet bestaat.
+    pub fn with_light_set(&self, set: usize) -> Option<Project> {
+        let chosen = self.light_sets.get(set)?.clone();
+        let mut p = self.clone();
+        p.light_sets.clear();
+        fn strip(actions: &mut Vec<Action>) {
+            actions.retain_mut(|a| match a {
+                Action::StartLight { .. } | Action::StopLight { .. } => false,
+                Action::Cycle { variants } | Action::Select { variants, .. } => {
+                    variants.iter_mut().for_each(strip);
+                    variants.iter().any(|v| !v.is_empty())
+                }
+                _ => true,
+            });
+        }
+        for b in p.bindings.iter_mut().chain(p.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())) {
+            strip(&mut b.press);
+            strip(&mut b.release);
+        }
+        p.bindings.retain(|b| !b.press.is_empty() || !b.release.is_empty());
+        for g in &mut p.page_groups {
+            g.bindings.retain(|b| !b.press.is_empty() || !b.release.is_empty());
+        }
+        p.page_groups.retain(|g| !g.bindings.is_empty());
+        match chosen.own_pages {
+            Some((start_page, page_changes)) => p.page_groups.push(PageGroup { name: chosen.name, bindings: chosen.bindings, start_page, page_changes }),
+            None => {
+                for b in chosen.bindings {
+                    match p.bindings.iter_mut().find(|x| x.page == b.page && x.note == b.note) {
+                        Some(x) => {
+                            x.press.extend(b.press);
+                            x.release.extend(b.release);
+                        }
+                        None => p.bindings.push(b),
+                    }
+                }
+            }
+        }
+        p.drop_unused_lights();
+        Some(p)
+    }
+
     /// Lichtclips waar geen knop meer naar verwijst weghalen (en de verwijzingen bijwerken).
     pub fn drop_unused_lights(&mut self) {
         fn visit(a: &mut Action, f: &mut impl FnMut(&mut usize)) {
@@ -670,7 +733,7 @@ impl Project {
             }
         }
         let mut used = vec![false; self.lights.len()];
-        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())) {
+        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())).chain(self.light_sets.iter_mut().flat_map(|s| s.bindings.iter_mut())) {
             for a in b.press.iter_mut().chain(b.release.iter_mut()) {
                 visit(a, &mut |c| {
                     if let Some(u) = used.get_mut(*c) {
@@ -695,7 +758,7 @@ impl Project {
             i += 1;
             used[i - 1]
         });
-        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())) {
+        for b in self.bindings.iter_mut().chain(self.page_groups.iter_mut().flat_map(|g| g.bindings.iter_mut())).chain(self.light_sets.iter_mut().flat_map(|s| s.bindings.iter_mut())) {
             for a in b.press.iter_mut().chain(b.release.iter_mut()) {
                 visit(a, &mut |c| {
                     if let Some(&n) = new_index.get(*c) {
@@ -725,7 +788,20 @@ impl Project {
                 return Err("paginagroep met een pagina die niet bestaat".into());
             }
         }
-        for b in self.all_bindings() {
+        if self.light_sets.len() > 32 {
+            return Err("te veel lichtsets".into());
+        }
+        for s in &self.light_sets {
+            if let Some((start, changes)) = &s.own_pages
+                && (*start >= self.pages.len() || changes.len() > 100_000 || changes.iter().any(|c| c.page >= self.pages.len() || !c.beat.is_finite()))
+            {
+                return Err("lichtset met een pagina die niet bestaat".into());
+            }
+            if s.bindings.iter().flat_map(|b| b.press.iter().chain(&b.release)).flat_map(Action::flat).any(|a| !matches!(a, Action::StartLight { .. } | Action::StopLight { .. })) {
+                return Err("lichtset met iets anders dan licht".into());
+            }
+        }
+        for b in self.all_bindings().chain(self.light_sets.iter().flat_map(|s| &s.bindings)) {
             if b.page >= self.pages.len() {
                 return Err(format!("knop op pagina {} die niet bestaat", b.page + 1));
             }
@@ -974,6 +1050,41 @@ mod tests {
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()
         }
+    }
+
+    /// Een lichtset (spoor voor een andere Launchpad) vervangt alleen de lichten: klanken blijven,
+    /// hoofdlichten vervallen, ongebruikte clips worden opgeruimd.
+    #[test]
+    fn a_light_set_replaces_only_the_lights() {
+        let mut p = tiny();
+        p.lights = vec![LightClip::default(), LightClip::default(), LightClip::default()];
+        p.bindings[0].press.push(Action::StartLight { clip: 0 });
+        p.bindings.push(Binding {
+            page: 0,
+            note: 37,
+            choke: 0,
+            press: vec![Action::Cycle { variants: vec![vec![Action::StartLight { clip: 0 }], vec![Action::StartLight { clip: 1 }]] }],
+            release: vec![],
+        });
+        let light = |note, clip| Binding { page: 0, note, choke: 0, press: vec![Action::StartLight { clip }], release: vec![] };
+        p.light_sets = vec![LightSet { name: "Lights ML".into(), port: "Launchpad Pro 3".into(), bindings: vec![light(36, 2), light(40, 2)], own_pages: None }];
+        assert!(p.validate().is_ok());
+        let q = p.with_light_set(0).unwrap();
+        assert!(q.light_sets.is_empty());
+        assert_eq!(q.lights.len(), 1);
+        assert_eq!(q.binding(0, 36).unwrap().press, [Action::PlaySample { sample: 0 }, Action::StartLight { clip: 0 }]);
+        // Alleen licht: de knop valt weg.
+        assert!(q.binding(0, 37).is_none());
+        assert_eq!(q.binding(0, 40).unwrap().press, [Action::StartLight { clip: 0 }]);
+        assert!(q.validate().is_ok());
+        // Met een eigen paginakeuze wordt het een paginagroep.
+        p.light_sets[0].own_pages = Some((0, vec![PageChange { beat: 4.0, page: 0 }]));
+        let q = p.with_light_set(0).unwrap();
+        assert_eq!(q.page_groups.len(), 1);
+        assert!(p.with_light_set(1).is_none());
+        // Een lichtset mag geen klank starten.
+        p.light_sets[0].bindings[0].press.push(Action::PlaySample { sample: 0 });
+        assert!(p.validate().is_err());
     }
 
     #[test]
