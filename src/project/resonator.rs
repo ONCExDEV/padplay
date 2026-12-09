@@ -86,7 +86,7 @@ const RIPPLE_LINES: [(&str, i16, i16); 8] =
     [("pictctrl[8]", -1, 0), ("pictctrl[9]", 1, 0), ("pictctrl[10]", 0, -1), ("pictctrl[11]", 0, 1), ("pictctrl[3]", -1, 1), ("pictctrl[4]", 1, -1), ("pictctrl[5]", 1, 1), ("pictctrl[6]", -1, -1)];
 
 /// Programmer-code (rij·10+kolom) van een noot zoals `table` in v1.0, of 0.
-fn ripple_code(note: u8) -> u8 {
+pub(super) fn ripple_code(note: u8) -> u8 {
     match note_to_pad(note) {
         Some(p) if note != 26 => p.y * 10 + p.x,
         _ => 0,
@@ -94,7 +94,7 @@ fn ripple_code(note: u8) -> u8 {
 }
 
 /// Noot voor een Programmer-code zoals `table[2]` in v1.0 (de hoeken vallen weg).
-fn ripple_note(code: i16) -> Option<u8> {
+pub(super) fn ripple_note(code: i16) -> Option<u8> {
     let (x, y) = (code.rem_euclid(10) as u8, (code / 10) as u8);
     if !(0..100).contains(&code) || (x == 0 || x == 9) && (y == 0 || y == 9) {
         return None;

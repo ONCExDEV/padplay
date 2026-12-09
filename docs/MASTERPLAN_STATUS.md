@@ -42,6 +42,24 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 - De kiezer staat in `src/ui/fx_search.rs`. `src/ui/editor.rs` past keuzes toe en bewaart de indeling en gebruikte tekeningen. De omzetversie blijft 36.
 - Op 7 december 2026 is de standaardrelease gebouwd. De tests controleren zoekwoorden, effecten uit projecten, tekeningen, exacte instellingen van favorieten en behoud van overige lagen. 331 tests geslaagd, 7 genegeerd.
 
+## Iris na een rack met Resonator (omzetversie 42)
+
+- **Virtual Riot, pagina 7, toets 36.** De keten is: Note Length → Arpeggiator → Note Length →
+  rack met Resonator v1.0 → rack dat uit staat → Iris.
+- De Resonator stuurt zijn golf als noten het rack uit, en de Iris kleurt die. Eerst kreeg de Iris
+  "niet nagebootst".
+- **Nu:** een Resonator v1.0 of v2.0 die als laatste in een rack-keten staat, gebruikt de Iris die
+  direct na het rack staat. Racks die uit staan, tellen niet mee. Ook geneste racks die als
+  laatste staan, geven de Iris door. De Iris wordt dan niet nog eens als los device omgezet.
+- Andere ketens in hetzelfde rack zonder Resonator krijgen die Iris niet. Bij Virtual Riot speelt
+  alleen de keten van de gedrukte toets.
+- De Arpeggiator-timing vóór de Resonator wordt, zoals eerder, niet in de golf meegenomen.
+- **Compat-rapport** (`target\v42`, tegen `target\v41`): alleen Virtual Riot verandert
+  (lichtgebeurtenissen 73146 → 74010). Alle 17 projecten zijn Speelbaar; niets staat op
+  "Niet ondersteund".
+- **Controle:** 364 tests geslaagd (nieuw: `iris_after_a_rack_colors_the_resonator_wave_inside`);
+  fmt en clippy zijn schoon. Niet in Ableton gemeten en niet op de Launchpad gecontroleerd.
+
 ## Lichtsets voor andere Launchpads en uitgeschakelde Utility (omzetversie 41)
 
 - **Lichtsporen voor een andere Launchpad** (Somebody: Lights LL, LR, ML, MR naar Launchpad Pro 2

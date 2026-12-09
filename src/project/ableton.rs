@@ -927,6 +927,13 @@ struct Builder<'r> {
     audio_lengths_compiled: HashSet<u32>,
     /// Plekken van Iris-devices die niet nagebootst konden worden (voor het rapport).
     iris_gaps: Vec<String>,
+    /// Iris direct na het rack dat nu omgezet wordt (eventueel via racks die er als laatste in
+    /// staan): een Resonator aan het eind van een keten stuurt zijn noten daarheen.
+    pending_iris: Option<std::rc::Rc<(u32, PaletteSequence)>>,
+    /// Die Iris is door een Resonator gebruikt.
+    pending_iris_used: bool,
+    /// Iris-devices na een rack die de golf van een Resonator erin kleuren.
+    iris_after_rack: usize,
     twist_pages: Vec<PageButton>,
     twist_compiled: HashSet<u32>,
     /// Multi-devices (Note-stand) die als wisselende noten in de klanken zijn verwerkt.
@@ -2257,6 +2264,20 @@ impl Builder<'_> {
                     // Lichtclips die de ketens als laatste maken (lichtbestanden): hun noten komen
                     // uit het rack en kunnen door het volgende device bewerkt worden.
                     let mut made = Vec::new();
+                    // Een Iris direct na dit rack (of, als dit rack als laatste staat, die van het
+                    // rack eromheen) kleurt de noten die een Resonator aan het eind van een keten
+                    // uitstuurt.
+                    let following = devices.peek().copied();
+                    let own_iris = following
+                        .filter(|n| n.tag().starts_with("MxDevice") && kaskobi::identify(&device_name(*n)).kind == Kind::Iris)
+                        .and_then(|n| Some(std::rc::Rc::new((n.document_index(), kaskobi::iris(n)?))));
+                    let saved_iris = self.pending_iris.take();
+                    let saved_used = std::mem::replace(&mut self.pending_iris_used, false);
+                    self.pending_iris = match (&own_iris, following) {
+                        (Some(i), _) => Some(i.clone()),
+                        (None, None) => saved_iris.clone(),
+                        _ => None,
+                    };
                     self.enter_rack(d);
                     for b in branches(d).filter(|b| !branch_audible(*b)) {
                         self.inactive_devices.extend(b.subtree().map(|n| n.document_index()));
@@ -2272,6 +2293,18 @@ impl Builder<'_> {
                         }
                     }
                     self.leave_rack();
+                    let used = std::mem::replace(&mut self.pending_iris_used, saved_used);
+                    self.pending_iris = saved_iris;
+                    match &own_iris {
+                        // De Iris heeft de golf al gekleurd; niet nog eens als los device.
+                        Some(i) if used => {
+                            devices.next();
+                            self.iris_compiled.insert(i.0);
+                            self.iris_after_rack += 1;
+                        }
+                        None if used && following.is_none() => self.pending_iris_used = true,
+                        _ => {}
+                    }
                     route.drop_shaped();
                     route.merge(shaped);
                     direct = false;
@@ -2347,6 +2380,9 @@ impl Builder<'_> {
                                 // v1.0/v2.0 sturen noten uit; een Iris direct erna kleurt die (Virtual Riot, Vize).
                                 let next_iris = config.sends_notes().then(|| devices.peek().copied()).flatten().filter(|n| kaskobi::identify(&device_name(*n)).kind == Kind::Iris);
                                 let iris = next_iris.and_then(|n| Some((n.document_index(), kaskobi::iris(n)?)));
+                                // Laatste device in de keten: de noten gaan het rack uit, naar een
+                                // Iris die direct na dat rack staat (Virtual Riot, pagina 7).
+                                let outer_iris = (config.sends_notes() && devices.peek().is_none()).then(|| self.pending_iris.clone()).flatten();
                                 if next_iris.is_some() && iris.is_none() {
                                     // Onbekende Iris-instellingen: geen golf in een verkeerde kleur.
                                     self.flags.resonator = true;
@@ -2355,9 +2391,13 @@ impl Builder<'_> {
                                         devices.next();
                                         self.iris_compiled.insert(*index);
                                     }
+                                    if outer_iris.is_some() {
+                                        self.pending_iris_used = true;
+                                    }
+                                    let colors = iris.as_ref().map(|(i, s)| (*i, s)).or(outer_iris.as_deref().map(|(i, s)| (*i, s)));
                                     for note in playable() {
                                         for pitch in notes_in(route.mask(note)) {
-                                            let clips = self.resonator_clips(config, iris.as_ref().map(|(i, s)| (*i, s)), pitch);
+                                            let clips = self.resonator_clips(config, colors, pitch);
                                             if !clips.is_empty() {
                                                 self.resonator_pads += 1;
                                             }
@@ -2365,7 +2405,7 @@ impl Builder<'_> {
                                                 let b = self.binding(page, note);
                                                 b.press.push(Action::StartLight { clip });
                                                 // Een Velocity na v1.0/v2.0 kleurt de golf om.
-                                                if config.sends_notes() && iris.is_none() {
+                                                if config.sends_notes() && colors.is_none() {
                                                     generated.push((note, b.press.len() - 1));
                                                 }
                                             }
@@ -2846,6 +2886,9 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         multi_light_compiled: HashSet::new(),
         audio_lengths_compiled: HashSet::new(),
         iris_gaps: Vec::new(),
+        pending_iris: None,
+        pending_iris_used: false,
+        iris_after_rack: 0,
         twist_pages: Vec::new(),
         twist_compiled: HashSet::new(),
         multi_compiled: HashSet::new(),
@@ -3928,6 +3971,9 @@ fn report(b: &mut Builder<'_>, has_audio_track: bool, arranged_skipped: usize, a
         if !b.iris_clips.is_empty() {
             notes.push(format!("Iris-kleurreeksen benaderd in {} lichtclips", b.iris_clips.len()));
         }
+        if b.iris_after_rack > 0 {
+            notes.push(format!("{} Iris na een rack kleurt de Resonator-golf erin (afgeleid uit de routering)", b.iris_after_rack));
+        }
         if b.flags.iris && !b.iris_gaps.is_empty() {
             notes.push(format!("Iris na een route die PadPlay niet volgt, niet nagebootst ({})", b.iris_gaps.join("; ")));
         } else if b.flags.iris {
@@ -4675,6 +4721,45 @@ pub(crate) mod tests {
                 assert!(project.report.devices.iter().any(|d| d.name == "Iris" && d.support == Support::Unsupported));
             }
         }
+    }
+
+    /// Zoals Virtual Riot, pagina 7: Resonator v1.0 als laatste in een rack-keten, daarna een rack
+    /// dat uit staat en een Iris. De Iris kleurt de golf; zonder Iris blijft het de eigen kleur.
+    #[test]
+    fn iris_after_a_rack_colors_the_resonator_wave_inside() {
+        let input: Vec<String> = (0..128u8).map(|n| resonator::ripple_code(n).to_string()).collect();
+        let output: Vec<String> = (0..128i16).map(|c| resonator::ripple_note(c).unwrap_or(0).to_string()).collect();
+        let lines: String = (3..=11).filter(|i| *i != 7).map(|i| format!(r#""pictctrl[{i}]":[{}],"#, u8::from(i == 9))).collect();
+        let blob = format!(r#"{{"table":[{}],"table[2]":[{}],{lines}"pictctrl[12]":[0],"pictctrl[15]":[0],"live.dial[1]":[50],"live.dial":[100]}}"#, input.join(","), output.join(","));
+        let edges = r#"<MxDIntParameter><Name Value="live.text"/><Timeable><Manual Value="0"/></Timeable></MxDIntParameter>"#;
+        let resonator = mx("Resonator v1.0", edges, &blob);
+        let iris = mx("Iris", "", r#"{"table":[0,3,13,0,0],"Rate":[7],"Rate[2]":[1000],"live.text":[1],"live.text[1]":[0]}"#);
+        let rack = format!(
+            r#"<MidiEffectGroupDevice><On><Manual Value="true"/></On><Branches><MidiEffectBranch><DeviceChain><MidiToMidiDeviceChain><Devices>{resonator}</Devices></MidiToMidiDeviceChain></DeviceChain></MidiEffectBranch></Branches></MidiEffectGroupDevice><MidiEffectGroupDevice><On><Manual Value="false"/></On></MidiEffectGroupDevice>"#
+        );
+        let set = mini_set("Samples/a.wav", "Lights/x.mid");
+        let start = set.find("<MxDeviceMidiEffect>").unwrap();
+        let end = set.find("</MxDeviceMidiEffect>").unwrap() + "</MxDeviceMidiEffect>".len();
+        let limits = Limits::default();
+        let mut colors = Vec::new();
+        for after in [iris.as_str(), ""] {
+            let mut set = set.clone();
+            set.replace_range(start..end, &format!("{rack}{after}"));
+            let doc = Doc::parse(set.as_bytes(), &limits).unwrap();
+            let p = convert(&doc, &Resolver::new(Path::new(".")), &limits, "Ripple.als").unwrap().project;
+            assert!(!p.lights.is_empty(), "golf verwacht");
+            let mut c: Vec<u8> = p.lights.iter().flat_map(|l| l.events.iter().map(|e| e.color)).filter(|c| *c != 0).collect();
+            c.sort_unstable();
+            c.dedup();
+            colors.push(c);
+            if !after.is_empty() {
+                assert!(p.report.devices.iter().any(|d| d.name == "Iris (direct)" && d.support == Support::Approximated), "{:?}", p.report.devices);
+                assert!(!p.report.devices.iter().any(|d| d.name == "Iris" && d.support == Support::Unsupported));
+            }
+        }
+        // Golfnoten van 100 ms, Iris-stap van 1000 ms: alleen de eerste Iris-kleur is te zien.
+        assert_eq!(colors[0], [3], "kleurreeks van de Iris");
+        assert_ne!(colors[0], colors[1]);
     }
 
     #[test]
