@@ -62,9 +62,33 @@ pub(super) struct Velocity {
     pub range: f64,
     pub out_low: f64,
     pub out_high: f64,
+    /// Drive of Compand staat niet op 0. De handleiding zegt alleen dat Drive de waarden naar de
+    /// uiteinden duwt en dat Compand ze binnen de grenzen van de kromme uitrekt of samenperst; de
+    /// formule is niet gedocumenteerd. Aangenomen (zoals de kromme in het device getekend wordt):
+    /// de uiteinden blijven vast. Alleen daar is de uitkomst dan bekend (zie [`Velocity::exact`]).
+    pub curved: bool,
 }
 
 impl Velocity {
+    /// Plaats van de aanslag op de kromme (0..=1), of `None` als Gate de noot weglaat.
+    fn position(&self, velocity: u8) -> Option<f64> {
+        let v = f64::from(velocity);
+        let high = self.lowest + self.range;
+        if self.mode == 1 && !(self.lowest..=high).contains(&v) {
+            return None;
+        }
+        Some(if self.range > 0.0 { (v.clamp(self.lowest, high) - self.lowest) / self.range } else { 1.0 })
+    }
+
+    /// Is de uitkomst voor deze aanslag bekend? Met Drive of Compand alleen op de uiteinden van de
+    /// kromme, of als de kromme er niet toe doet (Fixed, Out Low = Out Hi, noot valt weg).
+    pub fn exact(&self, velocity: u8) -> bool {
+        if !self.curved || !self.notes || self.mode == 2 || self.out_low == self.out_high {
+            return true;
+        }
+        self.position(velocity).is_none_or(|t| t == 0.0 || t == 1.0)
+    }
+
     pub fn apply(&self, velocity: u8) -> Option<u8> {
         if !self.notes {
             return Some(velocity);
@@ -73,12 +97,7 @@ impl Velocity {
             // Fixed: "Out Hi" geldt voor alle noten (Ableton-handleiding, Velocity).
             self.out_high
         } else {
-            let v = f64::from(velocity);
-            let high = self.lowest + self.range;
-            if self.mode == 1 && !(self.lowest..=high).contains(&v) {
-                return None;
-            }
-            let t = if self.range > 0.0 { (v.clamp(self.lowest, high) - self.lowest) / self.range } else { 1.0 };
+            let t = self.position(velocity)?;
             self.out_low + t * (self.out_high - self.out_low)
         };
         let out = out.round().clamp(0.0, 127.0) as u8;
@@ -317,7 +336,7 @@ mod tests {
 
     #[test]
     fn velocity_modes() {
-        let v = |mode, lowest, range, out_low, out_high| Velocity { mode, notes: true, lowest, range, out_low, out_high };
+        let v = |mode, lowest, range, out_low, out_high| Velocity { mode, notes: true, lowest, range, out_low, out_high, curved: false };
         // Fixed: Out Hi.
         assert_eq!(v(2, 1.0, 127.0, 1.0, 13.0).apply(127), Some(13));
         // Clip met Out Low = Out Hi: altijd die waarde.
@@ -332,6 +351,23 @@ mod tests {
         assert_eq!(v(1, 1.0, 50.0, 1.0, 127.0).apply(127), None);
         // Alleen loslaataanslag: noot-aan blijft.
         assert_eq!(Velocity { notes: false, ..v(2, 0.0, 127.0, 0.0, 9.0) }.apply(127), Some(127));
+    }
+
+    #[test]
+    fn velocity_drive_and_compand_only_at_the_ends_of_the_curve() {
+        let v = |lowest, range, out_low, out_high| Velocity { mode: 0, notes: true, lowest, range, out_low, out_high, curved: true };
+        // Invoer 127 bovenaan het bereik (Mini MK3): de kromme doet er niet toe.
+        assert!(v(0.0, 127.0, 1.0, 13.0).exact(127));
+        assert_eq!(v(0.0, 127.0, 1.0, 13.0).apply(127), Some(13));
+        // Onder het bereik geknipt: onderkant van de kromme.
+        assert!(v(64.0, 63.0, 1.0, 13.0).exact(10));
+        // Ertussen: de kromme is niet bekend.
+        assert!(!v(0.0, 127.0, 1.0, 13.0).exact(64));
+        // Lowest 1 + Range 127 laat 127 net onder de bovenkant: ook niet bekend.
+        assert!(!v(1.0, 127.0, 1.0, 3.0).exact(127));
+        // Out Low = Out Hi of Fixed: de kromme doet er niet toe.
+        assert!(v(1.0, 127.0, 9.0, 9.0).exact(64));
+        assert!(Velocity { mode: 2, ..v(0.0, 127.0, 1.0, 13.0) }.exact(64));
     }
 
     #[test]

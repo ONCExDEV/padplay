@@ -856,15 +856,22 @@ impl Rt {
     fn run_controls(&mut self, hit: impl Fn(&ProjectControl) -> bool, at: Instant, allow_transport: bool) -> bool {
         let mut any = false;
         let (mut stop_lights, mut reset_cycles, mut stop_transport, mut page) = (false, false, false, None);
+        let (mut start_transport, mut toggle_transport) = (false, false);
         for control in self.project.controls.iter().filter(|c| hit(c)) {
             any = true;
             stop_lights |= control.stop_lights;
             reset_cycles |= control.reset_cycles;
             stop_transport |= control.stop_transport && allow_transport;
+            start_transport |= control.start_transport && allow_transport;
+            toggle_transport |= control.toggle_transport && allow_transport;
             page = control.reset_page.or(page);
         }
-        if stop_transport {
+        // Omschakelen kijkt naar de stand vóór deze druk (`is_playing` in de patch).
+        let running = self.transport_running();
+        if stop_transport || toggle_transport && running {
             self.stop_transport(at);
+        } else if start_transport || toggle_transport {
+            self.start_transport(at);
         }
         if stop_lights {
             self.clear_effect_lights();
@@ -1122,9 +1129,37 @@ impl Rt {
     }
 
     pub fn start(&mut self, mode: Mode, now: Instant) {
-        self.stop(now, true);
+        self.begin(mode, now, LEAD_IN, true);
+    }
+
+    /// Loopt er een tijdlijn (Ableton: speelt het transport)?
+    fn transport_running(&self) -> bool {
+        self.run_start.is_some() || self.wait
+    }
+
+    /// Project Control "afspelen starten": zoals Ableton's `start_playing` het arrangement vanaf
+    /// het begin (de invoegmarkering is in PadPlay altijd het begin), zonder voorloop en zonder de
+    /// lichten, tellers, ingedrukte knoppen of klanken te wissen. Loopt er al iets, dan gebeurt er
+    /// niets (aanname, niet in Ableton gemeten).
+    fn start_transport(&mut self, at: Instant) {
+        if self.transport_running() || self.project.timeline(TimelineKind::Performance).or(self.project.timeline(TimelineKind::Tutorial)).is_none() {
+            return;
+        }
+        self.begin(Mode::Autoplay, at, Duration::ZERO, false);
+    }
+
+    /// `fresh`: eerst alles stoppen en terugzetten (de startknop van de speler); anders loopt wat
+    /// al speelt door (Project Control).
+    fn begin(&mut self, mode: Mode, now: Instant, lead_in: Duration, fresh: bool) {
+        if fresh {
+            self.stop(now, true);
+        } else {
+            self.stopped_beat = None;
+            self.pages_overridden = false;
+            self.steps.clear();
+        }
         self.mode = mode;
-        let t0 = now + LEAD_IN;
+        let t0 = now + lead_in;
         let timeline = match mode {
             Mode::Play => None,
             Mode::Autoplay => self.project.timeline(TimelineKind::Performance).or(self.project.timeline(TimelineKind::Tutorial)),
@@ -1208,7 +1243,7 @@ impl Rt {
     }
 
     fn transport_stop_note(&self, note: u8) -> bool {
-        self.project.controls.iter().any(|c| c.event.is_none() && c.note == note && c.stop_transport)
+        self.project.controls.iter().any(|c| c.event.is_none() && c.note == note && (c.stop_transport || c.start_transport || c.toggle_transport))
     }
 
     fn can_schedule_early(&self, what: What) -> bool {
@@ -2001,6 +2036,41 @@ mod tests {
         assert_eq!(rt.sounds_started, 2);
         rt.press(36, 127, stop + Duration::from_secs(6));
         assert_eq!(rt.sounds_started, 3);
+    }
+
+    #[test]
+    fn project_control_start_and_toggle_follow_the_transport() {
+        // Starten: vanuit vrij spelen begint het arrangement meteen, zonder de lichten te wissen.
+        let mut p = project();
+        p.controls.push(ProjectControl { note: 28, start_transport: true, ..Default::default() });
+        p.controls.push(ProjectControl { stop_lights: true, event: Some(ControlEvent::PlaybackStart), ..Default::default() });
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        let t = Instant::now();
+        rt.press(36, 127, t);
+        rt.process(t);
+        assert_eq!(rt.leds[36], 5);
+        rt.press(28, 127, t);
+        assert_eq!(rt.mode, Mode::Autoplay);
+        assert_eq!(rt.run_start, Some(t));
+        // De gebeurtenis "bij afspeelstart" wist het effectlicht.
+        assert!(rt.leds.iter().all(|&led| led == 0));
+        // Nog een keer starten terwijl het loopt: niets verandert.
+        rt.press(28, 127, t + Duration::from_millis(10));
+        assert_eq!(rt.run_start, Some(t));
+
+        // Omschakelen: stoppen als het loopt, anders starten.
+        let mut p = project();
+        p.controls.push(ProjectControl { note: 28, toggle_transport: true, ..Default::default() });
+        let mut rt = Rt::new(Arc::new(p), vec![], None, None, Arc::new(Mutex::new(View::default())), Arc::new(|| {}));
+        rt.press(28, 127, t);
+        assert_eq!(rt.mode, Mode::Autoplay);
+        rt.press(28, 127, t + Duration::from_millis(10));
+        assert_eq!(rt.mode, Mode::Play);
+        assert!(rt.run_start.is_none());
+        rt.press(28, 127, t + Duration::from_millis(20));
+        assert_eq!(rt.mode, Mode::Autoplay);
+        // De startknop telt niet als knop zonder functie.
+        assert!(rt.unbound().is_empty());
     }
 
     /// Noten uit Velocity/Note Length (zie `notefx`): een reeks met vaste lengtes bij indrukken,

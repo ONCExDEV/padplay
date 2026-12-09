@@ -77,6 +77,13 @@ pub struct ProjectControl {
     pub reset_cycles: bool,
     #[serde(default)]
     pub stop_transport: bool,
+    /// Afspelen starten (Ableton `start_playing`): in PadPlay het arrangement (Automatisch) vanaf
+    /// het begin, als er nog niets loopt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_transport: bool,
+    /// Afspelen omschakelen: stoppen als het loopt, anders starten (de `table` 1/0 in de patch).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub toggle_transport: bool,
     /// Naar deze pagina (0-gebaseerd) springen ("Reset To Page").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_page: Option<usize>,

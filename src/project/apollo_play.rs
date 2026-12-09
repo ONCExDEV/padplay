@@ -756,7 +756,7 @@ pub fn convert(bytes: &[u8], file_name: &str) -> anyhow::Result<Converted> {
                 }
             }
             if (clear.0 || clear.1) && !project.controls.iter().any(|c| c.note == note && c.event.is_none()) {
-                project.controls.push(ProjectControl { note, stop_lights: clear.0, reset_cycles: clear.1, stop_transport: false, reset_page: None, event: None });
+                project.controls.push(ProjectControl { note, stop_lights: clear.0, reset_cycles: clear.1, ..Default::default() });
             }
             let switch_to = switch_to.filter(|v| (1..=page_count as i32).contains(v));
             if switch_to.is_none() && variants.iter().all(|(p, r)| p.is_none() && r.is_none()) {
