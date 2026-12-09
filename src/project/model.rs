@@ -205,6 +205,11 @@ pub struct Sample {
     /// van groepen en sends naar returnsporen als parallelle takken); vooraf toegepast, met staart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<SoundFx>,
+    /// Arrangement-audioclip met Warp, wisselende warpmarkers, tempowissels, een cliplus of fades:
+    /// bij het laden vooraf gerenderd uit het bronbestand (`start`..`end` is dan alleen het
+    /// gebruikte bereik). `transpose` verschuift het resultaat daarna nog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<crate::audio::warp::ClipRender>,
 }
 
 /// Een origineel lichtbestand (MIDI): noot = lampje, aanslag = paletkleur, noot-uit = uit.
@@ -361,6 +366,17 @@ pub enum Action {
         automation: usize,
         values: Vec<i64>,
         variants: Vec<Vec<Action>>,
+    },
+    /// Het tempo zetten (Kaskobi's Tempo Changer): na `delay_ms` loopt het tempo in `ramp_ms`
+    /// lineair in de tijd van het huidige tempo naar `bpm`, in stappen van 50 ms (zoals de patch
+    /// het tempo van Live zet). Alleen bij vrij spelen; in Automatisch en Leren volgt het tempo
+    /// de tempokaart van het arrangement.
+    SetTempo {
+        bpm: f64,
+        #[serde(default)]
+        ramp_ms: f64,
+        #[serde(default)]
+        delay_ms: f64,
     },
 }
 
@@ -904,6 +920,9 @@ impl Project {
             if s.end <= s.start || s.source_rate == 0 {
                 return Err("klank met ongeldige lengte".into());
             }
+            if s.render.as_ref().is_some_and(|r| !r.is_valid()) {
+                return Err("arrangement-audioclip met ongeldige Warp-gegevens".into());
+            }
         }
         for t in &self.timelines {
             if t.audio.len() > 20_000
@@ -1098,6 +1117,7 @@ mod tests {
                 eq: Vec::new(),
                 reverb: Vec::new(),
                 fx: Vec::new(),
+                render: None,
             }],
             bindings: vec![Binding { page: 0, note: 36, choke: 0, press: vec![Action::PlaySample { sample: 0 }], release: vec![] }],
             ..Default::default()

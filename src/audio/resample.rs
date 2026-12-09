@@ -51,6 +51,56 @@ pub fn resample_stereo(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     out
 }
 
+/// Leest stereo-audio op willekeurige (fractionele) posities met dezelfde windowed-sinc-kern,
+/// voor een snelheid die per uitvoersample mag verschillen (Re-Pitch langs warpmarkers en
+/// tempowissels). Buiten de invoer telt stilte.
+pub struct Reader {
+    table: Vec<f32>,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self { table: build_table(0.97) }
+    }
+}
+
+impl Reader {
+    /// Eén stereoframe op invoerpositie `pos` (in frames). `speed` = invoerframes per
+    /// uitvoerframe; boven 1 wordt de kern breder, wat de afsnijfrequentie verlaagt tegen aliasing.
+    pub fn read(&self, input: &[f32], pos: f64, speed: f64) -> [f32; 2] {
+        let frames = input.len() / 2;
+        if !pos.is_finite() {
+            return [0.0; 2];
+        }
+        let scale = if speed.is_finite() { speed.abs().clamp(1.0, 64.0) } else { 1.0 };
+        let span = (HALF_TAPS as f64 * scale).ceil() as isize;
+        let center = pos.floor() as isize;
+        // Ver buiten de invoer: stilte zonder te rekenen.
+        if center + span < 0 || center - span > frames as isize {
+            return [0.0; 2];
+        }
+        let frac = pos - center as f64;
+        let (mut l, mut r, mut wsum) = (0.0f32, 0.0f32, 0.0f32);
+        for k in (-span + 1)..=span {
+            let x = (k as f64 - frac) / scale;
+            if x.abs() >= HALF_TAPS as f64 {
+                continue;
+            }
+            let w = lookup(&self.table, x as f32);
+            // Ook buiten de invoer meetellen: daar ligt stilte, de rand mag niet opgeblazen worden.
+            wsum += w;
+            let idx = center + k;
+            if idx < 0 || idx as usize >= frames {
+                continue;
+            }
+            let j = idx as usize * 2;
+            l += input[j] * w;
+            r += input[j + 1] * w;
+        }
+        if wsum.abs() > 1e-6 { [l / wsum, r / wsum] } else { [0.0; 2] }
+    }
+}
+
 fn build_table(cutoff: f32) -> Vec<f32> {
     let n = HALF_TAPS * TABLE_RES + 1;
     (0..n)
