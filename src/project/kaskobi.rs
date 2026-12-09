@@ -136,6 +136,18 @@ pub fn identify(patch: &str) -> Adapter {
         (Kind::SetNotes, Support::Native, "kleur van de tutorialaanwijzingen")
     } else if has("midi manager") || has("input manager") || has("output manager") {
         (Kind::Routing, Support::NotNeeded, "PadPlay verbindt en vertaalt de Launchpad zelf")
+    } else if has("midi+led+setup") || has("midi led setup") {
+        // Uit de patch (statisch gelezen): SysEx naar de Launchpad (stand kiezen), kanaal- en
+        // CC-beheer en kleurtabellen voor oudere modellen (RG van de Launchpad S, enz.).
+        (
+            Kind::Routing,
+            Support::Approximated,
+            "zet de gekozen Launchpad in de juiste stand en vertaalt kleuren voor oudere modellen; PadPlay stuurt de Mini MK3 zelf aan en geeft het palet ongewijzigd door (Color Imitation Mode niet nagebootst)",
+        )
+    } else if has("eyedrop") {
+        // Uit de patch (statisch gelezen): Live API op de geselecteerde clip (`get_selected_notes`,
+        // `replace_selected_notes`): kleuren in lichtclips omzetten tijdens het maken.
+        (Kind::Routing, Support::NotNeeded, "hulpmiddel om kleuren in lichtclips te bewerken tijdens het maken; speelt zelf geen licht of klank")
     } else if has("project control") {
         (Kind::ProjectControl, Support::Unsupported, "Ableton-bediening (transport, opnemen, maskers) wordt niet uitgevoerd")
     } else if has("practice mode") {
@@ -170,7 +182,7 @@ pub fn adapter(device: Node<'_>, patch: &str) -> Adapter {
         a.note = "originele MIDI-lichtclip en gedeelde choke-groep; aanslagfilters en timing nog niet vergeleken met Ableton";
     }
     let releases = blob_num(&b, "Release Trigger").is_some_and(|v| v >= 0.5);
-    if (a.kind == Kind::MultiMidi && releases) || (a.kind == Kind::MultiEffect && !multi_effect_cycles(device)) {
+    if (a.kind == Kind::MultiMidi && releases) || (a.kind == Kind::MultiEffect && !multi_effect_cycles(device) && multi_effect_midi_count(device).is_none()) {
         a.support = Support::Unknown;
         a.note = "afwijkende instellingen (loslaten of geen multi-sample-modus); gedrag onbekend";
     }
@@ -330,6 +342,20 @@ pub fn depths_mixer(device: Node<'_>) -> Option<Depth> {
 pub fn multi_effect_cycles(device: Node<'_>) -> bool {
     let b = blob(device);
     blob_num(&b, "Multi Sample Mode").is_some_and(|v| v >= 0.5) && blob_num(&b, "Release Trigger").unwrap_or(0.0) < 0.5
+}
+
+/// Multi Effect in de MIDI-stand (`Multi Sample Mode` 0, ook als de blob ontbreekt: dat is de
+/// standaardwaarde in de patch): het aantal stappen (`Multi Sample Cycle Length`). Uit de patch
+/// (statisch gelezen): alleen noot-aan telt (`stripnote`), de teller loopt 0..lengte−1 vanaf 0 en
+/// wordt opgeteld bij de toonhoogte; aanslag 127, lengte 150 ms; Multi Reset zet de teller op 0.
+/// `None` bij loslaten of onbekende waarden.
+pub fn multi_effect_midi_count(device: Node<'_>) -> Option<u8> {
+    let b = blob(device);
+    if blob_num(&b, "Multi Sample Mode").unwrap_or(0.0) != 0.0 || blob_num(&b, "Release Trigger").unwrap_or(0.0) != 0.0 {
+        return None;
+    }
+    let count = param(device, "Multi Sample Cycle Length").or_else(|| blob_num(&b, "Multi Sample Cycle Length"))?;
+    (count.fract() == 0.0 && (1.0..=64.0).contains(&count)).then_some(count as u8)
 }
 
 /// MultiMIDI: wisselt alleen bij indrukken (niet bij loslaten).
@@ -802,6 +828,8 @@ mod tests {
         assert_eq!(identify("Multi Effect").kind, Kind::MultiEffect);
         assert_eq!(identify("Irish Lights").kind, Kind::Unknown);
         assert_eq!(identify("Input Manager v8.2").kind, Kind::Routing);
+        assert_eq!(identify("MIDI+LED+Setup+v5.0.2").support, Support::Approximated);
+        assert_eq!(identify("Eyedrop v1.0.5").support, Support::NotNeeded);
         assert_eq!(identify("Top Lights").kind, Kind::TopLights);
         assert_eq!(identify("TopLights2.1.3").kind, Kind::TopLights);
         assert_eq!(identify("Top Lights").support, Support::Native);
