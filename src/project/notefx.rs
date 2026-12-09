@@ -207,7 +207,8 @@ fn clip(name: String, mut events: Vec<LightEvent>) -> Option<LightClip> {
     }
     // Op dezelfde tik eerst uit, dan aan: een volgende stap neemt het lampje over.
     events.sort_by_key(|e| (e.tick, e.color != 0));
-    Some(LightClip { name, ticks_per_beat: TICKS_PER_BEAT, events, ..LightClip::default() })
+    // Ableton-MIDI-effecten (Note Length, Arpeggiator) rekenen in tellen: volgt het tempo.
+    Some(LightClip { name, ticks_per_beat: TICKS_PER_BEAT, events, follows_tempo: true, ..LightClip::default() })
 }
 
 /// Zet uitgaande noten om in clips. `pad` zegt of een noot een lampje op deze Launchpad heeft.

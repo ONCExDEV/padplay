@@ -114,11 +114,11 @@ pub fn identify(patch: &str) -> Adapter {
         // drukinterval later in hetzelfde bestand ligt.
         (Kind::MultiEffect, Support::Approximated, "wisselt per druk naar de volgende keten van het Instrument Rack (afgeleid uit het project)")
     } else if has("midi launcher") {
-        (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
+        (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af in tellen; in Automatisch volgt het de tempowissels van het arrangement")
     } else if has("midiext") {
         // Zelfde rol als MIDI Launcher: per pad een .mid-lichtbestand (MxDFullFileDrop) in hetzelfde
         // formaat (96 ticks per tel, aanslag = paletkleur); gezien in Senorita (Robbie Mendez Remix).
-        (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af op het projecttempo")
+        (Kind::MidiLauncher, Support::Native, "speelt het originele lichtbestand af in tellen; in Automatisch volgt het de tempowissels van het arrangement")
     } else if has("midifire") {
         (Kind::MidiFire, Support::Unsupported, "deze versie of instellingen van MIDIFire worden nog niet gelezen")
     } else if p == "lightweight" || p.starts_with("lightweight-") {
