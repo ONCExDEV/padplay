@@ -631,7 +631,7 @@ pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips:
 /// Item in de zijbalk.
 pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> egui::Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(10), HOVER());
@@ -645,10 +645,44 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
     resp
 }
 
+/// Kopje boven een groep in de zijbalk.
+pub fn nav_section(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        ui.label(RichText::new(text.to_uppercase()).size(10.5).family(semibold()).color(FAINT()));
+    });
+    ui.add_space(2.0);
+}
+
+/// Knop om de zijbalk in en uit te klappen: een rond paneel met een verticaal streepje.
+/// `open` (0..1, geanimeerd) schuift het streepje mee; het vlak links ervan is de zijbalk.
+pub fn sidebar_toggle(ui: &mut egui::Ui, open: f32, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let p = ui.painter();
+    let hover = resp.hovered();
+    if hover {
+        p.rect_filled(rect, CornerRadius::same(8), RAISED());
+    }
+    let col = if hover { TEXT() } else { MUTED() };
+    let icon = egui::Rect::from_center_size(rect.center(), Vec2::new(18.0, 15.0));
+    let pressed = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.08);
+    // Het streepje staat bij een open zijbalk links (smal vlak), ingeklapt bijna tegen de rand.
+    // Bij aanwijzen schuift het alvast een stukje de kant op waarheen het gaat.
+    let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("hover"), hover, 0.12);
+    let target = egui::lerp(0.18..=0.42, open) + if open > 0.5 { -0.08 } else { 0.08 } * hover_t;
+    let x = icon.left() + icon.width() * target;
+    let fill = egui::Rect::from_min_max(icon.min, egui::pos2(x, icon.bottom()));
+    p.rect_filled(fill.shrink(1.5), CornerRadius::same(2), col.gamma_multiply(0.18 + 0.22 * open));
+    p.rect_stroke(icon, CornerRadius::same(4), Stroke::new(1.5, col), egui::StrokeKind::Inside);
+    let w = 1.5 + pressed;
+    p.line_segment([egui::pos2(x, icon.top() + 1.5), egui::pos2(x, icon.bottom() - 1.5)], Stroke::new(w, col));
+    resp.on_hover_text(tooltip)
+}
+
 /// Menu-item als alleen een pictogram (ingeklapt menu); de naam staat in de tooltip.
 pub fn nav_icon(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> egui::Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(10), HOVER());

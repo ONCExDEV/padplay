@@ -37,8 +37,6 @@ pub enum StudioTab {
 }
 
 impl StudioTab {
-    pub const ALL: [StudioTab; 4] = [StudioTab::Light, StudioTab::Arrange, StudioTab::Record, StudioTab::Drums];
-
     pub fn name(self) -> &'static str {
         match self {
             StudioTab::Light => "Licht",
@@ -1361,7 +1359,6 @@ impl App {
             let pads = if open == 0 { format!("{} pads", s.map.groups.len()) } else { format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len()) };
             (s.track.title.clone(), format!("{artist}{:.0} BPM · {pads}", s.analysis.bpm))
         };
-        let mut sub_tab = self.editor.sub;
         let (mut undo, mut redo, mut import) = (false, false, false);
         let mut export_with_audio = None;
         let (can_undo, can_redo) = (!self.editor.undo.is_empty(), !self.editor.redo.is_empty());
@@ -1392,15 +1389,8 @@ impl App {
                 }
             });
         });
-        // Tweede rij: onderdelen links, versies rechts.
+        // Tweede rij: de versies. De onderdelen (Licht, Indeling, ...) staan in de zijbalk.
         ui.horizontal_top(|ui| {
-            let names: Vec<&str> = StudioTab::ALL.iter().map(|t| t.name()).collect();
-            let tips: Vec<&str> = StudioTab::ALL.iter().map(|t| t.tip()).collect();
-            let cur = StudioTab::ALL.iter().position(|t| *t == sub_tab).unwrap_or(0);
-            if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
-                sub_tab = StudioTab::ALL[i];
-            }
-            ui.add_space(24.0);
             self.versions_bar(ui);
         });
         ui.add_space(14.0);
@@ -1415,13 +1405,6 @@ impl App {
         }
         if import && let Some(p) = rfd::FileDialog::new().add_filter("PadPlay-cover", &["padplay", "zip"]).pick_file() {
             self.import_cover(&p);
-        }
-        if sub_tab != self.editor.sub {
-            if self.editor.rec.is_some() {
-                self.stop_recording(now);
-            }
-            self.editor.rec_blank = false;
-            self.editor.sub = sub_tab;
         }
         // Alles wat in dit beeldje aan de indeling verandert, wordt één stap om ongedaan te maken.
         let before = self.game.song.as_ref().map(|s| s.map.clone());
@@ -1453,6 +1436,19 @@ impl App {
         } else if !ui.input(|i| i.pointer.any_down()) {
             self.editor.changing = false;
         }
+    }
+
+    /// Naar een ander onderdeel van de Studio (ook vanuit de zijbalk). Een lopende opname stopt.
+    pub(super) fn set_studio_tab(&mut self, sub: StudioTab) {
+        if sub == self.editor.sub {
+            return;
+        }
+        if self.editor.rec.is_some() {
+            let now = self.now();
+            self.stop_recording(now);
+        }
+        self.editor.rec_blank = false;
+        self.editor.sub = sub;
     }
 
     pub(super) fn save_map(&mut self) {
