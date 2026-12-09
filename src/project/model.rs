@@ -12,7 +12,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Versie van de omzetting. Omhoog bij elke verbetering in het omzetten; een project dat met een
 /// oudere versie is omgezet, wordt bij opnieuw importeren opnieuw omgezet.
-pub const CONVERTER_VERSION: u32 = 42;
+pub const CONVERTER_VERSION: u32 = 43;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
