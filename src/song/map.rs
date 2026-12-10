@@ -14,6 +14,8 @@ pub const MAP_VERSION: u32 = 3;
 pub const MAX_PAGES: u8 = 8;
 /// "Pagina" van een stukje dat nog op geen enkele pad staat (lege Launchpad / profiel).
 pub const UNPLACED: u8 = u8::MAX;
+/// Hoe ver (s) een ingespeelde druk naar een tel of aanslag getrokken wordt.
+const REC_SNAP: f64 = 0.04;
 
 /// Rustige, neutrale padkleur voor een lege Launchpad en opnames zonder automatische kleuren.
 pub const PLAIN: Rgb = Rgb::new(190, 190, 205);
@@ -811,7 +813,10 @@ impl SongMap {
     /// Een opname toepassen: elke druk (songtijd, pagina, pad) wordt een knipmoment, en het stukje
     /// vanaf die druk klinkt voortaan op die pad. Wat vóór de eerste druk en na `end` ligt, blijft.
     pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis, style: RecordStyle) -> bool {
-        let mut presses: Vec<(f64, u8, Pad)> = presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).collect();
+        // Elke druk op de dichtstbijzijnde tel of aanslag (binnen 40 ms): menselijke timing gaf
+        // anders knipmomenten net naast de muziek, en dus hakjes bij het terugspelen.
+        let mut presses: Vec<(f64, u8, Pad)> =
+            presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).map(|(t, page, pad)| (a.snap_point(t, REC_SNAP).max(0.0), page, pad)).collect();
         presses.sort_by(|x, y| x.0.total_cmp(&y.0));
         // Twee drukken vlak na elkaar: alleen de eerste telt.
         presses.dedup_by(|b, a| b.0 - a.0 < 0.06);
@@ -1575,13 +1580,32 @@ mod tests {
             let g = &m.groups[s.group];
             (g.page, g.pad, s.start)
         };
-        assert_eq!(at(2.1), (0, Pad::grid(0, 0), 2.0));
-        assert_eq!(at(2.6), (0, Pad::grid(1, 0), 2.5));
-        assert_eq!(at(3.2), (1, Pad::grid(0, 0), 3.0));
+        // Knipmomenten liggen op de dichtstbijzijnde tel of aanslag (binnen 40 ms).
+        let snap = |t: f64| a.snap_point(t, REC_SNAP);
+        assert_eq!(at(2.1), (0, Pad::grid(0, 0), snap(2.0)));
+        assert_eq!(at(2.6), (0, Pad::grid(1, 0), snap(2.5)));
+        assert_eq!(at(3.2), (1, Pad::grid(0, 0), snap(3.0)));
         assert_eq!(at(3.7).0, 0);
         assert!(m.pages >= 2);
         // Na het einde van de opname is alles zoals het was.
         assert!(m.slice_at_time(5.0).is_some());
+    }
+
+    #[test]
+    fn recorded_presses_snap_to_the_music() {
+        let a = song();
+        let beat = a.beats.iter().copied().find(|b| *b > 2.0).unwrap();
+        let mut m = generate(&a, Difficulty::Normal);
+        // 30 ms te laat en 25 ms te vroeg: de knip valt op de tel.
+        let presses = vec![(beat + 0.03, 0, Pad::grid(0, 0)), (beat + 1.0 - 0.025, 0, Pad::grid(1, 0))];
+        assert!(m.apply_recording(&presses, beat + 2.0, &a, RecordStyle { color: RecColor::Sections, lights: true }));
+        check_valid(&m, &a);
+        let s = &m.slices[m.slice_at_time(beat + 0.1).unwrap()];
+        assert!((s.start - beat).abs() < 1e-9 || a.onsets.iter().any(|o| (o.0 - s.start).abs() < 1e-9), "start {} tel {}", s.start, beat);
+        assert!((s.start - (beat + 0.03)).abs() > 1e-6, "niet meer op het menselijke moment");
+        // Zonder tel of aanslag in de buurt blijft een tijd staan.
+        let empty = crate::analysis::Analysis { beats: Vec::new(), onsets: Vec::new(), ..a.clone() };
+        assert_eq!(empty.snap_point(1.234, 0.04), 1.234);
     }
 
     #[test]

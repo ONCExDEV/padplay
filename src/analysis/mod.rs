@@ -66,6 +66,29 @@ impl Analysis {
         }
     }
 
+    /// Dichtstbijzijnde tel of duidelijke aanslag binnen `tol` seconden van `t`, anders `t` zelf.
+    /// Een tel wint bij gelijke afstand: zo vallen ingespeelde knipmomenten op de muziek en niet
+    /// op het moment dat je vinger de pad raakte.
+    pub fn snap_point(&self, t: f64, tol: f64) -> f64 {
+        let nearest = |list: &mut dyn Iterator<Item = f64>| list.map(|x| (x, (x - t).abs())).filter(|(_, d)| *d <= tol).min_by(|a, b| a.1.total_cmp(&b.1));
+        let i = self.beats.partition_point(|b| *b < t - tol);
+        let beat = nearest(&mut self.beats[i..].iter().copied().take_while(|b| *b <= t + tol));
+        let j = self.onsets.partition_point(|o| o.0 < t - tol);
+        let onset = nearest(&mut self.onsets[j..].iter().map(|o| o.0).take_while(|o| *o <= t + tol));
+        match (beat, onset) {
+            (Some(b), Some(o)) => {
+                if b.1 <= o.1 + 0.01 {
+                    b.0
+                } else {
+                    o.0
+                }
+            }
+            (Some(b), None) => b.0,
+            (None, Some(o)) => o.0,
+            (None, None) => t,
+        }
+    }
+
     pub fn beat_at(&self, t: f64) -> usize {
         match self.beats.binary_search_by(|b| b.total_cmp(&t)) {
             Ok(i) => i,

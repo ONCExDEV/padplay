@@ -1156,7 +1156,7 @@ impl Rt {
         let looped = s.looped;
         let sound = sound.clone();
         let g = self.group(page_group, b);
-        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: crate::audio::fx::BUS_PROJECT };
+        let opts = PlayOpts { slot: 255, start: sound.start, end: sound.end, gain, choke: Some(g), group: g, looped, main: false, bus: crate::audio::fx::BUS_PROJECT, join: 0 };
         if let Some(out) = &self.out {
             out.play(at, opts, sound.buf);
         }

@@ -88,17 +88,21 @@ pub struct PlayOpts {
     pub main: bool,
     /// Mixerkanaal (effecten); 0 = zonder effecten.
     pub bus: u8,
+    /// Naadloos doorlopen (frames, 0 = uit): speelt er in de choke-groep al een stem uit dezelfde
+    /// bron die binnen deze afstand van `start` zit, dan loopt die gewoon door tot `end` in plaats
+    /// van opnieuw te beginnen. Zo geeft een iets te vroege of te late druk geen hapering.
+    pub join: u32,
 }
 
 impl PlayOpts {
     /// Een stukje van het liedje (melodie-groep, stopt het vorige stukje).
     pub fn song(start: usize, end: usize, choke: bool) -> Self {
-        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0 }
+        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0, join: 0 }
     }
 
     /// Een losse klank (drum, sample) die niets anders stopt.
     pub fn one_shot(slot: u8, start: usize, end: usize, group: u8) -> Self {
-        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0 }
+        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0, join: 0 }
     }
 }
 
@@ -380,11 +384,34 @@ impl MixCore {
     }
 
     pub fn play(&mut self, o: PlayOpts) {
+        let frames = match self.buffers.get(o.slot as usize) {
+            Some(Some(buf)) => buf.len() / 2,
+            _ => 0,
+        };
+        if let Some(g) = o.choke
+            && o.join > 0
+            && frames > 0
+            && let Some(k) = self
+                .voices
+                .iter()
+                .rposition(|v| v.group == g && v.slot == o.slot && v.own.is_none() && v.fade_out.is_none() && !v.looped && v.pos < v.end && v.pos.abs_diff(o.start) <= o.join as usize)
+        {
+            // Dezelfde muziek speelt al rond dit punt: laten doorlopen, de rest van de groep stopt.
+            self.voices[k].end = o.end.min(frames).max(self.voices[k].pos);
+            let len = self.fade_out_len;
+            for (j, v) in self.voices.iter_mut().enumerate() {
+                if j != k && v.group == g && v.fade_out.is_none() {
+                    v.fade_out = Some((len, len));
+                }
+            }
+            return;
+        }
         if let Some(g) = o.choke {
             self.fade(|v| v.group == g);
         }
-        let Some(Some(buf)) = self.buffers.get(o.slot as usize) else { return };
-        let frames = buf.len() / 2;
+        if frames == 0 {
+            return;
+        }
         self.start_voice(o, frames, None);
     }
 
@@ -1057,6 +1084,36 @@ mod tests {
         assert_eq!(c.voices.iter().filter(|v| v.group == GROUP_DRUM).count(), 1);
         assert_eq!(c.voices.iter().filter(|v| v.group == GROUP_MELODY).count(), 1);
         assert!(c.head().is_some_and(|h| h > 500));
+    }
+
+    #[test]
+    fn a_slightly_early_or_late_press_continues_without_a_seam() {
+        let mut c = MixCore::new(1000);
+        c.volume = 1.0;
+        c.set_buffer(SLOT_SONG, Some(tone(4000, 0.2)));
+        // Eerste stukje 0..500, met wat uitloop tot 560.
+        c.play(PlayOpts { join: 80, ..PlayOpts::song(0, 560, true) });
+        for _ in 0..530 {
+            c.next_frame();
+        }
+        // Volgend stukje (500..1000) 30 frames te laat ingedrukt: dezelfde stem loopt door.
+        c.play(PlayOpts { join: 80, ..PlayOpts::song(500, 1000, true) });
+        assert_eq!(c.voices.len(), 1, "geen tweede stem, geen naad");
+        assert_eq!(c.voices[0].end, 1000);
+        assert!(c.voices[0].fade_out.is_none());
+        assert_eq!(c.head(), Some(530));
+        // Te vroeg (60 frames voor 1000): ook doorlopen.
+        for _ in 0..410 {
+            c.next_frame();
+        }
+        c.play(PlayOpts { join: 80, ..PlayOpts::song(1000, 1500, true) });
+        assert_eq!(c.voices.len(), 1);
+        assert_eq!(c.voices[0].end, 1500);
+        // Ver weg (een sprong in het liedje): gewoon opnieuw beginnen.
+        c.play(PlayOpts { join: 80, ..PlayOpts::song(3000, 3500, true) });
+        c.cleanup();
+        assert!(c.voices.iter().any(|v| v.start == 3000 && v.fade_out.is_none()));
+        assert!(c.voices.iter().filter(|v| v.start == 0).all(|v| v.fade_out.is_some()));
     }
 
     #[test]
