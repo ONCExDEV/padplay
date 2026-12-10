@@ -160,7 +160,8 @@ impl App {
         match self.tab {
             Tab::Library | Tab::Profiles => self.library_browser(ui),
             Tab::Play => self.play_browser(ui),
-            Tab::Studio => self.studio_browser(ui),
+            // Een preset kiezen in de lijst is ook één stap om ongedaan te maken.
+            Tab::Studio => self.studio_undoable(|a| a.studio_browser(ui)),
             Tab::Settings => self.settings_browser(ui),
             Tab::Projects => self.projects_browser(ui),
         }

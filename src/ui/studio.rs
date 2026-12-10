@@ -31,27 +31,24 @@ impl App {
     // =====================================================================
 
     pub(super) fn studio_undo(&mut self) {
-        let Some(prev) = self.editor.undo.pop() else { return };
-        if let Some(s) = &mut self.game.song {
-            let cur = std::mem::replace(&mut s.map, prev);
-            self.editor.redo.push(cur);
-            map::save(&s.key, &s.map);
-        }
-        self.editor.changing = false;
-        self.game.reset();
-        self.toast_info("Ongedaan gemaakt");
+        self.step_history(true);
     }
 
     pub(super) fn studio_redo(&mut self) {
-        let Some(next) = self.editor.redo.pop() else { return };
-        if let Some(s) = &mut self.game.song {
-            let cur = std::mem::replace(&mut s.map, next);
-            self.editor.undo.push(cur);
+        self.step_history(false);
+    }
+
+    fn step_history(&mut self, back: bool) {
+        self.sync_history();
+        let Some(s) = &mut self.game.song else { return };
+        let step = if back { self.editor.history.undo(&s.map) } else { self.editor.history.redo(&s.map) };
+        if let Some(m) = step {
+            s.map = m;
+            crate::lights::drawing::register_all(&s.map.drawings);
             map::save(&s.key, &s.map);
+            self.game.reset();
+            self.toast_info(if back { "Ongedaan gemaakt" } else { "Opnieuw gedaan" });
         }
-        self.editor.changing = false;
-        self.game.reset();
-        self.toast_info("Opnieuw gedaan");
     }
 
     // =====================================================================
