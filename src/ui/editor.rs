@@ -45,15 +45,6 @@ impl StudioTab {
             StudioTab::Drums => "Drums",
         }
     }
-
-    pub fn tip(self) -> &'static str {
-        match self {
-            StudioTab::Light => "Kleur en lichteffect per pad",
-            StudioTab::Arrange => "Knippen, pads verplaatsen en tempo",
-            StudioTab::Record => "Speel het liedje en kies de pads live op je Launchpad",
-            StudioTab::Drums => "Drums in een eigen zone, met eigen geluiden",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -112,7 +103,7 @@ pub struct EditorState {
     pub(super) edge_presses: [f64; crate::lights::edge::EDGE_COUNT],
     /// Wanneer elke pad in de Studio het laatst is aangeklikt (randlicht dat op een druk start).
     pub(super) pad_presses: [f64; 64],
-    layer: usize,
+    pub(super) layer: usize,
     /// Gekozen lagen in de lagenlijst (Ctrl/Shift+klik); bevat altijd `layer`.
     layer_sel: Vec<usize>,
     filter: PresetFilter,
@@ -1352,48 +1343,58 @@ impl App {
             return;
         }
         let now = self.now();
-        let (title, sub) = {
+        let info = {
             let s = self.game.song.as_ref().unwrap();
-            let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
             let open = s.map.unplaced_count();
-            let pads = if open == 0 { format!("{} pads", s.map.groups.len()) } else { format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len()) };
-            (s.track.title.clone(), format!("{artist}{:.0} BPM · {pads}", s.analysis.bpm))
+            if open == 0 { format!("{} pads", s.map.groups.len()) } else { format!("{} van {} stukjes op een pad", s.map.groups.len() - open, s.map.groups.len()) }
         };
         let (mut undo, mut redo, mut import) = (false, false, false);
         let mut export_with_audio = None;
         let (can_undo, can_redo) = (!self.editor.undo.is_empty(), !self.editor.redo.is_empty());
-        theme::page_header(ui, &title, &sub, |ui| {
-            let export = theme::icon_button(ui, icon::EXPORT, "Cover exporteren");
-            egui::Popup::menu(&export).show(|ui| {
-                if ui.button("Cover met liedje (.zip)").clicked() {
-                    export_with_audio = Some(true);
-                    ui.close();
-                }
-                if ui.button("Alleen cover (.padplay)").clicked() {
-                    export_with_audio = Some(false);
-                    ui.close();
-                }
-            });
-            if theme::icon_button(ui, icon::IMPORT, "Cover importeren (.padplay of cover met liedje .zip)").clicked() {
-                import = true;
+        // Werkbalk: de onderdelen van de Studio als tabs, rechts ongedaan maken en de cover.
+        let subs = [StudioTab::Light, StudioTab::Arrange, StudioTab::Record, StudioTab::Drums];
+        let mut go: Option<StudioTab> = None;
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let names: Vec<&str> = subs.iter().map(|s| s.name()).collect();
+            let cur = subs.iter().position(|s| *s == self.editor.sub).unwrap_or(0);
+            if let Some(i) = theme::tab_strip(ui, &names, cur, 13.0) {
+                go = Some(subs[i]);
             }
-            ui.add_space(6.0);
-            ui.add_enabled_ui(can_redo, |ui| {
-                if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
-                    redo = true;
+            ui.add_space(12.0);
+            ui.label(theme::small_label(&info));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let export = theme::icon_button(ui, icon::EXPORT, "Cover exporteren");
+                egui::Popup::menu(&export).show(|ui| {
+                    if ui.button("Cover met liedje (.zip)").clicked() {
+                        export_with_audio = Some(true);
+                        ui.close();
+                    }
+                    if ui.button("Alleen cover (.padplay)").clicked() {
+                        export_with_audio = Some(false);
+                        ui.close();
+                    }
+                });
+                if theme::icon_button(ui, icon::IMPORT, "Cover importeren (.padplay of cover met liedje .zip)").clicked() {
+                    import = true;
                 }
-            });
-            ui.add_enabled_ui(can_undo, |ui| {
-                if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
-                    undo = true;
-                }
+                ui.add_space(6.0);
+                ui.add_enabled_ui(can_redo, |ui| {
+                    if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
+                        redo = true;
+                    }
+                });
+                ui.add_enabled_ui(can_undo, |ui| {
+                    if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
+                        undo = true;
+                    }
+                });
             });
         });
-        // Tweede rij: de versies. De onderdelen (Licht, Indeling, ...) staan in de zijbalk.
-        ui.horizontal_top(|ui| {
-            self.versions_bar(ui);
-        });
-        ui.add_space(14.0);
+        theme::hairline(ui);
+        ui.add_space(12.0);
+        if let Some(s) = go {
+            self.set_studio_tab(s);
+        }
         if undo {
             self.studio_undo();
         }
@@ -1477,15 +1478,17 @@ impl App {
         for ev in events.into_iter().filter(|e| e.pressed) {
             self.studio_press(ev.pad, false, now);
         }
-        // Indeling: boven de Launchpad in het midden met links de pad en zijn lichtlagen en rechts
-        // de instellingen van de gekozen laag; daaronder over de hele breedte de presets.
+        // Indeling: de Launchpad in het midden met links de pad en zijn lichtlagen en rechts de
+        // instellingen van de gekozen laag; daaronder de tijdlijn van de lichten van de gekozen pad.
+        // De presets staan in de browser links.
         let avail = ui.available_size();
-        let gap = 18.0;
-        let side_min = 250.0;
+        let gap = 16.0;
+        let side_min = 240.0;
         // Ruimte onder de Launchpad voor de paginaknoppen.
         let below_grid = 56.0;
-        let grid = (avail.y * 0.56 - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(220.0, 540.0);
-        let top_h = grid + below_grid;
+        let timeline_h = super::light_timeline::HEIGHT;
+        let grid = (avail.y - timeline_h - gap - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(220.0, 560.0);
+        let top_h = (avail.y - timeline_h - gap).max(grid + below_grid);
         let side_w = ((avail.x - grid - 2.0 * gap) / 2.0).max(side_min);
         let origin = ui.cursor().min;
         let left_rect = Rect::from_min_size(origin, Vec2::new(side_w, top_h));
@@ -1508,13 +1511,7 @@ impl App {
             });
         });
         ui.add_space(gap);
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, theme::line(0.10)));
-        ui.add_space(gap * 0.7);
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            self.preset_browser(ui, now);
-        });
+        self.light_timeline(ui, now);
     }
 
     /// Wat de echte Launchpad in de Studio toont. Standaard leeg: alleen pads met een eigen kleur
@@ -1543,7 +1540,7 @@ impl App {
     }
 
     /// Groepen (pads met een stukje) die nu geselecteerd zijn.
-    fn selected_groups(&self) -> Vec<usize> {
+    pub(super) fn selected_groups(&self) -> Vec<usize> {
         let Some(s) = &self.game.song else { return Vec::new() };
         let page = self.editor.page;
         self.editor.sel_pads.iter().filter_map(|p| s.map.group_at(page, *p)).collect()
@@ -2865,65 +2862,50 @@ impl App {
         }
     }
 
-    fn preset_browser(&mut self, ui: &mut egui::Ui, now: f64) {
-        // Zoeken + filters, met de licht-ontwerper ernaast.
-        let mut open_designer = false;
-        let mut open_drawer = false;
-        // Alles op één middenlijn: de zoekbalk even hoog als de knoppen ernaast, tekst en pictogram
-        // verticaal gecentreerd.
-        // Vaste hoogte: een `with_layout` in een kolom neemt anders de hele hoogte en centreert de
-        // zoekbalk midden in de kolom.
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let w = ui.available_width() - 330.0;
-            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
-                ui.set_width(w.max(120.0));
-                ui.set_height(32.0);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.editor.preset_search)
-                            .hint_text("Zoeken")
-                            .frame(egui::Frame::NONE)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .desired_width(ui.available_width() - 30.0),
-                    );
-                    if !self.editor.preset_search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 20.0, false).clicked() {
-                        self.editor.preset_search.clear();
-                    }
-                });
+    /// Presets in de browserkolom: zoeken, één keuzelijst voor de soort, eigen kleur en daaronder
+    /// de bewegende voorbeelden. Klik = op de gekozen pads, slepen = op een pad of tussen lagen.
+    pub(super) fn preset_tree(&mut self, ui: &mut egui::Ui) {
+        let now = self.now();
+        theme::browser_heading(ui, "Presets");
+        theme::search_field(ui, &mut self.editor.preset_search, "Zoek een licht");
+        ui.add_space(6.0);
+        let filter_name = |f: PresetFilter| -> String {
+            match f {
+                PresetFilter::All => "Alle presets".into(),
+                PresetFilter::Mine => "Mijn presets".into(),
+                PresetFilter::Favorites => "Favorieten".into(),
+                PresetFilter::Projects => "Uit projecten".into(),
+                PresetFilter::Edge => "Randlicht".into(),
+                PresetFilter::Cat(c) => c.name().to_string(),
+            }
+        };
+        let mut filter = self.editor.filter;
+        let (mut open_designer, mut open_drawer) = (false, false);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("preset_filter").width(ui.available_width() - 64.0).selected_text(filter_name(filter)).show_ui(ui, |ui| {
+                for f in [PresetFilter::All, PresetFilter::Mine, PresetFilter::Favorites, PresetFilter::Projects, PresetFilter::Edge] {
+                    ui.selectable_value(&mut filter, f, filter_name(f));
+                }
+                ui.separator();
+                for c in Category::ALL {
+                    ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
+                }
             });
-            if theme::button(ui, icon::PALETTE, "Licht-ontwerper").on_hover_text("Eigen preset maken: meerdere kleuren, timing, helderheid en meer").clicked() {
+            if theme::icon_button_sized(ui, icon::PALETTE, "Licht-ontwerper: eigen preset met meerdere kleuren, timing en meer", 26.0, false).clicked() {
                 open_designer = true;
             }
-            if theme::button(ui, icon::EDIT, "Licht tekenen").on_hover_text("Zelf een licht tekenen, beeldje voor beeldje").clicked() {
+            if theme::icon_button_sized(ui, icon::EDIT, "Licht tekenen, beeldje voor beeldje", 26.0, false).clicked() {
                 open_drawer = true;
             }
         });
+        self.editor.filter = filter;
         if open_designer {
             self.open_designer_for_selection();
         }
         if open_drawer {
             self.open_drawer_for_selection();
         }
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            let mut chip = |ui: &mut egui::Ui, f: PresetFilter, text: &str| {
-                let sel = self.editor.filter == f;
-                if theme::pill(ui, text, sel).clicked() {
-                    self.editor.filter = f;
-                }
-            };
-            chip(ui, PresetFilter::All, "Alles");
-            chip(ui, PresetFilter::Mine, "Mijn presets");
-            chip(ui, PresetFilter::Favorites, "Favorieten");
-            chip(ui, PresetFilter::Projects, "Uit projecten");
-            chip(ui, PresetFilter::Edge, "Randlicht");
-            for c in Category::ALL {
-                chip(ui, PresetFilter::Cat(c), c.name());
-            }
-        });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         // Kleur van de presets en snelheid van de voorbeelden.
         let recent = self.cfg.recent_colors.clone();
         let mut cfg_changed = false;
@@ -2931,15 +2913,17 @@ impl App {
             if theme::toggle(ui, &mut self.cfg.preset_paints_pad).changed() {
                 cfg_changed = true;
             }
-            ui.label(theme::small_label("Effectkleur op de pad"));
-            theme::info(ui, "Aan: het effect houdt de kleur die je hieronder kiest, en de pad krijgt die kleur ook (ook als de pad grijs is).\nUit: het effect neemt de kleur van de pad over.");
-            ui.add_space(12.0);
-            ui.label(theme::small_label("Voorbeeld"));
-            let r = ui.add(egui::Slider::new(&mut self.cfg.preset_preview_speed, 0.1..=2.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.2}×")));
-            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                cfg_changed = true;
-            }
-            r.on_hover_text("Hoe snel de voorbeelden in de presetlijst lopen (alleen het voorbeeld, niet het effect zelf)");
+            ui.label(theme::small_label("Eigen effectkleur"))
+                .on_hover_text("Aan: het effect houdt de kleur die je kiest, en de pad krijgt die kleur ook (ook als de pad grijs is).\nUit: het effect neemt de kleur van de pad over.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let speeds = [(0.5f32, "½×"), (1.0, "1×"), (2.0, "2×")];
+                let cur = speeds.iter().position(|s| (s.0 - self.cfg.preset_preview_speed).abs() < 0.01).unwrap_or(1);
+                let next = speeds[(cur + 1) % speeds.len()];
+                if ui.small_button(speeds[cur].1).on_hover_text("Snelheid van de voorbeelden (alleen het voorbeeld)").clicked() {
+                    self.cfg.preset_preview_speed = next.0;
+                    cfg_changed = true;
+                }
+            });
         });
         if self.cfg.preset_paints_pad {
             let mut c = self.cfg.preset_color;

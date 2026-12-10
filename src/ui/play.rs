@@ -67,18 +67,31 @@ impl App {
             if open {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width().min(panel_w));
-                    egui::ScrollArea::vertical().id_salt("play_side").max_height(pad_size + 24.0).auto_shrink([false, true]).show(ui, |ui| {
-                        self.song_header(ui);
-                        ui.add_space(18.0);
-                        self.mode_picker(ui, now);
-                        ui.add_space(14.0);
-                        if self.game.finished && self.game.song.is_some() {
-                            self.results(ui);
-                        } else if self.game.mode == Mode::Free {
-                            self.looper_card(ui, now);
-                        } else {
-                            self.stats_card(ui, now);
+                    if self.game.song.is_none() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().color(theme::MUTED()));
+                            ui.label(theme::dim("Liedje wordt geladen en geanalyseerd…"));
+                        });
+                        return;
+                    }
+                    // Inspector met tabs: wat er nu gebeurt (Sessie of Looper) en de Opties.
+                    let jam = self.game.mode == Mode::Free;
+                    let tabs: &[&str] = if jam { &["Looper", "Sessie", "Opties"] } else { &["Sessie", "Opties"] };
+                    let id = egui::Id::unique("play_inspector_tab");
+                    let mut tab: usize = ui.data_mut(|d| *d.get_persisted_mut_or_default::<usize>(id.with(jam)));
+                    tab = tab.min(tabs.len() - 1);
+                    if let Some(i) = theme::tab_strip(ui, tabs, tab, 13.0) {
+                        tab = i;
+                        ui.data_mut(|d| d.insert_persisted(id.with(jam), i));
+                    }
+                    theme::hairline(ui);
+                    ui.add_space(12.0);
+                    egui::ScrollArea::vertical().id_salt(("play_side", tabs[tab])).max_height(pad_size - 20.0).auto_shrink([false, true]).show(ui, |ui| match tabs[tab] {
+                        "Looper" => self.looper_card(ui, now),
+                        "Sessie" => {
+                            self.session_panel(ui, now);
                         }
+                        _ => self.play_options(ui, now),
                     });
                 });
             }
@@ -145,61 +158,36 @@ impl App {
         out
     }
 
-    fn song_header(&mut self, ui: &mut egui::Ui) {
-        let tex = match (&self.current_path, self.cfg.show_covers) {
-            (Some(p), true) => self.covers.get(&self.ctx, p),
-            _ => None,
-        };
-        match &self.game.song {
-            Some(s) => {
-                let now = self.now();
-                let rec = self.game.session_running();
-                let mut toggle = false;
-                let mixing = self.wav_job.is_some();
-                ui.horizontal(|ui| {
-                    theme::cover(ui, tex.as_ref(), 64.0, theme::FAINT());
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(theme::title(&s.track.title));
-                        let artist = if s.track.artist.is_empty() { String::new() } else { format!("{} · ", s.track.artist) };
-                        ui.label(theme::dim(format!("{artist}{:.0} BPM · {}", s.analysis.bpm, fmt_time(s.analysis.duration))));
-                    });
-                    // Alles wat je speelt opnemen en als WAV bewaren.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if mixing {
-                            ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
-                        } else if let Some(t0) = rec {
-                            if theme::record_button(ui, &format!("Stop · {}", fmt_time(now - t0)), true, now).clicked() {
-                                toggle = true;
-                            }
-                        } else {
-                            let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { theme::PRESSED() } else { theme::HOVER() });
-                            ui.painter().circle_filled(r.center(), 6.5, theme::REC);
-                            if resp.on_hover_text("Sessie opnemen als WAV").clicked() {
-                                toggle = true;
-                            }
-                        }
-                    });
-                });
-                if toggle {
-                    if rec.is_some() {
-                        self.finish_session(now);
-                    } else {
-                        self.game.start_session(now);
-                    }
+    /// Sessie: afspelen met voortgang, score (of de uitslag) en je spel opnemen als WAV.
+    fn session_panel(&mut self, ui: &mut egui::Ui, now: f64) {
+        self.transport(ui, now);
+        ui.add_space(12.0);
+        if self.game.finished {
+            self.results(ui);
+        } else if self.game.mode != Mode::Free {
+            self.stats_card(ui, now);
+        }
+        ui.add_space(12.0);
+        // Alles wat je speelt opnemen en als WAV bewaren.
+        let rec = self.game.session_running();
+        let mut toggle = false;
+        theme::prop_row(ui, "Opnemen", |ui| {
+            if self.wav_job.is_some() {
+                ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
+                ui.label(theme::small_label("WAV wordt gemaakt…"));
+            } else if let Some(t0) = rec {
+                if theme::record_button(ui, &format!("Stop · {}", fmt_time(now - t0)), true, now).clicked() {
+                    toggle = true;
                 }
-                ui.add_space(12.0);
-                self.versions_bar(ui);
-                ui.add_space(12.0);
-                self.transport(ui, now);
+            } else if theme::button(ui, icon::RECORD, "Mijn spel opnemen").on_hover_text("Alles wat je speelt opnemen en als WAV bewaren").clicked() {
+                toggle = true;
             }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().color(theme::MUTED()));
-                    ui.label(theme::dim("Liedje wordt geladen en geanalyseerd…"));
-                });
+        });
+        if toggle {
+            if rec.is_some() {
+                self.finish_session(now);
+            } else {
+                self.game.start_session(now);
             }
         }
     }
@@ -249,40 +237,44 @@ impl App {
         });
     }
 
-    fn mode_picker(&mut self, ui: &mut egui::Ui, now: f64) {
-        ui.label(theme::overline("Modus"));
-        ui.add_space(4.0);
-        let w = ((ui.available_width() - 8.0) / 2.0).max(150.0);
-        let mut chosen = None;
-        egui::Grid::new("modes").spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
-            for (k, m) in Mode::ALL.iter().enumerate() {
-                let sel = self.game.mode == *m;
-                if mode_card(ui, *m, sel, w).on_hover_text(format!("{} (F{})", m.description(), k + 1)).clicked() {
-                    chosen = Some(*m);
-                }
-                if k % 2 == 1 {
-                    ui.end_row();
-                }
-            }
-        });
-        if let Some(m) = chosen {
-            self.game.set_mode(m);
-            self.cfg.mode = m;
-        }
-        ui.add_space(14.0);
-        // ---- Opties: korte rijen, label links en bediening rechts ----
+    /// Opties bij het spelen. Modus en niveau staan in de browser links; is die verborgen (klein
+    /// venster), dan staan ze hier ook.
+    fn play_options(&mut self, ui: &mut egui::Ui, now: f64) {
+        let browser_visible = !self.cfg.browser_hidden && ui.ctx().content_rect().width() >= 1000.0;
+        // Uitleg van de gekozen modus, in één zin.
+        ui.label(RichText::new(self.game.mode.name()).size(13.0).family(theme::semibold()).color(theme::TEXT()));
+        ui.label(theme::small_label(self.game.mode.description()));
+        ui.add_space(10.0);
         let mut changed = false;
-        theme::card(ui, |ui| {
+        ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            opt_row(ui, "Niveau", |ui| {
-                let names: Vec<&str> = Difficulty::ALL.iter().map(|d| d.name()).collect();
-                let tips: Vec<&str> = Difficulty::ALL.iter().map(|d| d.slice_description()).collect();
-                let cur = Difficulty::ALL.iter().position(|d| *d == self.game.difficulty).unwrap_or(0);
-                if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
-                    self.set_difficulty(Difficulty::ALL[i]);
+            if !browser_visible {
+                let mut chosen = None;
+                opt_row(ui, "Modus", |ui| {
+                    egui::ComboBox::from_id_salt("play_mode").width(160.0).selected_text(self.game.mode.name()).show_ui(ui, |ui| {
+                        for m in Mode::ALL {
+                            if ui.selectable_label(self.game.mode == m, m.name()).clicked() {
+                                chosen = Some(m);
+                            }
+                        }
+                    });
+                });
+                if let Some(m) = chosen {
+                    self.game.set_mode(m);
+                    self.cfg.mode = m;
                 }
-            });
+            }
+            if !browser_visible {
+                opt_row(ui, "Niveau", |ui| {
+                    let names: Vec<&str> = Difficulty::ALL.iter().map(|d| d.name()).collect();
+                    let tips: Vec<&str> = Difficulty::ALL.iter().map(|d| d.slice_description()).collect();
+                    let cur = Difficulty::ALL.iter().position(|d| *d == self.game.difficulty).unwrap_or(0);
+                    if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
+                        self.set_difficulty(Difficulty::ALL[i]);
+                    }
+                });
+            }
             if self.game.mode != Mode::Free {
                 opt_row(ui, "Hulp op de Launchpad", |ui| {
                     theme::toggle(ui, &mut self.cfg.game.pad_hints).on_hover_text("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.");
@@ -296,8 +288,10 @@ impl App {
                         }
                     }
                 });
-                // Begin bij een deel (oefenen).
-                if let Some(s) = &self.game.song {
+                // Begin bij een deel (oefenen); staat ook in de browser.
+                if let Some(s) = &self.game.song
+                    && !browser_visible
+                {
                     let secs: Vec<(usize, String)> =
                         s.analysis.sections.iter().enumerate().map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0))))).collect();
                     let mut pick: Option<Option<usize>> = None;
@@ -324,11 +318,11 @@ impl App {
                         }
                         None => {}
                     }
-                    if self.game.section.is_some() {
-                        opt_row(ui, "Deel herhalen", |ui| {
-                            theme::toggle(ui, &mut self.game.loop_section).on_hover_text("Na het deel meteen weer vanaf het begin ervan");
-                        });
-                    }
+                }
+                if self.game.section.is_some() {
+                    opt_row(ui, "Deel herhalen", |ui| {
+                        theme::toggle(ui, &mut self.game.loop_section).on_hover_text("Na het deel meteen weer vanaf het begin ervan");
+                    });
                 }
             }
             // Drumkit-opties direct bij het spelen.
@@ -751,32 +745,6 @@ fn opt_row(ui: &mut egui::Ui, label: &str, control: impl FnOnce(&mut egui::Ui)) 
         ui.label(RichText::new(label).color(theme::TEXT()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
-}
-
-/// Kaart voor één speelmodus.
-fn mode_card(ui: &mut egui::Ui, m: Mode, selected: bool, width: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 58.0), Sense::click());
-    let p = ui.painter();
-    let fill = if selected {
-        theme::ACCENT_DIM()
-    } else if resp.hovered() {
-        theme::HOVER()
-    } else {
-        theme::RAISED()
-    };
-    p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), fill);
-    let ic = Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(30.0));
-    p.circle_filled(ic.center(), 15.0, if selected { theme::ACCENT() } else { theme::PANEL() });
-    p.text(ic.center(), Align2::CENTER_CENTER, mode_icon(m), FontId::proportional(14.0), if selected { theme::ON_ACCENT } else { theme::MUTED() });
-    p.text(rect.left_top() + Vec2::new(48.0, 11.0), Align2::LEFT_TOP, m.name(), FontId::new(14.0, theme::semibold()), theme::TEXT());
-    let sub = match m {
-        Mode::Song => "Jij bepaalt het tempo",
-        Mode::Rhythm => "Op de maat, met score",
-        Mode::Follow => "Aanwijzingen op scherm",
-        Mode::Free => "Vrij spelen + looper",
-    };
-    p.text(rect.left_top() + Vec2::new(48.0, 31.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), theme::MUTED());
-    resp
 }
 
 fn cap(s: &str) -> String {

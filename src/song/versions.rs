@@ -23,6 +23,21 @@ pub struct Versions {
     pub list: Vec<Version>,
 }
 
+/// Naam zoals de gebruiker hem ziet. Eén begrip in de app: een "cover" is jouw indeling van een
+/// liedje. Oude automatische namen ("Versie 3", "Profiel 2") worden als "Cover 3" / "Cover 2" getoond;
+/// eigen namen blijven zoals ze zijn.
+pub fn display_name(name: &str) -> String {
+    for old in ["Versie ", "Profiel "] {
+        if let Some(n) = name.strip_prefix(old)
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+        {
+            return format!("Cover {n}");
+        }
+    }
+    name.to_string()
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -49,9 +64,10 @@ impl Versions {
         }
     }
 
-    /// Eerstvolgende vrije naam: "Versie 1", "Versie 2", …
+    /// Eerstvolgende vrije naam: "Cover 1", "Cover 2", … (oude namen "Versie N" en "Profiel N"
+    /// tellen mee, want die worden als "Cover N" getoond).
     pub fn next_name(&self) -> String {
-        (1..).map(|n| format!("Versie {n}")).find(|n| !self.list.iter().any(|v| v.name == *n)).unwrap_or_default()
+        (1..).map(|n| format!("Cover {n}")).find(|n| !self.list.iter().any(|v| display_name(&v.name) == *n)).unwrap_or_default()
     }
 
     /// Nieuwe versie toevoegen en actief maken. Geeft de index terug.
@@ -80,7 +96,7 @@ impl Versions {
 
     pub fn duplicate(&mut self, i: usize) -> Option<usize> {
         let v = self.list.get(i)?.clone();
-        let name = format!("{} (kopie)", v.name);
+        let name = format!("{} (kopie)", display_name(&v.name));
         Some(self.add(name, v.map))
     }
 
@@ -138,10 +154,10 @@ mod tests {
         let a = analysis::analyze(&analysis::tests::synth_song(120.0, 16, 22050));
         let m = map::generate(&a, Difficulty::Normal);
         let mut v = Versions::default();
-        assert_eq!(v.next_name(), "Versie 1");
+        assert_eq!(v.next_name(), "Cover 1");
         let i = v.add(v.next_name(), m.clone());
         assert_eq!(v.active, Some(i));
-        assert_eq!(v.next_name(), "Versie 2");
+        assert_eq!(v.next_name(), "Cover 2");
         let j = v.duplicate(i).unwrap();
         assert_eq!(v.active, Some(j));
         v.rename(j, "  Refrein links ");
@@ -176,8 +192,18 @@ mod tests {
         assert_eq!(v.add_recording(rec.clone()), "Profiel 1");
         assert_eq!(v.list.len(), 1, "één profiel, geen extra 'Versie 1'");
         assert_eq!(v.list[0].map, rec);
-        // Een tweede opname terwijl het profiel al ingevuld is: dat wordt wel een nieuwe versie.
-        assert_eq!(v.add_recording(rec), "Versie 1");
+        // Een tweede opname terwijl het profiel al ingevuld is: dat wordt wel een nieuwe cover.
+        // "Profiel 1" telt als "Cover 1", dus de nieuwe heet "Cover 2".
+        assert_eq!(v.add_recording(rec), "Cover 2");
         assert_eq!(v.list.len(), 2);
+    }
+
+    #[test]
+    fn old_names_show_as_covers() {
+        assert_eq!(display_name("Versie 3"), "Cover 3");
+        assert_eq!(display_name("Profiel 12"), "Cover 12");
+        assert_eq!(display_name("Versie 3 (kopie)"), "Versie 3 (kopie)");
+        assert_eq!(display_name("Refrein links"), "Refrein links");
+        assert_eq!(display_name("Versie "), "Versie ");
     }
 }

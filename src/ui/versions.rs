@@ -127,8 +127,19 @@ impl App {
         self.toast_good(format!("Nieuwe versie '{name}'"));
     }
 
-    /// Rij met versies: Automatisch, bewaarde versies en een plus voor een nieuwe.
-    pub(super) fn versions_bar(&mut self, ui: &mut egui::Ui) {
+    /// Naam van wat er nu gespeeld wordt: de PadPlay-cover, een eigen cover of "niet bewaard".
+    pub(super) fn current_cover_name(&self) -> String {
+        let edited = self.game.song.as_ref().is_some_and(|s| s.map.edited);
+        match self.versions.active.and_then(|i| self.versions.list.get(i)) {
+            Some(v) => crate::song::versions::display_name(&v.name),
+            None if edited => "Niet bewaard".into(),
+            None => "PadPlay-cover".into(),
+        }
+    }
+
+    /// Cover-kiezer: één knop met de huidige cover; het menu bevat de covers van dit liedje,
+    /// bewaren, hernoemen, dupliceren, verwijderen en een nieuwe maken.
+    pub(super) fn cover_picker(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.game.song else { return };
         let edited = s.map.edited;
         let unsaved = self.versions.active.is_none() && edited;
@@ -141,23 +152,37 @@ impl App {
         let mut new_empty = false;
         let mut new_shuffle = false;
         let mut new_auto: Option<LayoutStyle> = None;
-        let names: Vec<String> = self.versions.list.iter().map(|v| v.name.clone()).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            if theme::pill(ui, "Automatisch", self.versions.active.is_none() && !edited).on_hover_text("Door PadPlay ingedeeld").clicked() {
+        let names: Vec<String> = self.versions.list.iter().map(|v| crate::song::versions::display_name(&v.name)).collect();
+        let current = self.current_cover_name();
+        // De knop: klein label "Cover", de naam en een pijltje; een stip als er iets niet bewaard is.
+        let font = egui::FontId::new(12.5, theme::semibold());
+        let galley = ui.painter().layout_no_wrap(current.clone(), font, theme::TEXT());
+        let w = (galley.size().x + 74.0).min(220.0);
+        let (rect, btn) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+        let fill = if btn.hovered() { theme::HOVER() } else { theme::RAISED() };
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(theme::PILL), fill);
+        p.rect_stroke(rect, egui::CornerRadius::same(theme::PILL), egui::Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
+        p.text(egui::pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, "Cover", egui::FontId::proportional(11.0), theme::FAINT());
+        let clip = egui::Rect::from_min_max(egui::pos2(rect.left() + 48.0, rect.top()), egui::pos2(rect.right() - 22.0, rect.bottom()));
+        p.with_clip_rect(clip).galley(egui::pos2(clip.left(), rect.center().y - galley.size().y / 2.0), galley, theme::TEXT());
+        p.text(egui::pos2(rect.right() - 11.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::CHEVRON_DOWN, egui::FontId::proportional(10.0), theme::MUTED());
+        if unsaved {
+            p.circle_filled(egui::pos2(rect.right() - 3.0, rect.top() + 3.0), 3.5, theme::WARN);
+        }
+        let btn = btn.on_hover_text("Een cover is jouw indeling van dit liedje: welk stukje op welke pad, met kleuren en lichten");
+        egui::Popup::menu(&btn).show(|ui| {
+            ui.set_min_width(260.0);
+            ui.label(theme::overline("Covers van dit liedje"));
+            if check_row(ui, "PadPlay-cover", self.versions.active.is_none() && !edited).on_hover_text("Automatisch ingedeeld door PadPlay").clicked() {
                 pick = Some(None);
-            }
-            if unsaved {
-                theme::pill(ui, "Niet bewaard", true);
-                if theme::icon_button_sized(ui, icon::SAVE, "Bewaren als versie", 28.0, false).clicked() {
-                    save = true;
-                }
+                ui.close();
             }
             for (i, name) in names.iter().enumerate() {
                 if let Some((ri, text)) = &mut self.version_rename
                     && *ri == i
                 {
-                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(120.0));
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
                     r.request_focus();
                     if r.lost_focus() {
                         rename_done = Some((i, text.clone()));
@@ -165,12 +190,12 @@ impl App {
                     continue;
                 }
                 let on = self.versions.active == Some(i);
-                let r = theme::pill(ui, name, on);
-                if r.clicked() && !on {
-                    pick = Some(Some(i));
-                }
-                if r.double_clicked() {
-                    self.version_rename = Some((i, name.clone()));
+                let r = check_row(ui, name, on);
+                if r.clicked() {
+                    if !on {
+                        pick = Some(Some(i));
+                    }
+                    ui.close();
                 }
                 r.context_menu(|ui| {
                     if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
@@ -187,23 +212,43 @@ impl App {
                     }
                 });
             }
-            let add = theme::add_button(ui, "Nieuwe versie", 30.0);
-            egui::Popup::menu(&add).show(|ui| {
-                ui.set_min_width(220.0);
-                if ui.button(theme::icon_text(icon::GRID, "Lege Launchpad")).on_hover_text("Alle stukjes liggen klaar; jij zet ze op de pads").clicked() {
-                    new_empty = true;
+            if unsaved {
+                ui.add_space(2.0);
+                if ui.button(theme::icon_text(icon::SAVE, "Aanpassingen bewaren als cover  (Ctrl+S)")).clicked() {
+                    save = true;
                     ui.close();
                 }
-                if ui.button(theme::icon_text(icon::RECORD, "Leeg inspelen")).on_hover_text("Lege Launchpad, live inspelen vanaf het begin").clicked() {
-                    new_blank = true;
+            }
+            ui.separator();
+            if let Some(i) = self.versions.active {
+                let name = names.get(i).cloned().unwrap_or_default();
+                if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
+                    self.version_rename = Some((i, name));
+                }
+                if ui.button(theme::icon_text(icon::COPY, "Dupliceren")).clicked() {
+                    dup = Some(i);
                     ui.close();
                 }
-                if ui.button(theme::icon_text(icon::DICE, "Verrassing")).on_hover_text("Deze versie, maar de pads in een willekeurige volgorde").clicked() {
-                    new_shuffle = true;
+                if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
+                    delete = Some(i);
                     ui.close();
                 }
-                ui.add_space(4.0);
-                ui.label(theme::overline("Automatisch"));
+                ui.separator();
+            }
+            ui.label(theme::overline("Nieuwe cover"));
+            if ui.button(theme::icon_text(icon::GRID, "Lege Launchpad")).on_hover_text("Alle stukjes liggen klaar; jij zet ze op de pads").clicked() {
+                new_empty = true;
+                ui.close();
+            }
+            if ui.button(theme::icon_text(icon::RECORD, "Leeg inspelen")).on_hover_text("Lege Launchpad, live inspelen vanaf het begin").clicked() {
+                new_blank = true;
+                ui.close();
+            }
+            if ui.button(theme::icon_text(icon::DICE, "Verrassing")).on_hover_text("Deze cover, maar de pads in een willekeurige volgorde").clicked() {
+                new_shuffle = true;
+                ui.close();
+            }
+            ui.menu_button(theme::icon_text(icon::BOLT, "Automatisch in een stijl"), |ui| {
                 for st in LayoutStyle::ALL {
                     if ui.button(st.name()).on_hover_text(st.description()).clicked() {
                         new_auto = Some(st);
@@ -256,4 +301,24 @@ impl App {
             self.new_auto_version(st);
         }
     }
+}
+
+/// Menuregel met een vinkje als hij gekozen is.
+fn check_row(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
+    let w = ui.available_width().max(200.0);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, egui::CornerRadius::same(4), theme::HOVER());
+    }
+    if on {
+        ui.painter().text(egui::pos2(r.left() + 12.0, r.center().y), egui::Align2::CENTER_CENTER, icon::CHECK, egui::FontId::proportional(12.0), theme::ACCENT());
+    }
+    ui.painter().text(
+        egui::pos2(r.left() + 26.0, r.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(13.0),
+        if on { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) },
+    );
+    resp
 }
