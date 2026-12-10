@@ -166,6 +166,8 @@ pub struct Config {
     pub project_favorites: Vec<String>,
     /// Projecten-tab: alleen favorieten tonen.
     pub project_only_favorites: bool,
+    /// Projecten-tab: laatst geopende projecten (nieuwste eerst, max. 6).
+    pub recent_projects: Vec<String>,
     /// Bibliotheek als hoesjesraster (anders een lijst).
     pub library_grid: bool,
     /// Grootte van de hele interface (1 = normaal; kleiner voor laptops, groter voor grote schermen).
@@ -239,6 +241,7 @@ impl Default for Config {
             audio_buffer: None,
             project_favorites: Vec::new(),
             project_only_favorites: false,
+            recent_projects: Vec::new(),
             library_grid: true,
             ui_scale: 1.0,
             browser_hidden: false,
