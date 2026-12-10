@@ -150,7 +150,7 @@ impl App {
         match self.tab {
             Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Play => self.game.song.is_some(),
-            Tab::Studio => self.game.song.is_some() && self.editor.sub == super::editor::StudioTab::Light,
+            Tab::Studio => self.game.song.is_some() && matches!(self.editor.sub, super::editor::StudioTab::Light | super::editor::StudioTab::Arrange),
             Tab::Projects => true,
         }
     }
@@ -323,8 +323,52 @@ impl App {
 
     fn studio_browser(&mut self, ui: &mut egui::Ui) {
         // De onderdelen van de Studio staan als tabs boven het werkvlak; hier alleen de presets.
-        if self.editor.sub == super::editor::StudioTab::Light {
-            self.preset_tree(ui);
+        match self.editor.sub {
+            super::editor::StudioTab::Light => self.preset_tree(ui),
+            super::editor::StudioTab::Arrange => self.unplaced_browser(ui),
+            _ => {}
+        }
+    }
+
+    /// Indeling: de stukjes die nog op geen pad staan. Klik = kiezen en horen; daarna een lege
+    /// pad aanklikken om het te plaatsen.
+    fn unplaced_browser(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.game.song else { return };
+        let m = &s.map;
+        let a = &s.analysis;
+        let items: Vec<(usize, f64, f64, String)> = m
+            .slices
+            .iter()
+            .enumerate()
+            .filter(|(_, sl)| !m.groups[sl.group].placed())
+            .map(|(i, sl)| {
+                let sec = a.section_at_bar(a.bar_at(sl.start)).and_then(|k| a.sections.get(k)).map(|x| x.name.clone()).unwrap_or_default();
+                (i, sl.start, sl.end, sec)
+            })
+            .collect();
+        let chosen = self.editor.selected_slice;
+        theme::browser_heading(ui, &format!("Niet geplaatst · {}", items.len()));
+        if items.is_empty() {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(theme::small_label("Alle stukjes staan op een pad.")).wrap());
+            return;
+        }
+        ui.add(egui::Label::new(theme::small_label("Klik een stukje om het te horen, en daarna een lege pad om het daar te zetten. Niet geplaatste stukjes spelen vanzelf.")).wrap());
+        ui.add_space(6.0);
+        let mut pick: Option<(usize, f64, f64)> = None;
+        egui::ScrollArea::vertical().id_salt("unplaced_list").auto_shrink([false, false]).show(ui, |ui| {
+            for (i, a0, b0, sec) in &items {
+                let text = format!("{}  {}{}", crate::util::fmt_time(*a0), if sec.is_empty() { "" } else { "· " }, sec);
+                let r = theme::browser_row(ui, icon::MUSIC, &text, None, chosen == Some(*i)).on_hover_text(format!("Stukje {} · {:.1} s", i + 1, b0 - a0));
+                if r.clicked() {
+                    pick = Some((*i, *a0, *b0));
+                }
+            }
+        });
+        if let Some((i, a0, b0)) = pick {
+            self.editor.selected_slice = Some(i);
+            self.editor.selected_group = self.game.song.as_ref().map(|s| s.map.slices[i].group);
+            self.preview(a0, b0);
         }
     }
 
