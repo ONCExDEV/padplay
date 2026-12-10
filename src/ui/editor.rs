@@ -91,8 +91,20 @@ fn project_light_lists(cache: &mut Option<ProjectLights>) -> Option<fx_search::P
     Some((lights, project_edge_names(cache).unwrap_or_default()))
 }
 
-/// Zo lang (s) na de vorige druk speelt dezelfde pad in de Studio zijn volgende stukje.
-const STUDIO_CYCLE_RESET: f64 = 8.0;
+/// Welk stukje een druk op groep `g` in de Studio speelt, zoals bij Meespelen: het volgende
+/// stukje van het liedje als dat op deze pad staat, nog eens het vorige als je dezelfde pad
+/// opnieuw drukt, en anders het eerste stukje van de pad.
+fn studio_pick(map: &crate::song::map::SongMap, g: usize, cursor: Option<(usize, usize)>) -> Option<usize> {
+    if let Some((prev, next)) = cursor {
+        if map.slices.get(next).is_some_and(|s| s.group == g) {
+            return Some(next);
+        }
+        if map.slices.get(prev).is_some_and(|s| s.group == g) {
+            return Some(prev);
+        }
+    }
+    map.representative_slice(g)
+}
 
 pub struct EditorState {
     pub sub: StudioTab,
@@ -106,9 +118,9 @@ pub struct EditorState {
     pub(super) edge_presses: [f64; crate::lights::edge::EDGE_COUNT],
     /// Wanneer elke pad in de Studio het laatst is aangeklikt (randlicht dat op een druk start).
     pub(super) pad_presses: [f64; 64],
-    /// Laatst gespeelde stukje per druk in de Studio: (groep, hoeveelste stukje, tijd). Een pad met
-    /// meer stukjes speelt bij elke druk het volgende, zoals bij het spelen.
-    press_cycle: Option<(usize, usize, f64)>,
+    /// Waar je in de Studio bent in het liedje: (vorige stukje, volgende stukje). Een druk volgt de
+    /// volgorde zoals Meespelen: is het volgende stukje van deze pad, dan speelt dat.
+    studio_cursor: Option<(usize, usize)>,
     pub(super) layer: usize,
     /// Gekozen lagen in de lagenlijst (Ctrl/Shift+klik); bevat altijd `layer`.
     layer_sel: Vec<usize>,
@@ -178,7 +190,7 @@ impl Default for EditorState {
             sel_edges: Vec::new(),
             edge_presses: [f64::NEG_INFINITY; crate::lights::edge::EDGE_COUNT],
             pad_presses: [f64::NEG_INFINITY; 64],
-            press_cycle: None,
+            studio_cursor: None,
             layer: 0,
             layer_sel: Vec::new(),
             filter: PresetFilter::All,
@@ -1586,17 +1598,13 @@ impl App {
         }
         let Some(g) = s.map.group_at(self.editor.page, pad) else { return };
         let group = &s.map.groups[g];
-        // Meer stukjes op deze pad: elke druk speelt het volgende (na een pauze weer het eerste).
-        let mine: Vec<usize> = s.map.slices.iter().enumerate().filter(|(_, sl)| sl.group == g).map(|(i, _)| i).collect();
-        let k = match self.editor.press_cycle {
-            Some((pg, pk, at)) if pg == g && now - at < STUDIO_CYCLE_RESET && !mine.is_empty() => (pk + 1) % mine.len(),
-            _ => 0,
-        };
-        self.editor.press_cycle = Some((g, k, now));
-        let slice = mine.get(k).or(mine.first()).map(|&i| (s.map.slices[i].start, s.map.slices[i].end));
+        let pick = studio_pick(&s.map, g, self.editor.studio_cursor);
         self.editor.fx_engine.trigger_ordered(&group.lights, pad, now, 1.0, group.light_order);
-        if let Some((a, b)) = slice {
-            self.preview(a, b);
+        if let Some(i) = pick
+            && let Some((a, b, last)) = self.game.play_like_playing(i, now)
+        {
+            self.editor.studio_cursor = Some((i, last + 1));
+            self.editor.audio_preview = Some((a, b, now));
         }
     }
 
@@ -3515,6 +3523,7 @@ impl App {
         let opts = PadOptions { selected: &sel_pad, pad_text: Some(&text_fn), ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.arrange_pad_state, &opts);
         let mut play: Option<(f64, f64)> = None;
+        let mut seamless: Option<usize> = None;
         if let Some((from, to)) = r.dragged
             && from.is_grid()
             && to.is_grid()
@@ -3561,9 +3570,8 @@ impl App {
                     }
                 } else if let Some(g) = existing {
                     self.editor.selected_group = Some(g);
-                    if let Some(si) = m.representative_slice(g) {
-                        play = Some((m.slices[si].start, m.slices[si].end));
-                    }
+                    // Zoals bij Spelen: in de volgorde van het liedje, naadloos.
+                    seamless = studio_pick(m, g, self.editor.studio_cursor);
                 }
             }
         }
@@ -3605,6 +3613,13 @@ impl App {
         }
         if let Some((a, b)) = play {
             self.preview(a, b);
+        }
+        if let Some(i) = seamless {
+            let now = self.now();
+            if let Some((a, b, last)) = self.game.play_like_playing(i, now) {
+                self.editor.studio_cursor = Some((i, last + 1));
+                self.editor.audio_preview = Some((a, b, now));
+            }
         }
     }
 
@@ -3732,6 +3747,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_press_follows_the_song_order_like_playing() {
+        let song = crate::game::synthetic_song(120.0, 8, 22050, crate::song::Difficulty::Normal);
+        let mut m = song.map.clone();
+        // Stukje 3 en 4 op dezelfde pad, stukje 9 ook (ver weg in het liedje).
+        let g = m.slices[3].group;
+        m.slices[4].group = g;
+        m.slices[9].group = g;
+        let first = m.representative_slice(g).unwrap();
+        assert_eq!(studio_pick(&m, g, None), Some(first), "zonder plek: het eerste stukje van de pad");
+        // Net stukje 3 gespeeld: dezelfde pad speelt nu stukje 4, niet stukje 9.
+        assert_eq!(studio_pick(&m, g, Some((3, 4))), Some(4));
+        // Stukje 4 gespeeld, volgende (5) is van een andere pad: dezelfde pad herhaalt 4.
+        assert_eq!(studio_pick(&m, g, Some((4, 5))), Some(4));
+        // De pad van het volgende stukje speelt dat.
+        let other = m.slices[5].group;
+        assert_eq!(studio_pick(&m, other, Some((4, 5))), Some(5));
+    }
 
     #[test]
     fn dropping_a_preset_inserts_its_layers_in_order_without_replacing_existing_lights() {

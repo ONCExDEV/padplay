@@ -950,6 +950,18 @@ impl Game {
         self.last_slice = Some((i, now));
     }
 
+    /// Studio: stukje `i` spelen zoals bij Spelen (naadloos aansluiten, iets doorlopen, stukjes op
+    /// geen pad die erna komen spelen mee). Geeft (begin, eind) in het liedje en het laatste stukje
+    /// dat meespeelt.
+    pub fn play_like_playing(&mut self, i: usize, now: f64) -> Option<(f64, f64, usize)> {
+        let s = self.song.as_ref()?;
+        s.map.slices.get(i)?;
+        let last = self.auto_run_end(i);
+        let (start, end) = (s.map.slices[i].start, (s.map.slices[last].end + SEAM_OVERHANG).min(s.analysis.duration));
+        self.play_slices(i, last, now, true, true);
+        Some((start, end, last))
+    }
+
     /// Laatste stukje van de aaneengesloten reeks vanaf `i` waarvan de volgende stukjes vanzelf spelen
     /// (op geen pad, zoals het einde na de laatste noot van een eigen opname). Die klinken dan als
     /// één stem: los gestart begon elk stukje een beeldje te laat opnieuw en haperde het liedje.
@@ -2590,6 +2602,42 @@ mod tests {
         assert!((g.anchor.unwrap().1 - second).abs() < 1e-9, "tweede druk: het volgende stukje");
         press(&mut g, pad, 3.0);
         assert!((g.anchor.unwrap().1 - first).abs() < 1e-9, "daarna weer vooraan");
+    }
+
+    /// Handmatig: een echte cover uit de datamap (PADPLAY_MAP=pad naar map-json) in Meespelen;
+    /// elke pad met randlicht indrukken en tellen hoeveel randknoppen er op de Launchpad branden.
+    #[test]
+    #[ignore]
+    fn real_cover_edge_lights_while_playing() {
+        let Ok(path) = std::env::var("PADPLAY_MAP") else { return };
+        let text = std::fs::read_to_string(path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let v = v.get("map").cloned().unwrap_or(v);
+        let map: crate::song::map::SongMap = serde_json::from_value(v).unwrap();
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        g.song.as_mut().unwrap().map = map.clone();
+        crate::lights::drawing::register_all(&map.drawings);
+        let mut t = 100.0;
+        for (gi, grp) in map.groups.iter().enumerate() {
+            if grp.page != 0 || grp.lights.is_empty() {
+                continue;
+            }
+            g.lights = crate::lights::LightEngine::default();
+            g.effect_for_group(gi, t, 1.0);
+            let mut best = 0;
+            for k in 0..30 {
+                let at = t + k as f64 * 0.05;
+                let (dev, scr) = g.render(at, 0.5);
+                let fx = std::mem::take(&mut g.lights);
+                let (base, _) = g.render(at, 0.5);
+                g.lights = fx;
+                let lit = |f: &Frame| (0..8u8).filter(|&i| f.get(Pad::top(i)) != base.get(Pad::top(i)) || f.get(Pad::right(i)) != base.get(Pad::right(i))).count();
+                best = best.max(lit(&dev) * 100 + lit(&scr));
+            }
+            let edgey = grp.lights.iter().any(|l| l.shape == crate::lights::fx::Shape::Edge || l.spill);
+            println!("groep {gi} pad {:?} lagen {} randvorm {edgey}: rand op Launchpad {} / scherm {}", grp.pad, grp.lights.len(), best / 100, best % 100);
+            t += 10.0;
+        }
     }
 
     #[test]
