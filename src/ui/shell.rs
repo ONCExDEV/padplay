@@ -18,6 +18,8 @@ const MAIN_TABS: [(Tab, &str); 4] = [(Tab::Library, "Bibliotheek"), (Tab::Play, 
 pub const BROWSER_W: f32 = 232.0;
 pub const BROWSER_MIN: f32 = 190.0;
 pub const BROWSER_MAX: f32 = 720.0;
+/// Zoveel breedte houdt het werkvlak minstens over naast de browser.
+pub const CENTER_MIN: f32 = 640.0;
 
 impl App {
     /// Bovenbalk: merk, onderdelen, het geladen liedje met zijn cover en rechts afspelen en status.

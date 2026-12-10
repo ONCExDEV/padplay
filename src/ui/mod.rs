@@ -1162,7 +1162,9 @@ impl eframe::App for App {
         let narrow = ctx.content_rect().width() < 1000.0;
         let want = self.has_browser() && !self.cfg.browser_hidden && !narrow;
         // Breedte: zelf te verschuiven aan de rechterrand (onthouden); in- en uitklappen animeert.
-        let full_w = self.cfg.browser_w.clamp(shell::BROWSER_MIN, shell::BROWSER_MAX.min(ctx.content_rect().width() * 0.5));
+        // Het werkvlak houdt altijd genoeg ruimte, zodat de Launchpad met zijn randknoppen in beeld blijft.
+        let max_w = (ctx.content_rect().width() - shell::CENTER_MIN).clamp(shell::BROWSER_MIN, shell::BROWSER_MAX);
+        let full_w = self.cfg.browser_w.clamp(shell::BROWSER_MIN, max_w);
         let open_t = ctx.animate_bool_with_time(egui::Id::unique("browser_open"), want, 0.16);
         let bw = full_w * open_t;
         if bw > 1.0 {
@@ -1170,10 +1172,15 @@ impl eframe::App for App {
                 egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(true).frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(8, 8))).show(
                     ui,
                     |ui| {
-                        ui.set_clip_rect(ui.max_rect());
+                        // Vaste breedte: te brede inhoud wordt afgesneden in plaats van de kolom (en
+                        // daarmee het werkvlak) op te rekken.
+                        let r = ui.max_rect();
+                        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("browser_inner"));
+                        inner.set_clip_rect(r.intersect(ui.clip_rect()));
                         if open_t > 0.6 {
-                            self.browser(ui);
+                            self.browser(&mut inner);
                         }
+                        ui.allocate_rect(r, egui::Sense::hover());
                     },
                 );
             // Greep op de rand: slepen = breder of smaller, dubbelklik = standaardbreedte.
@@ -1186,7 +1193,7 @@ impl eframe::App for App {
                     ui.painter().line_segment([grip.center_top(), grip.center_bottom()], Stroke::new(2.0, theme::ACCENT()));
                 }
                 if g.dragged() {
-                    self.cfg.browser_w = (full_w + g.drag_delta().x).clamp(shell::BROWSER_MIN, shell::BROWSER_MAX);
+                    self.cfg.browser_w = (full_w + g.drag_delta().x).clamp(shell::BROWSER_MIN, max_w);
                 }
                 if g.double_clicked() {
                     self.cfg.browser_w = shell::BROWSER_W;

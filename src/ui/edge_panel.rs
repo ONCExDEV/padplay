@@ -192,15 +192,17 @@ impl App {
         let current: Vec<EdgeLook> = self.game.song.as_ref().map(|s| selected.iter().filter_map(|p| s.map.edge.get(*p).copied()).collect()).unwrap_or_default();
         // Gekozen pads (en geen randknoppen): een klik maakt er een randlaag van die pad van.
         let to_pad = self.editor.sel_pads.first().copied().filter(|_| selected.is_empty());
-        ui.horizontal(|ui| {
+        // Breedte vooraf vastleggen: niets in deze lijst mag de browserkolom breder duwen.
+        let w = ui.available_width();
+        {
             let text = if let Some(p) = to_pad {
                 format!("Klik = als lichtlaag op pad {} (start bij een druk op die pad). Sleep een kaartje naar een pad, in de lagenlijst of naar één randknop.", super::pad_view::pad_name(p))
             } else {
                 let who = if selected.is_empty() { "de hele rand".to_string() } else { format!("{} gekozen randknop{}", selected.len(), if selected.len() == 1 { "" } else { "pen" }) };
                 format!("Klik = op {who}; getekende randanimaties gaan naar alle randknoppen die ze gebruiken. Sleep een kaartje naar een pad (als lichtlaag) of naar één randknop.")
             };
-            ui.label(theme::small_label(text));
-        });
+            ui.add(egui::Label::new(theme::small_label(text)).wrap());
+        }
         ui.add_space(6.0);
         if choices.is_empty() {
             ui.add_space(20.0);
@@ -213,7 +215,6 @@ impl App {
         if loading {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
-        let w = ui.available_width();
         let card_w = if w > 520.0 { 112.0 } else { 100.0 };
         let per_row = ((w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
         let card_w = ((w - 8.0 * (per_row as f32 - 1.0)) / per_row as f32).floor() - 1.0;
