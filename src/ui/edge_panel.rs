@@ -41,7 +41,7 @@ pub(super) fn paint_edge_preview(p: &egui::Painter, rect: Rect, look: &EdgeLook,
 /// startmoment ("Altijd") houdt het blijven en de startpads die de knop al had.
 pub(super) fn keep_timing(new: EdgeLook, old: Option<&EdgeLook>) -> EdgeLook {
     match old {
-        Some(o) if new.stay == EdgeStay::Always => EdgeLook { stay: o.stay, stay_secs: o.stay_secs, trigger: o.trigger, ..new },
+        Some(o) if new.stay == EdgeStay::Always => EdgeLook { stay: o.stay, stay_secs: o.stay_secs, trigger: o.trigger, fade_out: o.fade_out, ..new },
         _ => new,
     }
 }
@@ -559,6 +559,22 @@ impl App {
                 });
             }
             if look.stay != EdgeStay::Always {
+                // Uitfaden: het licht verdwijnt rustig in plaats van in één keer.
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                    for (s, name) in [(0.0, "Meteen uit"), (0.25, "Snel"), (0.75, "Rustig"), (2.0, "Langzaam")] {
+                        if theme::pill(ui, name, (look.fade_out - s).abs() < 0.01)
+                            .on_hover_text(if s == 0.0 { "Geen uitfade".to_string() } else { format!("{} s uitfaden", super::editor::fmt_num(s)) })
+                            .clicked()
+                        {
+                            look.fade_out = s;
+                        }
+                    }
+                });
+                theme::row(ui, "Uitfaden", |ui| {
+                    theme::number(ui, &mut look.fade_out, 0.0..=edge::MAX_FADE, 2, " s");
+                });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(theme::small_label("Startpads"));
