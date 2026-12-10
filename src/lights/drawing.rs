@@ -188,6 +188,21 @@ impl Default for Drawing {
 }
 
 impl Drawing {
+    /// De kleuren in deze tekening (niet uit), het meest gebruikt eerst, hoogstens `max`.
+    pub fn colors(&self, max: usize) -> Vec<Rgb> {
+        let mut count: HashMap<Rgb, usize> = HashMap::new();
+        for f in &self.frames {
+            for &c in f.cells.iter().chain(&f.edge) {
+                if !c.is_off() {
+                    *count.entry(c).or_default() += 1;
+                }
+            }
+        }
+        let mut list: Vec<(Rgb, usize)> = count.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then((a.0.r, a.0.g, a.0.b).cmp(&(b.0.r, b.0.g, b.0.b))));
+        list.into_iter().take(max).map(|(c, _)| c).collect()
+    }
+
     /// Een nieuwe, lege tekening met een nieuw nummer.
     pub fn new(name: impl Into<String>) -> Self {
         Self { id: new_id(), name: name.into(), ..Default::default() }
@@ -386,7 +401,32 @@ pub fn register(d: &Drawing) {
     if let Ok(mut r) = registry().write() {
         r.insert(d.id, Arc::new(d.clone()));
     }
+    if let Ok(mut c) = colors_cache().write() {
+        c.remove(&d.id);
+    }
 }
+
+fn colors_cache() -> &'static RwLock<HashMap<u32, Vec<Rgb>>> {
+    static C: OnceLock<RwLock<HashMap<u32, Vec<Rgb>>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Meeste kleuren die een tekening laat zien (lampjes en rand, alle beeldjes), het meest gebruikt
+/// eerst. Onthouden per tekening tot die opnieuw wordt bekendgemaakt.
+pub fn colors_of(id: u32) -> Vec<Rgb> {
+    if let Some(c) = colors_cache().read().ok().and_then(|c| c.get(&id).cloned()) {
+        return c;
+    }
+    let Some(d) = get(id) else { return Vec::new() };
+    let colors = d.colors(MAX_COLORS);
+    if let Ok(mut c) = colors_cache().write() {
+        c.insert(id, colors.clone());
+    }
+    colors
+}
+
+/// Hoeveel kleuren van een tekening getoond en gekopieerd worden.
+pub const MAX_COLORS: usize = 8;
 
 /// Nummers van tekeningen die uit een cover komen: die kopie gaat voor.
 fn cover_ids() -> &'static RwLock<std::collections::HashSet<u32>> {

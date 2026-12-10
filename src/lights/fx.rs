@@ -845,6 +845,11 @@ pub struct LightFx {
     /// pads loopt: een regenboog van linksonder naar rechtsboven gaat zo verder op de rand.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub spill: bool,
+    /// Stilstaan: bij een licht dat blijft (tot de volgende pad of een aantal seconden) loopt de
+    /// animatie tot dit punt (0..1 van één doorloop) en blijft dan op volle kleur staan, tot het
+    /// licht uitdooft. 0 = uit (de animatie loopt door of herhaalt).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub freeze: f32,
 }
 
 impl Default for LightFx {
@@ -880,6 +885,7 @@ impl Default for LightFx {
             edge_anim: super::edge::EdgeAnim::Steady,
             edge_low: 0.08,
             spill: false,
+            freeze: 0.0,
         }
     }
 }
@@ -888,6 +894,10 @@ impl Default for LightFx {
 pub const MAX_LENGTH: f32 = 60.0;
 /// Aantal groepen voor "blijven tot de volgende".
 pub const LATCH_GROUPS: u8 = 8;
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
 
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
@@ -969,6 +979,89 @@ impl LightFx {
         (1..=LATCH_GROUPS).contains(&self.latch)
     }
 
+    /// De kleuren die deze laag laat zien: van een tekening de getekende kleuren (of de
+    /// overschreven kleur), anders kleur 1, kleur 2 of de eigen kleurenlijst.
+    pub fn colors(&self) -> Vec<Rgb> {
+        let list = |s: Stops| s.colors[..usize::from(s.n.min(MAX_STOPS as u8))].to_vec();
+        let mut out = if self.shape == Shape::Drawing && !self.drawing_recolor {
+            match self.drawing_grid_color {
+                Some(c) => vec![c],
+                None => super::drawing::colors_of(self.drawing),
+            }
+        } else if self.palette.uses_stops() && self.stops.n >= 2 {
+            list(self.stops)
+        } else if self.palette.uses_stops() || self.palette == Palette::Gradient {
+            vec![self.color, self.color2]
+        } else {
+            vec![self.color]
+        };
+        out.dedup();
+        out
+    }
+
+    /// Dezelfde laag met andere kleuren (vorm, timing en beweging blijven). Eén kleur: alles in
+    /// die kleur. Meer kleuren: een verloop of kleurenlijst; een tekening houdt haar vormen en
+    /// helderheid en krijgt de kleuren als verloop over de tekening.
+    pub fn with_colors(self, colors: &[Rgb]) -> LightFx {
+        let Some(&first) = colors.first() else { return self };
+        let second = colors.get(1).copied().unwrap_or(first);
+        let mut fx = LightFx { color: first, color2: second, ..self };
+        if self.shape == Shape::Drawing {
+            if colors.len() == 1 {
+                fx.drawing_recolor = false;
+                fx.drawing_grid_color = Some(first);
+                fx.drawing_edge_color = Some(first);
+            } else {
+                fx.drawing_recolor = true;
+                fx.drawing_grid_color = None;
+                fx.drawing_edge_color = None;
+                fx.palette = if self.palette.uses_stops() { self.palette } else { Palette::Multi };
+                fx.stops = Stops::from_slice(colors);
+            }
+            return fx;
+        }
+        if colors.len() == 1 {
+            fx.palette = match self.palette {
+                Palette::Cycle | Palette::Random | Palette::MultiCycle => Palette::Solid,
+                p if p.uses_stops() || p == Palette::Gradient => Palette::Solid,
+                p => p,
+            };
+            fx.stops = Stops::default();
+        } else {
+            fx.palette = match self.palette {
+                Palette::Random | Palette::Cycle | Palette::MultiCycle => Palette::MultiCycle,
+                p if p.uses_stops() => p,
+                _ if colors.len() == 2 => Palette::Gradient,
+                _ => Palette::Multi,
+            };
+            fx.stops = if fx.palette.uses_stops() { Stops::from_slice(colors) } else { Stops::default() };
+        }
+        fx
+    }
+
+    /// Staat de animatie stil op een punt (alleen bij een licht dat blijft)?
+    pub fn freezes(&self) -> bool {
+        self.freeze > 0.0 && (self.latched() || self.length > 0.0)
+    }
+
+    /// Het punt in de animatie (0..1) waar het meeste licht brandt, vanaf `origin` (kolom, rij):
+    /// waar stilstaan "het volle beeld" geeft. Bij gelijkspel het latere punt (een lijn die
+    /// helemaal is doorgelopen, niet een die net begint).
+    pub fn fullest_point(&self, origin: (f32, f32)) -> f32 {
+        const STEPS: u32 = 40;
+        let mut best = (1.0f32, -1.0f32);
+        for k in 1..=STEPS {
+            let at = k as f32 / STEPS as f32;
+            let inst = Instance::new(LightFx { latch: 1, freeze: at, fade_in: 0.0, delay: 0.0, ..*self }, origin, 0.0, 1.0, 1, 0);
+            let t = self.cycle() * 2.0 + 1.0;
+            let total: f32 = (0..64).map(|i| inst.sample((i % 8) as f32, (i / 8) as f32, t)).map(|c| f32::from(c.r) + f32::from(c.g) + f32::from(c.b)).sum();
+            if total >= best.1 * 0.999 {
+                best = (at, total.max(best.1));
+            }
+        }
+        best.0
+    }
+
     /// Duurt het effect langer dan één keer de animatie?
     pub fn is_long(&self) -> bool {
         self.duration() > self.cycle() + 1e-3
@@ -1028,6 +1121,9 @@ impl LightFx {
             s.push_str(&format!(" · blijft (groep {})", self.latch));
         } else if self.length > 0.0 {
             s.push_str(&format!(" · {} s", self.length));
+        }
+        if self.freezes() {
+            s.push_str(&format!(" · staat stil op {} %", (self.freeze * 100.0).round()));
         }
         if self.neon {
             s.push_str(" · neon");
@@ -1300,6 +1396,12 @@ impl Instance {
             return None;
         }
         let c = self.cycle.max(1e-3);
+        if self.fx.freezes() {
+            // Tot het stilstaanpunt loopt de animatie op volle kleur; daarna blijft dat beeld staan.
+            let stop = f64::from(self.fx.freeze.clamp(0.01, 1.0));
+            let a = (e / c).min(stop) as f32;
+            return Some(Phase { a, t: a, fa: 0.0, seed: self.seed, n: self.n, tail: 1.0 });
+        }
         if !self.is_long() {
             let a = (e / self.duration) as f32;
             return Some(Phase { a, t: a, fa: a, seed: self.seed, n: self.n, tail: 1.0 });
@@ -2822,6 +2924,63 @@ mod tests {
         anchored.set_anchor(None);
         assert_eq!(anchored.anchor, 0);
         assert!(!serde_json::to_string(&anchored).unwrap().contains("anchor"));
+    }
+
+    #[test]
+    fn colors_can_be_read_from_a_layer_and_put_on_another() {
+        let red = LightFx::new(Shape::Ripple, Rgb::RED);
+        assert_eq!(red.colors(), vec![Rgb::RED]);
+        // Twee kleuren op een gewone laag: een verloop, de vorm blijft.
+        let two = red.with_colors(&[Rgb::GREEN, Rgb::BLUE]);
+        assert_eq!((two.shape, two.palette), (Shape::Ripple, Palette::Gradient));
+        assert_eq!(two.colors(), vec![Rgb::GREEN, Rgb::BLUE]);
+        // Drie of meer: een kleurenlijst.
+        let three = red.with_colors(&[Rgb::GREEN, Rgb::BLUE, Rgb::WHITE]);
+        assert!(three.palette.uses_stops());
+        assert_eq!(three.colors(), vec![Rgb::GREEN, Rgb::BLUE, Rgb::WHITE]);
+        // Eén kleur maakt een verloop weer effen.
+        assert_eq!(three.with_colors(&[Rgb::RED]).palette, Palette::Solid);
+        // Een tekening: de getekende kleuren, meest gebruikt eerst.
+        let mut d = crate::lights::drawing::Drawing::new("kleuren");
+        d.id = 0x7123_9001;
+        d.frames[0].set(0, 0, Rgb::BLUE);
+        d.frames[0].set(1, 0, Rgb::RED);
+        d.frames[0].set(2, 0, Rgb::RED);
+        crate::lights::drawing::register(&d);
+        let drawn = LightFx::drawn(d.id);
+        assert_eq!(drawn.colors(), vec![Rgb::RED, Rgb::BLUE]);
+        // Nieuwe kleuren op een tekening: vormen blijven, kleuren als verloop; één kleur = effen.
+        let recolored = drawn.with_colors(&[Rgb::GREEN, Rgb::WHITE]);
+        assert!(recolored.drawing_recolor && recolored.drawing == d.id);
+        assert_eq!(recolored.colors(), vec![Rgb::GREEN, Rgb::WHITE]);
+        let plain = recolored.with_colors(&[Rgb::GREEN]);
+        assert_eq!((plain.drawing_recolor, plain.drawing_grid_color), (false, Some(Rgb::GREEN)));
+        assert_eq!(plain.colors(), vec![Rgb::GREEN]);
+    }
+
+    #[test]
+    fn a_frozen_light_stops_on_its_full_frame_until_the_next_pad() {
+        // Een sweep naar links die blijft tot de volgende pad en op het eindbeeld stilstaat.
+        let fx = LightFx { latch: 1, freeze: 1.0, direction: Direction::Left, ..LightFx::new(Shape::Sweep, Rgb::RED) };
+        assert!(fx.freezes());
+        let c = fx.cycle();
+        let frame = |i: &Instance, t: f64| (0..64).map(|k| i.sample((k % 8) as f32, (k / 8) as f32, t)).collect::<Vec<_>>();
+        // 100 % is bij een sweep leeg (de lijn is van het raster af): het volste punt ligt eerder.
+        let full = fx.fullest_point((7.0, 3.0));
+        assert!(full > 0.0 && full < 1.0, "{full}");
+        let fx = LightFx { freeze: full, ..fx };
+        let mut inst = Instance::new(fx, (7.0, 3.0), 0.0, 1.0, 1, 0);
+        let end = frame(&inst, c * f64::from(full));
+        assert!(end.iter().any(|p| !p.is_off()), "het volle beeld is zichtbaar");
+        // Lang daarna: precies hetzelfde beeld, niet uitgedoofd en niet opnieuw begonnen.
+        assert_eq!(frame(&inst, c * f64::from(full) + 0.01), frame(&inst, c * 40.0));
+        let lit = |f: &[Rgb]| f.iter().filter(|p| !p.is_off()).count();
+        assert!(lit(&frame(&inst, c * 40.0)) >= lit(&end));
+        // Na de volgende pad dooft hij uit.
+        inst.release(c * 40.0);
+        assert!(frame(&inst, c * 40.0 + f64::from(fx.fade_out) + 0.5).iter().all(|p| p.is_off()));
+        // Zonder blijven doet stilstaan niets.
+        assert!(!LightFx { latch: 0, length: 0.0, ..fx }.freezes());
     }
 
     #[test]

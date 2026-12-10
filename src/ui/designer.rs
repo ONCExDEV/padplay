@@ -436,7 +436,7 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     };
     theme::fold(ui, "dz_timing", "Timing", &dur, true, |ui| {
         ui.label(theme::overline("Blijven"));
-        super::editor::stay_picker(ui, fx);
+        super::editor::stay_picker(ui, fx, (3.0, 3.0));
         ui.add_space(4.0);
         param(ui, "Wachten", "Pas na zoveel seconden beginnen", &mut fx.delay, 0.0..=fx::MAX_TIMING, 2, " s", false);
         param(ui, "Opkomen", "Rustig feller worden aan het begin", &mut fx.fade_in, 0.0..=fx::MAX_TIMING, 2, " s", false);
