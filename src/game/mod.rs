@@ -54,7 +54,7 @@ impl Mode {
             Mode::Song => "Meespelen",
             Mode::Rhythm => "Ritme",
             Mode::Follow => "Volgen",
-            Mode::Free => "Jam",
+            Mode::Free => "Vrij spelen",
         }
     }
 
@@ -63,7 +63,7 @@ impl Mode {
             Mode::Song => "Elke druk speelt het volgende stukje. De Launchpad laat zien welke pad de volgende is (witte knipperpad).",
             Mode::Rhythm => "Het liedje speelt door. Druk op de pads die oplichten, precies op de maat. Bouw een combo op!",
             Mode::Follow => "Zelfde volgorde als Meespelen, maar je volgt de stip op het scherm. De Launchpad geeft een lichtshow.",
-            Mode::Free => "Elke pad speelt zijn eigen stukje. Neem loops op en speel eroverheen.",
+            Mode::Free => "Speel je cover zoals jij wilt, zonder stip of volgorde. Elke pad speelt bij elke druk zijn volgende stukje, met je eigen lichten en randlicht. Ook loops opnemen kan.",
         }
     }
 
@@ -429,6 +429,9 @@ pub struct Game {
     hold: Option<(Pad, f64)>,
     /// Jam: vastgehouden pad speelt door in het liedje: (pad, volgend stukje, wanneer).
     jam_hold: Option<(Pad, usize, f64)>,
+    /// Jam: welk stukje elke pad (groep) bij de volgende druk speelt. Een pad met meer stukjes
+    /// speelt ze zo na elkaar, los van de andere pads (zoals een Launchpad-cover).
+    jam_next: std::collections::HashMap<usize, usize>,
     /// Wanneer elke randknop het laatst ingedrukt is (voor het randlicht "Bij indrukken").
     pub edge_presses: [f64; edge::EDGE_COUNT],
     /// Wanneer elke pad van de 8×8 het laatst ingedrukt is (rij × 8 + kolom), voor randlicht dat
@@ -481,6 +484,7 @@ impl Game {
             session: None,
             hold: None,
             jam_hold: None,
+            jam_next: std::collections::HashMap::new(),
             edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
             pad_presses: [f64::NEG_INFINITY; 64],
             covered_to: None,
@@ -556,6 +560,7 @@ impl Game {
 
     /// Alles terug naar het begin (niet gestart).
     pub fn reset(&mut self) {
+        self.jam_next.clear();
         self.stop_sound();
         self.running = false;
         self.paused = false;
@@ -1240,8 +1245,16 @@ impl Game {
     fn press_free(&mut self, pad: Pad, now: f64, vel: f32) {
         let Some(song) = &self.song else { return };
         let Some(g) = song.map.group_at(self.page, pad) else { return };
-        let next = song.map.representative_slice(g).map(|i| (i + 1, song.map.slices[i].duration()));
-        self.play_group(g, now, vel, true);
+        // Het volgende stukje van deze pad (na het laatste weer het eerste).
+        let mine: Vec<usize> = song.map.slices.iter().enumerate().filter(|(_, sl)| sl.group == g).map(|(i, _)| i).collect();
+        if mine.is_empty() {
+            return;
+        }
+        let k = self.jam_next.get(&g).copied().unwrap_or(0) % mine.len();
+        self.jam_next.insert(g, (k + 1) % mine.len());
+        let i = mine[k];
+        let next = Some((i + 1, song.map.slices[i].duration()));
+        self.play_group_slice(g, i, now, vel, true);
         self.looper.record(Trigger::Group(g), vel, now);
         // Blijf je de pad vasthouden, dan speelt het liedje na dit stukje gewoon door.
         self.jam_hold = next.map(|(i, d)| (pad, i, now + d.max(HOLD_DELAY)));
@@ -1278,8 +1291,12 @@ impl Game {
 
     /// Het stukje van een pad spelen (Jam en looper).
     fn play_group(&mut self, g: usize, now: f64, vel: f32, flash: bool) {
+        let Some(i) = self.song.as_ref().and_then(|s| s.map.representative_slice(g)) else { return };
+        self.play_group_slice(g, i, now, vel, flash);
+    }
+
+    fn play_group_slice(&mut self, g: usize, i: usize, now: f64, vel: f32, flash: bool) {
         let Some(song) = &self.song else { return };
-        let Some(i) = song.map.representative_slice(g) else { return };
         let (start, end) = (song.map.slices[i].start, song.map.slices[i].end);
         let (pad, color) = (song.map.groups[g].pad, song.map.groups[g].color);
         let on_page = song.map.groups[g].page == self.page;
@@ -1671,19 +1688,18 @@ impl Game {
         // Tekeningen met eigen randlicht (lichtclips uit projecten): randknoppen en logo doen mee.
         // Randlagen van pads doen dat ook. Bij "doorlopen over de rand" ook gewone effecten.
         let spill = self.song.as_ref().is_some_and(|s| s.map.edge.spill);
+        // Wat je zelf voor de rand gemaakt hebt (randlagen van pads, doorlopende effecten en het
+        // eigen randlicht uit de Studio) brandt altijd, ook op de Launchpad: "Randlicht op de
+        // Launchpad" gaat alleen over de automatische versiering (logo, VU-meter).
         let pad_edges = self.lights.edge_light(now, spill);
-        if edge {
-            lights::LightEngine::add_edge_light(&mut device, &pad_edges);
-        }
+        lights::LightEngine::add_edge_light(&mut device, &pad_edges);
         lights::LightEngine::add_edge_light(&mut screen, &pad_edges);
         // Eigen randlicht uit de Studio: over de knoppenkleuren heen, maar licht van een pad gaat voor.
         if let Some(song) = &self.song
             && !song.map.edge.is_empty()
         {
             let ctx = self.edge_ctx(now, level);
-            if edge {
-                song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
-            }
+            song.map.edge.draw_under(&mut device, &ctx, &pad_edges);
             song.map.edge.draw_under(&mut screen, &ctx, &pad_edges);
         }
         (device, screen)
@@ -2552,6 +2568,39 @@ mod tests {
         assert_eq!(g.mode, Mode::Song);
         press(&mut g, Pad::top(TOP_PLAY), 1.0);
         assert!(g.running);
+    }
+
+    #[test]
+    fn jam_plays_the_next_piece_of_a_pad_on_each_press() {
+        let mut g = game(Mode::Free, Difficulty::Normal);
+        // Twee stukjes op dezelfde pad.
+        let (pad, first, second) = {
+            let m = &mut g.song.as_mut().unwrap().map;
+            let target = m.slices[1].group;
+            let g0 = m.slices[0].group;
+            m.slices[0].group = target;
+            if !m.slices.iter().any(|s| s.group == g0) {
+                m.groups[g0].page = crate::song::map::UNPLACED;
+            }
+            (m.groups[target].pad, m.slices[0].start, m.slices[1].start)
+        };
+        press(&mut g, pad, 1.0);
+        assert!((g.anchor.unwrap().1 - first).abs() < 1e-9, "eerste druk: eerste stukje");
+        press(&mut g, pad, 2.0);
+        assert!((g.anchor.unwrap().1 - second).abs() < 1e-9, "tweede druk: het volgende stukje");
+        press(&mut g, pad, 3.0);
+        assert!((g.anchor.unwrap().1 - first).abs() < 1e-9, "daarna weer vooraan");
+    }
+
+    #[test]
+    fn own_edge_light_shows_on_the_launchpad_while_playing() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        assert!(!g.settings.edge_lights, "automatische versiering standaard uit");
+        let look = crate::lights::edge::EdgeLook { stops: crate::lights::fx::Stops::from_slice(&[Rgb::new(255, 0, 255)]), ..Default::default() };
+        g.song.as_mut().unwrap().map.edge.set(Pad::right(5), Some(look));
+        let (dev, _) = g.render(1.0, 0.5);
+        let c = dev.get(Pad::right(5));
+        assert!(c.r > 150 && c.b > 150 && c.g < 60, "eigen randlicht op de Launchpad: {c:?}");
     }
 
     #[test]
