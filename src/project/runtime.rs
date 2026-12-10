@@ -104,6 +104,8 @@ enum Cmd {
     Learn(LearnOptions),
     Stop,
     Reset,
+    /// Naar een pagina (met de muis, ook pagina's zonder paginaknop op de Launchpad).
+    Page(usize),
     Shutdown,
 }
 
@@ -161,6 +163,10 @@ impl Player {
 
     pub fn reset(&self) {
         let _ = self.cmd.send(Cmd::Reset);
+    }
+
+    pub fn go_page(&self, page: usize) {
+        let _ = self.cmd.send(Cmd::Page(page));
     }
 
     pub fn view(&self) -> View {
@@ -914,6 +920,10 @@ impl Rt {
                     }
                     Ok(Cmd::Stop) => self.stop(Instant::now(), false),
                     Ok(Cmd::Reset) => self.stop(Instant::now(), true),
+                    Ok(Cmd::Page(page)) => {
+                        self.set_page_all(page);
+                        self.flush_view(Instant::now(), true);
+                    }
                     Ok(Cmd::Shutdown) | Err(_) => {
                         self.stop(Instant::now(), true);
                         return;

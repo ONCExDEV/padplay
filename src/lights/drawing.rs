@@ -289,6 +289,47 @@ impl Drawing {
         self.color_flipped(col, row, secs, origin, (false, false))
     }
 
+    /// Wanneer (s vanaf het begin van de tekening) het lampje op (`col`, `row`) voor het laatst
+    /// veranderde tot en met moment `secs`: aan, een andere kleur of uit. `None` = deze tekening
+    /// heeft dat lampje nog niet aangeraakt. Zo kan, net als op een echte Launchpad, de laatste
+    /// tekening die een lampje veranderde winnen (ook als ze het uitzette).
+    pub fn last_change(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Option<f64> {
+        let (i, _) = self.frame_at(secs)?;
+        let (mut c, mut r) = (col.round() as i32, row.round() as i32);
+        let edge = if !self.follow_pad { edge_slot_at(c, r) } else { None };
+        if edge.is_none() && self.follow_pad {
+            let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
+            if flip.0 {
+                dc = -dc;
+            }
+            if flip.1 {
+                dr = -dr;
+            }
+            c = self.anchor.0 as i32 + dc;
+            r = self.anchor.1 as i32 + dr;
+        }
+        let value = |f: &DrawFrame| match edge {
+            Some(s) => f.edge_get(s),
+            None => f.get(c, r),
+        };
+        let mut at = 0.0;
+        let mut last: Option<f64> = None;
+        let mut prev: Option<Rgb> = None;
+        for f in &self.frames[..=i] {
+            let v = value(f);
+            let changed = match prev {
+                None => !v.is_off(),
+                Some(p) => p != v,
+            };
+            if changed {
+                last = Some(at);
+            }
+            prev = Some(v);
+            at += f.duration();
+        }
+        last
+    }
+
     /// Als `color`, met de spiegeling uit `flip_for` (eenmaal per druk berekend).
     pub fn color_flipped(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Rgb {
         let Some((i, k)) = self.frame_at(secs) else { return Rgb::BLACK };

@@ -905,7 +905,9 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(side_w.min(ui.available_width()));
                     egui::ScrollArea::vertical().id_salt("project_side").auto_shrink([false, false]).show(ui, |ui| {
-                        self.player_status(ui, &project, &view);
+                        if let Some(pg) = self.player_status(ui, &project, &view) {
+                            action = Some(Box::new(move |p: &Player| p.go_page(pg)));
+                        }
                         if self.projects.show_diag {
                             ui.add_space(10.0);
                             diagnostics(ui, &project, &view);
@@ -939,7 +941,9 @@ impl App {
         }
     }
 
-    fn player_status(&self, ui: &mut egui::Ui, project: &Project, view: &View) {
+    /// Geeft een pagina terug als je er een aanklikt.
+    fn player_status(&self, ui: &mut egui::Ui, project: &Project, view: &View) -> Option<usize> {
+        let mut go = None;
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(f) = view.loading {
@@ -952,6 +956,25 @@ impl App {
             ui.label(RichText::new(format!("{} / {}", view.page + 1, project.pages.len())).size(26.0).family(theme::semibold()).color(theme::TEXT()));
             if !page_name.is_empty() {
                 ui.label(theme::small_label(page_name));
+            }
+            // Alle pagina's om aan te klikken: ook die zonder paginaknop op de Launchpad (meer dan
+            // 8, of de Mini MK3 met minder knoppen); het project wisselt er vaak ook zelf naartoe.
+            if project.pages.len() > 1 {
+                let buttons: std::collections::HashSet<usize> = project.page_buttons.iter().map(|b| b.page).collect();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for i in 0..project.pages.len() {
+                        let tip = if buttons.contains(&i) {
+                            "Naar deze pagina (ook met de knop in de rechterkolom)"
+                        } else {
+                            "Naar deze pagina. Er is geen paginaknop voor: het project wisselt er zelf naartoe als je bepaalde pads drukt"
+                        };
+                        if theme::pill(ui, &format!("{}", i + 1), view.page == i).on_hover_text(tip).clicked() {
+                            go = Some(i);
+                        }
+                    }
+                });
             }
             ui.add_space(8.0);
             ui.label(theme::overline("Modus"));
@@ -1009,6 +1032,7 @@ impl App {
             };
             ui.label(theme::small_label(lights));
         });
+        go
     }
 
     // ---------- hardwaretest ----------
