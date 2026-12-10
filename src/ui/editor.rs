@@ -2564,6 +2564,18 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
+                // Doorlopen over de randknoppen (per laag).
+                ui.horizontal(|ui| {
+                    if theme::toggle(ui, &mut fx.spill).changed() {
+                        preview = true;
+                    }
+                    ui.label("Ook op de randknoppen");
+                    theme::info(
+                        ui,
+                        "Het effect loopt door over de knoppen boven, rechts en het logo, alsof de rand bij de pads hoort. Een regenboog van linksonder naar rechtsboven gaat zo verder op de rand.",
+                    );
+                });
+                ui.add_space(8.0);
                 let from = fx.anchor_pos().map_or("ingedrukte pad".to_string(), |(c, r)| format!("pad {}", pad_view::pad_name(Pad::grid(c as u8, r as u8))));
                 theme::fold(ui, "insp_anchor", "Vanaf", &from, false, |ui| {
                     if anchor_picker(ui, &mut fx, grp.pad.grid_pos()) {
