@@ -11,6 +11,8 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sens
 /// Totale hoogte van de tijdlijn (kop, liniaal en lagen).
 pub const HEIGHT: f32 = 156.0;
 const HEAD_H: f32 = 26.0;
+/// Hoogte als de tijdlijn weggeduwd is: alleen de kop met het pijltje.
+const COLLAPSED_H: f32 = HEAD_H;
 const RULER_H: f32 = 18.0;
 /// Waar de tijd op wordt afgerond tijdens het slepen (s). Shift = vrij.
 const SNAP: f32 = 0.05;
@@ -41,14 +43,40 @@ fn snap(v: f32, free: bool) -> f32 {
 }
 
 impl App {
+    /// Hoogte die de tijdlijn nu inneemt (vloeiend tussen ingeklapt en open).
+    pub(super) fn timeline_height(&self, ctx: &egui::Context) -> f32 {
+        let t = ctx.animate_bool_with_time(egui::Id::unique("light_tl_open"), !self.cfg.timeline_hidden, 0.18);
+        COLLAPSED_H + (HEIGHT - COLLAPSED_H) * t
+    }
+
     pub(super) fn light_timeline(&mut self, ui: &mut egui::Ui, now: f64) {
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, HEIGHT), Sense::hover());
+        let h = self.timeline_height(ui.ctx());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::PANEL());
         p.rect_stroke(rect, CornerRadius::same(theme::CARD_RADIUS), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
-        let head = Rect::from_min_size(rect.min, Vec2::new(w, HEAD_H));
+        let head = Rect::from_min_size(rect.min, Vec2::new(w, HEAD_H.min(h)));
+        // Pijltje rechts: omlaag = tijdlijn wegduwen, omhoog = weer tevoorschijn.
+        let hidden = self.cfg.timeline_hidden;
+        let fold_r = Rect::from_center_size(Pos2::new(head.right() - 18.0, head.center().y), Vec2::splat(22.0));
+        let fold = ui.interact(fold_r, egui::Id::unique("light_tl_fold"), Sense::click());
+        if fold.hovered() {
+            p.rect_filled(fold_r, CornerRadius::same(4), theme::HOVER());
+        }
+        p.text(fold_r.center(), Align2::CENTER_CENTER, if hidden { icon::UP } else { icon::DOWN }, FontId::proportional(11.0), theme::TEXT());
+        // De hele kop is klikbaar als hij ingeklapt is.
+        let head_click = hidden && ui.interact(head, egui::Id::unique("light_tl_head"), Sense::click()).clicked();
+        if fold.on_hover_text(if hidden { "Tijdlijn tonen" } else { "Tijdlijn wegduwen" }).clicked() || head_click {
+            self.cfg.timeline_hidden = !hidden;
+        }
         let groups = self.selected_groups();
+        let title = if groups.len() > 1 { format!("Tijdlijn · {} pads (de eerste wordt getoond)", groups.len()) } else { "Tijdlijn".to_string() };
+        p.text(head.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::new(12.0, theme::semibold()), theme::TEXT());
+        // Ingeklapt (of bijna): alleen de kop.
+        if h < HEAD_H + RULER_H + 24.0 {
+            return;
+        }
         let Some(g) = groups.first().copied() else {
             p.text(rect.center(), Align2::CENTER_CENTER, "Kies een pad: hier zie je zijn lichten in de tijd", FontId::proportional(12.5), theme::FAINT());
             return;
@@ -58,8 +86,6 @@ impl App {
         let layers = grp.lights.clone();
         let order = grp.light_order;
         let pad = grp.pad;
-        let title = if groups.len() > 1 { format!("Tijdlijn · {} pads (de eerste wordt getoond)", groups.len()) } else { "Tijdlijn".to_string() };
-        p.text(head.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::new(12.0, theme::semibold()), theme::TEXT());
         if layers.is_empty() {
             p.text(rect.center() + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Deze pad heeft nog geen licht. Sleep een preset uit de browser op de pad.", FontId::proportional(12.5), theme::FAINT());
             return;
@@ -69,9 +95,9 @@ impl App {
         // Zichtbare duur: alles past, met wat ruimte om te verlengen.
         let total = ui.ctx().animate_value_with_time(egui::Id::unique("light_tl_total"), ((end * 1.25).max(1.0)) as f32, 0.25) as f64;
         let hint = "Slepen = verschuiven · rand = inkorten · hoekje = faden · Shift = vrij · rechtsklik = meer";
-        p.text(head.right_center() - Vec2::new(44.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.0), theme::FAINT());
+        p.text(head.right_center() - Vec2::new(72.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.0), theme::FAINT());
         // Afspeelknop: het licht (en het stukje) opnieuw laten zien.
-        let play_r = Rect::from_center_size(Pos2::new(head.right() - 20.0, head.center().y), Vec2::splat(22.0));
+        let play_r = Rect::from_center_size(Pos2::new(head.right() - 46.0, head.center().y), Vec2::splat(22.0));
         let play = ui.interact(play_r, egui::Id::unique("light_tl_play"), Sense::click());
         if play.hovered() {
             p.rect_filled(play_r, CornerRadius::same(4), theme::HOVER());
