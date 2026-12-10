@@ -125,7 +125,7 @@ impl App {
         self.versions.add(name.clone(), m.clone());
         self.apply_map(m);
         self.save_versions();
-        self.toast_good(format!("Nieuwe versie '{name}'"));
+        self.toast_good(format!("Nieuwe cover '{name}'"));
     }
 
     /// Nieuwe versie: dezelfde stukjes, kleuren en lichten, maar de pads in een willekeurige volgorde.
@@ -139,7 +139,7 @@ impl App {
         self.versions.add(name.clone(), m.clone());
         self.apply_map(m);
         self.save_versions();
-        self.toast_good(format!("Nieuwe versie '{name}'"));
+        self.toast_good(format!("Nieuwe cover '{name}'"));
     }
 
     /// Naam van wat er nu gespeeld wordt: de PadPlay-cover, een eigen cover of "niet bewaard".

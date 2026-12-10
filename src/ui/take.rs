@@ -443,13 +443,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(theme::strong("Opname nakijken").size(17.0));
                 ui.add_space(6.0);
-                theme::chip(ui, if blank { theme::ACCENT() } else { theme::MUTED() }, if blank { "Wordt een nieuwe versie" } else { "Over je huidige indeling" });
+                theme::chip(ui, if blank { theme::ACCENT() } else { theme::MUTED() }, if blank { "Wordt een nieuwe cover" } else { "Over je huidige indeling" });
                 ui.add_space(6.0);
                 let (from, end) = self.editor.take.as_ref().map(|rv| (rv.take.from, rv.take.end)).unwrap_or_default();
                 ui.label(theme::dim(format!("{n} drukken · {} – {}", fmt_time(from), fmt_time(end))));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(n > 0, |ui| {
-                        if theme::primary_button(ui, icon::CHECK, if blank { "Opslaan als versie" } else { "Toepassen" })
+                        if theme::primary_button(ui, icon::CHECK, if blank { "Opslaan als cover" } else { "Toepassen" })
                             .on_hover_text("Zet de opname zoals hij nu is in de indeling. Ook daarna nog ongedaan te maken.")
                             .clicked()
                         {
