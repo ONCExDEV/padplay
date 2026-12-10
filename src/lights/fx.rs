@@ -896,6 +896,11 @@ fn is_zero_u8(v: &u8) -> bool {
 pub const MAX_TIMING: f32 = 10.0;
 
 impl LightFx {
+    /// Laat deze laag de randknoppen (bovenrij, rechterkolom, logo) branden?
+    pub fn lights_edges(&self) -> bool {
+        self.shape == Shape::Edge || self.spill || (self.shape == Shape::Drawing && super::drawing::get(self.drawing).is_some_and(|d| d.has_edge()))
+    }
+
     pub fn new(shape: Shape, color: Rgb) -> Self {
         Self { shape, color, ..Default::default() }
     }

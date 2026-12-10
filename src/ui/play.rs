@@ -325,6 +325,30 @@ impl App {
                     });
                 }
             }
+            // Randlicht: laat zien of deze cover er iets voor de rand in heeft.
+            if let Some(s) = &self.game.song {
+                let pads = s.map.groups.iter().filter(|g| g.placed() && g.lights.iter().any(|l| l.lights_edges())).count();
+                let own = s.map.edge.looks.len();
+                let text = match (own, pads) {
+                    (0, 0) => "Geen in deze cover".to_string(),
+                    (0, p) => format!("{p} {} met randlicht", if p == 1 { "pad" } else { "pads" }),
+                    (o, 0) => format!("{o} randknoppen"),
+                    (o, p) => format!("{o} randknoppen · {p} pads"),
+                };
+                let mut open_studio = false;
+                opt_row(ui, "Randlicht", |ui| {
+                    if own == 0 && pads == 0 && theme::button(ui, icon::EDIT, "Maken").on_hover_text("Naar Studio › Licht: kies randknoppen en geef ze een look, of zet bij een laag 'Ook op de randknoppen' aan").clicked() {
+                        open_studio = true;
+                    }
+                    ui.label(theme::small_label(text)).on_hover_text(
+                        "Wat jij voor de rand gemaakt hebt (randknoppen in de Studio, lagen met de vorm Rand, 'Ook op de randknoppen' of tekeningen met randlicht) brandt tijdens het spelen op je Launchpad",
+                    );
+                });
+                if open_studio {
+                    self.tab = super::Tab::Studio;
+                    self.editor.sub = super::editor::StudioTab::Light;
+                }
+            }
             // Drumkit-opties direct bij het spelen.
             if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut())
                 && self.game.mode != Mode::Rhythm
