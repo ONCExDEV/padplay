@@ -841,6 +841,10 @@ pub struct LightFx {
     pub edge_anim: super::edge::EdgeAnim,
     /// Zwakste stand van de vorm Randlicht (0..1).
     pub edge_low: f32,
+    /// Dit effect loopt door over de randknoppen (boven, rechts en het logo), zoals het over de
+    /// pads loopt: een regenboog van linksonder naar rechtsboven gaat zo verder op de rand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spill: bool,
 }
 
 impl Default for LightFx {
@@ -875,6 +879,7 @@ impl Default for LightFx {
             anchor: 0,
             edge_anim: super::edge::EdgeAnim::Steady,
             edge_low: 0.08,
+            spill: false,
         }
     }
 }
@@ -1258,7 +1263,7 @@ impl Instance {
 
     /// Een tekening die zelf randknoppen of het logo laat branden (ook zonder "doorlopen over de rand").
     pub fn draws_edges(&self) -> bool {
-        self.fx.shape == Shape::Edge || self.drawn.as_ref().is_some_and(|d| d.has_edge())
+        self.fx.shape == Shape::Edge || self.fx.spill || self.drawn.as_ref().is_some_and(|d| d.has_edge())
     }
 
     pub fn alive(&self, now: f64) -> bool {

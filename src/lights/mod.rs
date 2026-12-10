@@ -504,6 +504,26 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_can_spill_onto_the_edge_buttons_on_its_own() {
+        let mut le = LightEngine::new();
+        le.settings.background = false;
+        // Grote gloed in de hoek rechtsboven: zonder doorlopen blijft de rand donker.
+        let glow = LightFx { size: 4.0, ..LightFx::new(Shape::Glow, Rgb::RED) };
+        le.trigger_layers(&[glow], Pad::grid(7, 7), 0.0, 1.0);
+        let lit = |le: &LightEngine| {
+            let f = le.edge_light(0.05, false);
+            edge::all().iter().any(|p| !f.get(*p).is_off())
+        };
+        assert!(!lit(&le));
+        let mut le2 = LightEngine::new();
+        le2.settings.background = false;
+        le2.trigger_layers(&[LightFx { spill: true, ..glow }], Pad::grid(7, 7), 0.0, 1.0);
+        assert!(lit(&le2), "met 'Ook op de randknoppen' loopt de gloed door op de rand");
+        // Bewaard alleen als het aan staat.
+        assert!(!serde_json::to_string(&glow).unwrap().contains("spill"));
+    }
+
+    #[test]
     fn latched_lights_stay_until_the_next_pad_in_the_group_takes_over() {
         let mut le = LightEngine::new();
         le.settings.background = false;
