@@ -137,6 +137,8 @@ pub struct App {
     version_rename: Option<(usize, String)>,
     /// Venster "Naam aanpassen" in de bibliotheek.
     rename: Option<library::Rename>,
+    /// Liedje dat in de bibliotheek beluisterd wordt (zonder het op de Launchpad te openen).
+    preview: Option<library::Preview>,
     /// Instellingen: gekozen categorie.
     settings_page: settings::SettingsPage,
     /// Volgt de muziekmappen: nieuwe en verwijderde liedjes verschijnen vanzelf.
@@ -231,6 +233,7 @@ impl App {
             version_sync_time: 0.0,
             version_rename: None,
             rename: None,
+            preview: None,
             settings_page: settings::SettingsPage::default(),
             watcher,
             rescan_pending: false,
@@ -340,6 +343,7 @@ impl App {
 
     fn load_track(&mut self, idx: usize, autostart: bool) {
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
+        self.stop_preview();
         let rate = self.game.audio_rate();
         let d = self.cfg.difficulty;
         let style = self.cfg.layout_style;

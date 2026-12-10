@@ -20,16 +20,33 @@ pub(super) struct Rename {
 
 /// Geluidsgroep voor het luisterfragment bij "Naam aanpassen".
 const GROUP_LISTEN: u8 = 90;
+/// Geluidsgroep voor beluisteren vanuit de bibliotheek.
+const GROUP_PREVIEW: u8 = 91;
 /// Zo lang speelt het fragment (s).
 const LISTEN_SECS: f64 = 40.0;
 
+type ClipRx = crossbeam_channel::Receiver<Option<crate::audio::engine::SongBuffer>>;
+
+/// Liedje dat vanuit de bibliotheek beluisterd wordt: eerst inlezen, dan spelen.
+pub(super) struct Preview {
+    path: std::path::PathBuf,
+    loading: Option<ClipRx>,
+    /// Klok bij het begin van het spelen en de lengte (s), voor de voortgang en het automatisch stoppen.
+    started: Option<(std::time::Instant, f64)>,
+}
+
 /// Een fragment uit het midden van een liedje inlezen (op de achtergrond).
-fn load_listen_clip(path: std::path::PathBuf, rate: u32) -> crossbeam_channel::Receiver<Option<crate::audio::engine::SongBuffer>> {
+fn load_listen_clip(path: std::path::PathBuf, rate: u32) -> ClipRx {
+    load_clip(path, rate, false)
+}
+
+/// Inlezen op de achtergrond: het hele liedje (`whole`) of een fragment uit het midden.
+fn load_clip(path: std::path::PathBuf, rate: u32, whole: bool) -> ClipRx {
     let (tx, rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         let clip = crate::audio::decode::decode_file(&path).ok().map(|a| {
             let frames = a.frames();
-            let len = (LISTEN_SECS * a.sample_rate as f64) as usize;
+            let len = if whole { frames } else { (LISTEN_SECS * a.sample_rate as f64) as usize };
             // Vanaf ongeveer een derde: daar zit meestal het herkenbare deel.
             let start = if frames > len { (frames / 3).min(frames - len) } else { 0 };
             let end = (start + len).min(frames);
@@ -82,6 +99,7 @@ impl App {
 
     pub(super) fn library_view(&mut self, ui: &mut egui::Ui) {
         self.rename_window(ui.ctx());
+        self.poll_preview(ui.ctx());
         self.refresh_filter();
         let mut add_folder = false;
         let mut add_files = false;
@@ -206,6 +224,7 @@ impl App {
         }
         let mut load: Option<(usize, Tab)> = None;
         let mut toggle_fav: Option<std::path::PathBuf> = None;
+        let mut listen: Option<std::path::PathBuf> = None;
         let mut rename: Option<usize> = None;
         let current = self.current_path.clone();
         let ctx = ui.ctx().clone();
@@ -272,9 +291,15 @@ impl App {
                 } else if resp.clicked() {
                     self.selected = Some(idx);
                 }
+                let is_previewing = self.preview.as_ref().is_some_and(|pv| pv.path == t.path);
                 resp.context_menu(|ui| {
-                    if ui.button(theme::icon_text(icon::PLAY, "Spelen")).clicked() {
+                    if ui.button(theme::icon_text(icon::GRID, "Openen op de Launchpad")).clicked() {
                         load = Some((idx, Tab::Play));
+                        ui.close();
+                    }
+                    let (ic, txt) = if is_previewing { (icon::STOP, "Stoppen met beluisteren") } else { (icon::PLAY, "Beluisteren") };
+                    if ui.button(theme::icon_text(ic, txt)).clicked() {
+                        listen = Some(t.path.clone());
                         ui.close();
                     }
                     if ui.button(theme::icon_text(icon::STUDIO, "Openen in Studio")).clicked() {
@@ -301,6 +326,9 @@ impl App {
         }
         if let Some(i) = rename {
             self.open_rename(i);
+        }
+        if let Some(p) = listen {
+            self.toggle_preview(p);
         }
         if let Some((idx, tab)) = load {
             self.selected = Some(idx);
@@ -329,6 +357,7 @@ impl App {
         let rows = self.filtered.len().div_ceil(cols);
         let mut load: Option<(usize, Tab)> = None;
         let mut toggle_fav: Option<std::path::PathBuf> = None;
+        let mut listen: Option<std::path::PathBuf> = None;
         let mut rename: Option<usize> = None;
         let current = self.current_path.clone();
         let ctx = ui.ctx().clone();
@@ -380,11 +409,26 @@ impl App {
                     let hover_pos = resp.hover_pos();
                     let over_play = hover_pos.is_some_and(|pp| play_r.contains(pp));
                     let over_heart = hover_pos.is_some_and(|pp| heart_r.contains(pp));
-                    if lift > 0.01 {
-                        let a = lift;
+                    // Beluisteren: de knop blijft zichtbaar (stop / laden) zolang dit liedje speelt.
+                    let previewing = self.preview.as_ref().filter(|pv| pv.path == path);
+                    let show = if previewing.is_some() { 1.0 } else { lift };
+                    if show > 0.01 {
+                        let a = show;
                         let fill = if over_play { theme::ACCENT().gamma_multiply(0.9) } else { theme::ACCENT() };
                         p.circle_filled(play_r.center(), 19.0 * (0.9 + 0.1 * a), fill.gamma_multiply(a));
-                        p.text(play_r.center() + Vec2::new(1.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(14.0), theme::ON_ACCENT.gamma_multiply(a));
+                        let (ic, nudge) = match previewing {
+                            Some(pv) if pv.loading.is_some() => (icon::SYNC, 0.0),
+                            Some(_) => (icon::STOP, 0.0),
+                            None => (icon::PLAY, 1.0),
+                        };
+                        p.text(play_r.center() + Vec2::new(nudge, 0.0), Align2::CENTER_CENTER, ic, FontId::proportional(14.0), theme::ON_ACCENT.gamma_multiply(a));
+                        // Voortgang als dunne balk onderaan het hoesje.
+                        if let Some((t0, secs)) = previewing.and_then(|pv| pv.started) {
+                            let f = (t0.elapsed().as_secs_f64() / secs.max(0.1)).clamp(0.0, 1.0) as f32;
+                            let bar = egui::Rect::from_min_max(art.left_bottom() - Vec2::new(0.0, 3.0), art.right_bottom());
+                            p.rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(140));
+                            p.rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * f, bar.bottom())), CornerRadius::ZERO, theme::ACCENT());
+                        }
                     }
                     if fav || lift > 0.01 {
                         let col = if fav {
@@ -419,16 +463,25 @@ impl App {
                     if hovered {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if resp.clicked() && over_heart {
-                        toggle_fav = Some(path.clone());
-                    } else if (resp.clicked() && over_play) || resp.double_clicked() {
+                    if resp.double_clicked() {
                         load = Some((idx, Tab::Play));
+                    } else if resp.clicked() && over_heart {
+                        toggle_fav = Some(path.clone());
+                    } else if resp.clicked() && over_play {
+                        listen = Some(path.clone());
+                        self.selected = Some(idx);
                     } else if resp.clicked() {
                         self.selected = Some(idx);
                     }
-                    resp.on_hover_text(format!("{}\nDubbelklik of afspeelknop = spelen · rechtsklik = meer", t.display())).context_menu(|ui| {
-                        if ui.button(theme::icon_text(icon::PLAY, "Spelen")).clicked() {
+                    let is_previewing = previewing.is_some();
+                    resp.on_hover_text(format!("{}\nAfspeelknop = beluisteren · dubbelklik = openen op de Launchpad · rechtsklik = meer", t.display())).context_menu(|ui| {
+                        if ui.button(theme::icon_text(icon::GRID, "Openen op de Launchpad")).clicked() {
                             load = Some((idx, Tab::Play));
+                            ui.close();
+                        }
+                        let (ic, txt) = if is_previewing { (icon::STOP, "Stoppen met beluisteren") } else { (icon::PLAY, "Beluisteren") };
+                        if ui.button(theme::icon_text(ic, txt)).clicked() {
+                            listen = Some(path.clone());
                             ui.close();
                         }
                         if ui.button(theme::icon_text(icon::STUDIO, "Openen in Studio")).clicked() {
@@ -456,6 +509,9 @@ impl App {
         }
         if let Some(i) = rename {
             self.open_rename(i);
+        }
+        if let Some(p) = listen {
+            self.toggle_preview(p);
         }
         if let Some((idx, tab)) = load {
             self.selected = Some(idx);
@@ -497,6 +553,65 @@ impl App {
         let path = t.path.clone();
         let loading = if listen { self.game.audio.as_ref().map(|a| load_listen_clip(path.clone(), a.sample_rate)) } else { None };
         self.rename = Some(Rename { path, title, artist: t.artist.clone(), focus: true, loading, playing: false });
+    }
+
+    /// Beluisteren starten, of stoppen als dit liedje al speelt.
+    fn toggle_preview(&mut self, path: std::path::PathBuf) {
+        let same = self.preview.as_ref().is_some_and(|p| p.path == path);
+        self.stop_preview();
+        if same {
+            return;
+        }
+        let Some(rate) = self.game.audio.as_ref().map(|a| a.sample_rate) else {
+            self.toast_bad("Geen geluidsuitgang: beluisteren lukt niet");
+            return;
+        };
+        // Het spel zelf even stil, zodat je alleen het beluisterde liedje hoort.
+        if self.game.running && !self.game.paused {
+            let now = self.now();
+            self.game.toggle_pause(now);
+        }
+        self.preview = Some(Preview { loading: Some(load_clip(path.clone(), rate, true)), path, started: None });
+    }
+
+    pub(super) fn stop_preview(&mut self) {
+        if self.preview.take().is_some()
+            && let Some(a) = &self.game.audio
+        {
+            a.release(GROUP_PREVIEW, 0.12);
+        }
+    }
+
+    /// Ingelezen liedje starten en het einde bijhouden.
+    fn poll_preview(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.preview else { return };
+        if let Some(rx) = &p.loading
+            && let Ok(clip) = rx.try_recv()
+        {
+            p.loading = None;
+            match (clip, &self.game.audio) {
+                (Some(buf), Some(a)) => {
+                    let frames = buf.len() / 2;
+                    let secs = frames as f64 / f64::from(a.sample_rate.max(1));
+                    let mut o = crate::audio::engine::PlayOpts::one_shot(crate::audio::engine::SLOT_USER, 0, frames, GROUP_PREVIEW);
+                    o.choke = Some(GROUP_PREVIEW);
+                    a.play_buffer(buf, o);
+                    p.started = Some((std::time::Instant::now(), secs));
+                }
+                _ => {
+                    self.preview = None;
+                    self.toast_bad("Dit liedje kon niet ingelezen worden");
+                    return;
+                }
+            }
+        }
+        if let Some((t0, secs)) = p.started
+            && t0.elapsed().as_secs_f64() > secs + 0.2
+        {
+            self.preview = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(if p.loading.is_some() { 50 } else { 250 }));
     }
 
     fn stop_listening(&mut self) {
