@@ -3190,11 +3190,11 @@ impl Builder<'_> {
                         Kind::Resonator => match resonator::Resonator::from_device(&name, d) {
                             Some(config) => {
                                 // v1.0/v2.0 sturen noten uit; een Iris direct erna kleurt die (Virtual Riot, Vize).
-                                let next_iris = config.sends_notes().then(|| devices.peek().copied()).flatten().filter(|n| kaskobi::identify(&device_name(*n)).kind == Kind::Iris);
+                                let next_iris = config.feeds_iris().then(|| devices.peek().copied()).flatten().filter(|n| kaskobi::identify(&device_name(*n)).kind == Kind::Iris);
                                 let iris = next_iris.and_then(|n| Some((n.document_index(), kaskobi::iris(n)?)));
                                 // Laatste device in de keten: de noten gaan het rack uit, naar een
                                 // Iris die direct na dat rack staat (Virtual Riot, pagina 7).
-                                let outer_iris = (config.sends_notes() && devices.peek().is_none()).then(|| self.pending_iris.clone()).flatten();
+                                let outer_iris = (config.feeds_iris() && devices.peek().is_none()).then(|| self.pending_iris.clone()).flatten();
                                 if next_iris.is_some() && iris.is_none() {
                                     // Onbekende Iris-instellingen: geen golf in een verkeerde kleur.
                                     self.flags.resonator = true;
