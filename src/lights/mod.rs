@@ -325,21 +325,25 @@ impl LightEngine {
                 let v = (0.05 + 0.12 * level) * (0.4 + 0.6 * h);
                 c = bg.scale(v);
             }
-            // Getekende lichten liggen bovenop met hun eigen kleur (de nieuwste wint); optellen
-            // maakte overlappende beeldjes en een achtergrond lichter dan getekend.
-            let mut drawn: Option<Rgb> = None;
+            // Getekende lichten liggen bovenop met hun eigen kleur. Net als op een echte Launchpad
+            // wint per lampje de tekening die het het laatst veranderde, ook als ze het uitzette:
+            // anders bleven resten van oudere lichtclips staan waar de nieuwe ze al had uitgezet.
+            let mut drawn: Option<(f64, Rgb)> = None;
             for e in &self.effects {
-                let s = e.sample(col, row, now);
-                if s.is_off() {
+                if e.fx.shape == Shape::Drawing {
+                    if let Some(at) = e.drawn_write(col, row, now)
+                        && drawn.is_none_or(|(t, _)| at >= t)
+                    {
+                        drawn = Some((at, e.sample(col, row, now)));
+                    }
                     continue;
                 }
-                if e.fx.shape == Shape::Drawing {
-                    drawn = Some(s);
-                } else {
+                let s = e.sample(col, row, now);
+                if !s.is_off() {
                     c = c.add(s);
                 }
             }
-            frame.add(pad, drawn.unwrap_or(c));
+            frame.add(pad, drawn.map(|(_, s)| s).filter(|s| !s.is_off()).unwrap_or(c));
         }
     }
 
@@ -368,12 +372,23 @@ impl LightEngine {
         for pad in edge::all() {
             let (col, row) = pos(pad);
             let mut c = Rgb::BLACK;
+            // Tekeningen: de laatste die dit lampje veranderde wint (zoals bij de pads).
+            let mut drawn: Option<(f64, Rgb)> = None;
             for e in self.effects.iter().filter(|e| !drawn_only || e.draws_edges()) {
+                if e.fx.shape == Shape::Drawing {
+                    if let Some(at) = e.drawn_write(col, row, now)
+                        && drawn.is_none_or(|(t, _)| at >= t)
+                    {
+                        drawn = Some((at, e.sample(col, row, now)));
+                    }
+                    continue;
+                }
                 let s = e.sample(col, row, now);
                 if !s.is_off() {
                     c = c.add(s);
                 }
             }
+            let c = drawn.map(|(_, s)| s).filter(|s| !s.is_off()).unwrap_or(c);
             if !c.is_off() {
                 frame.add(pad, c);
             }
@@ -411,6 +426,32 @@ pub fn draw_logo(frame: &mut Frame, color: Rgb, phase: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_drawing_that_turns_a_light_off_wins_like_on_a_launchpad() {
+        use super::drawing::{DrawFrame, Drawing};
+        // A: pad (0,0) rood, 1 s lang. B: pad (0,0) eerst groen, dan uit.
+        let mut a = Drawing { id: 0x6100_0001, ..Drawing::new("a") };
+        a.frames = vec![DrawFrame { ms: 1000, ..Default::default() }];
+        a.frames[0].set(0, 0, Rgb::RED);
+        let mut b = Drawing { id: 0x6100_0002, ..Drawing::new("b") };
+        b.frames = vec![DrawFrame { ms: 100, ..Default::default() }, DrawFrame { ms: 400, ..Default::default() }];
+        b.frames[0].set(0, 0, Rgb::GREEN);
+        drawing::register(&a);
+        drawing::register(&b);
+        let mut eng = LightEngine::default();
+        let pad = Pad::grid(0, 0);
+        eng.trigger_layers(&[LightFx::drawn(a.id)], pad, 0.0, 1.0);
+        eng.trigger_layers(&[LightFx::drawn(b.id)], Pad::grid(5, 5), 0.2, 1.0);
+        let at = |eng: &mut LightEngine, t: f64| {
+            let mut f = Frame::default();
+            eng.render(&mut f, t, None);
+            f.get(pad)
+        };
+        assert!(at(&mut eng, 0.1).r > 100, "eerst rood van A");
+        assert!(at(&mut eng, 0.25).g > 100, "B zet hem groen");
+        assert!(at(&mut eng, 0.45).is_off(), "B zet hem uit: geen rest van A meer");
+    }
 
     #[test]
     fn a_drawing_shows_its_own_colour_on_top() {

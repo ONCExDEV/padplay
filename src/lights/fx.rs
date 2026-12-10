@@ -1327,6 +1327,22 @@ impl Instance {
         })
     }
 
+    /// Tekening: op welk moment (klok) deze druk het lampje op (`col`, `row`) voor het laatst
+    /// veranderde. `None` bij geen tekening, of als hij het lampje (nog) niet aanraakte.
+    pub fn drawn_write(&self, col: f32, row: f32, now: f64) -> Option<f64> {
+        if self.fx.shape != Shape::Drawing {
+            return None;
+        }
+        let d = self.drawn.as_ref()?;
+        let ph = self.phase(now)?;
+        let len = d.length().max(1e-3);
+        let secs = ph.a as f64 * len;
+        let changed = d.last_change(col, row, secs, self.origin, self.drawn_flip)?;
+        // Tijd in de tekening terug naar de klok: één doorloop duurt `duration` (of een cyclus).
+        let period = if self.is_long() { self.cycle.max(1e-3) } else { self.duration.max(1e-3) };
+        Some(now - (secs - changed) / len * period)
+    }
+
     /// Colour of this effect at grid position (column, row from the top).
     pub fn sample(&self, col: f32, row: f32, now: f64) -> Rgb {
         let Some(ph) = self.phase(now) else { return Rgb::BLACK };
