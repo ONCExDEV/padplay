@@ -505,6 +505,7 @@ fn publish(stage: &Path, final_dir: &Path, backup: &Path, rename: &dyn Fn(&Path,
     if had_previous {
         let _ = std::fs::remove_dir_all(backup);
     }
+    store::changed();
     Ok(())
 }
 
@@ -721,6 +722,26 @@ mod tests {
     /// Achtergebleven tijdelijke mappen en back-ups in de bibliotheek.
     fn leftovers(lib: &Path) -> Vec<String> {
         std::fs::read_dir(lib).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect()
+    }
+
+    /// Handmatig: een echt project (PADPLAY_SRC) omzetten in een tijdelijke bibliotheek en tellen
+    /// wat er aan licht in zit. Leest de bron alleen.
+    #[test]
+    #[ignore]
+    fn real_project_lights() {
+        let Ok(src) = std::env::var("PADPLAY_SRC") else { return };
+        let w = Work::new("real-lights");
+        let out = import(Path::new(&src), &w.lib());
+        let p = project(&w.lib(), &out.id);
+        let events: usize = p.lights.iter().map(|c| c.events.len()).sum();
+        println!("{}: {} lichtclips, {} lichtgebeurtenissen", p.meta.title, p.lights.len(), events);
+        for d in &p.report.devices {
+            if d.name.contains("Apollo") {
+                println!("  {} · {:?} · {}", d.name, d.support, d.note);
+            }
+        }
+        let presets = crate::project::light_presets::from_project(&p, &mut std::collections::HashSet::new());
+        println!("  {} presets, {} met randlicht", presets.iter().filter(|l| l.listed).count(), presets.iter().filter(|l| l.edge.is_some()).count());
     }
 
     #[test]

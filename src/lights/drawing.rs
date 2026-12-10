@@ -347,10 +347,31 @@ pub fn register(d: &Drawing) {
     }
 }
 
+/// Nummers van tekeningen die uit een cover komen: die kopie gaat voor.
+fn cover_ids() -> &'static RwLock<std::collections::HashSet<u32>> {
+    static R: OnceLock<RwLock<std::collections::HashSet<u32>>> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// De tekeningen van een cover bekend maken. Die kopieën gaan voor op lichten uit de
+/// projectbibliotheek met hetzelfde nummer (zie [`register_library`]).
 pub fn register_all(list: &[Drawing]) {
+    if let Ok(mut ids) = cover_ids().write() {
+        ids.extend(list.iter().map(|d| d.id));
+    }
     for d in list {
         register(d);
     }
+}
+
+/// Een licht uit de projectbibliotheek bekend maken, behalve als een cover al een eigen kopie met
+/// dit nummer heeft: na opnieuw omzetten kan hetzelfde nummer een andere clip zijn, en dan zou
+/// een pad opeens een ander (of geen) licht tonen.
+pub fn register_library(d: &Drawing) {
+    if cover_ids().read().is_ok_and(|ids| ids.contains(&d.id)) {
+        return;
+    }
+    register(d);
 }
 
 pub fn get(id: u32) -> Option<Arc<Drawing>> {
@@ -363,6 +384,21 @@ pub fn get(id: u32) -> Option<Arc<Drawing>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_copy_wins_over_a_library_light_with_the_same_number() {
+        let mut cover = two_frames();
+        cover.id = 0x7123_4567;
+        register_all(std::slice::from_ref(&cover));
+        let mut other = Drawing::new("ander licht");
+        other.id = cover.id;
+        register_library(&other);
+        assert_eq!(get(cover.id).unwrap().frames, cover.frames, "de kopie uit de cover blijft");
+        let mut fresh = Drawing::new("nieuw");
+        fresh.id = 0x7123_4568;
+        register_library(&fresh);
+        assert!(get(fresh.id).is_some(), "andere lichten uit de bibliotheek komen er gewoon bij");
+    }
 
     fn two_frames() -> Drawing {
         let mut d = Drawing::new("test");

@@ -76,15 +76,31 @@ pub fn load(id: &str) -> anyhow::Result<Project> {
     Ok(p)
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Telt op bij elk opgeslagen of verwijderd project: wie een lijst van de projecten bijhoudt
+/// (zoals de lichtpresets uit projecten), weet zo dat hij die opnieuw moet inlezen.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Een project is op zijn plek gezet (na een import).
+pub fn changed() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `project.json` en `summary.json` schrijven in `dir`.
 pub fn write(dir: &std::path::Path, p: &Project) -> anyhow::Result<()> {
     crate::util::save_json(&dir.join("project.json"), p)?;
     crate::util::save_json(&dir.join("summary.json"), &Summary::of(p))?;
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
 pub fn delete(id: &str) -> anyhow::Result<()> {
-    delete_at(&root(), id)
+    let r = delete_at(&root(), id);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    r
 }
 
 fn delete_at(root: &std::path::Path, id: &str) -> anyhow::Result<()> {

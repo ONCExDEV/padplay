@@ -160,9 +160,9 @@ pub fn collect_library() -> Vec<ProjectLight> {
         out.extend(from_project(&p, &mut seen));
     }
     for l in &out {
-        crate::lights::drawing::register(&l.drawing);
+        crate::lights::drawing::register_library(&l.drawing);
         if let Some(e) = &l.edge {
-            crate::lights::drawing::register(e);
+            crate::lights::drawing::register_library(e);
         }
     }
     out

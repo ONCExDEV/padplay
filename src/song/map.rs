@@ -234,6 +234,21 @@ pub struct SongMap {
     /// Waar de laatst toegepaste opname eindigt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_until: Option<f64>,
+    /// Lichten van knoppen waar (even) geen stukje meer op staat, bv. na opnieuw opnemen of een
+    /// stukje verplaatsen. Komt er weer een stukje zonder licht op die knop, dan krijgt hij ze terug:
+    /// lichten horen bij de knop, niet bij het stukje.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_lights: Vec<KeptLights>,
+}
+
+/// Bewaarde lichten van een knop (pagina + pad) zonder stukje.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptLights {
+    pub page: u8,
+    pub pad: Pad,
+    pub lights: Vec<LightFx>,
+    #[serde(default, skip_serializing_if = "LayerOrder::is_together")]
+    pub order: LayerOrder,
 }
 
 impl SongMap {
@@ -252,7 +267,8 @@ impl SongMap {
     /// `library` = de eigen tekeningen (nieuwste versie wint).
     pub fn keep_drawings(&mut self, library: &[crate::lights::drawing::Drawing]) {
         use crate::lights::Shape;
-        let pads = self.groups.iter().flat_map(|g| g.lights.iter()).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing);
+        let pads =
+            self.groups.iter().flat_map(|g| g.lights.iter()).chain(self.kept_lights.iter().flat_map(|k| k.lights.iter())).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing);
         // Getekend randlicht gaat ook mee.
         let edges = self.edge.looks.iter().filter(|(_, l)| l.anim == crate::lights::edge::EdgeAnim::Drawn && l.drawing != 0).map(|(_, l)| l.drawing);
         let used: std::collections::BTreeSet<u32> = pads.chain(edges).collect();
@@ -565,12 +581,38 @@ impl SongMap {
             if used[g] {
                 remap[g] = new_groups.len();
                 new_groups.push(grp.clone());
+            } else if grp.placed() && !grp.lights.is_empty() {
+                // De lichten van deze knop niet kwijtraken.
+                self.kept_lights.retain(|k| !(k.page == grp.page && k.pad == grp.pad));
+                self.kept_lights.push(KeptLights { page: grp.page, pad: grp.pad, lights: grp.lights.clone(), order: grp.light_order });
             }
         }
         for s in self.slices.iter_mut() {
             s.group = remap[s.group];
         }
         self.groups = new_groups;
+        self.restore_kept_lights();
+    }
+
+    /// Knoppen die weer een stukje hebben maar nog geen licht: hun bewaarde lichten terug.
+    /// Geeft het aantal knoppen dat zijn lichten terugkreeg.
+    pub fn restore_kept_lights(&mut self) -> usize {
+        if self.kept_lights.is_empty() {
+            return 0;
+        }
+        let mut n = 0;
+        for g in self.groups.iter_mut().filter(|g| g.placed() && g.lights.is_empty()) {
+            if let Some(i) = self.kept_lights.iter().position(|k| k.page == g.page && k.pad == g.pad) {
+                let k = self.kept_lights.remove(i);
+                g.lights = k.lights;
+                g.light_order = k.order;
+                n += 1;
+            }
+        }
+        // Een knop die zelf al nieuwe lichten heeft, houdt die.
+        let groups = &self.groups;
+        self.kept_lights.retain(|k| !groups.iter().any(|g| g.placed() && g.page == k.page && g.pad == k.pad));
+        n
     }
 
     /// Drumkit erbij zetten (of weghalen) zonder de eigen indeling kwijt te raken: pads die in de
@@ -1195,7 +1237,21 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         s.group = group_of_key[k];
     }
     let pages = groups.iter().map(|g| g.page + 1).max().unwrap_or(1);
-    SongMap { version: MAP_VERSION, difficulty, slices, groups, pages, edited: false, label_colors, style, kit, edge: Default::default(), drawings: Vec::new(), recorded_until: None }
+    SongMap {
+        version: MAP_VERSION,
+        difficulty,
+        slices,
+        groups,
+        pages,
+        edited: false,
+        label_colors,
+        style,
+        kit,
+        edge: Default::default(),
+        drawings: Vec::new(),
+        recorded_until: None,
+        kept_lights: Vec::new(),
+    }
 }
 
 /// Automatische keuze van een lichteffect: rustig bij zachte delen, groot bij refreinen.
@@ -1384,6 +1440,35 @@ mod tests {
 
     fn song() -> Analysis {
         analysis::analyze(&analysis::tests::synth_song(120.0, 32, 22050))
+    }
+
+    #[test]
+    fn a_button_keeps_its_lights_when_its_pad_empties_and_gets_them_back() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let g = m.slices[0].group;
+        let (page, pad) = (m.groups[g].page, m.groups[g].pad);
+        let fx = vec![crate::lights::LightFx::drawn(77)];
+        m.groups[g].lights = fx.clone();
+        // Alle stukjes van deze knop naar een andere pad (zoals bij opnieuw opnemen).
+        let other = m.slices.iter().map(|s| s.group).find(|&o| o != g).unwrap();
+        for s in m.slices.iter_mut().filter(|s| s.group == g) {
+            s.group = other;
+        }
+        m.remove_unused_groups();
+        assert!(m.group_at(page, pad).is_none(), "de knop is leeg");
+        assert_eq!(m.kept_lights.len(), 1, "maar zijn lichten zijn bewaard");
+        // Er komt weer een stukje op die knop, nog zonder licht: de lichten komen terug.
+        m.groups.push(Group { page, pad, color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0 });
+        m.slices[0].group = m.groups.len() - 1;
+        assert_eq!(m.restore_kept_lights(), 1);
+        assert_eq!(m.groups[m.group_at(page, pad).unwrap()].lights, fx);
+        assert!(m.kept_lights.is_empty());
+        // De tekening van bewaarde lichten blijft in de cover.
+        m.kept_lights.push(KeptLights { page: 9, pad, lights: fx.clone(), order: LayerOrder::default() });
+        let d = crate::lights::drawing::Drawing { id: 77, ..crate::lights::drawing::Drawing::new("x") };
+        m.keep_drawings(std::slice::from_ref(&d));
+        assert!(m.drawings.iter().any(|x| x.id == 77));
     }
 
     #[test]
