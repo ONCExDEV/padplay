@@ -374,6 +374,10 @@ pub fn fade_level(dt: f64, approach: f64) -> f32 {
 
 /// Hoe lang een drumklap van tevoren oplicht.
 const KIT_APPROACH: f64 = 0.7;
+/// Zo lang (s) loopt een stukje door na zijn eind, zodat een iets te late druk geen stilte geeft.
+const SEAM_OVERHANG: f64 = 0.15;
+/// Zo ver (s) mag een druk naast het naadpunt liggen om de muziek gewoon door te laten lopen.
+const SEAM_JOIN: f64 = 0.15;
 
 pub struct Game {
     pub mode: Mode,
@@ -914,17 +918,25 @@ impl Game {
     }
 
     fn play_slice(&mut self, i: usize, now: f64, choke: bool) {
-        self.play_slices(i, i, now, choke);
+        self.play_slices(i, i, now, choke, false);
     }
 
     /// Stukjes `i..=last` als één doorlopende stem (zonder naden tussen de stukjes).
-    fn play_slices(&mut self, i: usize, last: usize, now: f64, choke: bool) {
+    ///
+    /// `seamless` (het liedje na elkaar spelen): het stukje loopt iets langer door dan zijn eind
+    /// ([`SEAM_OVERHANG`]), en een volgende druk die net te vroeg of te laat komt laat de muziek
+    /// gewoon doorlopen ([`SEAM_JOIN`]). Zo hoor je geen hakjes als je net naast de maat drukt.
+    fn play_slices(&mut self, i: usize, last: usize, now: f64, choke: bool, seamless: bool) {
         let slot = self.melody_slot();
         let Some(s) = &self.song else { return };
-        let (start, end) = (s.map.slices[i].start, s.map.slices[last.max(i)].end);
+        let (start, mut end) = (s.map.slices[i].start, s.map.slices[last.max(i)].end);
+        if seamless {
+            end = (end + SEAM_OVERHANG).min(s.analysis.duration);
+        }
         let o = self.audio.as_ref().map(|a| {
             let (st, en) = a.frames(start, end);
-            PlayOpts { slot, ..PlayOpts::song(st, en, choke) }
+            let join = if seamless { (SEAM_JOIN * f64::from(a.sample_rate)) as u32 } else { 0 };
+            PlayOpts { slot, join, ..PlayOpts::song(st, en, choke) }
         });
         if let Some(o) = o {
             self.emit(o);
@@ -1188,7 +1200,7 @@ impl Game {
             self.anchor = Some((exp, slice.start));
         } else {
             let last = self.auto_run_end(i);
-            self.play_slices(i, last, now, true);
+            self.play_slices(i, last, now, true, true);
             self.anchor = Some((now, slice.start));
         }
         self.played_until = slice.end;
