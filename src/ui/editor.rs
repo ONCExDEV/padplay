@@ -515,8 +515,44 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         drawing_recolor,
         anchor,
         edge_anim,
-        edge_low
+        edge_low,
+        spill
     );
+    // Elk veld van een laag moet hierboven staan: anders springt een schakelaar in de inspector
+    // terug (zo ging het met "Ook op de randknoppen"). Een nieuw veld zonder plek hier geeft een
+    // compileerfout.
+    let LightFx {
+        shape: _,
+        palette: _,
+        color: _,
+        color2: _,
+        direction: _,
+        speed: _,
+        size: _,
+        brightness: _,
+        length: _,
+        neon: _,
+        stops: _,
+        hard: _,
+        color_speed: _,
+        delay: _,
+        fade_in: _,
+        fade_out: _,
+        pulse_rate: _,
+        pulse_depth: _,
+        flicker: _,
+        saturation: _,
+        hue_drift: _,
+        latch: _,
+        drawing: _,
+        drawing_grid_color: _,
+        drawing_edge_color: _,
+        drawing_recolor: _,
+        anchor: _,
+        edge_anim: _,
+        edge_low: _,
+        spill: _,
+    } = *after;
 }
 
 /// Felle neonkleuren voor het snelmenu.
@@ -3769,6 +3805,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_a_layer_onto_the_edge_buttons_sticks() {
+        let before = LightFx::new(Shape::Glow, Rgb::WHITE);
+        let after = LightFx { spill: true, ..before };
+        let mut target = before;
+        apply_diff(&before, &after, &mut target);
+        assert!(target.spill, "'Ook op de randknoppen' blijft aan");
+        let mut back = after;
+        apply_diff(&after, &before, &mut back);
+        assert!(!back.spill, "en weer uit");
+    }
 
     #[test]
     fn studio_press_follows_the_song_order_like_playing() {
