@@ -14,8 +14,10 @@ use std::sync::atomic::Ordering;
 /// De hoofdonderdelen in de bovenbalk. Instellingen zit rechts achter het tandwiel.
 const MAIN_TABS: [(Tab, &str); 4] = [(Tab::Library, "Bibliotheek"), (Tab::Play, "Spelen"), (Tab::Studio, "Studio"), (Tab::Projects, "Projecten")];
 
-/// Breedte van de browserkolom.
+/// Standaardbreedte van de browserkolom (zelf te verschuiven tussen MIN en MAX).
 pub const BROWSER_W: f32 = 232.0;
+pub const BROWSER_MIN: f32 = 190.0;
+pub const BROWSER_MAX: f32 = 720.0;
 
 impl App {
     /// Bovenbalk: merk, onderdelen, het geladen liedje met zijn cover en rechts afspelen en status.

@@ -1486,7 +1486,7 @@ impl App {
         let side_min = 240.0;
         // Ruimte onder de Launchpad voor de paginaknoppen.
         let below_grid = 56.0;
-        let timeline_h = super::light_timeline::HEIGHT;
+        let timeline_h = self.timeline_height(ui.ctx());
         let grid = (avail.y - timeline_h - gap - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(220.0, 560.0);
         let top_h = (avail.y - timeline_h - gap).max(grid + below_grid);
         let side_w = ((avail.x - grid - 2.0 * gap) / 2.0).max(side_min);

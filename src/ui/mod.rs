@@ -1157,17 +1157,38 @@ impl eframe::App for App {
         // Browser links (vloeiend in- en uitklappen); op een smal venster automatisch dicht.
         let narrow = ctx.content_rect().width() < 1000.0;
         let want = self.has_browser() && !self.cfg.browser_hidden && !narrow;
-        let bw = ctx.animate_value_with_time(egui::Id::unique("browser_w"), if want { shell::BROWSER_W } else { 0.0 }, 0.16);
+        // Breedte: zelf te verschuiven aan de rechterrand (onthouden); in- en uitklappen animeert.
+        let full_w = self.cfg.browser_w.clamp(shell::BROWSER_MIN, shell::BROWSER_MAX.min(ctx.content_rect().width() * 0.5));
+        let open_t = ctx.animate_bool_with_time(egui::Id::unique("browser_open"), want, 0.16);
+        let bw = full_w * open_t;
         if bw > 1.0 {
-            egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(true).frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(8, 8))).show(
-                ui,
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    if bw > shell::BROWSER_W * 0.6 {
-                        self.browser(ui);
-                    }
-                },
-            );
+            let resp =
+                egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(true).frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(8, 8))).show(
+                    ui,
+                    |ui| {
+                        ui.set_clip_rect(ui.max_rect());
+                        if open_t > 0.6 {
+                            self.browser(ui);
+                        }
+                    },
+                );
+            // Greep op de rand: slepen = breder of smaller, dubbelklik = standaardbreedte.
+            if open_t >= 1.0 {
+                let edge = resp.response.rect;
+                let grip = egui::Rect::from_x_y_ranges(edge.right() - 3.0..=edge.right() + 3.0, edge.y_range());
+                let g = ui.interact(grip, egui::Id::unique("browser_grip"), egui::Sense::click_and_drag());
+                if g.hovered() || g.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().line_segment([grip.center_top(), grip.center_bottom()], Stroke::new(2.0, theme::ACCENT()));
+                }
+                if g.dragged() {
+                    self.cfg.browser_w = (full_w + g.drag_delta().x).clamp(shell::BROWSER_MIN, shell::BROWSER_MAX);
+                }
+                if g.double_clicked() {
+                    self.cfg.browser_w = shell::BROWSER_W;
+                }
+                g.on_hover_text("Slepen om breder of smaller te maken · dubbelklik = standaard");
+            }
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
             if self.tab != Tab::Studio {

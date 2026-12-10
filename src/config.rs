@@ -172,6 +172,10 @@ pub struct Config {
     pub ui_scale: f32,
     /// Browserkolom links ingeklapt.
     pub browser_hidden: bool,
+    /// Breedte van de browserkolom (verschuifbaar, onthouden).
+    pub browser_w: f32,
+    /// Lichttijdlijn in de Studio ingeklapt.
+    pub timeline_hidden: bool,
 }
 
 /// Stand van een zijpaneel: eigen breedte (`None` = standaardbreedte) en open of ingeklapt.
@@ -238,6 +242,8 @@ impl Default for Config {
             library_grid: true,
             ui_scale: 1.0,
             browser_hidden: false,
+            browser_w: 232.0,
+            timeline_hidden: false,
         }
     }
 }
