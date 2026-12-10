@@ -162,10 +162,21 @@ impl LightEngine {
 
     /// Start all layers of a pad at once (counts as one press).
     pub fn trigger_layers(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32) {
-        self.trigger_ordered(layers, pad, now, intensity, LayerOrder::Together);
+        self.start_layers(layers, pad, now, intensity, LayerOrder::Together);
+        self.presses = self.presses.wrapping_add(1);
     }
 
+    /// Een druk op een pad van het liedje (ook zonder eigen licht). Een pad zonder blijvende lagen
+    /// beëindigt de blijvende lichten van groep 1 ("Tot de volgende pad"), met hun uitfade. Groepen
+    /// 2–8 blijven staan tot een pad met hetzelfde groepnummer: zo kan een achtergrondlicht blijven.
     pub fn trigger_ordered(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32, order: LayerOrder) {
+        if !layers.iter().any(LightFx::latched) {
+            self.pending_latches[1] = None;
+            for e in self.effects.iter_mut().filter(|e| e.fx.latch == 1) {
+                e.release(now);
+            }
+            self.effects.retain(|e| e.fx.latch != 1 || e.alive(now));
+        }
         self.start_layers(layers, pad, now, intensity, order);
         self.presses = self.presses.wrapping_add(1);
     }
@@ -501,6 +512,34 @@ mod tests {
         le.render(&mut f, 13.0, None);
         assert!((0..8).all(|c| !f.get(Pad::grid(c, 7)).is_off()), "de equalizer loopt nog op 13 s");
         assert!(le.effects.iter().any(|e| e.fx.shape == Shape::Equalizer));
+    }
+
+    #[test]
+    fn until_the_next_pad_also_ends_on_a_pad_without_lights_with_its_fade() {
+        let mut le = LightEngine::new();
+        le.settings.background = false;
+        let red = LightFx { latch: 1, fade_out: 1.0, ..LightFx::new(Shape::Dot, Rgb::RED) };
+        let bg = LightFx { latch: 2, ..LightFx::new(Shape::Dot, Rgb::GREEN) };
+        le.trigger_ordered(&[red], Pad::grid(0, 0), 0.0, 1.0, LayerOrder::Together);
+        le.trigger_ordered(&[bg], Pad::grid(7, 7), 0.0, 1.0, LayerOrder::Together);
+        // Volgende pad zonder licht (of zonder 'blijven'): rood dooft uit, groen (groep 2) blijft.
+        le.trigger_ordered(&[], Pad::grid(3, 3), 10.0, 1.0, LayerOrder::Together);
+        let mut f = Frame::default();
+        le.render(&mut f, 10.5, None);
+        let r = f.get(Pad::grid(0, 0));
+        assert!(!r.is_off() && r.r < 250, "halverwege de uitfade: {r:?}");
+        let mut f = Frame::default();
+        le.render(&mut f, 11.2, None);
+        assert!(f.get(Pad::grid(0, 0)).is_off(), "na de uitfade uit");
+        assert!(!f.get(Pad::grid(7, 7)).is_off(), "groep 2 blijft staan");
+        // Drumpads (trigger_layers) laten het licht staan.
+        let mut le = LightEngine::new();
+        le.settings.background = false;
+        le.trigger_ordered(&[red], Pad::grid(0, 0), 0.0, 1.0, LayerOrder::Together);
+        le.trigger_layers(&[], Pad::grid(3, 3), 5.0, 1.0);
+        let mut f = Frame::default();
+        le.render(&mut f, 9.0, None);
+        assert!(!f.get(Pad::grid(0, 0)).is_off());
     }
 
     #[test]

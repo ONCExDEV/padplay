@@ -807,7 +807,7 @@ pub(super) fn stay_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
             }
             changed = true;
         }
-        if theme::pill(ui, "Tot de volgende pad", mode == Mode::Next).on_hover_text("Het licht blijft tot je een volgende pad (in dezelfde groep) indrukt").clicked() && mode != Mode::Next {
+        if theme::pill(ui, "Tot de volgende pad", mode == Mode::Next).on_hover_text("Het licht blijft tot je een andere pad indrukt en dooft dan uit").clicked() && mode != Mode::Next {
             fx.latch = 1;
             changed = true;
         }
@@ -837,7 +837,7 @@ pub(super) fn latch_picker(ui: &mut egui::Ui, latch: &mut u8) -> bool {
         ui.label(theme::overline("Blijven tot de volgende"));
         theme::info(
             ui,
-            "Het licht blijft doorgaan tot de volgende druk in dezelfde groep. Heeft het volgende effect een wachttijd, dan neemt het bij de start over. Uitdoven geldt vanaf die overname.\nGebruik verschillende groepen voor lichten die tegelijk mogen blijven staan.",
+            "Groep 1: het licht blijft tot je een andere pad indrukt (ook een pad zonder licht), en dooft dan uit met de uitdoof-tijd.\nGroep 2–8: blijft staan tot een pad met een blijvend licht in dezelfde groep. Zo kan bv. een achtergrondlicht blijven terwijl groep 1 wisselt.",
         );
     });
     ui.horizontal_wrapped(|ui| {

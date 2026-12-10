@@ -284,7 +284,7 @@ impl App {
             .context_menu(|ui| {
                 let mut f = *fx;
                 let mut latch = f.latched();
-                if ui.checkbox(&mut latch, "Blijft tot de volgende druk").on_hover_text("Het licht blijft branden tot je een andere pad met 'blijven' indrukt").changed() {
+                if ui.checkbox(&mut latch, "Blijft tot de volgende druk").on_hover_text("Het licht blijft branden tot je een andere pad indrukt, en dooft dan uit").changed() {
                     f.latch = if latch { 1 } else { 0 };
                     menu_fx = Some(f);
                 }
