@@ -91,6 +91,9 @@ fn project_light_lists(cache: &mut Option<ProjectLights>) -> Option<fx_search::P
     Some((lights, project_edge_names(cache).unwrap_or_default()))
 }
 
+/// Zo lang (s) na de vorige druk speelt dezelfde pad in de Studio zijn volgende stukje.
+const STUDIO_CYCLE_RESET: f64 = 8.0;
+
 pub struct EditorState {
     pub sub: StudioTab,
     pub page: u8,
@@ -103,6 +106,9 @@ pub struct EditorState {
     pub(super) edge_presses: [f64; crate::lights::edge::EDGE_COUNT],
     /// Wanneer elke pad in de Studio het laatst is aangeklikt (randlicht dat op een druk start).
     pub(super) pad_presses: [f64; 64],
+    /// Laatst gespeelde stukje per druk in de Studio: (groep, hoeveelste stukje, tijd). Een pad met
+    /// meer stukjes speelt bij elke druk het volgende, zoals bij het spelen.
+    press_cycle: Option<(usize, usize, f64)>,
     pub(super) layer: usize,
     /// Gekozen lagen in de lagenlijst (Ctrl/Shift+klik); bevat altijd `layer`.
     layer_sel: Vec<usize>,
@@ -172,6 +178,7 @@ impl Default for EditorState {
             sel_edges: Vec::new(),
             edge_presses: [f64::NEG_INFINITY; crate::lights::edge::EDGE_COUNT],
             pad_presses: [f64::NEG_INFINITY; 64],
+            press_cycle: None,
             layer: 0,
             layer_sel: Vec::new(),
             filter: PresetFilter::All,
@@ -1579,7 +1586,14 @@ impl App {
         }
         let Some(g) = s.map.group_at(self.editor.page, pad) else { return };
         let group = &s.map.groups[g];
-        let slice = s.map.representative_slice(g).map(|i| (s.map.slices[i].start, s.map.slices[i].end));
+        // Meer stukjes op deze pad: elke druk speelt het volgende (na een pauze weer het eerste).
+        let mine: Vec<usize> = s.map.slices.iter().enumerate().filter(|(_, sl)| sl.group == g).map(|(i, _)| i).collect();
+        let k = match self.editor.press_cycle {
+            Some((pg, pk, at)) if pg == g && now - at < STUDIO_CYCLE_RESET && !mine.is_empty() => (pk + 1) % mine.len(),
+            _ => 0,
+        };
+        self.editor.press_cycle = Some((g, k, now));
+        let slice = mine.get(k).or(mine.first()).map(|&i| (s.map.slices[i].start, s.map.slices[i].end));
         self.editor.fx_engine.trigger_ordered(&group.lights, pad, now, 1.0, group.light_order);
         if let Some((a, b)) = slice {
             self.preview(a, b);

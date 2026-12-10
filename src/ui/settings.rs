@@ -426,13 +426,13 @@ impl App {
             switch(ui, "Indeling op de Launchpad", "Alle pads met een stukje zwak laten branden. Uit = een lege Launchpad: alleen pads met een eigen kleur en je lichteffecten", &mut gs.device_layout);
             switch(
                 ui,
-                "Randlicht op de Launchpad",
-                "Randeffecten, VU-meter en logo op de Launchpad tijdens het spelen. Uit = alleen de bedieningsknoppen (pagina's, modi, afspelen) branden",
+                "Automatische randversiering",
+                "VU-meter en kloppend logo op de Launchpad tijdens het spelen. Je eigen randlicht uit de Studio brandt altijd, ook als dit uit staat",
                 &mut gs.edge_lights,
             );
             switch(ui, "Fout = kort rood", "", &mut gs.show_wrong);
             switch(ui, "Automatisch naar de juiste pagina", "", &mut gs.auto_page);
-            switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook in Jam)", &mut gs.hold_to_play);
+            switch(ui, "Vasthouden = doorspelen", "Houd een pad ingedrukt en het liedje speelt vanzelf door tot je loslaat (ook bij Vrij spelen)", &mut gs.hold_to_play);
             switch(ui, "Snel herhalen", "Nog een keer op de pad van het vorige stukje speelt dat stukje opnieuw, zonder fout", &mut gs.retrigger);
         });
         group(ui, "Kleuren van de aanwijzing", |ui| {
@@ -518,8 +518,8 @@ impl App {
                     self.cfg.buttons = ButtonMap::preset(i);
                 }
             });
-            row(ui, "Voor", "Jam heeft een eigen indeling, zodat je daar kunt loopen", |ui| {
-                if let Some(i) = theme::segmented(ui, &["Speelmodi", "Jam"], jam as usize, &[]) {
+            row(ui, "Voor", "Vrij spelen kan een eigen indeling hebben, zodat je daar kunt loopen", |ui| {
+                if let Some(i) = theme::segmented(ui, &["Speelmodi", "Vrij spelen"], jam as usize, &[]) {
                     jam = i == 1;
                 }
             });
