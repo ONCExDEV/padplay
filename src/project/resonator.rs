@@ -584,6 +584,7 @@ impl Resonator {
             Self::V1(ripple) => ripple.clip(note, bpm, iris),
             Self::V2(sweep) => sweep.clip(note, bpm, iris),
             Self::V30(config) | Self::V301(config) if config.sends_notes() => config.note_clip(note, velocity, bpm, iris),
+            Self::V30(config) | Self::V301(config) if iris.is_some() && config.colour_notes() => config.colour_note_clip(note, bpm, iris),
             _ => None,
         }
     }
@@ -593,6 +594,16 @@ impl Resonator {
         match self {
             Self::V1(_) | Self::V2(_) => true,
             Self::V30(config) | Self::V301(config) => config.sends_notes(),
+        }
+    }
+
+    /// Kan een Iris direct erna de golf kleuren? Ook v3.0/v3.0.1 in de kleurstand (`ColourMode`
+    /// 1, `Time`, zonder lus): `p Colour` stuurt zijn kleurstappen als noten (aanslag = kleur,
+    /// 0 = uit) naar `midiformat`, en de Iris erna gebruikt daarvan alleen aan/uit.
+    pub fn feeds_iris(self) -> bool {
+        match self {
+            Self::V1(_) | Self::V2(_) => true,
+            Self::V30(config) | Self::V301(config) => config.sends_notes() || config.colour_notes(),
         }
     }
 }
@@ -756,6 +767,26 @@ impl SyncedGradient {
     /// erna ze kleurt? Alleen bij `Time`: bij `Hold` hangt de uit-golf aan het loslaten.
     fn sends_notes(self) -> bool {
         self.pass_through && !self.hold
+    }
+
+    /// Kleurstand met `Time` en zonder lus: de kleurstappen per lampje als noten (zie `feeds_iris`).
+    fn colour_notes(self) -> bool {
+        !self.pass_through && !self.hold && !self.looped
+    }
+
+    /// De noten uit `p Colour` (aanslag = kleur, 0 = uit) als clip, gekleurd door een Iris erna.
+    fn colour_note_clip(self, note: u8, bpm: f64, iris: Option<&PaletteSequence>) -> Option<LightClip> {
+        let mut messages: Vec<(u8, u64, u8)> = Vec::new();
+        for (target, on, off) in self.wave(note, bpm) {
+            let timed = self.timed_messages(&on, &off, 127, bpm);
+            let mut starts: Vec<u64> = timed.iter().filter(|m| m.1 != 0).map(|m| m.0).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            let deacts: Vec<u64> = timed.iter().filter(|m| m.1 == 0).map(|m| m.0).collect();
+            self.rounds(&starts, Some(&deacts), u64::MAX, bpm, &mut |t, color| messages.push((target, t, color)));
+        }
+        messages.sort_by_key(|m| (m.1, m.2 != 0, m.0));
+        self.note_render(format!("{} {note}", self.title()), messages, bpm, iris)
     }
 
     /// Aantal stappen voor een golf vanaf `origin`. Met AutoStep (`p GetDistanceFromEdge`): het
@@ -1378,6 +1409,27 @@ mod tests {
         assert_eq!(lit.keys().copied().collect::<Vec<_>>(), vec![(4, 4), (5, 4), (6, 4), (7, 4), (8, 4)]);
         let edges = starts(&SyncedGradient { edges: true, ..right }.make_clips(n(4, 4), 127, 120.0)[0]);
         assert_eq!(edges.get(&(9, 4)), Some(&50), "met LPEdges ook de rechterrandknop");
+    }
+
+    #[test]
+    fn an_iris_colors_the_wave_of_a_v3_in_colour_mode() {
+        // `ColourMode` 1, Time, geen lus: de kleurstappen gaan als noten naar de Iris erna.
+        let g = SyncedGradient { directions: 0b10, ..gradient() };
+        let r = Resonator::V30(g);
+        assert!(!r.sends_notes(), "geen doorgeefstand");
+        assert!(r.feeds_iris(), "maar wel noten voor een Iris");
+        let iris = PaletteSequence { colors: vec![21, 45], interval: super::super::model::Delay::Ms(1000.0), repeat_while_held: false };
+        let clip = r.note_clip(n(4, 4), 127, 120.0, Some(&iris)).expect("Iris kleurt de golf");
+        let colors: std::collections::BTreeSet<u8> = clip.events.iter().map(|e| e.color).filter(|&c| c != 0).collect();
+        assert!(colors.contains(&21), "kleur van de Iris: {colors:?}");
+        assert!(!colors.contains(&5) && !colors.contains(&9), "niet de eigen kleuren van de Resonator: {colors:?}");
+        // Dezelfde lampjes als de golf zelf.
+        let wave: std::collections::BTreeSet<u8> = r.make_clips(n(4, 4), 127, 120.0)[0].events.iter().map(|e| e.note).collect();
+        let lit: std::collections::BTreeSet<u8> = clip.events.iter().map(|e| e.note).collect();
+        assert_eq!(wave, lit);
+        // Met lus of Hold: geen noten voor een Iris.
+        assert!(!Resonator::V30(SyncedGradient { looped: true, ..g }).feeds_iris());
+        assert!(!Resonator::V30(SyncedGradient { hold: true, ..g }).feeds_iris());
     }
 
     #[test]

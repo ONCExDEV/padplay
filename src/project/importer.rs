@@ -736,8 +736,17 @@ mod tests {
         let events: usize = p.lights.iter().map(|c| c.events.len()).sum();
         println!("{}: {} lichtclips, {} lichtgebeurtenissen", p.meta.title, p.lights.len(), events);
         for d in &p.report.devices {
-            if d.name.contains("Apollo") {
+            if d.name.contains("Apollo")
+                || d.name.contains("Iris")
+                || d.name.contains("Resonator")
+                || matches!(d.support, crate::project::model::Support::Unsupported | crate::project::model::Support::Unknown)
+            {
                 println!("  {} · {:?} · {}", d.name, d.support, d.note);
+            }
+        }
+        for area in &p.report.areas {
+            if area.name.contains("RGB") {
+                println!("  {} · {:?} · {}", area.name, area.level, area.detail);
             }
         }
         let presets = crate::project::light_presets::from_project(&p, &mut std::collections::HashSet::new());
