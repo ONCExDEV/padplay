@@ -43,7 +43,7 @@ pub enum Mode {
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Play => "Spelen",
+            Mode::Play => "Lege Launchpad",
             Mode::Learn => "Leren",
             Mode::Autoplay => "Automatisch",
         }

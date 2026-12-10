@@ -151,7 +151,7 @@ impl App {
             Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Play => self.game.song.is_some(),
             Tab::Studio => self.game.song.is_some() && self.editor.sub == super::editor::StudioTab::Light,
-            Tab::Projects => false,
+            Tab::Projects => true,
         }
     }
 
@@ -162,7 +162,7 @@ impl App {
             Tab::Play => self.play_browser(ui),
             Tab::Studio => self.studio_browser(ui),
             Tab::Settings => self.settings_browser(ui),
-            Tab::Projects => {}
+            Tab::Projects => self.projects_browser(ui),
         }
     }
 

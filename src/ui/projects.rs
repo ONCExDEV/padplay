@@ -385,6 +385,86 @@ impl App {
         self.projects.sent_learn = None;
         self.projects.show_diag = false;
         self.tab = Tab::Projects;
+        // Laatst geopend bovenaan in de browser.
+        self.cfg.recent_projects.retain(|r| r != id);
+        self.cfg.recent_projects.insert(0, id.to_string());
+        self.cfg.recent_projects.truncate(6);
+    }
+
+    /// Browserkolom: snel een project openen of wisselen, ook terwijl er een speelt.
+    pub(super) fn projects_browser(&mut self, ui: &mut egui::Ui) {
+        if self.projects.list.is_none() {
+            self.projects.list = Some(store::list());
+        }
+        let list = self.projects.list.clone().unwrap_or_default();
+        let busy = self.projects.import.is_some() || self.projects.deleting.is_some();
+        ui.horizontal(|ui| {
+            theme::browser_heading(ui, "Projecten");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if theme::icon_button(ui, icon::IMPORT, "Project importeren (ZIP, map, .als, UniPack, Apollo)").clicked()
+                        && let Some(files) = rfd::FileDialog::new().set_title("Launchpad-projecten importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_files()
+                    {
+                        self.import_projects(files);
+                    }
+                });
+            });
+        });
+        theme::search_field(ui, &mut self.projects.search, "Zoek een project");
+        ui.add_space(6.0);
+        let open_id = self.projects.open_id.clone().filter(|_| self.projects.player.is_some());
+        let mut open: Option<String> = None;
+        let row = |ui: &mut egui::Ui, s: &Summary, fav: bool, open: &mut Option<String>| {
+            let font = egui::FontId::proportional(13.0);
+            let w = ui.available_width() - 44.0;
+            let title = super::library::fit(ui, &s.meta.title, &font, w);
+            let ic = if !s.status.can_play() {
+                icon::WARNING
+            } else if fav {
+                icon::STAR_FILL
+            } else {
+                icon::MUSIC
+            };
+            let r = theme::browser_row(ui, ic, &title, None, open_id.as_deref() == Some(s.id.as_str()));
+            let r = r.on_hover_text(format!("{}\n{} · {:.0} BPM · {}", s.meta.title, s.meta.source, s.bpm, s.status.label()));
+            if r.clicked() && s.status.can_play() {
+                *open = Some(s.id.clone());
+            }
+        };
+        let query = self.projects.search.trim().to_lowercase();
+        egui::ScrollArea::vertical().id_salt("projects_browser").auto_shrink([false, false]).show(ui, |ui| {
+            if query.is_empty() {
+                let recent: Vec<&Summary> = self.cfg.recent_projects.iter().filter_map(|id| list.iter().find(|s| s.id == *id)).collect();
+                if !recent.is_empty() {
+                    theme::browser_heading(ui, "Recent");
+                    for s in recent {
+                        row(ui, s, self.cfg.is_project_favorite(&s.id), &mut open);
+                    }
+                    ui.add_space(6.0);
+                }
+                let favs: Vec<&Summary> = list.iter().filter(|s| self.cfg.is_project_favorite(&s.id)).collect();
+                if !favs.is_empty() {
+                    theme::browser_heading(ui, "Favorieten");
+                    for s in favs {
+                        row(ui, s, true, &mut open);
+                    }
+                    ui.add_space(6.0);
+                }
+            }
+            let visible = visible_projects(&list, &self.projects.search, &self.cfg.project_favorites, false);
+            theme::browser_heading(ui, &format!("Alle projecten · {}", visible.len()));
+            for i in visible {
+                let s = &list[i];
+                row(ui, s, self.cfg.is_project_favorite(&s.id), &mut open);
+            }
+            if list.is_empty() {
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(theme::small_label("Nog geen projecten. Importeer er een met de knop hierboven, of sleep een bestand in het venster.")).wrap());
+            }
+        });
+        if let Some(id) = open {
+            self.open_project(&id);
+        }
     }
 
     fn close_player(&mut self) {
@@ -430,25 +510,39 @@ impl App {
                 if theme::primary_button(ui, icon::IMPORT, "Project importeren").on_hover_text("ZIP of .als van een Launchpad-project; meerdere tegelijk kiezen kan").clicked() {
                     pick_file = true;
                 }
-                if theme::button(ui, icon::FOLDER, "Map").on_hover_text("Een uitgepakte projectmap").clicked() {
-                    pick_dir = true;
-                }
             });
-            if theme::button(ui, icon::GRID, "Hardwaretest").on_hover_text("Knoppen en kleuren van je Launchpad controleren").clicked() {
-                hw = true;
-            }
-        });
-        if !list.is_empty() {
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    refresh = theme::button(ui, icon::SYNC, "Alles opnieuw omzetten").on_hover_text("Gebruik je originele bestanden met de huidige PadPlay-omzetter").clicked();
-                    if theme::button(ui, icon::DELETE, "Alles verwijderen").clicked() {
-                        self.projects.confirm_delete_all = true;
+            // Minder vaak nodig: in het menu.
+            let mut delete_all = false;
+            ui.menu_button(egui::RichText::new(icon::MORE).size(15.0), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if ui.button(theme::icon_text(icon::FOLDER, "Uitgepakte projectmap importeren")).clicked() {
+                        pick_dir = true;
+                        ui.close();
+                    }
+                    if !list.is_empty() {
+                        if ui.button(theme::icon_text(icon::SYNC, "Alles opnieuw omzetten")).on_hover_text("Gebruik je originele bestanden met de huidige PadPlay-omzetter").clicked() {
+                            refresh = true;
+                            ui.close();
+                        }
+                        if ui.button(theme::icon_text(icon::DELETE, "Alles verwijderen")).clicked() {
+                            delete_all = true;
+                            ui.close();
+                        }
                     }
                 });
-            });
-            ui.add_space(10.0);
-        }
+                ui.separator();
+                if ui.button(theme::icon_text(icon::GRID, "Hardwaretest")).on_hover_text("Knoppen en kleuren van je Launchpad controleren").clicked() {
+                    hw = true;
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Meer");
+            if delete_all {
+                self.projects.confirm_delete_all = true;
+            }
+        });
+        ui.add_space(4.0);
         if self.projects.confirm_delete_all {
             let mut confirm = false;
             let mut cancel = false;
@@ -740,11 +834,11 @@ impl App {
             };
             ui.add_enabled_ui(ready, |ui| {
                 let tips = [
-                    "Zelf spelen op de Launchpad of met de muis",
+                    "Lege Launchpad: alles donker, licht en geluid alleen als jij drukt (op de Launchpad of met de muis)",
                     if has_learn { "De originele tutorial: de pads lichten op wanneer je moet drukken" } else { "Dit project heeft geen tutorial" },
                     if has_auto { "Het project speelt zichzelf af via dezelfde speler als je knoppen" } else { "Dit project heeft geen arrangement om af te spelen" },
                 ];
-                if let Some(i) = theme::segmented(ui, &["Spelen", "Leren", "Automatisch"], sel, &tips) {
+                if let Some(i) = theme::segmented(ui, &["Lege Launchpad", "Leren", "Automatisch"], sel, &tips) {
                     let mode = [Mode::Play, Mode::Learn, Mode::Autoplay][i];
                     let ok = match mode {
                         Mode::Play => true,
