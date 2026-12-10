@@ -109,12 +109,7 @@ impl App {
     fn delete_profile(&mut self, c: &ProfileCard) {
         let loaded = self.game.song.as_ref().is_some_and(|s| s.key == c.key);
         if loaded {
-            let was_active = self.versions.active == Some(c.version);
-            self.versions.remove(c.version);
-            self.save_versions();
-            if was_active && let Some(s) = &mut self.game.song {
-                s.map.edited = true;
-            }
+            self.delete_cover(c.version);
         } else {
             let mut v = Versions::load(&c.key);
             v.remove(c.version);

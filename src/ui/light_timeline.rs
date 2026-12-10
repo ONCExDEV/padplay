@@ -91,10 +91,12 @@ impl App {
             return;
         }
         let spans = layer_spans(&layers, order);
-        let end = spans.iter().map(|(s, d, latched)| if *latched { s + 0.5 } else { s + d }).fold(0.0f64, f64::max);
+        // Volle lengte van elke animatie (zonder inkorten): het ingekorte deel blijft als schaduw zichtbaar.
+        let natural: Vec<f64> = layers.iter().map(|f| LightFx { length: 0.0, ..*f }.preview_duration()).collect();
+        let end = spans.iter().zip(&natural).map(|((s, d, latched), nat)| if *latched { s + 0.5 } else { s + d.max(*nat) }).fold(0.0f64, f64::max);
         // Zichtbare duur: alles past, met wat ruimte om te verlengen.
         let total = ui.ctx().animate_value_with_time(egui::Id::unique("light_tl_total"), ((end * 1.25).max(1.0)) as f32, 0.25) as f64;
-        let hint = "Slepen = verschuiven · rand = inkorten · hoekje = faden · Shift = vrij · rechtsklik = meer";
+        let hint = "Slepen = verschuiven · rand = inkorten · bolletje = faden · Shift = vrij · rechtsklik = meer";
         p.text(head.right_center() - Vec2::new(72.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.0), theme::FAINT());
         // Afspeelknop: het licht (en het stukje) opnieuw laten zien.
         let play_r = Rect::from_center_size(Pos2::new(head.right() - 46.0, head.center().y), Vec2::splat(22.0));
@@ -144,6 +146,12 @@ impl App {
             let selected = i == self.editor.layer;
             let base = theme::led(fx.color);
             let fill = if selected { base } else { base.gamma_multiply(0.7) };
+            // Ingekort: het weggeknipte stuk als grijze, doorzichtige schaduw achter de balk.
+            if !latched && natural[i] > dur + 0.01 {
+                let ghost = Rect::from_min_max(Pos2::new(x1 - 2.0, bar.top()), Pos2::new(to_x(start + natural[i]), bar.bottom()));
+                p.rect_filled(ghost, CornerRadius::same(3), Color32::from_white_alpha(18));
+                p.rect_stroke(ghost, CornerRadius::same(3), Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+            }
             // Faden als hellingen: de balk loopt in de fade-zone schuin op of af.
             let fi = to_x(start + f64::from(fx.fade_in.clamp(0.0, MAX_TIMING))) - x0;
             let fo = if latched { 0.0 } else { x1 - to_x(start + dur - f64::from(fx.fade_out.clamp(0.0, MAX_TIMING))) };
@@ -166,21 +174,44 @@ impl App {
                 );
             }
             // Bediening.
-            let resp = ui.interact(bar.expand2(Vec2::new(4.0, 0.0)), drag_id.with(i), Sense::click_and_drag());
+            let resp = ui.interact(bar.expand2(Vec2::new(5.0, 0.0)), drag_id.with(i), Sense::click_and_drag());
+            // Bolletjes voor opkomen en uitdoven (bovenaan, net binnen de randen); de randen zelf
+            // zijn altijd inkorten of verlengen.
+            let edge = 7.0;
+            let fin_dot = Pos2::new(bar.left() + edge + 3.0 + fi, bar.top() + 1.0);
+            let fout_dot = Pos2::new(bar.right() - edge - 3.0 - fo, bar.top() + 1.0);
+            let dot_r = 4.0;
+            let hover = resp.hover_pos();
+            let roomy = bar.width() > 2.0 * edge + 4.0 * dot_r;
             let grip_at = |pos: Pos2| -> Grip {
-                let top = pos.y < bar.top() + bar.height() * 0.4;
-                if top && pos.x < bar.left() + fi.max(6.0) + 4.0 {
+                if roomy && pos.distance(fin_dot) <= dot_r + 3.0 {
                     Grip::FadeIn
-                } else if top && !latched && pos.x > bar.right() - fo.max(6.0) - 4.0 {
+                } else if roomy && !latched && pos.distance(fout_dot) <= dot_r + 3.0 {
                     Grip::FadeOut
-                } else if pos.x < bar.left() + 5.0 {
-                    Grip::Start
-                } else if !latched && pos.x > bar.right() - 6.0 {
+                } else if !latched && pos.x > bar.right() - edge {
                     Grip::End
+                } else if pos.x < bar.left() + edge {
+                    Grip::Start
                 } else {
                     Grip::Move
                 }
             };
+            // Randgrepen en bolletjes tonen bij aanwijzen of als de laag gekozen is.
+            if selected || hover.is_some() {
+                let hl = |x: f32| [Pos2::new(x, bar.top() + 3.0), Pos2::new(x, bar.bottom() - 3.0)];
+                let g = hover.map(&grip_at);
+                let col = |on: bool| if on { Color32::WHITE } else { Color32::from_black_alpha(120) };
+                p.line_segment(hl(bar.left() + 2.5), Stroke::new(2.0, col(g == Some(Grip::Start))));
+                if !latched {
+                    p.line_segment(hl(bar.right() - 2.5), Stroke::new(2.0, col(g == Some(Grip::End))));
+                }
+                if roomy && lane_h >= 14.0 {
+                    p.circle(fin_dot, dot_r, if g == Some(Grip::FadeIn) { Color32::WHITE } else { theme::PANEL() }, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7)));
+                    if !latched {
+                        p.circle(fout_dot, dot_r, if g == Some(Grip::FadeOut) { Color32::WHITE } else { theme::PANEL() }, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7)));
+                    }
+                }
+            }
             if let Some(pos) = resp.hover_pos() {
                 ui.ctx().set_cursor_icon(match grip_at(pos) {
                     Grip::Move => egui::CursorIcon::Grab,

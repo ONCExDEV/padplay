@@ -55,6 +55,21 @@ impl App {
         }
     }
 
+    /// Een cover van het geladen liedje echt verwijderen. Was het de cover die nu speelt, dan gaat
+    /// het liedje terug naar de PadPlay-cover. De indeling blijft niet als "niet bewaard" hangen:
+    /// anders zou hij bij de volgende wissel automatisch opnieuw als cover bewaard worden.
+    pub(super) fn delete_cover(&mut self, i: usize) {
+        let was_active = self.versions.active == Some(i);
+        self.versions.remove(i);
+        self.save_versions();
+        if was_active && let Some(s) = &self.game.song {
+            let m = map::generate_with(&s.analysis, self.cfg.difficulty, self.cfg.layout_style, None);
+            self.versions.active = None;
+            self.apply_map(m);
+            self.save_versions();
+        }
+    }
+
     /// Een versie gaan spelen (None = automatisch gemaakt).
     pub(super) fn activate_version(&mut self, i: Option<usize>) {
         let now = self.now();
@@ -273,16 +288,8 @@ impl App {
             self.save_versions();
         }
         if let Some(i) = delete {
-            let was_active = self.versions.active == Some(i);
-            let name = self.versions.list.get(i).map(|v| v.name.clone()).unwrap_or_default();
-            self.versions.remove(i);
-            self.save_versions();
-            if was_active {
-                // De huidige indeling blijft staan, maar hoort nergens meer bij.
-                if let Some(s) = &mut self.game.song {
-                    s.map.edited = true;
-                }
-            }
+            let name = self.versions.list.get(i).map(|v| crate::song::versions::display_name(&v.name)).unwrap_or_default();
+            self.delete_cover(i);
             self.toast_info(format!("'{name}' verwijderd"));
         }
         if let Some(p) = pick {
