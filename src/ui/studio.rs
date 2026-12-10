@@ -403,7 +403,7 @@ impl App {
                     theme::chip(ui, theme::REC, "Opnieuw inspelen · wat na je stop komt blijft staan");
                     ui.add_space(8.0);
                 } else if blank {
-                    theme::chip(ui, theme::ACCENT(), "Nieuwe versie · lege Launchpad");
+                    theme::chip(ui, theme::ACCENT(), "Nieuwe cover · lege Launchpad");
                     ui.add_space(8.0);
                 }
                 ui.add_enabled_ui(!rec, |ui| {

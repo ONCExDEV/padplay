@@ -131,8 +131,12 @@ fn shortcuts(ui: &mut egui::Ui) {
         key_row(ui, "Ctrl + ← / →", "Vorig / volgend liedje");
         key_row(ui, "Letters", "Pad tikken (zonder Launchpad)");
     });
-    group(ui, "Versies", |ui| {
-        key_row(ui, "Ctrl + S", "Bewaren als nieuwe versie");
+    group(ui, "Covers", |ui| {
+        key_row(ui, "Ctrl + S", "Bewaren als nieuwe cover");
+    });
+    group(ui, "Venster", |ui| {
+        key_row(ui, "Ctrl + B", "Browserkolom links in- of uitklappen");
+        key_row(ui, "Rand slepen", "Browserkolom breder of smaller (dubbelklik = standaard)");
     });
     group(ui, "Studio", |ui| {
         key_row(ui, "Ctrl + Z / Y", "Ongedaan maken / opnieuw");
@@ -615,7 +619,7 @@ impl App {
                     let _ = std::process::Command::new("explorer").arg(&dir).spawn();
                 }
             });
-            row(ui, "Analyse-cache", "Alles wordt opnieuw geanalyseerd; je versies en aanpassingen blijven", |ui| {
+            row(ui, "Analyse-cache", "Alles wordt opnieuw geanalyseerd; je covers en aanpassingen blijven", |ui| {
                 if theme::button(ui, icon::DELETE, "Wissen").clicked() {
                     clear = true;
                 }

@@ -2125,7 +2125,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(if self.editor.sel_pads.is_empty() { "Kies een pad" } else { "Lege pad" }));
-                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nKlik een knop boven of rechts, of het logo = eigen randlicht\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als versie bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
+                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nKlik een knop boven of rechts, of het logo = eigen randlicht\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als cover bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
                 });
             });
             return;
@@ -3241,7 +3241,7 @@ impl App {
                 *edit = Edit::Structure;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::button(ui, icon::SYNC, "Automatisch").on_hover_text("Terug naar de automatische indeling (je versies blijven bewaard)").clicked() {
+                if theme::button(ui, icon::SYNC, "Automatisch").on_hover_text("Terug naar de PadPlay-cover (je eigen covers blijven bewaard)").clicked() {
                     self.activate_version(None);
                     self.game.reset();
                 }
