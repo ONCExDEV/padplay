@@ -64,6 +64,12 @@ enum PresetFilter {
 type ProjectLights = std::sync::Arc<std::sync::Mutex<Option<Vec<crate::project::light_presets::ProjectLight>>>>;
 
 fn project_light_names(cache: &mut Option<ProjectLights>) -> Option<Vec<(String, u32)>> {
+    // Projecten bijgekomen of weg sinds het inlezen: opnieuw inlezen.
+    static READ_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let generation = crate::project::store::generation();
+    if READ_AT.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation {
+        *cache = None;
+    }
     let shared = cache.get_or_insert_with(|| {
         let slot: ProjectLights = Default::default();
         let worker = slot.clone();
@@ -1474,6 +1480,8 @@ impl App {
     pub(super) fn save_map(&mut self) {
         if let Some(s) = &mut self.game.song {
             s.map.edited = true;
+            // Een knop die weer een stukje kreeg: zijn bewaarde lichten terug.
+            s.map.restore_kept_lights();
             // Gebruikte tekeningen gaan met de cover mee.
             s.map.keep_drawings(&self.cfg.drawings);
             map::save(&s.key, &s.map);
@@ -1812,6 +1820,7 @@ impl App {
             self.editor.sel_pads = vec![pad];
             vec![g]
         };
+        let many = targets.len();
         for t in targets {
             let col = s.map.groups[t].color;
             d.apply(&mut s.map.groups[t].lights, layer, col);
@@ -1823,6 +1832,9 @@ impl App {
             }
         }
         self.save_map();
+        if many > 1 {
+            self.toast_info(format!("Preset op {many} gekozen pads gezet · Ctrl+Z zet het terug"));
+        }
         self.preview_selection(now);
     }
 
@@ -2083,10 +2095,17 @@ impl App {
         if groups.is_empty() {
             return;
         }
+        let mut cleared = 0;
         if let Some(s) = self.game.song.as_mut() {
             for g in groups {
+                if !s.map.groups[g].lights.is_empty() {
+                    cleared += 1;
+                }
                 s.map.groups[g].lights.clear();
             }
+        }
+        if cleared > 0 {
+            self.toast_info(format!("Lichten van {cleared} {} weggehaald · Ctrl+Z zet ze terug", if cleared == 1 { "pad" } else { "pads" }));
         }
         self.editor.layer = 0;
         self.save_map();
@@ -3156,6 +3175,9 @@ impl App {
                 return;
             }
             let layer = self.editor.layer;
+            if groups.len() > 1 {
+                self.toast_info(format!("Preset op {} gekozen pads gezet · Ctrl+Z zet het terug", groups.len()));
+            }
             if let Some(s) = self.game.song.as_mut() {
                 for &g in &groups {
                     let col = s.map.groups[g].color;

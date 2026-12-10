@@ -4862,6 +4862,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         None => creator.clone(),
     };
     b.project.meta = Meta { title, source, source_format: SourceFormat::AbletonLive, ..Default::default() };
+    if apollo_connectors.is_empty() && b.project.lights.is_empty() && apollo_file(resolver, als_name).is_some() {
+        // Geen enkel licht in de Set, wel een Apollo-project ernaast: de Launchpad gaat dan
+        // rechtstreeks naar Apollo Studio (zonder route in de Set). Die lichten overnemen.
+        apollo_connectors.push(("Apollo-project naast de Set".to_string(), "; de Set stuurt niets naar Apollo, aangenomen is dat Apollo de Launchpad zelf leest".to_string()));
+    }
     if !apollo_connectors.is_empty() {
         merge_apollo(&mut b, resolver, &apollo_connectors, als_name);
     }
@@ -4892,6 +4897,30 @@ fn distinct_pads(p: &Project, want: impl Fn(&Action) -> bool) -> usize {
     p.all_bindings().filter(|x| x.press_actions().any(&want)).map(|x| (x.page, x.note)).collect::<HashSet<_>>().len()
 }
 
+/// Apollo-projecten in de projectmap, zonder Apollo's automatische back-ups.
+fn apollo_candidates(resolver: &Resolver) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = resolver.by_name.iter().filter(|(k, _)| k.ends_with(".approj")).flat_map(|(_, v)| v.iter().cloned()).collect();
+    all.sort();
+    let backup = |p: &PathBuf| {
+        p.file_name().is_some_and(|f| f.to_string_lossy().to_lowercase().contains("autosave"))
+            || p.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().to_lowercase().ends_with("backups"))
+    };
+    let kept: Vec<PathBuf> = all.iter().filter(|p| !backup(p)).cloned().collect();
+    if kept.is_empty() { all } else { kept }
+}
+
+/// Het Apollo-project bij deze Set: het enige, of dat met de naam van de Set (precies, of erin,
+/// zoals "Lights - Shadow" bij "Shadow").
+fn apollo_file(resolver: &Resolver, als_name: &str) -> Option<PathBuf> {
+    let candidates = apollo_candidates(resolver);
+    let stem = als_name.trim_end_matches(".als").trim().to_lowercase();
+    let name = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match candidates.as_slice() {
+        [one] => Some(one.clone()),
+        many => many.iter().find(|p| name(p) == stem).or_else(|| (!stem.is_empty()).then(|| many.iter().find(|p| name(p).contains(&stem))).flatten()).cloned(),
+    }
+}
+
 /// Apollo Connector: de Set stuurt de padnoten naar Apollo Studio, dat de lichten maakt. Het
 /// Apollo-project ernaast (in de projectmap) wordt statisch omgezet en samengevoegd.
 fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[(String, String)], als_name: &str) {
@@ -4900,15 +4929,11 @@ fn merge_apollo(b: &mut Builder<'_>, resolver: &Resolver, connectors: &[(String,
             b.project.report.device(name, support, &format!("{note}{extra}"));
         }
     };
-    let mut candidates: Vec<PathBuf> = resolver.by_name.iter().filter(|(k, _)| k.ends_with(".approj")).flat_map(|(_, v)| v.iter().cloned()).collect();
-    candidates.sort();
-    let stem = als_name.trim_end_matches(".als").trim().to_lowercase();
-    let file = match candidates.as_slice() {
-        [one] => Some(one.clone()),
-        many => many.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)).cloned(),
-    };
+    let candidates = apollo_candidates(resolver);
+    let file = apollo_file(resolver, als_name);
     let Some(file) = file else {
-        let why = if candidates.is_empty() { "geen .approj-bestand in de projectmap; de lichten staan in Apollo Studio" } else { "meerdere .approj-bestanden en geen met dezelfde naam als de Set" };
+        let why =
+            if candidates.is_empty() { "geen .approj-bestand in de projectmap; de lichten staan in Apollo Studio" } else { "meerdere .approj-bestanden en geen met (een deel van) de naam van de Set" };
         report(b, Support::Unsupported, why);
         return;
     };
