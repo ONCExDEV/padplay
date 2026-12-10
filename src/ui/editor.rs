@@ -153,10 +153,7 @@ pub struct EditorState {
     /// (begin, eind, starttijd) van het voorbeeld dat nu speelt.
     audio_preview: Option<(f64, f64, f64)>,
     // ---- Ongedaan maken ----
-    pub undo: Vec<SongMap>,
-    pub redo: Vec<SongMap>,
-    /// Er werd vorig beeldje al iets veranderd (slepen = één stap).
-    pub changing: bool,
+    pub history: History,
     // ---- Opnemen ----
     pub rec: Option<crate::game::record::Recording>,
     /// Deel waar de opname begint (None = begin van het liedje).
@@ -215,9 +212,7 @@ impl Default for EditorState {
             arrange_pad_state: PadState::default(),
             context_t: 0.0,
             audio_preview: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            changing: false,
+            history: History::default(),
             rec: None,
             rec_section: None,
             rec_last_beat: None,
@@ -553,6 +548,68 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         edge_low: _,
         spill: _,
     } = *after;
+}
+
+/// Ongedaan maken en opnieuw in de Studio: elke handeling is één stap (slepen telt als één).
+#[derive(Default)]
+pub struct History {
+    undo: Vec<SongMap>,
+    redo: Vec<SongMap>,
+    /// Er werd vorig beeldje al iets veranderd terwijl de muis ingedrukt bleef (slepen = één stap).
+    pub changing: bool,
+    /// Liedje en cover waar deze stappen bij horen.
+    owner: Option<(String, Option<usize>)>,
+}
+
+impl History {
+    const LIMIT: usize = 60;
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Een ander liedje of een andere cover: de oude stappen gelden niet meer.
+    fn own(&mut self, owner: Option<(String, Option<usize>)>) {
+        if self.owner != owner {
+            *self = Self { owner, ..Self::default() };
+        }
+    }
+
+    /// De indeling van vóór één handeling.
+    fn record(&mut self, before: SongMap) {
+        self.undo.push(before);
+        if self.undo.len() > Self::LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Een verandering in dit beeldje; zolang de muis ingedrukt blijft (slepen) is het één stap.
+    fn record_frame(&mut self, before: SongMap, dragging: bool) {
+        if !self.changing {
+            self.record(before);
+        }
+        self.changing = dragging;
+    }
+
+    /// De vorige stap in plaats van `current`.
+    pub fn undo(&mut self, current: &SongMap) -> Option<SongMap> {
+        let prev = self.undo.pop()?;
+        self.redo.push(current.clone());
+        self.changing = false;
+        Some(prev)
+    }
+
+    pub fn redo(&mut self, current: &SongMap) -> Option<SongMap> {
+        let next = self.redo.pop()?;
+        self.undo.push(current.clone());
+        self.changing = false;
+        Some(next)
+    }
 }
 
 /// Felle neonkleuren voor het snelmenu.
@@ -1411,7 +1468,8 @@ impl App {
         };
         let (mut undo, mut redo, mut import) = (false, false, false);
         let mut export_with_audio = None;
-        let (can_undo, can_redo) = (!self.editor.undo.is_empty(), !self.editor.redo.is_empty());
+        self.sync_history();
+        let (can_undo, can_redo) = (self.editor.history.can_undo(), self.editor.history.can_redo());
         // Werkbalk: de onderdelen van de Studio als tabs, rechts ongedaan maken en de cover.
         let subs = [StudioTab::Light, StudioTab::Arrange, StudioTab::Record, StudioTab::Drums];
         let mut go: Option<StudioTab> = None;
@@ -1484,19 +1542,11 @@ impl App {
             (Some(b), Some(s)) => *b != s.map,
             _ => false,
         };
-        if after_changed {
-            if !self.editor.changing
-                && let Some(b) = before
-            {
-                self.editor.undo.push(b);
-                if self.editor.undo.len() > 60 {
-                    self.editor.undo.remove(0);
-                }
-                self.editor.redo.clear();
-            }
-            self.editor.changing = ui.input(|i| i.pointer.any_down());
-        } else if !ui.input(|i| i.pointer.any_down()) {
-            self.editor.changing = false;
+        let dragging = ui.input(|i| i.pointer.any_down());
+        match before {
+            Some(b) if after_changed => self.editor.history.record_frame(b, dragging),
+            _ if !dragging => self.editor.history.changing = false,
+            _ => {}
         }
     }
 
@@ -2098,17 +2148,21 @@ impl App {
 
     /// Een wijziging van buiten de Studio-weergave (sneltoets) als één stap ongedaan te maken.
     pub(super) fn studio_undoable(&mut self, f: impl FnOnce(&mut Self)) {
+        self.sync_history();
         let before = self.game.song.as_ref().map(|s| s.map.clone());
         f(self);
         if let (Some(b), Some(s)) = (before, &self.game.song)
             && b != s.map
         {
-            self.editor.undo.push(b);
-            if self.editor.undo.len() > 60 {
-                self.editor.undo.remove(0);
-            }
-            self.editor.redo.clear();
+            self.editor.history.record(b);
         }
+    }
+
+    /// De geschiedenis hoort bij één liedje en één cover: bij een wissel begint ze opnieuw, zodat
+    /// Ctrl+Z nooit de indeling van een ander liedje of een andere cover terugzet.
+    pub(super) fn sync_history(&mut self) {
+        let owner = self.game.song.as_ref().map(|s| (s.key.clone(), self.versions.active));
+        self.editor.history.own(owner);
     }
 
     /// Ctrl+A: alle pads op deze pagina kiezen.
@@ -3805,6 +3859,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_takes_back_one_action_at_a_time_and_only_for_this_cover() {
+        let song = crate::game::synthetic_song(120.0, 8, 22050, crate::song::Difficulty::Normal);
+        let state = |speed: f32| {
+            let mut m = song.map.clone();
+            for g in &mut m.groups {
+                g.lights = vec![LightFx { speed, ..LightFx::new(Shape::Glow, Rgb::WHITE) }];
+            }
+            m
+        };
+        let (a, b, c) = (state(1.0), state(1.5), state(2.0));
+        let mut h = History::default();
+        h.own(Some(("liedje".into(), None)));
+        // Twee losse handelingen (twee presets na elkaar): twee stappen.
+        h.record_frame(a.clone(), false);
+        h.record_frame(b.clone(), false);
+        assert_eq!(h.undo(&c), Some(b.clone()), "Ctrl+Z zet alleen de laatste handeling terug");
+        assert_eq!(h.undo(&b), Some(a.clone()));
+        assert_eq!(h.redo(&a), Some(b.clone()));
+        // Slepen: alle beeldjes met de muis ingedrukt zijn samen één stap.
+        let mut drag = History::default();
+        drag.record_frame(a.clone(), true);
+        drag.record_frame(b.clone(), true);
+        drag.record_frame(c.clone(), false);
+        assert_eq!(drag.undo(&c), Some(a.clone()));
+        assert!(!drag.can_undo());
+        // Een andere cover of een ander liedje: geen stappen van daarvoor.
+        h.own(Some(("liedje".into(), Some(0))));
+        assert!(!h.can_undo() && !h.can_redo());
+    }
 
     #[test]
     fn switching_a_layer_onto_the_edge_buttons_sticks() {
