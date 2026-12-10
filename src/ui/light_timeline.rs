@@ -25,6 +25,7 @@ enum Grip {
     Start,
     FadeIn,
     FadeOut,
+    Freeze,
 }
 
 /// Begin (s, vanaf de druk) en duur van elke laag, zoals ze echt spelen.
@@ -183,8 +184,14 @@ impl App {
             let dot_r = 4.0;
             let hover = resp.hover_pos();
             let roomy = bar.width() > 2.0 * edge + 4.0 * dot_r;
+            // Stilstaan: een ruitje op het punt waar de animatie blijft staan.
+            let freeze_at = fx.freezes().then(|| Pos2::new(to_x(start + f64::from(fx.freeze) * fx.cycle()).clamp(bar.left() + 4.0, bar.right() - 4.0), bar.center().y));
             let grip_at = |pos: Pos2| -> Grip {
-                if roomy && pos.distance(fin_dot) <= dot_r + 3.0 {
+                if let Some(f) = freeze_at
+                    && (pos.x - f.x).abs() <= 6.0
+                {
+                    Grip::Freeze
+                } else if roomy && pos.distance(fin_dot) <= dot_r + 3.0 {
                     Grip::FadeIn
                 } else if roomy && !latched && pos.distance(fout_dot) <= dot_r + 3.0 {
                     Grip::FadeOut
@@ -211,6 +218,12 @@ impl App {
                         p.circle(fout_dot, dot_r, if g == Some(Grip::FadeOut) { Color32::WHITE } else { theme::PANEL() }, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7)));
                     }
                 }
+            }
+            if let Some(f) = freeze_at {
+                let r = 4.5;
+                let pts = vec![f + Vec2::new(0.0, -r), f + Vec2::new(r, 0.0), f + Vec2::new(0.0, r), f + Vec2::new(-r, 0.0)];
+                p.line_segment([Pos2::new(f.x, bar.top() + 1.0), Pos2::new(f.x, bar.bottom() - 1.0)], Stroke::new(1.0, Color32::from_black_alpha(140)));
+                p.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.0, Color32::from_black_alpha(180))));
             }
             if let Some(pos) = resp.hover_pos() {
                 ui.ctx().set_cursor_icon(match grip_at(pos) {
@@ -244,6 +257,10 @@ impl App {
                     }
                     g if g == Grip::End as u8 => nfx.length = snap((orig_len + dx).clamp(0.05, MAX_LENGTH), free).max(0.05),
                     g if g == Grip::FadeIn as u8 => nfx.fade_in = snap((orig.fade_in + dx).clamp(0.0, MAX_TIMING.min(orig_len)), free),
+                    g if g == Grip::Freeze as u8 => {
+                        let cycle = orig.cycle().max(1e-3) as f32;
+                        nfx.freeze = ((orig.freeze * cycle + dx) / cycle).clamp(0.01, 1.0);
+                    }
                     _ => nfx.fade_out = snap((orig.fade_out - dx).clamp(0.0, MAX_TIMING.min(orig_len)), free),
                 }
                 if nfx != *fx {
@@ -254,6 +271,7 @@ impl App {
                     g if g == Grip::Move as u8 || g == Grip::Start as u8 => format!("begint na {:.2} s", nfx.delay),
                     g if g == Grip::End as u8 => format!("duurt {:.2} s", nfx.length),
                     g if g == Grip::FadeIn as u8 => format!("opkomen {:.2} s", nfx.fade_in),
+                    g if g == Grip::Freeze as u8 => format!("staat stil op {:.0} % ({:.2} s)", nfx.freeze * 100.0, f64::from(nfx.freeze) * nfx.cycle()),
                     _ => format!("uitdoven {:.2} s", nfx.fade_out),
                 };
                 if let Some(pp) = resp.interact_pointer_pos() {
@@ -286,6 +304,16 @@ impl App {
                 let mut latch = f.latched();
                 if ui.checkbox(&mut latch, "Blijft tot de volgende druk").on_hover_text("Het licht blijft branden tot je een andere pad indrukt, en dooft dan uit").changed() {
                     f.latch = if latch { 1 } else { 0 };
+                    menu_fx = Some(f);
+                }
+                let mut freeze = f.freeze > 0.0;
+                if ui
+                    .add_enabled(f.latched() || f.length > 0.0, egui::Checkbox::new(&mut freeze, "Stilstaan op het volle beeld"))
+                    .on_hover_text("De animatie loopt tot het ruitje en blijft daar op volle kleur staan tot het licht uitdooft")
+                    .on_disabled_hover_text("Alleen bij een licht dat blijft (tot de volgende druk of een aantal seconden)")
+                    .changed()
+                {
+                    f.freeze = if freeze { f.fullest_point(crate::lights::pos(pad)) } else { 0.0 };
                     menu_fx = Some(f);
                 }
                 if ui.button("Lengte automatisch (één keer de animatie)").clicked() {
@@ -334,6 +362,7 @@ impl App {
                     l.fade_in = nfx.fade_in;
                     l.fade_out = nfx.fade_out;
                     l.latch = nfx.latch;
+                    l.freeze = nfx.freeze;
                 }
             }
         }
