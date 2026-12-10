@@ -1201,6 +1201,10 @@ impl eframe::App for App {
                 g.on_hover_text("Slepen om breder of smaller te maken · dubbelklik = standaard");
             }
         }
+        // Beluisteren stopt zodra je de bibliotheek verlaat of zelf gaat spelen.
+        if self.preview.is_some() && (!matches!(self.tab, Tab::Library | Tab::Profiles) || (self.game.running && !self.game.paused)) {
+            self.stop_preview();
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
             if self.tab != Tab::Studio {
                 self.studio_frame = None;
