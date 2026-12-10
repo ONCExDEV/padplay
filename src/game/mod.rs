@@ -51,9 +51,9 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Song => "Speel het liedje",
+            Mode::Song => "Meespelen",
             Mode::Rhythm => "Ritme",
-            Mode::Follow => "Volg de stip",
+            Mode::Follow => "Volgen",
             Mode::Free => "Jam",
         }
     }
@@ -62,7 +62,7 @@ impl Mode {
         match self {
             Mode::Song => "Elke druk speelt het volgende stukje. De Launchpad laat zien welke pad de volgende is (witte knipperpad).",
             Mode::Rhythm => "Het liedje speelt door. Druk op de pads die oplichten, precies op de maat. Bouw een combo op!",
-            Mode::Follow => "Zelfde volgorde als 'Speel het liedje', maar je volgt de stip op het scherm. De Launchpad geeft een lichtshow.",
+            Mode::Follow => "Zelfde volgorde als Meespelen, maar je volgt de stip op het scherm. De Launchpad geeft een lichtshow.",
             Mode::Free => "Elke pad speelt zijn eigen stukje. Neem loops op en speel eroverheen.",
         }
     }

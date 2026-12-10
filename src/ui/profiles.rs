@@ -1,5 +1,6 @@
-//! Profielen: al je eigen versies van liedjes als kaartjes. Met de plus kies je eerst een liedje en
-//! krijg je een lege Launchpad: de stukjes liggen klaar en jij bepaalt wat er op welke pad komt.
+//! Mijn covers: al je eigen covers van liedjes als kaartjes. Een cover is jouw indeling van een
+//! liedje (pads, kleuren, lichten). Met de plus kies je eerst een liedje en krijg je een lege
+//! Launchpad: de stukjes liggen klaar en jij bepaalt wat er op welke pad komt.
 
 use super::editor::StudioTab;
 use super::theme::{self, icon};
@@ -50,7 +51,7 @@ impl App {
             let track = &self.library.tracks[ti];
             let versions = Versions::load(&key);
             for (vi, v) in versions.list.iter().enumerate() {
-                out.push(card(&v.map, track.path.clone(), key.clone(), vi, v.name.clone(), track.display(), v.created));
+                out.push(card(&v.map, track.path.clone(), key.clone(), vi, crate::song::versions::display_name(&v.name), track.display(), v.created));
             }
         }
         out.sort_by(|a, b| b.created.cmp(&a.created).then(a.name.cmp(&b.name)));
@@ -93,7 +94,7 @@ impl App {
         self.protect_unsaved();
         let Some(s) = &self.game.song else { return };
         let m = SongMap::blank(&s.analysis, self.cfg.difficulty);
-        let name = (1..).map(|n| format!("Profiel {n}")).find(|n| !self.versions.list.iter().any(|v| v.name == *n)).unwrap_or_default();
+        let name = self.versions.next_name();
         self.versions.add(name.clone(), m.clone());
         self.apply_map(m);
         self.save_versions();
@@ -129,13 +130,13 @@ impl App {
         }
         let cards = self.profiles.clone().unwrap_or_default();
         let subtitle = match cards.len() {
-            0 => String::new(),
-            1 => "1 profiel".into(),
-            n => format!("{n} profielen"),
+            0 => "Jouw eigen indelingen van liedjes".to_string(),
+            1 => "1 cover".into(),
+            n => format!("{n} covers"),
         };
         let mut new_profile = false;
-        theme::page_header(ui, "Profielen", &subtitle, |ui| {
-            if theme::primary_button(ui, icon::ADD, "Nieuw profiel").clicked() {
+        theme::page_header(ui, "Mijn covers", &subtitle, |ui| {
+            if theme::primary_button(ui, icon::ADD, "Nieuwe cover").clicked() {
                 new_profile = true;
             }
         });
@@ -161,7 +162,7 @@ impl App {
                             action = Some((c.path.clone(), ProfileAction::Open { version: c.version, tab: Tab::Studio }));
                             ui.close();
                         }
-                        if ui.button(theme::icon_text(icon::ADD, "Nog een lege Launchpad")).on_hover_text("Nieuw profiel voor hetzelfde liedje").clicked() {
+                        if ui.button(theme::icon_text(icon::ADD, "Nog een lege Launchpad")).on_hover_text("Nieuwe cover van hetzelfde liedje").clicked() {
                             action = Some((c.path.clone(), ProfileAction::NewBlank));
                             ui.close();
                         }
@@ -193,7 +194,7 @@ impl App {
         self.song_picker(ui.ctx());
     }
 
-    /// Venster: eerst een liedje kiezen voor een nieuw profiel.
+    /// Venster: eerst een liedje kiezen voor een nieuwe cover.
     fn song_picker(&mut self, ctx: &egui::Context) {
         let Some(query) = &mut self.profile_pick else { return };
         let library = &self.library;
@@ -291,8 +292,9 @@ fn paint_device(p: &egui::Painter, r: Rect, colors: &[(u8, u8, Rgb)], plus: bool
 
 fn card_frame(ui: &mut egui::Ui) -> (Rect, egui::Response) {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_W + 50.0), Sense::click());
-    let bg = if resp.hovered() { theme::HOVER() } else { theme::RAISED() };
+    let bg = if resp.hovered() { theme::HOVER() } else { theme::PANEL() };
     ui.painter().rect_filled(r, CornerRadius::same(theme::CARD_RADIUS), bg);
+    ui.painter().rect_stroke(r, CornerRadius::same(theme::CARD_RADIUS), egui::Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -304,7 +306,7 @@ fn new_card(ui: &mut egui::Ui) -> egui::Response {
     let dev = Rect::from_min_size(r.min + Vec2::splat(12.0), Vec2::splat(CARD_W - 24.0));
     paint_device(ui.painter(), dev, &[], true);
     let p = ui.painter();
-    p.text(Pos2::new(r.left() + 14.0, dev.bottom() + 16.0), Align2::LEFT_CENTER, "Nieuw profiel", FontId::new(14.0, theme::semibold()), theme::TEXT());
+    p.text(Pos2::new(r.left() + 14.0, dev.bottom() + 16.0), Align2::LEFT_CENTER, "Nieuwe cover", FontId::new(13.0, theme::semibold()), theme::TEXT());
     p.text(Pos2::new(r.left() + 14.0, dev.bottom() + 34.0), Align2::LEFT_CENTER, "Kies een liedje", FontId::proportional(12.0), theme::MUTED());
     resp.on_hover_text("Kies een liedje en begin met een lege Launchpad")
 }

@@ -166,6 +166,12 @@ pub struct Config {
     pub project_favorites: Vec<String>,
     /// Projecten-tab: alleen favorieten tonen.
     pub project_only_favorites: bool,
+    /// Bibliotheek als hoesjesraster (anders een lijst).
+    pub library_grid: bool,
+    /// Grootte van de hele interface (1 = normaal; kleiner voor laptops, groter voor grote schermen).
+    pub ui_scale: f32,
+    /// Browserkolom links ingeklapt.
+    pub browser_hidden: bool,
 }
 
 /// Stand van een zijpaneel: eigen breedte (`None` = standaardbreedte) en open of ingeklapt.
@@ -229,6 +235,9 @@ impl Default for Config {
             audio_buffer: None,
             project_favorites: Vec::new(),
             project_only_favorites: false,
+            library_grid: true,
+            ui_scale: 1.0,
+            browser_hidden: false,
         }
     }
 }

@@ -2,7 +2,6 @@
 //! schakelaar of keuze. Uitleg staat in de (i) of bij het aanwijzen, niet in lange zinnen.
 
 use super::App;
-use super::panes::{self, Pane};
 use super::theme::{self, ThemeMode, icon};
 use crate::audio::engine::{BUFFER_CHOICES, buffer_label};
 use crate::audio::{AudioEngine, engine::output_device_names};
@@ -25,10 +24,10 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 8] =
+    pub(super) const ALL: [SettingsPage; 8] =
         [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Keys, SettingsPage::Data];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             SettingsPage::Launchpad => "Launchpad",
             SettingsPage::Buttons => "Knoppen",
@@ -41,7 +40,7 @@ impl SettingsPage {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub(super) fn icon(self) -> &'static str {
         match self {
             SettingsPage::Launchpad => icon::GRID,
             SettingsPage::Buttons => icon::SLIDERS,
@@ -55,14 +54,11 @@ impl SettingsPage {
     }
 }
 
-/// Categorielijst links in Instellingen.
-const SETTINGS_NAV: Pane = Pane { id: "settings_nav", min: 150.0, max: 320.0, on_right: false };
-
 /// Eén rij: label links (uitleg bij aanwijzen), bediening rechts.
 fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.set_min_height(34.0);
-        let r = ui.label(RichText::new(label).color(theme::TEXT()));
+        ui.set_min_height(30.0);
+        let r = ui.label(RichText::new(label).size(13.0).color(theme::TEXT().gamma_multiply(0.9)));
         if !help.is_empty() {
             r.on_hover_text(help);
         }
@@ -101,15 +97,17 @@ pub(super) fn guide_color_settings(ui: &mut egui::Ui, colors: &mut GuideColors) 
     before != *colors
 }
 
-/// Groep rijen in een kaart met een klein kopje.
+/// Groep rijen met een klein kopje en een haarlijn, zonder kaart.
 fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.label(theme::overline(title));
+    ui.label(RichText::new(title).size(12.5).family(theme::semibold()).color(theme::TEXT()));
+    ui.add_space(2.0);
+    theme::hairline(ui);
     ui.add_space(4.0);
-    theme::card(ui, |ui| {
+    ui.vertical(|ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(18.0);
+    ui.add_space(20.0);
 }
 
 /// Overzicht van alle sneltoetsen.
@@ -148,48 +146,25 @@ fn shortcuts(ui: &mut egui::Ui) {
 
 impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
-        theme::page_header(ui, "Instellingen", "", |_| {});
-        let pane = SETTINGS_NAV;
-        let avail = ui.available_size();
-        let nav_open = pane.is_open(&self.cfg);
-        let nav_w = pane.width(&self.cfg, 190.0, avail.x - 360.0 - panes::STRIP_W);
-        ui.horizontal_top(|ui| {
-            // ---- Categorieën (ingeklapt: alleen pictogrammen) ----
-            ui.vertical(|ui| {
-                ui.set_width(if nav_open { nav_w } else { 36.0 });
-                for p in SettingsPage::ALL {
-                    if nav_open {
-                        if theme::nav_item(ui, p.icon(), p.name(), self.settings_page == p).clicked() {
-                            self.settings_page = p;
-                        }
-                    } else if theme::icon_button_sized(ui, p.icon(), p.name(), 34.0, self.settings_page == p).clicked() {
-                        self.settings_page = p;
-                    }
-                    ui.add_space(2.0);
+        // De categorieën staan in de browser links; hier alleen de inhoud, in een rustige kolom.
+        let page = self.settings_page;
+        theme::page_header(ui, page.name(), "Instellingen", |_| {});
+        let w = ui.available_width().min(680.0);
+        egui::ScrollArea::vertical().id_salt(("settings", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(w);
+            match page {
+                SettingsPage::Launchpad => self.launchpad_settings(ui),
+                SettingsPage::Buttons => self.button_settings(ui),
+                SettingsPage::Play => {
+                    self.game_settings(ui);
+                    self.layout_settings(ui);
                 }
-            });
-            pane.splitter(ui, &mut self.cfg, avail.y.max(200.0), nav_w, avail.x - 360.0 - panes::STRIP_W);
-            // ---- Inhoud ----
-            ui.vertical(|ui| {
-                let w = ui.available_width().min(720.0);
-                ui.set_width(w);
-                egui::ScrollArea::vertical().id_salt(("settings", self.settings_page as u8)).auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width(w - 12.0);
-                    match self.settings_page {
-                        SettingsPage::Launchpad => self.launchpad_settings(ui),
-                        SettingsPage::Buttons => self.button_settings(ui),
-                        SettingsPage::Play => {
-                            self.game_settings(ui);
-                            self.layout_settings(ui);
-                        }
-                        SettingsPage::Light => self.light_settings(ui),
-                        SettingsPage::Sound => self.audio_settings(ui),
-                        SettingsPage::Look => self.look_settings(ui),
-                        SettingsPage::Keys => shortcuts(ui),
-                        SettingsPage::Data => self.data_settings(ui),
-                    }
-                });
-            });
+                SettingsPage::Light => self.light_settings(ui),
+                SettingsPage::Sound => self.audio_settings(ui),
+                SettingsPage::Look => self.look_settings(ui),
+                SettingsPage::Keys => shortcuts(ui),
+                SettingsPage::Data => self.data_settings(ui),
+            }
         });
     }
 
@@ -611,9 +586,18 @@ impl App {
                     self.cfg.theme = ThemeMode::ALL[i];
                 }
             });
+            row(ui, "Grootte van de interface", "Kleiner voor een laptopscherm, groter voor een groot scherm", |ui| {
+                let opts = [("85%", 0.85f32), ("100%", 1.0), ("115%", 1.15), ("130%", 1.3)];
+                let names: Vec<&str> = opts.iter().map(|o| o.0).collect();
+                let cur = opts.iter().position(|o| (o.1 - self.cfg.ui_scale).abs() < 0.01).unwrap_or(1);
+                if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
+                    self.cfg.ui_scale = opts[i].1;
+                }
+            });
         });
         group(ui, "Bibliotheek", |ui| {
             switch(ui, "Hoesjes tonen", "", &mut self.cfg.show_covers);
+            switch(ui, "Als raster met hoesjes", "Uit = als lijst", &mut self.cfg.library_grid);
         });
     }
 

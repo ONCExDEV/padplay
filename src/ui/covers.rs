@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-const SIZE: u32 = 128;
-const MAX_TEXTURES: usize = 600;
+/// Hoesjes zijn scherp tot ongeveer deze grootte in het raster.
+const SIZE: u32 = 224;
+const MAX_TEXTURES: usize = 400;
 
 /// Liedje → los hoesje (bijv. uit een naamdatabase naast de map).
 type ArtMap = Arc<RwLock<HashMap<PathBuf, PathBuf>>>;

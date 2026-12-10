@@ -8,12 +8,14 @@ mod edge_panel;
 mod editor;
 mod fx_search;
 mod library;
+mod light_timeline;
 mod pad_view;
 mod panes;
 mod play;
 mod profiles;
 mod projects;
 mod settings;
+mod shell;
 mod studio;
 mod take;
 mod theme;
@@ -23,7 +25,7 @@ mod versions;
 
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::config::Config;
-use crate::device::{DeviceManager, DeviceStatus, Frame, LinkState, Pad, PadEvent, Rgb};
+use crate::device::{DeviceManager, DeviceStatus, Frame, Pad, PadEvent, Rgb};
 use crate::game::loader::Stems;
 use crate::game::{self, Action, Game, LoadedSong, Mode, scores::Scores};
 use crate::song::kit::Zone;
@@ -45,64 +47,6 @@ pub enum Tab {
     Studio,
     Projects,
     Settings,
-}
-
-/// Een plek in de zijbalk: een hoofdonderdeel of een onderdeel van de Studio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Nav {
-    Tab(Tab),
-    Studio(editor::StudioTab),
-}
-
-/// De zijbalk in groepen; Instellingen staat los onderaan.
-const NAV_GROUPS: [(&str, &[Nav]); 3] = [
-    ("Spelen", &[Nav::Tab(Tab::Library), Nav::Tab(Tab::Play), Nav::Tab(Tab::Projects)]),
-    ("Maken", &[Nav::Studio(editor::StudioTab::Light), Nav::Studio(editor::StudioTab::Arrange), Nav::Studio(editor::StudioTab::Record), Nav::Studio(editor::StudioTab::Drums)]),
-    ("Launchpad", &[Nav::Tab(Tab::Profiles)]),
-];
-
-impl Nav {
-    fn name(self) -> &'static str {
-        match self {
-            Nav::Tab(t) => t.name(),
-            Nav::Studio(editor::StudioTab::Light) => "Studio",
-            Nav::Studio(s) => s.name(),
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Nav::Tab(t) => t.icon(),
-            Nav::Studio(editor::StudioTab::Light) => icon::STUDIO,
-            Nav::Studio(editor::StudioTab::Arrange) => icon::EDIT,
-            Nav::Studio(editor::StudioTab::Record) => icon::RECORD,
-            Nav::Studio(editor::StudioTab::Drums) => icon::DRUM,
-        }
-    }
-}
-
-impl Tab {
-    fn name(self) -> &'static str {
-        match self {
-            Tab::Library => "Bibliotheek",
-            Tab::Profiles => "Profielen",
-            Tab::Play => "Spelen",
-            Tab::Studio => "Studio",
-            Tab::Projects => "Projecten",
-            Tab::Settings => "Instellingen",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Tab::Library => icon::LIBRARY,
-            Tab::Profiles => icon::GRID,
-            Tab::Play => icon::GAME,
-            Tab::Studio => icon::STUDIO,
-            Tab::Projects => icon::FOLDER,
-            Tab::Settings => icon::SETTINGS,
-        }
-    }
 }
 
 struct LoadJob {
@@ -1085,179 +1029,6 @@ impl App {
 
     // ---------- tekenen ----------
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, compact: bool) {
-        // Merk: klein 2×2-padje en de naam, met de knop om het menu in en uit te klappen.
-        let mut toggle = false;
-        ui.horizontal(|ui| {
-            ui.add_space(if compact { (ui.available_width() - 22.0) / 2.0 } else { 6.0 });
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-            let p = ui.painter();
-            let cell = 10.0;
-            for k in 0..4 {
-                let x = r.left() + (k % 2) as f32 * (cell + 2.0);
-                let y = r.top() + (k / 2) as f32 * (cell + 2.0);
-                let col = if k == 0 { theme::ACCENT() } else { theme::TEXT().gamma_multiply(0.35) };
-                p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(3), col);
-            }
-            let open = ui.ctx().animate_bool_with_time(egui::Id::unique("nav_open_anim"), !self.cfg.nav_compact, 0.2);
-            if !compact {
-                ui.add_space(4.0);
-                ui.label(RichText::new("PadPlay").size(18.0).family(theme::semibold()).color(theme::TEXT()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::sidebar_toggle(ui, open, "Zijbalk inklappen (Ctrl+B)").clicked() {
-                        toggle = true;
-                    }
-                });
-            }
-        });
-        if compact {
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                let open = ui.ctx().animate_bool_with_time(egui::Id::unique("nav_open_anim"), !self.cfg.nav_compact, 0.2);
-                if theme::sidebar_toggle(ui, open, "Zijbalk uitklappen (Ctrl+B)").clicked() {
-                    toggle = true;
-                }
-            });
-        }
-        if toggle || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
-            self.cfg.nav_compact = !self.cfg.nav_compact;
-            self.cfg.save();
-        }
-        ui.add_space(14.0);
-        for (gi, (title, items)) in NAV_GROUPS.iter().enumerate() {
-            if gi > 0 {
-                ui.add_space(if compact { 6.0 } else { 12.0 });
-            }
-            if compact {
-                if gi > 0 {
-                    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
-                    ui.painter().line_segment([line.left_center() + Vec2::new(14.0, 0.0), line.right_center() - Vec2::new(14.0, 0.0)], Stroke::new(1.0, theme::BORDER()));
-                    ui.add_space(6.0);
-                }
-            } else {
-                theme::nav_section(ui, title);
-            }
-            for &nav in items.iter() {
-                let selected = match nav {
-                    Nav::Tab(t) => self.tab == t,
-                    Nav::Studio(s) => self.tab == Tab::Studio && self.editor.sub == s,
-                };
-                let mut r = if compact { theme::nav_icon(ui, nav.icon(), nav.name(), selected) } else { theme::nav_item(ui, nav.icon(), nav.name(), selected) };
-                if let Nav::Studio(s) = nav
-                    && !compact
-                {
-                    r = r.on_hover_text(s.tip());
-                }
-                if r.clicked() {
-                    match nav {
-                        Nav::Tab(t) => self.tab = t,
-                        Nav::Studio(s) => {
-                            self.tab = Tab::Studio;
-                            self.set_studio_tab(s);
-                        }
-                    }
-                }
-                ui.add_space(2.0);
-            }
-        }
-
-        // Onderaan: achtergrondtaken, een dun streepje, Instellingen en de Launchpad-status.
-        // De hoogte van dat blok wordt gemeten (vorig beeldje), zodat het precies onderaan past.
-        let h_id = egui::Id::unique("sidebar_bottom_h");
-        let bottom_h: f32 = ui.data(|d| d.get_temp(h_id)).unwrap_or(170.0);
-        ui.add_space((ui.available_height() - bottom_h).max(8.0));
-        let bottom_start = ui.cursor().top();
-        if compact {
-            let busy = self.scan_job.is_some() || self.kit_job.is_some() || self.analyze_job.is_some();
-            if busy {
-                ui.vertical_centered(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED())).on_hover_text("Bezig op de achtergrond");
-                });
-            }
-            ui.add_space(12.0);
-            if theme::nav_icon(ui, Tab::Settings.icon(), Tab::Settings.name(), self.tab == Tab::Settings).clicked() {
-                self.tab = Tab::Settings;
-            }
-            ui.add_space(10.0);
-            let (col, tip) = match (&self.status.device, self.status.state) {
-                (Some(c), LinkState::Ready) => (theme::GOOD, format!("Verbonden · {}", c.model.name())),
-                (Some(c), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => (theme::ACCENT(), format!("{} · {}", self.status.state.label(), c.model.name())),
-                (Some(c), _) => (theme::WARN, format!("{} · {}", self.status.state.label(), c.model.name())),
-                _ => (theme::FAINT(), "Geen Launchpad".to_string()),
-            };
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(12), theme::RAISED());
-            ui.painter().circle_filled(r.center(), 5.0, col);
-            resp.on_hover_text(tip);
-            let used = r.bottom() - bottom_start;
-            if (used - bottom_h).abs() > 0.5 {
-                ui.data_mut(|d| d.insert_temp(h_id, used));
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
-        if let Some(job) = &self.scan_job {
-            let f = job.progress.found.load(Ordering::Relaxed);
-            let d = job.progress.done.load(Ordering::Relaxed);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED()));
-                ui.label(theme::small_label(format!("Bibliotheek scannen {d}/{f}")));
-            });
-            ui.add_space(4.0);
-        }
-        if self.kit_job.is_some() {
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED()));
-                ui.label(theme::small_label("Drums scheiden…"));
-            });
-            ui.add_space(4.0);
-        }
-        if let Some(job) = &self.analyze_job {
-            let d = job.done.load(Ordering::Relaxed);
-            ui.label(theme::small_label(format!("Analyseren {d}/{}", job.total)));
-            ui.add(egui::ProgressBar::new(d as f32 / job.total.max(1) as f32).desired_height(4.0).fill(theme::ACCENT()));
-            ui.add_space(6.0);
-        }
-        // Dun, licht streepje boven Instellingen.
-        ui.add_space(12.0);
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().line_segment([line.left_center() + Vec2::new(8.0, 0.0), line.right_center() - Vec2::new(8.0, 0.0)], Stroke::new(1.0, theme::BORDER()));
-        ui.add_space(12.0);
-        if theme::nav_item(ui, Tab::Settings.icon(), Tab::Settings.name(), self.tab == Tab::Settings).clicked() {
-            self.tab = Tab::Settings;
-        }
-        ui.add_space(10.0);
-        let card = egui::Frame::new().fill(theme::RAISED()).corner_radius(12).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let st = self.status.state;
-            match (&self.status.device, st) {
-                (Some(c), LinkState::Ready) => {
-                    theme::dot_label(ui, theme::GOOD, "Verbonden");
-                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT()));
-                }
-                (Some(c), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => {
-                    theme::dot_label(ui, theme::ACCENT(), st.label());
-                    ui.label(RichText::new(c.model.name()).size(13.0).color(theme::TEXT()));
-                }
-                (Some(c), LinkState::LightsOnly | LinkState::InUse | LinkState::Interrupted) => {
-                    theme::dot_label(ui, theme::WARN, st.label());
-                    ui.label(RichText::new(c.model.name()).size(12.0).color(theme::MUTED())).on_hover_text(&self.status.message);
-                }
-                _ => {
-                    theme::dot_label(ui, theme::FAINT(), "Geen Launchpad");
-                    ui.label(RichText::new("Speel met muis of toetsen").size(12.0).color(theme::FAINT()));
-                }
-            }
-        });
-        let used = card.response.rect.bottom() - bottom_start;
-        if (used - bottom_h).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(h_id, used));
-            ui.ctx().request_repaint();
-        }
-    }
-
     /// Meldingen zweven rechtsonder boven alles, in een rond vlak, en vervagen na een paar seconden.
     fn toast_overlay(&self, ctx: &egui::Context) {
         let Some((txt, kind, t0)) = &self.toast else { return };
@@ -1370,34 +1141,50 @@ impl eframe::App for App {
             self.cfg.recent_colors.retain(|c| !removed.contains(c));
             self.cfg.save();
         }
-        const GAP: i8 = 12;
-        // Het menu klapt vloeiend in en uit (alleen pictogrammen geeft meer ruimte aan de rest).
-        let target = if self.cfg.nav_compact { 84.0 } else { 260.0 };
-        let nav_w = ctx.animate_value_with_time(egui::Id::unique("nav_width"), target, 0.16);
+        // Grootte van de hele interface (laptop / groot scherm).
+        let zoom = self.cfg.ui_scale.clamp(0.7, 1.6);
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
         self.update_bar(ui);
-        egui::Panel::left("nav").resizable(false).exact_size(nav_w).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: GAP, right: 0, top: GAP, bottom: GAP })).show(ui, |ui| {
-            let compact = nav_w < 170.0;
-            let side = if compact { 8 } else { 12 };
-            theme::panel(ui, Margin { left: side, right: side, top: 20, bottom: 12 }, |ui| self.sidebar(ui, compact));
-        });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin::same(GAP))).show(ui, |ui| {
-            theme::panel(ui, Margin { left: 32, right: 32, top: 26, bottom: 20 }, |ui| {
-                if self.tab != Tab::Studio {
-                    self.studio_frame = None;
-                    if self.editor.rec.is_some() {
-                        let now = self.now();
-                        self.stop_recording(now);
+        // Bovenbalk.
+        egui::Panel::top("topbar")
+            .resizable(false)
+            .exact_size(46.0)
+            .show_separator_line(true)
+            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(10, 0)))
+            .show(ui, |ui| self.topbar(ui));
+        // Browser links (vloeiend in- en uitklappen); op een smal venster automatisch dicht.
+        let narrow = ctx.content_rect().width() < 1000.0;
+        let want = self.has_browser() && !self.cfg.browser_hidden && !narrow;
+        let bw = ctx.animate_value_with_time(egui::Id::unique("browser_w"), if want { shell::BROWSER_W } else { 0.0 }, 0.16);
+        if bw > 1.0 {
+            egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(true).frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(8, 8))).show(
+                ui,
+                |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    if bw > shell::BROWSER_W * 0.6 {
+                        self.browser(ui);
                     }
+                },
+            );
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
+            if self.tab != Tab::Studio {
+                self.studio_frame = None;
+                if self.editor.rec.is_some() {
+                    let now = self.now();
+                    self.stop_recording(now);
                 }
-                match self.tab {
-                    Tab::Library => self.library_view(ui),
-                    Tab::Profiles => self.profiles_view(ui),
-                    Tab::Play => self.play_view(ui),
-                    Tab::Studio => self.editor_view(ui),
-                    Tab::Projects => self.projects_view(ui),
-                    Tab::Settings => self.settings_view(ui),
-                }
-            });
+            }
+            match self.tab {
+                Tab::Library => self.library_view(ui),
+                Tab::Profiles => self.profiles_view(ui),
+                Tab::Play => self.play_view(ui),
+                Tab::Studio => self.editor_view(ui),
+                Tab::Projects => self.projects_view(ui),
+                Tab::Settings => self.settings_view(ui),
+            }
         });
         self.designer_window(&ctx);
         self.drawer_window(&ctx);

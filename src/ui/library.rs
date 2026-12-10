@@ -5,8 +5,7 @@ use super::{App, Tab};
 use crate::config::{LibraryFilter, LibrarySort};
 use crate::song::{Difficulty, map};
 use crate::util::fmt_time;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Vec2};
-use std::sync::atomic::Ordering;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Vec2};
 
 /// Open venster "Naam aanpassen".
 pub(super) struct Rename {
@@ -84,61 +83,36 @@ impl App {
     pub(super) fn library_view(&mut self, ui: &mut egui::Ui) {
         self.rename_window(ui.ctx());
         self.refresh_filter();
-        let total = self.library.tracks.len();
-        let shown = self.filtered.len();
-        let subtitle = if total == 0 {
-            String::new()
-        } else if shown == total {
-            format!("{total} liedjes")
-        } else {
-            format!("{shown} van {total} liedjes")
-        };
         let mut add_folder = false;
         let mut add_files = false;
-        theme::page_header(ui, "Bibliotheek", &subtitle, |ui| {
-            ui.menu_button(RichText::new(icon::SETTINGS).size(16.0), |ui| {
-                ui.set_min_width(240.0);
-                let scanning = self.scan_job.is_some();
-                if ui.add_enabled(!scanning && !self.library.folders.is_empty(), egui::Button::new(theme::icon_text(icon::SYNC, "Opnieuw scannen"))).clicked() {
-                    self.start_scan();
-                    ui.close();
-                }
-                match &self.analyze_job {
-                    Some(job) => {
-                        if ui.button(theme::icon_text(icon::STOP, "Analyse stoppen")).clicked() {
-                            job.cancel.store(true, Ordering::Relaxed);
-                            ui.close();
-                        }
+        if self.library.tracks.is_empty() {
+            self.empty_library(ui);
+            return;
+        }
+        // Werkbalk: titel van de lijst, zoeken, sorteren, raster of lijst, meer.
+        let title = match self.cfg.library_filter {
+            LibraryFilter::All => "Alle liedjes",
+            f => f.name(),
+        };
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(RichText::new(title).size(18.0).family(theme::semibold()).color(theme::TEXT()));
+            ui.add_space(6.0);
+            ui.label(theme::small_label(format!("{}", self.filtered.len())));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button(RichText::new(icon::MORE).size(14.0), |ui| {
+                    ui.set_min_width(220.0);
+                    if ui.button(theme::icon_text(icon::ADD, "Losse liedjes toevoegen")).clicked() {
+                        add_files = true;
+                        ui.close();
                     }
-                    None => {
-                        if ui
-                            .add_enabled(total > 0, egui::Button::new(theme::icon_text(icon::BOLT, "Alles vooraf analyseren")))
-                            .on_hover_text("Bereken tempo en indeling van alle liedjes vooraf, zodat laden direct gaat.")
-                            .clicked()
-                        {
-                            self.start_analyze_all();
-                            ui.close();
-                        }
-                    }
-                }
-                ui.checkbox(&mut self.cfg.show_covers, "Hoesjes tonen");
-                if let Some(f) = self.library.folder().map(|f| f.to_path_buf()) {
-                    ui.add_space(8.0);
-                    ui.label(theme::overline("Muziekmap"));
-                    let mut unlink = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(short_path(&f.to_string_lossy(), 34)).size(12.5).color(theme::MUTED())).on_hover_text(f.to_string_lossy());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::icon_button_sized(ui, icon::CLOSE, "Map ontkoppelen (de bibliotheek wordt leeg)", 22.0, false).clicked() {
-                                unlink = true;
-                            }
-                        });
-                    });
-                    if ui.button(theme::icon_text(icon::FOLDER, "Andere map kiezen")).clicked() {
+                    if ui.button(theme::icon_text(icon::FOLDER, "Andere muziekmap kiezen")).clicked() {
                         add_folder = true;
                         ui.close();
                     }
-                    if unlink {
+                    ui.checkbox(&mut self.cfg.show_covers, "Hoesjes tonen");
+                    if self.library.folder().is_some()
+                        && ui.button(theme::icon_text(icon::CLOSE, "Muziekmap ontkoppelen")).on_hover_text("De bibliotheek wordt leeg; je bestanden blijven staan").clicked()
+                    {
                         self.library.folders.clear();
                         self.library.tracks.clear();
                         self.filter_dirty = true;
@@ -146,34 +120,33 @@ impl App {
                         self.start_scan();
                         ui.close();
                     }
+                });
+                // Raster of lijst.
+                if theme::icon_button_sized(ui, icon::LIST, "Als lijst", 28.0, !self.cfg.library_grid).clicked() {
+                    self.cfg.library_grid = false;
                 }
+                if theme::icon_button_sized(ui, icon::GRID, "Als raster met hoesjes", 28.0, self.cfg.library_grid).clicked() {
+                    self.cfg.library_grid = true;
+                }
+                let mut sort = self.cfg.library_sort;
+                egui::ComboBox::from_id_salt("lib_sort").width(120.0).selected_text(sort.name()).show_ui(ui, |ui| {
+                    for s in LibrarySort::ALL {
+                        ui.selectable_value(&mut sort, s, s.name());
+                    }
+                });
+                if sort != self.cfg.library_sort {
+                    self.cfg.library_sort = sort;
+                    self.filter_dirty = true;
+                }
+                ui.add_space(4.0);
+                ui.allocate_ui(egui::vec2(240.0, 28.0), |ui| {
+                    if theme::search_field(ui, &mut self.search, "Zoek titel of artiest").changed() {
+                        self.filter_dirty = true;
+                    }
+                });
             });
-            match self.library.folder().map(|f| f.to_path_buf()) {
-                Some(f) => {
-                    let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.to_string_lossy().to_string());
-                    if theme::button(ui, icon::FOLDER, &name)
-                        .on_hover_text(format!(
-                            "Je muziekmap: {}\nAlles wat erin staat, staat in de bibliotheek; wat eruit gaat, verdwijnt vanzelf.\nKlik om een andere map te kiezen.",
-                            f.to_string_lossy()
-                        ))
-                        .clicked()
-                    {
-                        add_folder = true;
-                    }
-                }
-                None => {
-                    if theme::button(ui, icon::ADD, "Liedjes toevoegen").clicked() {
-                        add_files = true;
-                    }
-                    if theme::primary_button(ui, icon::FOLDER, "Muziekmap kiezen")
-                        .on_hover_text("Kies de map met je liedjes: precies wat erin staat, staat in de bibliotheek. Niets wordt gekopieerd.")
-                        .clicked()
-                    {
-                        add_folder = true;
-                    }
-                }
-            }
         });
+        ui.add_space(10.0);
         if add_folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder() {
             self.link_folder(dir);
         }
@@ -196,62 +169,29 @@ impl App {
             }
         }
 
-        if self.library.tracks.is_empty() {
-            self.empty_library(ui);
+        self.refresh_filter();
+        let shown = self.filtered.len();
+        if shown == 0 {
+            let (heading, text) = match self.cfg.library_filter {
+                _ if !self.search.is_empty() => ("Niets gevonden", "Probeer een ander woord."),
+                LibraryFilter::Favorites => ("Nog geen favorieten", "Wijs een hoesje aan en klik op het hartje."),
+                LibraryFilter::Recent => ("Nog niets gespeeld", "Wat je speelt, verschijnt hier."),
+                LibraryFilter::Edited => ("Nog niets ingericht", "Liedjes die je in de Studio aanpast, verschijnen hier."),
+                LibraryFilter::All => ("Niets gevonden", ""),
+                LibraryFilter::Unnamed => ("Alles heeft een naam", ""),
+            };
+            theme::empty_hint(ui, icon::LIBRARY, heading, text);
+            return;
+        }
+        if self.cfg.library_grid {
+            self.library_grid(ui);
             return;
         }
 
-        // Zoeken, filters en sortering.
-        ui.horizontal(|ui| {
-            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-                    let search = egui::TextEdit::singleline(&mut self.search).hint_text("Wat wil je spelen?").frame(egui::Frame::NONE).desired_width(260.0);
-                    if ui.add(search).changed() {
-                        self.filter_dirty = true;
-                    }
-                    if !self.search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 22.0, false).clicked() {
-                        self.search.clear();
-                        self.filter_dirty = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            let unnamed = self.library.tracks.iter().filter(|t| t.unnamed()).count();
-            for f in LibraryFilter::ALL {
-                let n = match f {
-                    LibraryFilter::Favorites => format!("{} · {}", f.name(), self.cfg.favorites.len()),
-                    // Alleen tonen als er liedjes zonder naam zijn.
-                    LibraryFilter::Unnamed if unnamed == 0 && self.cfg.library_filter != f => continue,
-                    LibraryFilter::Unnamed => format!("{} · {unnamed}", f.name()),
-                    _ => f.name().to_string(),
-                };
-                if theme::pill(ui, &n, self.cfg.library_filter == f).clicked() {
-                    self.cfg.library_filter = f;
-                    self.filter_dirty = true;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut sort = self.cfg.library_sort;
-                egui::ComboBox::from_id_salt("lib_sort").width(130.0).selected_text(theme::icon_text(icon::SORT, sort.name())).show_ui(ui, |ui| {
-                    for s in LibrarySort::ALL {
-                        ui.selectable_value(&mut sort, s, s.name());
-                    }
-                });
-                if sort != self.cfg.library_sort {
-                    self.cfg.library_sort = sort;
-                    self.filter_dirty = true;
-                }
-            });
-        });
-        ui.add_space(12.0);
-        self.refresh_filter();
-        let shown = self.filtered.len();
-
-        let row_h = 56.0;
+        let row_h = 52.0;
         let width = ui.available_width();
         let covers = self.cfg.show_covers;
-        let title_x = if covers { 64.0 } else { 16.0 };
+        let title_x = if covers { 60.0 } else { 16.0 };
         // Kolommen (fractie van de breedte) voor BPM, duur en beste score.
         let cols = [0.60, 0.70, 0.80];
         {
@@ -263,19 +203,6 @@ impl App {
                 p.text(egui::pos2(r.left() + x * width, r.center().y), Align2::LEFT_CENTER, t, f.clone(), theme::FAINT());
             }
             p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, theme::BORDER()));
-        }
-        if shown == 0 {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(theme::dim(match self.cfg.library_filter {
-                    LibraryFilter::Favorites => "Nog geen favorieten. Klik op het hartje bij een liedje.",
-                    LibraryFilter::Recent => "Nog niets gespeeld.",
-                    LibraryFilter::Edited => "Nog geen liedjes zelf ingericht in de Studio.",
-                    LibraryFilter::All => "Niets gevonden.",
-                    LibraryFilter::Unnamed => "Alle liedjes hebben een naam.",
-                }))
-            });
-            return;
         }
         let mut load: Option<(usize, Tab)> = None;
         let mut toggle_fav: Option<std::path::PathBuf> = None;
@@ -381,6 +308,160 @@ impl App {
             self.tab = tab;
         }
         // Enter laadt de geselecteerde.
+        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some(i) = self.selected
+        {
+            self.load_track(i, false);
+            self.tab = Tab::Play;
+        }
+    }
+
+    /// Hoesjesraster: vierkante hoesjes met titel en artiest. Bij aanwijzen verschijnen afspelen,
+    /// het hartje en tempo en duur. Alleen de zichtbare rijen worden getekend.
+    fn library_grid(&mut self, ui: &mut egui::Ui) {
+        let gap = 18.0;
+        let w = ui.available_width() - 4.0;
+        let min_tile = 150.0;
+        let cols = ((w + gap) / (min_tile + gap)).floor().clamp(1.0, 12.0) as usize;
+        let tile = ((w - gap * (cols as f32 - 1.0)) / cols as f32).floor().min(230.0);
+        let text_h = 44.0;
+        let row_h = tile + text_h + gap;
+        let rows = self.filtered.len().div_ceil(cols);
+        let mut load: Option<(usize, Tab)> = None;
+        let mut toggle_fav: Option<std::path::PathBuf> = None;
+        let mut rename: Option<usize> = None;
+        let current = self.current_path.clone();
+        let ctx = ui.ctx().clone();
+        let covers = self.cfg.show_covers;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows, |ui, range| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for row in range {
+                let (row_rect, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
+                for col in 0..cols {
+                    let k = row * cols + col;
+                    let Some(&idx) = self.filtered.get(k) else { break };
+                    let t = &self.library.tracks[idx];
+                    let path = t.path.clone();
+                    let cell = egui::Rect::from_min_size(row_rect.min + Vec2::new(col as f32 * (tile + gap), 0.0), Vec2::new(tile, tile + text_h));
+                    let art = egui::Rect::from_min_size(cell.min, Vec2::splat(tile));
+                    let resp = ui.interact(cell, ui.scope_id().with(("lib_tile", idx)), Sense::click());
+                    let hovered = resp.hovered();
+                    let lift = ui.ctx().animate_bool_with_time(resp.id.with("h"), hovered, 0.12);
+                    let playing = current.as_ref() == Some(&path);
+                    let selected = self.selected == Some(idx);
+                    let fav = self.cfg.favorites.contains(&path);
+                    let p = ui.painter();
+                    // Hoesje (of een rustige kleurvlak-variant als er geen is).
+                    let tex = if covers { self.covers.get(&ctx, &path) } else { None };
+                    match tex.as_ref() {
+                        Some(_) => theme::paint_cover(p, art, tex.as_ref(), theme::FAINT()),
+                        None => placeholder(p, art, &t.title),
+                    }
+                    if selected || playing {
+                        p.rect_stroke(art, CornerRadius::same(6), egui::Stroke::new(2.0, if playing { theme::ACCENT() } else { theme::BORDER_STRONG() }), egui::StrokeKind::Outside);
+                    }
+                    // Overlay bij aanwijzen.
+                    if lift > 0.01 {
+                        p.rect_filled(art, CornerRadius::same(6), Color32::from_black_alpha((130.0 * lift) as u8));
+                        let a = lift;
+                        // Tempo en duur linksonder.
+                        let info = format!(
+                            "{}{}",
+                            t.bpm.map(|b| format!("{b:.0} BPM")).unwrap_or_default(),
+                            if t.duration > 0.0 { format!("{}{}", if t.bpm.is_some() { "  ·  " } else { "" }, fmt_time(t.duration)) } else { String::new() }
+                        );
+                        if !info.is_empty() {
+                            p.text(art.left_bottom() + Vec2::new(10.0, -12.0), Align2::LEFT_CENTER, info, FontId::new(11.5, theme::semibold()), Color32::WHITE.gamma_multiply(a));
+                        }
+                    }
+                    // Afspeelknop rechtsonder, hartje rechtsboven.
+                    let play_r = egui::Rect::from_center_size(art.right_bottom() - Vec2::new(26.0, 26.0) + Vec2::new(0.0, 6.0 * (1.0 - lift)), Vec2::splat(38.0));
+                    let heart_r = egui::Rect::from_center_size(art.right_top() + Vec2::new(-20.0, 20.0), Vec2::splat(28.0));
+                    let hover_pos = resp.hover_pos();
+                    let over_play = hover_pos.is_some_and(|pp| play_r.contains(pp));
+                    let over_heart = hover_pos.is_some_and(|pp| heart_r.contains(pp));
+                    if lift > 0.01 {
+                        let a = lift;
+                        let fill = if over_play { theme::ACCENT().gamma_multiply(0.9) } else { theme::ACCENT() };
+                        p.circle_filled(play_r.center(), 19.0 * (0.9 + 0.1 * a), fill.gamma_multiply(a));
+                        p.text(play_r.center() + Vec2::new(1.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(14.0), theme::ON_ACCENT.gamma_multiply(a));
+                    }
+                    if fav || lift > 0.01 {
+                        let col = if fav {
+                            theme::ACCENT()
+                        } else if over_heart {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_white_alpha(200)
+                        };
+                        if !fav {
+                            p.circle_filled(heart_r.center(), 14.0, Color32::from_black_alpha((90.0 * lift) as u8));
+                        } else {
+                            p.circle_filled(heart_r.center(), 14.0, Color32::from_black_alpha(110));
+                        }
+                        p.text(heart_r.center(), Align2::CENTER_CENTER, if fav { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(13.0), if fav { col } else { col.gamma_multiply(lift) });
+                    }
+                    // Titel en artiest onder het hoesje; groen met een luidspreker als het geladen is.
+                    let tf = FontId::new(13.0, theme::semibold());
+                    let af = FontId::proportional(12.0);
+                    let tx = art.left();
+                    let mut tw = tile - 2.0;
+                    let ty = art.bottom() + 14.0;
+                    if playing {
+                        p.text(egui::pos2(tx, ty), Align2::LEFT_CENTER, icon::VOLUME, FontId::proportional(12.0), theme::ACCENT());
+                        tw -= 18.0;
+                    }
+                    let title = fit(ui, &t.title, &tf, tw);
+                    let artist = fit(ui, if t.artist.is_empty() { "Onbekende artiest" } else { &t.artist }, &af, tile - 2.0);
+                    let p = ui.painter();
+                    p.text(egui::pos2(tx + if playing { 18.0 } else { 0.0 }, ty), Align2::LEFT_CENTER, title, tf, if playing { theme::ACCENT() } else { theme::TEXT() });
+                    p.text(egui::pos2(tx, ty + 18.0), Align2::LEFT_CENTER, artist, af, theme::MUTED());
+                    if hovered {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() && over_heart {
+                        toggle_fav = Some(path.clone());
+                    } else if (resp.clicked() && over_play) || resp.double_clicked() {
+                        load = Some((idx, Tab::Play));
+                    } else if resp.clicked() {
+                        self.selected = Some(idx);
+                    }
+                    resp.on_hover_text(format!("{}\nDubbelklik of afspeelknop = spelen · rechtsklik = meer", t.display())).context_menu(|ui| {
+                        if ui.button(theme::icon_text(icon::PLAY, "Spelen")).clicked() {
+                            load = Some((idx, Tab::Play));
+                            ui.close();
+                        }
+                        if ui.button(theme::icon_text(icon::STUDIO, "Openen in Studio")).clicked() {
+                            load = Some((idx, Tab::Studio));
+                            ui.close();
+                        }
+                        let (ic, txt) = if fav { (icon::HEART_FILL, "Uit favorieten") } else { (icon::HEART, "Aan favorieten toevoegen") };
+                        if ui.button(theme::icon_text(ic, txt)).clicked() {
+                            toggle_fav = Some(path.clone());
+                            ui.close();
+                        }
+                        if ui.button(theme::icon_text(icon::EDIT, "Naam aanpassen")).clicked() {
+                            rename = Some(idx);
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(p) = toggle_fav {
+            self.cfg.toggle_favorite(&p);
+            if self.cfg.library_filter == LibraryFilter::Favorites {
+                self.filter_dirty = true;
+            }
+        }
+        if let Some(i) = rename {
+            self.open_rename(i);
+        }
+        if let Some((idx, tab)) = load {
+            self.selected = Some(idx);
+            self.load_track(idx, tab == Tab::Play);
+            self.tab = tab;
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Enter))
             && let Some(i) = self.selected
         {
@@ -564,6 +645,25 @@ impl App {
     }
 }
 
+/// Hoesje voor een liedje zonder afbeelding: een rustig verloop in een kleur die bij de titel hoort,
+/// met de eerste letter. Zo blijft het raster herkenbaar en niet saai grijs.
+fn placeholder(p: &egui::Painter, r: egui::Rect, title: &str) {
+    let h = title.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    let hue = (h % 360) as f32 / 360.0;
+    let top: Color32 = egui::ecolor::Hsva::new(hue, 0.45, 0.32, 1.0).into();
+    let bottom: Color32 = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.55, 0.16, 1.0).into();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(r.right_bottom(), bottom);
+    mesh.colored_vertex(r.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(mesh);
+    let letter: String = title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "♪".into());
+    p.text(r.center(), Align2::CENTER_CENTER, letter, FontId::new(r.width() * 0.34, theme::semibold()), Color32::from_white_alpha(150));
+}
+
 /// Tekst inkorten met … zodat hij binnen `max_w` pixels past.
 pub fn fit(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
     let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
@@ -578,9 +678,4 @@ pub fn fit(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
         if width(&t) <= max_w { lo = mid } else { hi = mid - 1 }
     }
     chars[..lo].iter().collect::<String>() + "…"
-}
-
-fn short_path(s: &str, n: usize) -> String {
-    let count = s.chars().count();
-    if count <= n { s.to_string() } else { format!("…{}", s.chars().skip(count - n + 1).collect::<String>()) }
 }
