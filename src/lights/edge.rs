@@ -167,6 +167,9 @@ pub struct EdgeLook {
     /// Startpads (bit rij × 8 + kolom van de 8×8, op elke pagina); 0 = elke pad.
     #[serde(skip_serializing_if = "is_zero_u64")]
     pub trigger: u64,
+    /// Uitfaden (s) als het licht uitgaat (na de seconden of bij de volgende pad); 0 = meteen uit.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub fade_out: f32,
 }
 
 /// Wanneer een randlicht brandt.
@@ -212,6 +215,13 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Langste uitfade voor randlicht (s).
+pub const MAX_FADE: f32 = 10.0;
+
 impl Default for EdgeLook {
     fn default() -> Self {
         Self {
@@ -228,6 +238,7 @@ impl Default for EdgeLook {
             stay: EdgeStay::Always,
             stay_secs: 4.0,
             trigger: 0,
+            fade_out: 0.0,
         }
     }
 }
@@ -293,30 +304,36 @@ impl EdgeLook {
         self.trigger == 0 || (col < 8 && row < 8 && self.trigger >> (row * 8 + col) & 1 == 1)
     }
 
-    /// Sinds wanneer het licht brandt: `Some(0)` bij "Altijd", het moment van de laatste druk op een
-    /// startpad als het nog blijft, of `None` als het uit is.
-    pub fn lit_since(&self, c: &EdgeCtx) -> Option<f64> {
+    /// Sinds wanneer het licht brandt (`0` bij "Altijd", anders de laatste druk op een startpad) en
+    /// hoe sterk (0..1): 1 zolang het brandt, daarna dalend tijdens de uitfade (`fade_out`); `None` = uit.
+    pub fn lit(&self, c: &EdgeCtx) -> Option<(f64, f32)> {
         if self.stay == EdgeStay::Always {
-            return Some(0.0);
+            return Some((0.0, 1.0));
         }
         let on = |i: usize| self.triggers_on((i % 8) as u8, (i / 8) as u8);
         let start = (0..64).filter(|&i| on(i)).map(|i| c.pad_presses[i]).fold(f64::NEG_INFINITY, f64::max);
         if !start.is_finite() || c.now < start {
             return None;
         }
-        let still = match self.stay {
-            EdgeStay::Always => true,
-            EdgeStay::Seconds => c.now - start < self.stay_secs.clamp(0.05, MAX_STAY) as f64,
+        // Wanneer het uitgaat.
+        let off_at = match self.stay {
+            EdgeStay::Always => f64::INFINITY,
+            EdgeStay::Seconds => start + self.stay_secs.clamp(0.05, MAX_STAY) as f64,
             // Een druk op een pad die geen startpad is, zet hem uit. Zonder gekozen startpads
             // begint elke druk hem opnieuw.
-            EdgeStay::UntilNext => (0..64).filter(|&i| !on(i)).all(|i| c.pad_presses[i] <= start),
+            EdgeStay::UntilNext => (0..64).filter(|&i| !on(i)).map(|i| c.pad_presses[i]).filter(|t| *t > start).fold(f64::INFINITY, f64::min),
         };
-        still.then_some(start)
+        if c.now < off_at {
+            return Some((start, 1.0));
+        }
+        let fade = self.fade_out.clamp(0.0, MAX_FADE) as f64;
+        let gone = c.now - off_at;
+        (fade > 0.0 && gone < fade).then(|| (start, (1.0 - gone / fade) as f32))
     }
 
     /// Kleur van de randknop op plek `slot` (0..17).
     pub fn color(&self, slot: usize, c: &EdgeCtx) -> Rgb {
-        let Some(since) = self.lit_since(c) else { return Rgb::BLACK };
+        let Some((since, level)) = self.lit(c) else { return Rgb::BLACK };
         let list = self.colors();
         let n = list.n.max(1) as usize;
         let speed = self.speed.clamp(0.05, 16.0) as f64;
@@ -400,7 +417,7 @@ impl EdgeLook {
                 }
             }
         };
-        col.scale((v * self.brightness.clamp(0.0, 1.0)).clamp(0.0, 1.0))
+        col.scale((v * self.brightness.clamp(0.0, 1.0) * level).clamp(0.0, 1.0))
     }
 }
 
@@ -661,6 +678,22 @@ mod tests {
         assert!(look.triggers_on(7, 7));
         // Altijd blijft zoals vroeger.
         assert!(!EdgeLook::default().color(0, &EdgeCtx::free(3.0)).is_off());
+        // Uitfaden: na de volgende pad nog even zwakker, daarna uit.
+        let fading = EdgeLook { stay: EdgeStay::UntilNext, trigger: 1 << pad(2, 3), fade_out: 1.0, ..EdgeLook::default() };
+        let mut c = EdgeCtx::free(10.0);
+        c.pad_presses[pad(2, 3)] = 5.0;
+        c.pad_presses[pad(5, 5)] = 9.5;
+        let half = fading.color(0, &c);
+        assert!(!half.is_off() && half.max_channel() < 200 && half.max_channel() > 60, "halverwege de uitfade: {half:?}");
+        c.now = 10.6;
+        assert!(fading.color(0, &c).is_off(), "na de uitfade uit");
+        let secs = EdgeLook { stay: EdgeStay::Seconds, stay_secs: 1.0, fade_out: 2.0, ..EdgeLook::default() };
+        let mut c = EdgeCtx::free(2.0);
+        c.pad_presses[0] = 0.0;
+        assert!(!secs.color(0, &c).is_off(), "1 s na het einde van de seconden nog zichtbaar");
+        c.now = 3.1;
+        assert!(secs.color(0, &c).is_off());
+        assert!(!serde_json::to_string(&EdgeLook::default()).unwrap().contains("fade_out"));
         // Oude bewaarde looks: altijd.
         let old: EdgeLook = serde_json::from_str(r#"{"anim":"Steady"}"#).unwrap();
         assert_eq!(old.stay, EdgeStay::Always);

@@ -1483,13 +1483,15 @@ impl App {
         // De presets staan in de browser links.
         let avail = ui.available_size();
         let gap = 16.0;
-        let side_min = 240.0;
+        // Smalle ruimte (brede browser, laptop): eerst de zijkolommen smaller, dan de Launchpad
+        // kleiner; alles blijft binnen het werkvlak, zodat de randknoppen nooit onder een kolom vallen.
+        let side_min = (avail.x * 0.26).clamp(170.0, 240.0);
         // Ruimte onder de Launchpad voor de paginaknoppen.
         let below_grid = 56.0;
         let timeline_h = self.timeline_height(ui.ctx());
-        let grid = (avail.y - timeline_h - gap - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(220.0, 560.0);
+        let grid = (avail.y - timeline_h - gap - below_grid).min(avail.x - 2.0 * side_min - 2.0 * gap).clamp(160.0, 560.0);
         let top_h = (avail.y - timeline_h - gap).max(grid + below_grid);
-        let side_w = ((avail.x - grid - 2.0 * gap) / 2.0).max(side_min);
+        let side_w = ((avail.x - grid - 2.0 * gap) / 2.0).max(120.0);
         let origin = ui.cursor().min;
         let left_rect = Rect::from_min_size(origin, Vec2::new(side_w, top_h));
         let grid_rect = Rect::from_min_size(origin + Vec2::new(side_w + gap, 0.0), Vec2::new(grid, top_h));
