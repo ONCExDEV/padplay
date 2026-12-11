@@ -151,6 +151,8 @@ pub struct EditorState {
     drag_cut: Option<usize>,
     /// Klik op een pad koppelt het gekozen stukje aan die pad.
     pub link_mode: bool,
+    /// Indeling: klik op pads zet ze bij het gekozen stukje (samen gedrukt).
+    pub chord_add: bool,
     arrange_pad_state: PadState,
     context_t: f64,
     /// (begin, eind, starttijd) van het voorbeeld dat nu speelt.
@@ -214,6 +216,7 @@ impl Default for EditorState {
             scroll: 0.0,
             drag_cut: None,
             link_mode: false,
+            chord_add: false,
             arrange_pad_state: PadState::default(),
             context_t: 0.0,
             audio_preview: None,
@@ -3821,14 +3824,28 @@ impl App {
                 p.rect_filled(Rect::from_x_y_ranges(x0..=x1, wave.y_range()), 0.0, theme::line(0.05));
             }
             if r.width() > 26.0 {
-                let (label, col) = if !placed {
+                let (mut label, col) = if !placed {
                     ("+".to_string(), theme::MUTED())
                 } else if m.pages > 1 {
                     (format!("{}·{}", g.page + 1, pad_view::pad_name(g.pad)), Color32::BLACK)
                 } else {
                     (pad_view::pad_name(g.pad), Color32::BLACK)
                 };
+                // Samen gedrukt: hoeveel pads er nog bij horen.
+                if !sl.with.is_empty() && r.width() > 44.0 {
+                    label.push_str(&format!(" +{}", sl.with.len()));
+                }
                 p.text(r.center(), Align2::CENTER_CENTER, label, FontId::new(11.0, theme::semibold()), col);
+            }
+            // Een stipje per extra pad, in zijn kleur, onderin het stukje.
+            if !sl.with.is_empty() {
+                let n = sl.with.len().min(((r.width() - 6.0) / 7.0).max(0.0) as usize);
+                for (k, &w) in sl.with.iter().take(n).enumerate() {
+                    let c = m.groups.get(w).map(|x| theme::led(x.color)).unwrap_or(theme::MUTED());
+                    let pos = Pos2::new(r.left() + 5.0 + k as f32 * 7.0, r.bottom() - 4.0);
+                    p.circle_filled(pos, 2.5, c);
+                    p.circle_stroke(pos, 2.5, Stroke::new(0.8, Color32::BLACK.gamma_multiply(0.6)));
+                }
             }
             // Knippunt.
             if i > 0 {
@@ -3968,7 +3985,19 @@ impl App {
         for p in 0..m.pages.min(8) {
             frame.set(Pad::right(p), if p == page { Rgb::WHITE.scale(0.7) } else { Rgb::new(40, 40, 48) });
         }
-        let sel_pad: Vec<Pad> = self.editor.selected_group.and_then(|g| m.groups.get(g)).filter(|g| g.page == page).map(|g| g.pad).into_iter().collect();
+        let mut sel_pad: Vec<Pad> = self.editor.selected_group.and_then(|g| m.groups.get(g)).filter(|g| g.page == page).map(|g| g.pad).into_iter().collect();
+        // Een stukje met pads die samen gedrukt worden: die pads ook aangeven.
+        if let Some(sl) = self.editor.selected_slice.and_then(|i| m.slices.get(i))
+            && !sl.with.is_empty()
+        {
+            for g in sl.groups() {
+                if let Some(grp) = m.groups.get(g).filter(|x| x.placed() && x.page == page)
+                    && !sel_pad.contains(&grp.pad)
+                {
+                    sel_pad.push(grp.pad);
+                }
+            }
+        }
         let counts: Vec<(Pad, usize)> = m.groups_on_page(page).map(|(gi, g)| (g.pad, m.slices.iter().filter(|s| s.has_group(gi)).count())).collect();
         let text_fn = |p: Pad| -> Option<String> { counts.iter().find(|(pp, _)| *pp == p).map(|(_, c)| format!("×{c}")) };
         let opts = PadOptions { selected: &sel_pad, pad_text: Some(&text_fn), ..Default::default() };
@@ -3993,7 +4022,21 @@ impl App {
                 // Gekozen stukje dat nog op geen pad staat (lege Launchpad).
                 let sel = self.editor.selected_slice.filter(|&si| si < m.slices.len());
                 let unplaced = sel.map(|si| m.slices[si].group).filter(|&g| !m.groups[g].placed());
-                if self.editor.link_mode {
+                if self.editor.chord_add
+                    && let Some(si) = sel
+                {
+                    // Pad erbij zetten (of er weer af, als hij er al bij stond).
+                    let g_here = existing.filter(|&g| m.slices[si].with.contains(&g));
+                    match g_here {
+                        Some(g) => {
+                            m.remove_from_chord(si, g);
+                        }
+                        None => {
+                            m.add_to_chord(si, page, p);
+                        }
+                    }
+                    *edit = Edit::Structure;
+                } else if self.editor.link_mode {
                     if let Some(si) = sel {
                         match (existing, unplaced) {
                             (Some(g), Some(u)) => m.merge_group_into(u, g),
@@ -4088,6 +4131,61 @@ impl App {
             let place = if g.placed() { format!("pad {} · p{}", pad_view::pad_name(g.pad), g.page + 1) } else { "nog op geen pad · klik op een lege pad".into() };
             ui.label(theme::dim(format!("{} / {} · {} – {} · {place}", i + 1, m.slices.len(), fmt_time(sl.start), fmt_time(sl.end))));
             ui.add_space(4.0);
+            // Pads die samen met de hoofdpad gedrukt worden (een akkoord).
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::overline("Samen gedrukt"));
+                theme::info(ui, "Pads die je tegelijk met de hoofdpad drukt. Elk ervan speelt dit stukje en geeft zijn eigen licht.\nZet 'Pad erbij' aan en klik op pads om ze toe te voegen; klik nog eens om er een weer af te halen.");
+            });
+            let mut chord_edit: Option<(usize, bool)> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                let name = |g: &map::Group| if g.placed() { if m.pages > 1 { format!("{}·{}", g.page + 1, pad_view::pad_name(g.pad)) } else { pad_view::pad_name(g.pad) } } else { "geen pad".into() };
+                for (k, gi) in sl.groups().enumerate() {
+                    let Some(grp) = m.groups.get(gi) else { continue };
+                    egui::Frame::new().fill(theme::RAISED()).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().rect_filled(r, 2.0, theme::led(grp.color));
+                            ui.label(RichText::new(name(grp)).size(12.0).color(theme::TEXT()));
+                            if k == 0 {
+                                if !sl.with.is_empty() {
+                                    ui.label(theme::small_label("hoofdpad"));
+                                }
+                            } else {
+                                if theme::icon_button_sized(ui, icon::STAR, "Hoofdpad maken", 20.0, false).clicked() {
+                                    chord_edit = Some((gi, true));
+                                }
+                                if theme::icon_button_sized(ui, icon::CLOSE, "Van dit stukje afhalen", 20.0, false).clicked() {
+                                    chord_edit = Some((gi, false));
+                                }
+                            }
+                        });
+                    });
+                }
+                let on = self.editor.chord_add;
+                if theme::pill(ui, if on { "Klaar" } else { "+ Pad erbij" }, on).on_hover_text("Klik daarna op pads in de Launchpad hiernaast").clicked() {
+                    self.editor.chord_add = !on;
+                    if !on {
+                        self.editor.link_mode = false;
+                    }
+                }
+            });
+            if self.editor.chord_add {
+                ui.label(RichText::new("Klik op pads om ze bij dit stukje te zetten").size(12.0).color(theme::ACCENT()));
+            }
+            match chord_edit {
+                Some((g, true)) if m.make_chord_main(i, g) => {
+                    self.editor.selected_group = Some(g);
+                    *edit = Edit::Structure;
+                }
+                Some((g, false)) if m.remove_from_chord(i, g) => {
+                    self.editor.selected_group = m.slices.get(i).map(|s| s.group);
+                    *edit = Edit::Structure;
+                }
+                _ => {}
+            }
+            let sl = m.slices[i].clone();
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if theme::button(ui, icon::PLAY, "Afspelen").clicked() {
                     play = Some((sl.start, sl.end));

@@ -677,6 +677,57 @@ impl SongMap {
         true
     }
 
+    /// Pad (`page`, `pad`) bij stukje `i` zetten: samen met de hoofdpad gedrukt. Staat er nog
+    /// niets, dan komt er een nieuwe pad in de kleur en met de lichten van de hoofdpad.
+    /// Geeft de groep van die pad terug (None = kan niet, of het is de hoofdpad al).
+    pub fn add_to_chord(&mut self, i: usize, page: u8, pad: Pad) -> Option<usize> {
+        if !pad.is_grid() || page >= MAX_PAGES {
+            return None;
+        }
+        let main = self.slices.get(i)?.group;
+        let g = match self.group_at(page, pad) {
+            Some(g) => g,
+            None => {
+                let m = &self.groups[main];
+                let g = Group { page, pad, color: m.color, lights: m.lights.clone(), light_order: m.light_order, label: m.label, glow: m.glow };
+                self.groups.push(g);
+                self.pages = self.pages.max(page + 1);
+                self.groups.len() - 1
+            }
+        };
+        let sl = &mut self.slices[i];
+        if sl.has_group(g) {
+            return None;
+        }
+        sl.with.push(g);
+        self.edited = true;
+        Some(g)
+    }
+
+    /// Een extra pad weer van stukje `i` afhalen. Een pad die nergens anders meer voor dient,
+    /// verdwijnt (zijn lichten blijven bewaard voor die plek).
+    pub fn remove_from_chord(&mut self, i: usize, g: usize) -> bool {
+        let Some(sl) = self.slices.get_mut(i) else { return false };
+        let before = sl.with.len();
+        sl.with.retain(|&w| w != g);
+        if sl.with.len() == before {
+            return false;
+        }
+        self.remove_unused_groups();
+        self.edited = true;
+        true
+    }
+
+    /// Een extra pad van stukje `i` de hoofdpad maken (de oude hoofdpad wordt een extra pad).
+    pub fn make_chord_main(&mut self, i: usize, g: usize) -> bool {
+        let Some(sl) = self.slices.get_mut(i) else { return false };
+        let Some(k) = sl.with.iter().position(|&w| w == g) else { return false };
+        sl.with[k] = sl.group;
+        sl.group = g;
+        self.edited = true;
+        true
+    }
+
     /// Laat stukje `i` voortaan op de pad van groep `g` klinken.
     pub fn assign_slice(&mut self, i: usize, g: usize) {
         if i < self.slices.len() && g < self.groups.len() {
@@ -1894,6 +1945,34 @@ mod tests {
         let back: SongMap = serde_json::from_str(&serde_json::to_string(&m2).unwrap()).unwrap();
         let shape = |m: &SongMap| m.slices.iter().map(|x| (x.group, x.with.clone())).collect::<Vec<_>>();
         assert_eq!(shape(&back), shape(&m2));
+    }
+
+    #[test]
+    fn pads_can_be_added_to_and_taken_from_a_piece() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        let free: Vec<Pad> = (0..8).flat_map(|y| (0..8).map(move |x| Pad::grid(x, y))).filter(|p| m.group_at(0, *p).is_none()).take(1).collect();
+        let main = m.slices[2].group;
+        let other = m.slices[0].group;
+        let other_pad = (m.groups[other].page, m.groups[other].pad);
+        // Een lege pad erbij: nieuwe pad in de kleur van de hoofdpad.
+        let g = m.add_to_chord(2, 0, free[0]).unwrap();
+        assert_eq!(m.groups[g].color, m.groups[main].color);
+        // Een bestaande pad erbij; dezelfde nog eens of de hoofdpad zelf kan niet.
+        assert_eq!(m.add_to_chord(2, other_pad.0, other_pad.1), Some(other));
+        assert!(m.add_to_chord(2, other_pad.0, other_pad.1).is_none());
+        assert!(m.add_to_chord(2, m.groups[main].page, m.groups[main].pad).is_none());
+        assert_eq!(m.slices[2].with, vec![g, other]);
+        // Hoofdpad wisselen.
+        assert!(m.make_chord_main(2, other));
+        assert_eq!((m.slices[2].group, m.slices[2].with.clone()), (other, vec![g, main]));
+        // De nieuwe pad weer weg: hij had verder niets, dus verdwijnt hij.
+        let n = m.groups.len();
+        let gp = m.groups[g].pad;
+        assert!(m.remove_from_chord(2, g));
+        assert_eq!(m.groups.len(), n - 1);
+        assert!(m.group_at(0, gp).is_none());
+        check_valid(&m, &a);
     }
 
     #[test]
