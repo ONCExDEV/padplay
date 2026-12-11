@@ -257,6 +257,17 @@ pub const TOP_NEXT: u8 = 3;
 #[cfg(test)]
 pub const TOP_MODE_FIRST: u8 = 4;
 
+/// Welke pads hun padkleur laten zien op de Launchpad.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PadColors {
+    /// Alle pads (de indeling).
+    All,
+    /// Lege Launchpad: pads met een eigen kleur of eigen padkleur-gedrag.
+    Own,
+    /// Alleen pads die na een druk oplichten.
+    PressOnly,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
@@ -1593,10 +1604,10 @@ impl Game {
             Mode::Song => {
                 self.lights.settings.background = false;
                 // Scherm: altijd met indeling en aanwijzingen. Launchpad: aanwijzingen als dat aan staat.
-                self.draw_guidance(&mut screen, now, true, true);
+                self.draw_guidance(&mut screen, now, true, true, false);
                 self.draw_kit(&mut screen, now, 0.16, true);
                 self.lights.render(&mut screen, now, None);
-                self.draw_guidance(&mut device, now, hints, !clean);
+                self.draw_guidance(&mut device, now, hints, !clean, true);
                 self.draw_kit(&mut device, now, if clean { 0.0 } else { 0.16 }, hints);
                 self.lights.render(&mut device, now, None);
                 self.draw_flashes(&mut screen, now);
@@ -1606,7 +1617,7 @@ impl Game {
                 // Scherm: aanwijzingen. Launchpad: de volgende pad (aanwijzingen aan) of een lichtshow.
                 if guide_only {
                     self.lights.settings.background = false;
-                    self.draw_guidance(&mut device, now, true, false);
+                    self.draw_guidance(&mut device, now, true, false, true);
                     self.draw_kit(&mut device, now, 0.0, true);
                     self.lights.render(&mut device, now, None);
                 } else {
@@ -1618,11 +1629,11 @@ impl Game {
                     let bg = if playing { Some((section_color, level)) } else { None };
                     self.lights.render(&mut device, now, bg);
                     if hints {
-                        self.draw_guidance(&mut device, now, true, false);
+                        self.draw_guidance(&mut device, now, true, false, true);
                     }
                 }
                 self.draw_flashes(&mut device, now);
-                self.draw_guidance(&mut screen, now, true, true);
+                self.draw_guidance(&mut screen, now, true, true, false);
                 self.draw_kit(&mut screen, now, 0.16, true);
                 self.draw_flashes(&mut screen, now);
             }
@@ -1660,11 +1671,7 @@ impl Game {
             Mode::Free => {
                 // Scherm: de hele indeling. Launchpad: alleen pads met een eigen kleur (en de drums).
                 self.draw_layout(&mut screen, 0.22);
-                if clean {
-                    self.draw_own_colors(&mut device, 0.22);
-                } else {
-                    self.draw_layout(&mut device, 0.22);
-                }
+                self.draw_pad_colors(&mut device, now, 0.22, if clean { PadColors::Own } else { PadColors::All });
                 self.draw_kit(&mut screen, now, 0.3, false);
                 self.draw_kit(&mut device, now, 0.3, false);
                 self.lights.settings.background = false;
@@ -1760,23 +1767,53 @@ impl Game {
         }
     }
 
-    /// Alleen pads die een eigen kleur hebben gekregen (niet de neutrale standaardkleur).
-    fn draw_own_colors(&self, f: &mut Frame, dim: f32) {
+    /// De padkleuren op de Launchpad, zoals per pad ingesteld (altijd, na een druk, of niet; vast,
+    /// pulserend, knipperend of regenboog). `which` kiest welke pads meedoen.
+    fn draw_pad_colors(&self, f: &mut Frame, now: f64, dim: f32, which: PadColors) {
+        use crate::song::map::{PLAIN, PadShow};
         let Some(s) = &self.song else { return };
         for (_, g) in s.map.groups_on_page(self.page) {
-            if g.color != crate::song::map::PLAIN {
-                f.set(g.pad, g.color.scale(dim));
+            let take = match which {
+                PadColors::All => true,
+                // Lege Launchpad: pads met een eigen kleur, of met eigen padkleur-gedrag.
+                PadColors::Own => g.color != PLAIN || g.glow.show != PadShow::Always,
+                PadColors::PressOnly => g.glow.show == PadShow::Press,
+            };
+            if !take {
+                continue;
+            }
+            let (pressed, next) = self.press_window(g.pad);
+            if let Some(c) = g.glow.color(g.color, dim, now, pressed, next) {
+                f.set(g.pad, c);
             }
         }
     }
 
+    /// Laatste druk op `pad` en de eerste druk op een andere pad daarna (voor "tot de volgende pad").
+    fn press_window(&self, pad: Pad) -> (Option<f64>, Option<f64>) {
+        let Some((c, r)) = pad.grid_pos() else { return (None, None) };
+        let i = r as usize * 8 + c as usize;
+        let p = self.pad_presses[i];
+        if !p.is_finite() {
+            return (None, None);
+        }
+        let next = self.pad_presses.iter().enumerate().filter(|&(k, &t)| k != i && t > p).map(|(_, &t)| t).fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))));
+        (Some(p), next)
+    }
+
     /// Aanwijzingen voor "Speel het liedje" / "Volg de stip". Met `layout` branden alle pads met
     /// een stukje zwak; zonder blijft alles donker behalve de pad die eraan komt.
-    fn draw_guidance(&self, f: &mut Frame, now: f64, hints: bool, layout: bool) {
+    /// `device`: voor de Launchpad zelf (daar geldt per pad hoe de padkleur brandt).
+    fn draw_guidance(&self, f: &mut Frame, now: f64, hints: bool, layout: bool, device: bool) {
         let Some(s) = &self.song else { return };
         let fade = self.settings.hint_style == HintStyle::Fade;
-        if layout {
-            self.draw_layout(f, if fade && hints { 0.08 } else { 0.14 });
+        let dim = if fade && hints { 0.08 } else { 0.14 };
+        match (layout, device) {
+            (true, false) => self.draw_layout(f, dim),
+            (true, true) => self.draw_pad_colors(f, now, dim, PadColors::All),
+            // Lege Launchpad: alleen pads die na een druk oplichten.
+            (false, true) => self.draw_pad_colors(f, now, dim, PadColors::PressOnly),
+            (false, false) => {}
         }
         if self.finished || !hints {
             return;
@@ -2319,6 +2356,7 @@ mod tests {
                     lights: Vec::new(),
                     light_order: Default::default(),
                     label: 0,
+                    glow: Default::default(),
                 });
                 m.slices[i].group = m.groups.len() - 1;
             }
@@ -2649,6 +2687,33 @@ mod tests {
         let (dev, _) = g.render(1.0, 0.5);
         let c = dev.get(Pad::right(5));
         assert!(c.r > 150 && c.b > 150 && c.g < 60, "eigen randlicht op de Launchpad: {c:?}");
+    }
+
+    #[test]
+    fn a_pad_color_that_shows_after_a_press_lights_up_on_an_empty_launchpad() {
+        use crate::song::map::{PadGlow, PadShow};
+        let mut g = game(Mode::Free, Difficulty::Normal);
+        assert!(!g.settings.device_layout, "lege Launchpad");
+        let (pad, gi) = {
+            let m = &mut g.song.as_mut().unwrap().map;
+            let gi = m.groups.iter().position(|x| x.placed() && x.page == 0).unwrap();
+            m.groups[gi].color = Rgb::new(0, 0, 255);
+            m.groups[gi].lights.clear();
+            m.groups[gi].glow = PadGlow { show: PadShow::Press, stay: 1.0, fade: 0.0, ..PadGlow::default() };
+            (m.groups[gi].pad, gi)
+        };
+        let (dev, _) = g.render(0.5, 0.0);
+        assert!(dev.get(pad).is_off(), "voor de druk donker, ook al heeft hij een eigen kleur");
+        press(&mut g, pad, 1.0);
+        g.lights = Default::default();
+        let (dev, _) = g.render(1.5, 0.0);
+        assert!(dev.get(pad).b > 200, "na de druk fel in de padkleur: {:?}", dev.get(pad));
+        let (dev, _) = g.render(2.2, 0.0);
+        assert!(dev.get(pad).is_off(), "na 1 seconde weer uit");
+        // Nooit: ook geen eigen kleur meer op de lege Launchpad.
+        g.song.as_mut().unwrap().map.groups[gi].glow.show = PadShow::Off;
+        let (dev, _) = g.render(1.5, 0.0);
+        assert!(dev.get(pad).is_off());
     }
 
     #[test]
