@@ -438,6 +438,9 @@ pub struct Game {
     session: Option<(f64, Vec<OfflineEvent>)>,
     /// Pad die het laatste stukje speelde en sinds wanneer hij ingedrukt is (vasthouden = doorspelen).
     hold: Option<(Pad, f64)>,
+    /// Laatst gespeelde akkoord: (stukje, klok-tijd, groepen die al gedrukt zijn). De andere pads
+    /// van dat akkoord mogen nog even na de eerste komen: die geven hun licht, geen fout.
+    chord: Option<(usize, f64, Vec<usize>)>,
     /// Jam: vastgehouden pad speelt door in het liedje: (pad, volgend stukje, wanneer).
     jam_hold: Option<(Pad, usize, f64)>,
     /// Jam: welk stukje elke pad (groep) bij de volgende druk speelt. Een pad met meer stukjes
@@ -454,6 +457,9 @@ pub struct Game {
 
 /// Zo lang moet je een pad vasthouden voordat het liedje vanzelf doorspeelt (een gewone tik is korter).
 pub const HOLD_DELAY: f64 = 0.3;
+
+/// Zo lang na de eerste pad van een akkoord mogen de andere pads nog komen (samen gedrukt).
+const CHORD_LATE: f64 = 0.35;
 
 impl Game {
     pub fn new(audio: Option<AudioEngine>) -> Self {
@@ -494,6 +500,7 @@ impl Game {
             loop_section: false,
             session: None,
             hold: None,
+            chord: None,
             jam_hold: None,
             jam_next: std::collections::HashMap::new(),
             edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
@@ -1153,7 +1160,25 @@ impl Game {
             return;
         }
         let pressed_group = song.map.group_at(self.page, pad);
-        if pressed_group != Some(target_group) {
+        // Een pad van het akkoord dat net speelde (samen gedrukt, iets later dan de eerste):
+        // alleen zijn licht, het stukje klinkt al.
+        let mate = match (pressed_group, &self.chord) {
+            (Some(pg), Some((ci, at, done))) if now - at < CHORD_LATE && !done.contains(&pg) && song.map.slices.get(*ci).is_some_and(|sl| sl.has_group(pg)) => {
+                Some((pg, song.map.groups[pg].pad, song.map.groups[pg].color))
+            }
+            _ => None,
+        };
+        let hit = pressed_group.filter(|&g| slice.has_group(g));
+        if let Some((pg, gpad, color)) = mate {
+            if let Some((_, _, done)) = &mut self.chord {
+                done.push(pg);
+            }
+            self.effect_for_group(pg, now, vel);
+            self.flash(gpad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+            self.hold = Some((pad, now));
+            return;
+        }
+        if hit.is_none() {
             // Nog een keer de pad van het vorige stukje: dat stukje opnieuw (snel herhalen), geen fout.
             let prev = self.cursor.checked_sub(1);
             if self.settings.retrigger
@@ -1171,7 +1196,7 @@ impl Game {
             }
             return;
         }
-        self.advance_song(now, vel, true);
+        self.advance_song(now, vel, true, hit);
         self.hold = Some((pad, now));
     }
 
@@ -1195,7 +1220,9 @@ impl Game {
     }
 
     /// Speel het volgende stukje (goed gedrukt of automatisch). `judge` = timing beoordelen.
-    fn advance_song(&mut self, now: f64, vel: f32, judge: bool) {
+    /// `who` = de groep die gedrukt is (bij een akkoord één van de pads); None = vanzelf, dan
+    /// lichten alle pads van het stukje op.
+    fn advance_song(&mut self, now: f64, vel: f32, judge: bool, who: Option<usize>) {
         let Some(song) = &self.song else { return };
         let i = self.cursor;
         let Some(slice) = song.map.slices.get(i).cloned() else { return };
@@ -1216,9 +1243,10 @@ impl Game {
                 self.last_judgement = Some((j, now));
             }
         }
-        let g = slice.group;
-        let pad = song.map.groups[g].pad;
-        let color = song.map.groups[g].color;
+        let lit: Vec<usize> = match who {
+            Some(g) => vec![g],
+            None => slice.groups().collect(),
+        };
         let total = song.map.slices.len();
         // Een stukje dat vanzelf speelt en al in de doorlopende stem van een eerder stukje zit,
         // niet opnieuw starten; de klok volgt wel het geplande moment.
@@ -1233,9 +1261,14 @@ impl Game {
         }
         self.played_until = slice.end;
         if placed {
-            self.effect_for_group(g, now, vel);
-            self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+            for &g in &lit {
+                let Some(grp) = self.song.as_ref().map(|s| &s.map.groups[g]) else { break };
+                let (pad, color) = (grp.pad, grp.color);
+                self.effect_for_group(g, now, vel);
+                self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+            }
         }
+        self.chord = (!slice.with.is_empty()).then_some((i, now, lit));
         self.cursor += 1;
         // Oefenen: aan het eind van het gekozen deel terug naar het begin ervan, op de maat.
         if let Some(sec) = self.looping_section()
@@ -1269,15 +1302,32 @@ impl Game {
         let Some(song) = &self.song else { return };
         let Some(g) = song.map.group_at(self.page, pad) else { return };
         // Het volgende stukje van deze pad (na het laatste weer het eerste).
-        let mine: Vec<usize> = song.map.slices.iter().enumerate().filter(|(_, sl)| sl.group == g).map(|(i, _)| i).collect();
+        let mine: Vec<usize> = song.map.slices.iter().enumerate().filter(|(_, sl)| sl.has_group(g)).map(|(i, _)| i).collect();
         if mine.is_empty() {
             return;
         }
         let k = self.jam_next.get(&g).copied().unwrap_or(0) % mine.len();
         self.jam_next.insert(g, (k + 1) % mine.len());
         let i = mine[k];
+        // Samen gedrukt met een pad van hetzelfde akkoord dat net klonk: alleen het licht, niet
+        // nog een keer hetzelfde geluid erbovenop.
+        if let Some((ci, at, done)) = &mut self.chord
+            && *ci == i
+            && now - *at < CHORD_LATE
+            && !done.contains(&g)
+        {
+            done.push(g);
+            let (gpad, color, on_page) = (song.map.groups[g].pad, song.map.groups[g].color, song.map.groups[g].page == self.page);
+            self.effect_for_group(g, now, vel);
+            if on_page {
+                self.flash(gpad, color.lerp(Rgb::WHITE, 0.6), now, 0.2);
+            }
+            return;
+        }
+        let chord = !song.map.slices[i].with.is_empty();
         let next = Some((i + 1, song.map.slices[i].duration()));
         self.play_group_slice(g, i, now, vel, true);
+        self.chord = chord.then(|| (i, now, vec![g]));
         self.looper.record(Trigger::Group(g), vel, now);
         // Blijf je de pad vasthouden, dan speelt het liedje na dit stukje gewoon door.
         self.jam_hold = next.map(|(i, d)| (pad, i, now + d.max(HOLD_DELAY)));
@@ -1419,7 +1469,7 @@ impl Game {
                         None => true,
                     };
                     if due {
-                        self.advance_song(now, 0.8, !holding);
+                        self.advance_song(now, 0.8, !holding, None);
                     }
                 }
                 self.update_kit(now);
@@ -1830,39 +1880,43 @@ impl Game {
                 f.set(g2.pad, g2.color.scale(if fade { 0.2 } else { 0.55 }));
             }
         }
-        if g.page != self.page {
-            return;
-        }
-        let c = if fade {
-            // Van donker naar licht; op het felste moment drukken.
-            match self.expected_time(self.cursor) {
-                Some(exp) => {
-                    let dt = exp - now;
-                    self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
-                }
-                // Nog geen tempo (eerste druk): rustig ademen.
-                None => {
-                    let v = 0.45 + 0.55 * (0.5 + 0.5 * ((now * 3.0) as f32).sin());
-                    self.settings.guide_colors.approach.unwrap_or_else(|| g.color.lerp(Rgb::WHITE, 0.3)).scale(v)
-                }
+        // Bij een akkoord lichten alle pads op die samen gedrukt moeten worden.
+        for gi in next.groups() {
+            let g = &s.map.groups[gi];
+            if g.page != self.page || !g.placed() {
+                continue;
             }
-        } else if self.settings.guide_colors.approach.is_some() || self.settings.guide_colors.hit.is_some() {
-            let dt = self.expected_time(self.cursor).map_or(self.approach_time() * 0.25, |exp| exp - now);
-            self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
-        } else {
-            // Knippert wit, sneller en feller naarmate het moment nadert.
-            let v = match self.expected_time(self.cursor) {
-                Some(exp) => {
-                    let dt = (exp - now) as f32;
-                    let closeness = 1.0 - (dt / 1.0).clamp(0.0, 1.0);
-                    let pulse = 0.5 + 0.5 * ((now * 8.0) as f32).sin();
-                    if dt <= 0.0 { 0.75 + 0.25 * pulse } else { 0.35 + 0.65 * closeness * (0.6 + 0.4 * pulse) }
+            let c = if fade {
+                // Van donker naar licht; op het felste moment drukken.
+                match self.expected_time(self.cursor) {
+                    Some(exp) => {
+                        let dt = exp - now;
+                        self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
+                    }
+                    // Nog geen tempo (eerste druk): rustig ademen.
+                    None => {
+                        let v = 0.45 + 0.55 * (0.5 + 0.5 * ((now * 3.0) as f32).sin());
+                        self.settings.guide_colors.approach.unwrap_or_else(|| g.color.lerp(Rgb::WHITE, 0.3)).scale(v)
+                    }
                 }
-                None => 0.55 + 0.45 * ((now * 5.0) as f32).sin().abs(),
+            } else if self.settings.guide_colors.approach.is_some() || self.settings.guide_colors.hit.is_some() {
+                let dt = self.expected_time(self.cursor).map_or(self.approach_time() * 0.25, |exp| exp - now);
+                self.settings.guide_colors.color(dt, self.approach_time(), g.color, g.color.lerp(Rgb::WHITE, 0.6))
+            } else {
+                // Knippert wit, sneller en feller naarmate het moment nadert.
+                let v = match self.expected_time(self.cursor) {
+                    Some(exp) => {
+                        let dt = (exp - now) as f32;
+                        let closeness = 1.0 - (dt / 1.0).clamp(0.0, 1.0);
+                        let pulse = 0.5 + 0.5 * ((now * 8.0) as f32).sin();
+                        if dt <= 0.0 { 0.75 + 0.25 * pulse } else { 0.35 + 0.65 * closeness * (0.6 + 0.4 * pulse) }
+                    }
+                    None => 0.55 + 0.45 * ((now * 5.0) as f32).sin().abs(),
+                };
+                Rgb::WHITE.lerp(g.color, 0.15).scale(v)
             };
-            Rgb::WHITE.lerp(g.color, 0.15).scale(v)
-        };
-        f.set(g.pad, c);
+            f.set(g.pad, c);
+        }
     }
 
     fn draw_targets(&self, f: &mut Frame, t: f64) {
@@ -2429,6 +2483,42 @@ mod tests {
         g.settings.retrigger = false;
         press(&mut g, prev, now + 0.5);
         assert_eq!(g.stats.wrong, 1);
+    }
+
+    #[test]
+    fn pads_pressed_together_play_one_piece_without_a_mistake() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        // Stukje 0 krijgt twee extra pads die er samen mee gedrukt worden.
+        let (main, mates) = {
+            let m = &mut g.song.as_mut().unwrap().map;
+            let main = m.slices[0].group;
+            let free: Vec<Pad> = (0..8).flat_map(|y| (0..8).map(move |x| Pad::grid(x, y))).filter(|p| m.group_at(0, *p).is_none()).take(2).collect();
+            let mut mates = Vec::new();
+            for p in free {
+                m.groups.push(crate::song::map::Group {
+                    page: 0,
+                    pad: p,
+                    color: Rgb::RED,
+                    lights: Vec::new(),
+                    light_order: crate::lights::LayerOrder::default(),
+                    label: 0,
+                    glow: crate::song::map::PadGlow::default(),
+                });
+                m.slices[0].with.push(m.groups.len() - 1);
+                mates.push(p);
+            }
+            (m.groups[main].pad, mates)
+        };
+        g.reset();
+        g.page = 0;
+        // Eerst een van de extra pads, dan de rest vlak erna: één stukje, geen fouten.
+        press(&mut g, mates[1], 10.0);
+        assert_eq!(g.cursor, 1);
+        press(&mut g, main, 10.05);
+        press(&mut g, mates[0], 10.1);
+        assert_eq!(g.cursor, 1, "samen gedrukt gaat maar één stukje verder");
+        assert_eq!(g.stats.wrong, 0);
+        assert_eq!(g.last_slice.map(|x| x.0), Some(0));
     }
 
     #[test]

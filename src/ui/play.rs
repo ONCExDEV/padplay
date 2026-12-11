@@ -128,25 +128,29 @@ impl App {
         if let Mode::Song | Mode::Follow = g.mode
             && !g.finished
         {
-            for (k, (_, grp, dt)) in g.upcoming(2, now).into_iter().enumerate() {
-                let group = &s.map.groups[grp];
-                if group.page != g.page {
-                    continue;
-                }
-                if k == 1 && g.mode == Mode::Song {
-                    break;
-                }
-                let progress = match dt {
-                    Some(d) => (1.0 - d / g.approach_time()).clamp(0.0, 1.0) as f32,
-                    None => 0.85 + 0.15 * ((now * 4.0).sin() as f32),
-                };
-                let colors = g.settings.guide_colors;
-                let dt = dt.unwrap_or(g.approach_time() * (1.0 - f64::from(progress)));
-                let color = theme::led(colors.color(dt, g.approach_time(), group.color, group.color.lerp(Rgb::WHITE, 0.6)));
-                if k == 0 {
-                    out.push(Guide { pad: group.pad, progress, color });
-                } else if g.mode == Mode::Follow {
-                    out.push(Guide { pad: group.pad, progress: progress * 0.4, color: color.gamma_multiply(0.5) });
+            for (k, (si, grp, dt)) in g.upcoming(2, now).into_iter().enumerate() {
+                // Bij een akkoord krijgen alle pads die samen gedrukt worden een stip.
+                let with = s.map.slices.get(si).map(|sl| sl.with.clone()).unwrap_or_default();
+                for grp in std::iter::once(grp).chain(with) {
+                    let group = &s.map.groups[grp];
+                    if group.page != g.page || !group.placed() {
+                        continue;
+                    }
+                    if k == 1 && g.mode == Mode::Song {
+                        break;
+                    }
+                    let progress = match dt {
+                        Some(d) => (1.0 - d / g.approach_time()).clamp(0.0, 1.0) as f32,
+                        None => 0.85 + 0.15 * ((now * 4.0).sin() as f32),
+                    };
+                    let colors = g.settings.guide_colors;
+                    let dt = dt.unwrap_or(g.approach_time() * (1.0 - f64::from(progress)));
+                    let color = theme::led(colors.color(dt, g.approach_time(), group.color, group.color.lerp(Rgb::WHITE, 0.6)));
+                    if k == 0 {
+                        out.push(Guide { pad: group.pad, progress, color });
+                    } else if g.mode == Mode::Follow {
+                        out.push(Guide { pad: group.pad, progress: progress * 0.4, color: color.gamma_multiply(0.5) });
+                    }
                 }
             }
             out.reverse();

@@ -300,7 +300,7 @@ impl App {
         self.toast_info(format!("Druk op {} weggehaald · verder vanaf {}", pad_view::pad_name(pad), fmt_time(target)));
     }
 
-    fn rec_press(&mut self, pad: Pad, now: f64) {
+    fn rec_press(&mut self, pad: Pad, now: f64, join: bool) {
         // Bovenrij ← (derde knop): vorige druk weg.
         if pad.top_index() == Some(REC_BACK_BUTTON) {
             self.rec_back(now);
@@ -340,7 +340,10 @@ impl App {
         let color = existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, label_color));
         let q = self.cfg.rec_quantize;
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
-        if started && let Some(rec) = &mut self.editor.rec {
+        if started
+            && let Some(rec) = &mut self.editor.rec
+            && !(join && rec.join_last(page, pad))
+        {
             rec.press(&s.analysis, t, page, pad, q);
         }
         let fx = crate::lights::LightFx::new(crate::lights::Shape::Ripple, color);
@@ -359,7 +362,7 @@ impl App {
         let recording = self.editor.rec.is_some();
         for ev in events.into_iter().filter(|e| e.pressed) {
             if recording {
-                self.rec_press(ev.pad, now);
+                self.rec_press(ev.pad, now, false);
             }
         }
         let avail = ui.available_size();
@@ -564,8 +567,10 @@ impl App {
         ui.horizontal_top(|ui| {
             let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
             if self.editor.rec.is_some() {
+                // Met de muis kan maar één pad tegelijk: Shift+klik zet de pad bij de vorige druk.
+                let join = ui.input(|i| i.modifiers.shift);
                 for p in r.pressed {
-                    self.rec_press(p, now);
+                    self.rec_press(p, now, join);
                 }
             }
             ui.add_space(20.0);
@@ -593,6 +598,7 @@ impl App {
                             });
                             ui.label(RichText::new(fmt_precise(tt.max(0.0))).size(40.0).family(theme::semibold()).color(theme::TEXT()));
                             ui.label(theme::dim(format!("{section_name} · pagina {} · {press_count} drukken", page + 1)));
+                            ui.label(theme::small_label("Meer pads tegelijk drukken mag: ze spelen samen hetzelfde stukje. Met de muis: Shift+klik."));
                         }
                         _ => {
                             ui.label(theme::strong(if blank { "Lege Launchpad" } else { "Klaar" }).size(16.0));

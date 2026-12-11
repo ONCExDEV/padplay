@@ -45,8 +45,13 @@ pub fn quantize_time(a: &Analysis, t: f64, q: RecQuantize) -> f64 {
 /// Eén opgenomen druk: (songtijd, pagina, pad).
 pub type Press = (f64, u8, Pad);
 
-/// Twee drukken die dichter dan dit bij elkaar liggen tellen als één.
+/// Twee drukken die dichter dan dit bij elkaar liggen tellen als één moment: op dezelfde pad
+/// één druk, op verschillende pads een akkoord (samen gedrukt).
 pub const MIN_GAP: f64 = 0.06;
+
+/// Drukken die tijdens het opnemen dichter dan dit bij elkaar liggen, zijn samen gedrukt: een
+/// mens drukt een akkoord nooit precies tegelijk in.
+pub const CHORD_WINDOW: f64 = 0.08;
 
 /// Stap voor fijn verschuiven zonder raster.
 pub const FINE_STEP: f64 = 0.02;
@@ -128,15 +133,45 @@ impl Take {
         t
     }
 
-    /// Sorteren, binnen de opname houden en dubbele drukken (vlak na elkaar) samenvoegen.
+    /// Sorteren en binnen de opname houden. Drukken op hetzelfde moment worden een akkoord (met
+    /// precies dezelfde tijd); dezelfde pad twee keer op één moment telt één keer.
     fn clean(&self, mut p: Vec<Press>) -> Vec<Press> {
         p.retain(|x| x.0.is_finite() && x.2.is_grid());
         for x in p.iter_mut() {
             x.0 = x.0.clamp(self.from, self.end);
         }
         p.sort_by(|x, y| x.0.total_cmp(&y.0));
-        p.dedup_by(|b, a| b.0 - a.0 < MIN_GAP);
-        p
+        let mut out: Vec<Press> = Vec::with_capacity(p.len());
+        let mut chord_at = f64::NEG_INFINITY;
+        let mut chord_from = 0;
+        for x in p {
+            if x.0 - chord_at < MIN_GAP {
+                if out[chord_from..].iter().any(|o| o.1 == x.1 && o.2 == x.2) {
+                    continue;
+                }
+                out.push((chord_at, x.1, x.2));
+            } else {
+                chord_at = x.0;
+                chord_from = out.len();
+                out.push(x);
+            }
+        }
+        out
+    }
+
+    /// De drukken van hetzelfde moment als druk `i` (het akkoord), als bereik in `presses`.
+    pub fn chord(&self, i: usize) -> std::ops::Range<usize> {
+        let Some(p) = self.presses.get(i) else { return i..i };
+        let same = |q: &Press| (q.0 - p.0).abs() < 1e-9;
+        let mut a = i;
+        while a > 0 && same(&self.presses[a - 1]) {
+            a -= 1;
+        }
+        let mut b = i + 1;
+        while b < self.presses.len() && same(&self.presses[b]) {
+            b += 1;
+        }
+        a..b
     }
 
     fn snapshot(&mut self) {
@@ -174,7 +209,7 @@ impl Take {
     /// Waar het stukje van druk `i` klinkt: van de druk tot de volgende (of het einde).
     pub fn segment(&self, i: usize) -> Option<(f64, f64)> {
         let p = self.presses.get(i)?;
-        let next = self.presses.get(i + 1).map(|n| n.0).unwrap_or(self.end);
+        let next = self.presses.get(self.chord(i).end).map(|n| n.0).unwrap_or(self.end);
         Some((p.0, next.max(p.0)))
     }
 
@@ -216,12 +251,14 @@ impl Take {
         true
     }
 
-    /// Druk `i` naar songtijd `t` verplaatsen. Hij blijft tussen zijn buren (met een kleine
-    /// marge) zodat de volgorde van de knippen niet ongemerkt verandert. Geeft de nieuwe tijd.
+    /// Druk `i` naar songtijd `t` verplaatsen (met de pads die tegelijk gedrukt zijn). Hij blijft
+    /// tussen zijn buren (met een kleine marge) zodat de volgorde van de knippen niet ongemerkt
+    /// verandert. Geeft de nieuwe tijd.
     pub fn move_to(&mut self, i: usize, t: f64) -> Option<f64> {
         let cur = self.presses.get(i)?.0;
-        let lo = if i == 0 { self.from } else { self.presses[i - 1].0 + MIN_GAP };
-        let hi = self.presses.get(i + 1).map(|n| n.0 - MIN_GAP).unwrap_or(self.end);
+        let chord = self.chord(i);
+        let lo = if chord.start == 0 { self.from } else { self.presses[chord.start - 1].0 + MIN_GAP };
+        let hi = self.presses.get(chord.end).map(|n| n.0 - MIN_GAP).unwrap_or(self.end);
         if hi < lo {
             return None;
         }
@@ -230,18 +267,30 @@ impl Take {
             return None;
         }
         self.snapshot();
-        self.presses[i].0 = t;
+        for p in &mut self.presses[chord] {
+            p.0 = t;
+        }
         self.selected = Some(i);
         Some(t)
     }
 
-    /// Een druk toevoegen (bijvoorbeeld een vergeten knip). Geeft de index.
+    /// Een druk toevoegen (bijvoorbeeld een vergeten knip). Vlak bij een bestaand moment komt hij
+    /// daar bij (samen gedrukt), tenzij die pad er al is. Geeft de index.
     pub fn insert(&mut self, t: f64, page: u8, pad: Pad) -> Option<usize> {
         if !pad.is_grid() || !t.is_finite() || t < self.from - 1e-9 || t > self.end + 1e-9 {
             return None;
         }
-        if self.presses.iter().any(|p| (p.0 - t).abs() < MIN_GAP) {
-            return None;
+        let mut t = t;
+        if let Some(i) = self.presses.iter().position(|p| (p.0 - t).abs() < MIN_GAP) {
+            let chord = self.chord(i);
+            if self.presses[chord.clone()].iter().any(|p| p.1 == page && p.2 == pad) {
+                return None;
+            }
+            t = self.presses[i].0;
+            self.snapshot();
+            self.presses.insert(chord.end, (t, page, pad));
+            self.selected = Some(chord.end);
+            return Some(chord.end);
         }
         self.snapshot();
         let i = self.presses.partition_point(|p| p.0 < t);
@@ -343,17 +392,34 @@ impl Recording {
         if self.end.is_some() || t < self.from - 0.05 {
             return;
         }
-        let tq = quantize_time(a, t, q).max(self.from);
-        // Zelfde moment (na kwantiseren): de laatste druk wint.
-        if let Some(last) = self.presses.last_mut()
-            && (last.0 - tq).abs() < 0.03
+        let mut tq = quantize_time(a, t, q).max(self.from);
+        // Zelfde moment: pads die samen gedrukt worden, horen bij elkaar (zoveel als je wilt).
+        // Ze krijgen dezelfde tijd; dezelfde pad nog een keer op dat moment telt niet dubbel.
+        if let Some(last) = self.presses.last()
+            && (tq - last.0).abs() < CHORD_WINDOW
         {
-            if self.punch.as_ref().is_none_or(|take| self.from < take.end || last.0 < take.end || !take.presses.last().is_some_and(|p| p == last)) {
-                *last = (tq, page, pad);
+            // Verder inspelen vanaf het eind van een opname: de bewaarde laatste druk daar is
+            // geen akkoord om aan te vullen.
+            if self.punch.as_ref().is_some_and(|take| self.from >= take.end && last.0 >= take.end && take.presses.last() == Some(last)) {
+                return;
             }
-            return;
+            tq = last.0;
+            if self.presses.iter().rev().take_while(|p| (p.0 - tq).abs() < 1e-9).any(|p| p.1 == page && p.2 == pad) {
+                return;
+            }
         }
         self.presses.push((tq, page, pad));
+    }
+
+    /// Een pad bij het vorige moment zetten (samen gedrukt), bijvoorbeeld met Shift+klik op het
+    /// scherm. Geeft false als er nog geen druk is of die pad er al bij staat.
+    pub fn join_last(&mut self, page: u8, pad: Pad) -> bool {
+        let Some(&(t, _, _)) = self.presses.last() else { return false };
+        if self.end.is_some() || self.presses.iter().rev().take_while(|p| (p.0 - t).abs() < 1e-9).any(|p| p.1 == page && p.2 == pad) {
+            return false;
+        }
+        self.presses.push((t, page, pad));
+        true
     }
 
     /// Verkeerde pad gedrukt: de laatste druk weghalen. Geeft de songtijd terug waar het liedje
@@ -361,7 +427,8 @@ impl Recording {
     /// (die blijft staan) of vóór het begin van de opname.
     pub fn undo_last(&mut self, lead: f64) -> Option<(f64, (f64, u8, Pad))> {
         let last = self.presses.pop()?;
-        let floor = self.presses.last().map(|p| p.0 + 0.05).unwrap_or(self.from).max(self.from);
+        // Een pad die op hetzelfde moment gedrukt was, blijft staan maar is geen ondergrens.
+        let floor = self.presses.iter().rev().find(|p| p.0 < last.0 - 1e-9).map(|p| p.0 + 0.05).unwrap_or(self.from).max(self.from);
         Some(((last.0 - lead).max(floor).min(last.0), last))
     }
 }
@@ -381,8 +448,38 @@ mod tests {
         let mut r = Recording::new(1.0, 0.0, 0.0);
         r.press(&a, 2.02, 0, Pad::grid(0, 0), RecQuantize::Beat);
         r.press(&a, 1.99, 0, Pad::grid(1, 0), RecQuantize::Beat);
-        assert_eq!(r.presses.len(), 1, "zelfde tel: laatste druk wint");
-        assert_eq!(r.presses[0].2, Pad::grid(1, 0));
+        r.press(&a, 2.01, 0, Pad::grid(1, 0), RecQuantize::Beat);
+        assert_eq!(r.presses.len(), 2, "zelfde tel: samen gedrukt, dezelfde pad telt één keer");
+        assert_eq!(r.presses[0].0, r.presses[1].0);
+    }
+
+    #[test]
+    fn many_pads_can_be_recorded_at_once() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let mut r = Recording::new(1.0, 0.0, 0.0);
+        r.started = true;
+        // Vijf pads binnen een paar honderdsten: allemaal samen, zelfde tijd.
+        for (k, x) in [0u8, 1, 2, 3, 4].into_iter().enumerate() {
+            r.press(&a, 2.0 + k as f64 * 0.015, 0, Pad::grid(x, 0), RecQuantize::Off);
+        }
+        assert_eq!(r.presses.len(), 5);
+        assert!(r.presses.iter().all(|p| p.0 == 2.0));
+        // Shift+klik: bij het vorige moment.
+        assert!(r.join_last(1, Pad::grid(7, 7)));
+        assert!(!r.join_last(1, Pad::grid(7, 7)), "dezelfde pad niet twee keer");
+        r.press(&a, 3.0, 0, Pad::grid(6, 6), RecQuantize::Off);
+        let mut take = r.finish(4.0);
+        assert_eq!(take.presses.len(), 7, "nakijken houdt alle pads van het akkoord");
+        assert_eq!(take.chord(2), 0..6);
+        assert_eq!(take.segment(3), Some((2.0, 3.0)), "het akkoord klinkt tot de volgende druk");
+        // Verschuiven neemt het hele akkoord mee.
+        assert_eq!(take.move_to(1, 2.2), Some(2.2));
+        assert!(take.presses[..6].iter().all(|p| p.0 == 2.2));
+        // Een pad toevoegen vlak bij het akkoord: hij komt erbij.
+        let i = take.insert(2.23, 0, Pad::grid(5, 5)).unwrap();
+        assert_eq!(take.presses[i].0, 2.2);
+        assert_eq!(take.chord(0).len(), 7);
+        assert!(take.insert(2.21, 0, Pad::grid(5, 5)).is_none());
     }
 
     #[test]
@@ -413,13 +510,14 @@ mod tests {
     #[test]
     fn take_cleans_and_finds_segments() {
         let t = Take::new(1.0, 10.0, &[(5.0, 0, Pad::grid(1, 0)), (2.0, 0, Pad::grid(0, 0)), (2.03, 0, Pad::grid(4, 4)), (0.2, 0, Pad::grid(5, 5)), (3.0, 0, Pad::top(0))]);
-        // Gesorteerd, niet vóór het begin, dubbele en niet-rasterpads weg.
-        assert_eq!(t.presses.len(), 3);
+        // Gesorteerd, niet vóór het begin, niet-rasterpads weg; samen gedrukt = zelfde tijd.
+        assert_eq!(t.presses.len(), 4);
         assert_eq!(t.presses[0], (1.0, 0, Pad::grid(5, 5)));
         assert_eq!(t.presses[1].2, Pad::grid(0, 0));
+        assert_eq!(t.presses[2], (2.0, 0, Pad::grid(4, 4)));
         assert_eq!(t.segment(1), Some((2.0, 5.0)));
-        assert_eq!(t.segment(2), Some((5.0, 10.0)));
-        assert_eq!(t.at_time(4.9), Some(1));
+        assert_eq!(t.segment(3), Some((5.0, 10.0)));
+        assert_eq!(t.at_time(4.9), Some(2));
         assert_eq!(t.at_time(0.5), None);
     }
 
