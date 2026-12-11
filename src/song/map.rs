@@ -144,11 +144,36 @@ pub struct Slice {
     pub downbeat: bool,
     /// 0..1, hoe hard het begin klinkt.
     pub strength: f32,
+    /// Extra pads die tegelijk met `group` gedrukt worden (een akkoord): elk ervan speelt dit
+    /// stukje en krijgt zijn eigen licht. Leeg = alleen `group`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<usize>,
 }
 
 impl Slice {
     pub fn duration(&self) -> f64 {
         (self.end - self.start).max(0.0)
+    }
+
+    /// Hoort groep `g` bij dit stukje (de hoofdpad of een pad die tegelijk gedrukt wordt)?
+    pub fn has_group(&self, g: usize) -> bool {
+        self.group == g || self.with.contains(&g)
+    }
+
+    /// Alle groepen van dit stukje: eerst de hoofdpad, dan de pads die tegelijk gaan.
+    pub fn groups(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.group).chain(self.with.iter().copied())
+    }
+
+    /// `with` opschonen: geen hoofdpad, geen dubbele, alleen bestaande groepen.
+    fn tidy_with(&mut self, groups: usize) {
+        let main = self.group;
+        let mut seen = Vec::with_capacity(self.with.len());
+        self.with.retain(|&w| {
+            let keep = w != main && w < groups && !seen.contains(&w);
+            seen.push(w);
+            keep
+        });
     }
 }
 
@@ -402,7 +427,7 @@ impl SongMap {
 
     /// Eerste stukje van een groep (wat er klinkt in Jam).
     pub fn representative_slice(&self, group: usize) -> Option<usize> {
-        self.slices.iter().position(|s| s.group == group)
+        self.slices.iter().position(|s| s.has_group(group))
     }
 
     pub fn slice_at_time(&self, t: f64) -> Option<usize> {
@@ -417,6 +442,9 @@ impl SongMap {
         let groups = self.groups.len();
         let before = self.slices.len();
         self.slices.retain(|s| s.group < groups && s.start.is_finite() && s.end.is_finite() && s.end > s.start && s.start >= 0.0);
+        for s in &mut self.slices {
+            s.tidy_with(groups);
+        }
         let dropped = before - self.slices.len();
         if dropped > 0 {
             notes.push(format!("{dropped} stukje(s) met een ongeldige groep of tijd verwijderd"));
@@ -653,6 +681,8 @@ impl SongMap {
     pub fn assign_slice(&mut self, i: usize, g: usize) {
         if i < self.slices.len() && g < self.groups.len() {
             self.slices[i].group = g;
+            let n = self.groups.len();
+            self.slices[i].tidy_with(n);
             self.remove_unused_groups();
             self.edited = true;
         }
@@ -674,7 +704,7 @@ impl SongMap {
     }
 
     pub fn remove_unused_groups(&mut self) {
-        let used: Vec<bool> = (0..self.groups.len()).map(|g| self.slices.iter().any(|s| s.group == g)).collect();
+        let used: Vec<bool> = (0..self.groups.len()).map(|g| self.slices.iter().any(|s| s.has_group(g))).collect();
         let mut remap = vec![usize::MAX; self.groups.len()];
         let mut new_groups = Vec::new();
         for (g, grp) in self.groups.iter().enumerate() {
@@ -689,6 +719,10 @@ impl SongMap {
         }
         for s in self.slices.iter_mut() {
             s.group = remap[s.group];
+            for w in s.with.iter_mut() {
+                *w = remap[*w];
+            }
+            s.tidy_with(new_groups.len());
         }
         self.groups = new_groups;
         self.restore_kept_lights();
@@ -941,8 +975,13 @@ impl SongMap {
         if from == to || from >= self.groups.len() || to >= self.groups.len() {
             return;
         }
-        for s in self.slices.iter_mut().filter(|s| s.group == from) {
-            s.group = to;
+        for s in self.slices.iter_mut() {
+            if s.group == from {
+                s.group = to;
+            }
+            for w in s.with.iter_mut().filter(|w| **w == from) {
+                *w = to;
+            }
         }
         self.remove_unused_groups();
         self.edited = true;
@@ -957,12 +996,27 @@ impl SongMap {
     pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis, style: RecordStyle) -> bool {
         // Elke druk op de dichtstbijzijnde tel of aanslag (binnen 40 ms): menselijke timing gaf
         // anders knipmomenten net naast de muziek, en dus hakjes bij het terugspelen.
-        let mut presses: Vec<(f64, u8, Pad)> =
-            presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).map(|(t, page, pad)| (a.snap_point(t, REC_SNAP).max(0.0), page, pad)).collect();
+        let mut presses: Vec<(f64, u8, Pad)> = presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).collect();
         presses.sort_by(|x, y| x.0.total_cmp(&y.0));
-        // Twee drukken vlak na elkaar: alleen de eerste telt.
-        presses.dedup_by(|b, a| b.0 - a.0 < 0.06);
-        let Some(&(first, _, _)) = presses.first() else { return false };
+        // Drukken op (vrijwel) hetzelfde moment horen bij elkaar: een akkoord van pads die samen
+        // één stukje spelen. Dezelfde pad twee keer vlak na elkaar telt één keer. Eerst bundelen,
+        // dan pas het akkoord als geheel op de muziek leggen (anders kan het uiteenvallen).
+        let mut chords: Vec<(f64, Vec<(u8, Pad)>)> = Vec::new();
+        for (t, page, pad) in presses {
+            match chords.last_mut() {
+                Some((start, pads)) if t - *start < CHORD_GAP => {
+                    if !pads.contains(&(page, pad)) {
+                        pads.push((page, pad));
+                    }
+                }
+                _ => chords.push((t, vec![(page, pad)])),
+            }
+        }
+        for c in chords.iter_mut() {
+            c.0 = a.snap_point(c.0, REC_SNAP).max(0.0);
+        }
+        chords.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let Some(&(first, _)) = chords.first() else { return false };
         let end = end.min(a.duration);
         let mut before: Vec<Slice> = Vec::new();
         let mut after: Vec<Slice> = Vec::new();
@@ -993,12 +1047,13 @@ impl SongMap {
         if new_slices.is_empty() && first > 0.05 {
             // Begin van het liedje vóór de eerste druk: nog op geen pad (speelt vanzelf).
             self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0, glow: PadGlow::default() });
-            new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5 });
+            new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5, with: Vec::new() });
         } else if let Some(l) = new_slices.last_mut() {
             l.end = first;
         }
-        for (k, &(t, page, pad)) in presses.iter().enumerate() {
-            let stop = presses.get(k + 1).map(|p| p.0).unwrap_or(end);
+        for (k, (t, pads)) in chords.iter().enumerate() {
+            let t = *t;
+            let stop = chords.get(k + 1).map(|c| c.0).unwrap_or(end);
             if stop - t < 0.02 {
                 continue;
             }
@@ -1008,24 +1063,32 @@ impl SongMap {
             let downbeat = a.bars.get(bar).is_some_and(|b| (t - b).abs() < 0.06);
             let beat = a.beat_at(t);
             let strength = a.beat_strength.get(beat).copied().unwrap_or(0.5);
-            let g = match self.group_at(page, pad) {
-                Some(g) => g,
-                None => {
-                    let color = match style.color {
-                        RecColor::Plain => PLAIN,
-                        RecColor::Own(c) => c,
-                        RecColor::Sections => match self.label_colors.get(label).copied() {
-                            Some(c) if c != PLAIN => c,
-                            _ => SECTION_PALETTE[label % SECTION_PALETTE.len()],
-                        },
-                    };
-                    let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
-                    let lights = if style.lights { vec![pick_effect(energy, downbeat, k, color)] } else { Vec::new() };
-                    self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
-                    self.groups.len() - 1
+            let mut groups: Vec<usize> = Vec::with_capacity(pads.len());
+            for &(page, pad) in pads {
+                let g = match self.group_at(page, pad) {
+                    Some(g) => g,
+                    None => {
+                        let color = match style.color {
+                            RecColor::Plain => PLAIN,
+                            RecColor::Own(c) => c,
+                            RecColor::Sections => match self.label_colors.get(label).copied() {
+                                Some(c) if c != PLAIN => c,
+                                _ => SECTION_PALETTE[label % SECTION_PALETTE.len()],
+                            },
+                        };
+                        let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
+                        let lights = if style.lights { vec![pick_effect(energy, downbeat, k, color)] } else { Vec::new() };
+                        self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
+                        self.groups.len() - 1
+                    }
+                };
+                if !groups.contains(&g) {
+                    groups.push(g);
                 }
-            };
-            new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength });
+            }
+            let g = groups[0];
+            let with = groups[1..].to_vec();
+            new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength, with });
         }
         new_slices.extend(after);
         new_slices.retain(|s| s.duration() > 0.0);
@@ -1037,6 +1100,9 @@ impl SongMap {
         true
     }
 }
+
+/// Drukken die dichter dan dit bij elkaar liggen, zijn samen gedrukt (een akkoord).
+pub const CHORD_GAP: f64 = 0.06;
 
 /// Tijden waarop geknipt wordt, op basis van tellen, maten en (Expert) sterke tussentellen.
 fn cut_times(a: &Analysis, difficulty: Difficulty) -> Vec<(f64, bool)> {
@@ -1215,7 +1281,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         let beat = a.beat_at(start + 0.01);
         let strength = a.beat_strength.get(beat).copied().unwrap_or(0.5);
         keys.push((label, pos));
-        slices.push(Slice { start, end, group: 0, section, downbeat, strength });
+        slices.push(Slice { start, end, group: 0, section, downbeat, strength, with: Vec::new() });
     }
 
     // Unieke sleutels per label, in volgorde van eerste verschijning.
@@ -1802,6 +1868,32 @@ mod tests {
         assert!(m.pages >= 2);
         // Na het einde van de opname is alles zoals het was.
         assert!(m.slice_at_time(5.0).is_some());
+    }
+
+    #[test]
+    fn pads_recorded_together_share_one_piece() {
+        let a = song();
+        let mut m = generate(&a, Difficulty::Normal);
+        // Drie pads (bijna) tegelijk, dan één pad alleen.
+        let presses = vec![(2.0, 0, Pad::grid(0, 0)), (2.02, 0, Pad::grid(1, 1)), (2.03, 1, Pad::grid(2, 2)), (2.04, 0, Pad::grid(0, 0)), (3.0, 0, Pad::grid(5, 5))];
+        assert!(m.apply_recording(&presses, 4.0, &a, RecordStyle::default()));
+        check_valid(&m, &a);
+        let s = &m.slices[m.slice_at_time(2.5).unwrap()];
+        let pads: Vec<(u8, Pad)> = s.groups().map(|g| (m.groups[g].page, m.groups[g].pad)).collect();
+        assert_eq!(pads, vec![(0, Pad::grid(0, 0)), (0, Pad::grid(1, 1)), (1, Pad::grid(2, 2))]);
+        assert!(m.slices.iter().all(|x| x.start < 2.5 || x.start > 2.9 || x.start == s.start), "geen extra knip in het akkoord");
+        // Groepen die alleen in een akkoord zitten, blijven bestaan (en indexen kloppen na opruimen).
+        let mut m2 = m.clone();
+        m2.remove_unused_groups();
+        let s2 = &m2.slices[m2.slice_at_time(2.5).unwrap()];
+        assert_eq!(s2.groups().map(|g| m2.groups[g].pad).collect::<Vec<_>>(), vec![Pad::grid(0, 0), Pad::grid(1, 1), Pad::grid(2, 2)]);
+        // In Jam speelt elke pad van het akkoord dit stukje.
+        let mate = m2.group_at(1, Pad::grid(2, 2)).unwrap();
+        assert_eq!(m2.representative_slice(mate), m2.slice_at_time(2.5));
+        // Bewaren en terugladen houdt het akkoord.
+        let back: SongMap = serde_json::from_str(&serde_json::to_string(&m2).unwrap()).unwrap();
+        let shape = |m: &SongMap| m.slices.iter().map(|x| (x.group, x.with.clone())).collect::<Vec<_>>();
+        assert_eq!(shape(&back), shape(&m2));
     }
 
     #[test]

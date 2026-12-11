@@ -3969,7 +3969,7 @@ impl App {
             frame.set(Pad::right(p), if p == page { Rgb::WHITE.scale(0.7) } else { Rgb::new(40, 40, 48) });
         }
         let sel_pad: Vec<Pad> = self.editor.selected_group.and_then(|g| m.groups.get(g)).filter(|g| g.page == page).map(|g| g.pad).into_iter().collect();
-        let counts: Vec<(Pad, usize)> = m.groups_on_page(page).map(|(gi, g)| (g.pad, m.slices.iter().filter(|s| s.group == gi).count())).collect();
+        let counts: Vec<(Pad, usize)> = m.groups_on_page(page).map(|(gi, g)| (g.pad, m.slices.iter().filter(|s| s.has_group(gi)).count())).collect();
         let text_fn = |p: Pad| -> Option<String> { counts.iter().find(|(pp, _)| *pp == p).map(|(_, c)| format!("×{c}")) };
         let opts = PadOptions { selected: &sel_pad, pad_text: Some(&text_fn), ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.arrange_pad_state, &opts);
