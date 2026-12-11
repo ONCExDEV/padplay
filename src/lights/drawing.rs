@@ -9,9 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
-/// Kortste en langste duur van één beeldje (ms).
+/// Kortste en langste duur van één beeldje (ms) bij het omzetten van projectlichten.
 pub const MIN_FRAME_MS: u32 = 20;
 pub const MAX_FRAME_MS: u32 = 10_000;
+/// Wat je zelf in de teken-editor mag kiezen: vanaf 1 ms tot een uur per beeldje.
+pub const EDIT_MIN_FRAME_MS: u32 = 1;
+pub const EDIT_MAX_FRAME_MS: u32 = 3_600_000;
 /// Hoeveel beeldjes een tekening mag hebben.
 pub const MAX_FRAMES: usize = 256;
 
@@ -99,7 +102,7 @@ impl DrawFrame {
     }
 
     pub fn duration(&self) -> f64 {
-        self.ms.clamp(MIN_FRAME_MS, MAX_FRAME_MS) as f64 / 1000.0
+        self.ms.clamp(EDIT_MIN_FRAME_MS, EDIT_MAX_FRAME_MS) as f64 / 1000.0
     }
 
     /// Het hele beeldje een stap opschuiven (wat eraf valt verdwijnt).
@@ -215,7 +218,7 @@ impl Drawing {
 
     /// Hoe lang alle beeldjes samen duren (s), minstens één korte tik.
     pub fn length(&self) -> f64 {
-        self.frames.iter().map(DrawFrame::duration).sum::<f64>().max(MIN_FRAME_MS as f64 / 1000.0)
+        self.frames.iter().map(DrawFrame::duration).sum::<f64>().max(EDIT_MIN_FRAME_MS as f64 / 1000.0)
     }
 
     /// Welk beeldje er na `secs` seconden staat, en hoe ver (0..1) het in dat beeldje is.
