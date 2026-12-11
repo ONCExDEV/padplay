@@ -25,6 +25,9 @@ struct StyleClip {
     lights: Vec<LightFx>,
     #[serde(default)]
     order: LayerOrder,
+    /// Hoe de padkleur brandt (gaat mee met kopiëren en plakken).
+    #[serde(default)]
+    glow: crate::song::map::PadGlow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -896,6 +899,99 @@ fn length_picker(ui: &mut egui::Ui, fx: &mut LightFx) -> bool {
         fx.length = len;
         changed = true;
     }
+    changed
+}
+
+/// Hoe de padkleur zelf op de Launchpad brandt: wanneer, hoe lang, hoe hij beweegt en hoe fel.
+/// Geeft true als er iets veranderd is.
+pub(super) fn glow_picker(ui: &mut egui::Ui, glow: &mut crate::song::map::PadGlow, base: Rgb) -> bool {
+    use crate::song::map::{PadAnim, PadShow};
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(theme::overline("Op de Launchpad"));
+        theme::info(
+            ui,
+            "Wanneer de padkleur zelf brandt tijdens het spelen. Altijd: zwak, zodat je ziet waar de pad is. Na een druk: pas als je erop drukt, een aantal seconden of tot je een andere pad indrukt. Nooit: alleen je lichteffecten.\nOp een lege Launchpad (bij Spelen) branden pads met 'Na een druk' ook.",
+        );
+    });
+    let shows = [PadShow::Always, PadShow::Press, PadShow::Off];
+    let cur = shows.iter().position(|s| *s == glow.show).unwrap_or(0);
+    if let Some(i) = theme::segmented(ui, &["Altijd", "Na een druk", "Nooit"], cur, &["Altijd zwak in de padkleur", "Pas als je erop drukt", "De padkleur brandt niet; alleen de lichteffecten"]) {
+        glow.show = shows[i];
+        changed = true;
+    }
+    if glow.show == PadShow::Off {
+        return changed;
+    }
+    if glow.show == PadShow::Press {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+            for (label, stay) in [("0,5 s", 0.5), ("1 s", 1.0), ("2 s", 2.0), ("4 s", 4.0), ("Tot de volgende pad", 0.0)] {
+                if theme::pill(ui, label, (glow.stay - stay).abs() < 1e-3).clicked() {
+                    glow.stay = stay;
+                    changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(theme::small_label("Blijft"));
+            let mut stay = glow.stay;
+            let slider = egui::Slider::new(&mut stay, 0.0..=30.0).step_by(0.05).custom_formatter(|v, _| if v == 0.0 { "tot de volgende pad".to_string() } else { format!("{v:.2} s") });
+            if ui.add(slider).changed() {
+                glow.stay = stay;
+                changed = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(theme::small_label("Uitdoven"));
+            let mut fade = glow.fade;
+            if ui.add(egui::Slider::new(&mut fade, 0.0..=5.0).step_by(0.05).suffix(" s")).changed() {
+                glow.fade = fade;
+                changed = true;
+            }
+        });
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+        for a in PadAnim::ALL {
+            if theme::pill(ui, a.name(), glow.anim == a).clicked() && glow.anim != a {
+                glow.anim = a;
+                changed = true;
+            }
+        }
+    });
+    if glow.anim != PadAnim::Steady {
+        ui.horizontal(|ui| {
+            ui.label(theme::small_label("Snelheid"));
+            let mut speed = glow.speed;
+            if ui.add(egui::Slider::new(&mut speed, 0.05..=8.0).logarithmic(true).custom_formatter(|v, _| format!("{v:.2}× per s"))).changed() {
+                glow.speed = speed;
+                changed = true;
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label(theme::small_label("Helderheid"));
+        let mut level = glow.level;
+        let standard = if glow.show == PadShow::Always { "standaard (zwak)" } else { "standaard (fel)" };
+        if ui.add(egui::Slider::new(&mut level, 0.0..=1.0).step_by(0.01).custom_formatter(move |v, _| if v == 0.0 { standard.to_string() } else { format!("{:.0} %", v * 100.0) })).changed() {
+            glow.level = level;
+            changed = true;
+        }
+    });
+    // Klein voorbeeldje van hoe de pad nu brandt (een druk elke 3 seconden).
+    let now = ui.ctx().input(|i| i.time);
+    let pressed = now - now.rem_euclid(3.0);
+    let shown = glow.color(base, 0.22, now, Some(pressed), None).unwrap_or(Rgb::BLACK);
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        ui.painter().rect_filled(r, CornerRadius::same(4), theme::led(shown));
+        ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, theme::BORDER_STRONG()), egui::StrokeKind::Inside);
+        ui.label(theme::small_label(if glow.show == PadShow::Press { "voorbeeld: een druk elke 3 s" } else { "voorbeeld" }));
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     changed
 }
 
@@ -2330,7 +2426,7 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let Some(&g) = groups.first() else { return };
         let grp = &s.map.groups[g];
-        let clip = StyleClip { padplay_style: 1, color: grp.color, lights: grp.lights.clone(), order: grp.light_order };
+        let clip = StyleClip { padplay_style: 1, color: grp.color, lights: grp.lights.clone(), order: grp.light_order, glow: grp.glow };
         // Ook op het klembord: zo komt Ctrl+V altijd binnen, ook in een ander liedje.
         if let Ok(text) = serde_json::to_string(&clip) {
             self.ctx.copy_text(text);
@@ -2354,6 +2450,9 @@ impl App {
         }
         if let Some(s) = self.game.song.as_mut() {
             s.map.paste_style(clip.color, &clip.lights, clip.order, &groups);
+            for &g in &groups {
+                s.map.groups[g].glow = clip.glow;
+            }
         }
         self.save_map();
         let now = self.now();
@@ -2438,6 +2537,15 @@ impl App {
                         m.set_group_color(g, c);
                     }
                     remember_color = Some(c);
+                    edit = true;
+                }
+                // Hoe de padkleur op de Launchpad brandt (bij Spelen).
+                ui.add_space(8.0);
+                let mut glow = grp.glow;
+                if glow_picker(ui, &mut glow, grp.color) {
+                    for &g in &groups {
+                        m.groups[g].glow = glow;
+                    }
                     edit = true;
                 }
             });

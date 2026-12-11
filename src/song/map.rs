@@ -163,6 +163,106 @@ pub struct Group {
     pub light_order: LayerOrder,
     /// Sectielabel waar deze groep bij hoort.
     pub label: usize,
+    /// Hoe de padkleur zelf op de Launchpad brandt (altijd, alleen na een druk, of niet).
+    #[serde(default, skip_serializing_if = "PadGlow::is_default")]
+    pub glow: PadGlow,
+}
+
+/// Wanneer de padkleur op de Launchpad brandt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PadShow {
+    /// Altijd (zwak), zodat je ziet waar de pad is.
+    #[default]
+    Always,
+    /// Alleen nadat je erop drukt: een aantal seconden of tot de volgende pad.
+    Press,
+    /// Nooit: alleen de lichteffecten.
+    Off,
+}
+
+/// Hoe de padkleur beweegt terwijl hij brandt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PadAnim {
+    #[default]
+    Steady,
+    /// Zacht feller en zwakker.
+    Pulse,
+    /// Aan en uit.
+    Blink,
+    /// Loopt door alle kleuren, beginnend bij de padkleur.
+    Rainbow,
+}
+
+impl PadAnim {
+    pub const ALL: [PadAnim; 4] = [PadAnim::Steady, PadAnim::Pulse, PadAnim::Blink, PadAnim::Rainbow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PadAnim::Steady => "Vast",
+            PadAnim::Pulse => "Pulseren",
+            PadAnim::Blink => "Knipperen",
+            PadAnim::Rainbow => "Regenboog",
+        }
+    }
+}
+
+/// Het gedrag van de padkleur. De standaard is zoals het altijd was: altijd zwak in de padkleur.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PadGlow {
+    pub show: PadShow,
+    /// Bij `Press`: zoveel seconden na de druk; 0 = tot je een andere pad indrukt.
+    pub stay: f32,
+    /// Uitdoven na het einde (s).
+    pub fade: f32,
+    pub anim: PadAnim,
+    /// Rondes per seconde voor pulseren, knipperen en regenboog.
+    pub speed: f32,
+    /// Helderheid 0..1; 0 = standaard (zwak bij Altijd, fel na een druk).
+    pub level: f32,
+}
+
+impl Default for PadGlow {
+    fn default() -> Self {
+        Self { show: PadShow::Always, stay: 1.0, fade: 0.3, anim: PadAnim::Steady, speed: 1.0, level: 0.0 }
+    }
+}
+
+impl PadGlow {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// De kleur van de pad op `now`. `dim` = de gewone zwakke helderheid, `pressed` = laatste druk
+    /// op deze pad, `next` = de eerste druk op een andere pad daarna. `None` = de pad blijft donker.
+    pub fn color(&self, base: Rgb, dim: f32, now: f64, pressed: Option<f64>, next: Option<f64>) -> Option<Rgb> {
+        let (gain, t) = match self.show {
+            PadShow::Off => return None,
+            PadShow::Always => (if self.level > 0.0 { self.level } else { dim }, now),
+            PadShow::Press => {
+                let p = pressed.filter(|p| p.is_finite() && *p <= now)?;
+                let end = if self.stay > 0.0 { p + f64::from(self.stay) } else { next.filter(|n| *n > p).unwrap_or(f64::INFINITY) };
+                let k = if now < end {
+                    1.0
+                } else {
+                    let fade = f64::from(self.fade.max(0.0));
+                    if fade <= 0.0 || now >= end + fade {
+                        return None;
+                    }
+                    (1.0 - (now - end) / fade) as f32
+                };
+                (k * if self.level > 0.0 { self.level } else { 1.0 }, now - p)
+            }
+        };
+        let phase = (t * f64::from(self.speed.clamp(0.05, 20.0))).rem_euclid(1.0) as f32;
+        let (color, gain) = match self.anim {
+            PadAnim::Steady => (base, gain),
+            PadAnim::Pulse => (base, gain * (0.3 + 0.7 * (0.5 + 0.5 * (phase * std::f32::consts::TAU).cos()))),
+            PadAnim::Blink => (base, if phase < 0.5 { gain } else { 0.0 }),
+            PadAnim::Rainbow => (Rgb::hsv(crate::lights::fx::hue_of(base) + phase, 1.0, 1.0), gain),
+        };
+        (gain > 0.004).then(|| color.scale(gain.clamp(0.0, 1.0)))
+    }
 }
 
 impl Group {
@@ -441,7 +541,7 @@ impl SongMap {
         let lights = self.groups[s.group].lights.clone();
         // Een stukje dat nog nergens staat, blijft na het knippen ook nergens staan.
         let (page, pad) = if self.groups[s.group].placed() { self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0))) } else { (UNPLACED, Pad::grid(0, 0)) };
-        self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label });
+        self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
         second.group = self.groups.len() - 1;
         self.slices.insert(i + 1, second);
         if page != UNPLACED {
@@ -563,7 +663,7 @@ impl SongMap {
         let s = self.slices.get(i)?;
         let old = &self.groups[s.group];
         let (page, pad) = self.free_spot(old.page)?;
-        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), light_order: old.light_order, label: old.label };
+        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), light_order: old.light_order, label: old.label, glow: old.glow };
         self.groups.push(g);
         let new = self.groups.len() - 1;
         self.slices[i].group = new;
@@ -892,7 +992,7 @@ impl SongMap {
         let mut new_slices = before;
         if new_slices.is_empty() && first > 0.05 {
             // Begin van het liedje vóór de eerste druk: nog op geen pad (speelt vanzelf).
-            self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0 });
+            self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0, glow: PadGlow::default() });
             new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5 });
         } else if let Some(l) = new_slices.last_mut() {
             l.end = first;
@@ -921,7 +1021,7 @@ impl SongMap {
                     };
                     let energy = a.sections.get(section).map(|s| s.energy).unwrap_or(0.5);
                     let lights = if style.lights { vec![pick_effect(energy, downbeat, k, color)] } else { Vec::new() };
-                    self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label });
+                    self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
                     self.groups.len() - 1
                 }
             };
@@ -1229,7 +1329,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
                 let first_of_bar = downbeat_of.get(&(label, pos)).copied().unwrap_or(false);
                 let lights = vec![pick_effect(energy, first_of_bar, pos, color)];
                 group_of_key.insert((label, pos), groups.len());
-                groups.push(Group { page: p as u8, pad: Pad::grid(c as u8, r as u8), color, lights, light_order: LayerOrder::default(), label });
+                groups.push(Group { page: p as u8, pad: Pad::grid(c as u8, r as u8), color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
             }
         }
     }
@@ -1443,6 +1543,34 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_color_can_stay_only_after_a_press_and_move() {
+        let red = Rgb::RED;
+        // Standaard: altijd zwak, zoals vroeger.
+        let always = PadGlow::default();
+        assert!(always.is_default());
+        assert_eq!(always.color(red, 0.2, 5.0, None, None), Some(red.scale(0.2)));
+        // Na een druk, 1 seconde, uitdoven in 0,5 s.
+        let press = PadGlow { show: PadShow::Press, stay: 1.0, fade: 0.5, ..PadGlow::default() };
+        assert_eq!(press.color(red, 0.2, 5.0, None, None), None, "zonder druk donker");
+        assert_eq!(press.color(red, 0.2, 5.5, Some(5.0), None), Some(red), "fel na de druk");
+        let fading = press.color(red, 0.2, 6.25, Some(5.0), None).unwrap();
+        assert!(fading.r > 0 && fading.r < 255, "dooft uit: {fading:?}");
+        assert_eq!(press.color(red, 0.2, 6.6, Some(5.0), None), None);
+        // Tot de volgende pad: blijft branden tot er een andere pad is ingedrukt.
+        let until = PadGlow { stay: 0.0, fade: 0.0, ..press };
+        assert_eq!(until.color(red, 0.2, 60.0, Some(5.0), None), Some(red));
+        assert_eq!(until.color(red, 0.2, 60.0, Some(5.0), Some(8.0)), None);
+        assert_eq!(until.color(red, 0.2, 7.0, Some(5.0), Some(8.0)), Some(red));
+        // Regenboog: de kleur loopt door; nooit: donker.
+        let rainbow = PadGlow { anim: PadAnim::Rainbow, speed: 1.0, ..until };
+        assert_ne!(rainbow.color(red, 0.2, 5.25, Some(5.0), None), rainbow.color(red, 0.2, 5.6, Some(5.0), None));
+        assert_eq!(PadGlow { show: PadShow::Off, ..PadGlow::default() }.color(red, 0.2, 1.0, Some(0.5), None), None);
+        // Oude bestanden zonder `glow` lezen gewoon (standaard).
+        let g: Group = serde_json::from_str(r#"{"page":0,"pad":{"x":1,"y":1},"color":{"r":1,"g":2,"b":3},"lights":[],"label":0}"#).unwrap();
+        assert!(g.glow.is_default());
+    }
+
+    #[test]
     fn a_button_keeps_its_lights_when_its_pad_empties_and_gets_them_back() {
         let a = song();
         let mut m = generate(&a, Difficulty::Normal);
@@ -1459,7 +1587,7 @@ mod tests {
         assert!(m.group_at(page, pad).is_none(), "de knop is leeg");
         assert_eq!(m.kept_lights.len(), 1, "maar zijn lichten zijn bewaard");
         // Er komt weer een stukje op die knop, nog zonder licht: de lichten komen terug.
-        m.groups.push(Group { page, pad, color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0 });
+        m.groups.push(Group { page, pad, color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0, glow: PadGlow::default() });
         m.slices[0].group = m.groups.len() - 1;
         assert_eq!(m.restore_kept_lights(), 1);
         assert_eq!(m.groups[m.group_at(page, pad).unwrap()].lights, fx);

@@ -227,7 +227,7 @@ mod tests {
         use crate::song::map::Group;
         let ring = LightFx::new(Shape::Ripple, Rgb::GREEN);
         let dot = LightFx::new(Shape::Dot, Rgb::RED);
-        let g = |pad, lights| Group { page: 0, pad, color: Rgb::WHITE, lights, light_order: LayerOrder::Together, label: 0 };
+        let g = |pad, lights| Group { page: 0, pad, color: Rgb::WHITE, lights, light_order: LayerOrder::Together, label: 0, glow: Default::default() };
         let groups = [g(Pad::grid(2, 5), vec![ring, dot]), g(Pad::grid(0, 0), vec![dot]), g(Pad::grid(1, 1), vec![])];
         let list = song_effects(&groups, &[1], |p| format!("{:?}", p.grid_pos().unwrap()));
         // Pad 0 (de bewerkte, overgeslagen) en de lege pad doen niet mee.
