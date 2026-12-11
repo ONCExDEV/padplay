@@ -1059,16 +1059,27 @@ fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     let mut clicked = None;
     let mut add = None;
-    ui.horizontal(|ui| {
-        // De knoppen om een beeldje toe te voegen staan vast rechts, ook bij veel beeldjes.
-        let buttons_w = 2.0 * 40.0 + 2.0 * 6.0 + 4.0;
-        let strip_w = (ui.available_width() - buttons_w).max(80.0);
-        ui.allocate_ui(Vec2::new(strip_w, 90.0), |ui| {
-            egui::ScrollArea::horizontal().id_salt("drawer_strip").max_width(strip_w).show(ui, |ui| {
+    // Eén vaste rij: links de beeldjes (schuifbaar), rechts vast de knoppen om er een bij te
+    // maken. De schuifbalk krijgt een eigen strookje onder de beeldjes, zodat hij de
+    // onderschriften niet bedekt, en de rij eronder begint pas na de schuifbalk.
+    const TILE: Vec2 = Vec2::new(66.0, 84.0);
+    const BAR: f32 = 10.0;
+    const BTN: f32 = 38.0;
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE.y + BAR), Sense::hover());
+    let strip_rect = Rect::from_min_max(row.min, egui::pos2((row.right() - BTN - 10.0).max(row.left() + 80.0), row.bottom()));
+    let btn_rect = Rect::from_min_size(egui::pos2(row.right() - BTN, row.top()), Vec2::new(BTN, TILE.y));
+    {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(strip_rect).layout(egui::Layout::left_to_right(egui::Align::Min)).id_salt("drawer_strip_row"));
+        let ui = &mut ui;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ui.spacing_mut().scroll.bar_width = 6.0;
+        ui.spacing_mut().scroll.bar_inner_margin = BAR - 6.0;
+        {
+            egui::ScrollArea::horizontal().id_salt("drawer_strip").max_width(strip_rect.width()).auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for i in 0..d.d.frames.len() {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 84.0), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(TILE, Sense::click());
                         let p = ui.painter();
                         let sel = i == d.frame;
                         let also = !sel && chosen.contains(&i);
@@ -1098,19 +1109,22 @@ fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
                     }
                 });
             });
-        });
+        }
+    }
+    {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect).layout(egui::Layout::top_down(egui::Align::Center)).id_salt("drawer_strip_add"));
+        let ui = &mut ui;
+        ui.spacing_mut().item_spacing.y = TILE.y - 2.0 * BTN;
         ui.add_enabled_ui(d.d.frames.len() < MAX_FRAMES, |ui| {
-            ui.vertical(|ui| {
-                if theme::add_button(ui, "Leeg beeldje erbij, meteen tekenen", 40.0).clicked() {
-                    add = Some(false);
-                }
-                ui.add_space(4.0);
-                if theme::icon_button_sized(ui, icon::COPY, "Kopie van dit beeldje erbij (N)", 40.0, false).clicked() {
-                    add = Some(true);
-                }
-            });
+            if theme::add_button(ui, "Leeg beeldje erbij, meteen tekenen", BTN).clicked() {
+                add = Some(false);
+            }
+            if theme::icon_button_sized(ui, icon::COPY, "Kopie van dit beeldje erbij (N)", BTN, false).clicked() {
+                add = Some(true);
+            }
         });
-    });
+    }
+    ui.add_space(6.0);
     if let Some(i) = clicked {
         d.click_frame(i, ctrl, shift);
         d.playing = None;
