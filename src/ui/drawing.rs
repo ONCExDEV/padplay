@@ -9,7 +9,7 @@ use super::App;
 use super::editor::color_row;
 use super::theme::{self, icon};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
-use crate::lights::drawing::{DrawFrame, Drawing, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
+use crate::lights::drawing::{DrawFrame, Drawing, EDIT_MAX_FRAME_MS, EDIT_MIN_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
 use crate::lights::fx::Stops;
 use crate::lights::{self, Instance, LightFx};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Vec2};
@@ -70,6 +70,10 @@ pub struct DrawEditor {
     last_cell: Option<(i32, i32)>,
     /// Gekopieerd beeldje.
     clip: Option<DrawFrame>,
+    /// Andere gekozen beeldjes naast `frame` (Ctrl- of Shift-klik): de duur geldt voor allemaal.
+    pub picked: std::collections::BTreeSet<usize>,
+    /// Na een nieuw beeldje: de rij schuift ernaartoe.
+    scroll_to_frame: bool,
     /// Waar "Op pads zetten" naartoe gaat (groepen in de Studio) en welke laag.
     pub targets: Vec<usize>,
     pub layer: usize,
@@ -181,6 +185,8 @@ impl DrawEditor {
             stroke: false,
             last_cell: None,
             clip: None,
+            picked: Default::default(),
+            scroll_to_frame: false,
             targets,
             layer,
             source,
@@ -240,7 +246,63 @@ impl DrawEditor {
         self.dirty = true;
     }
 
+    /// Alle gekozen beeldjes (het huidige en die met Ctrl of Shift erbij), op volgorde.
+    pub fn chosen(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.picked.iter().copied().filter(|&i| i < self.d.frames.len()).collect();
+        if !v.contains(&self.frame) {
+            v.push(self.frame);
+        }
+        v.sort_unstable();
+        v
+    }
+
+    /// Klik op beeldje `i`: gewoon = alleen dat; Ctrl = erbij of eraf; Shift = alles ertussen erbij.
+    pub fn click_frame(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if i >= self.d.frames.len() {
+            return;
+        }
+        if shift {
+            let (a, b) = (self.frame.min(i), self.frame.max(i));
+            self.picked.extend(a..=b);
+            self.frame = i;
+        } else if ctrl {
+            let chosen = self.chosen();
+            if chosen.contains(&i) && chosen.len() > 1 {
+                self.picked.remove(&i);
+                if self.frame == i {
+                    self.frame = chosen.into_iter().find(|&k| k != i).unwrap_or(0);
+                }
+            } else {
+                self.picked.insert(self.frame);
+                self.frame = i;
+            }
+        } else {
+            self.picked.clear();
+            self.frame = i;
+        }
+        self.picked.remove(&self.frame);
+    }
+
+    /// Alle beeldjes kiezen.
+    pub fn choose_all(&mut self) {
+        self.picked = (0..self.d.frames.len()).filter(|&i| i != self.frame).collect();
+    }
+
+    /// Alle gekozen beeldjes deze duur geven (1 ms tot een uur).
+    pub fn set_chosen_ms(&mut self, ms: u32) {
+        let ms = ms.clamp(EDIT_MIN_FRAME_MS, EDIT_MAX_FRAME_MS);
+        let chosen = self.chosen();
+        if chosen.iter().all(|&i| self.d.frames[i].ms == ms) {
+            return;
+        }
+        self.snapshot();
+        for i in chosen {
+            self.d.frames[i].ms = ms;
+        }
+    }
+
     pub fn undo(&mut self) {
+        self.picked.clear();
         if let Some((d, f)) = self.undo.pop() {
             self.redo.push((std::mem::replace(&mut self.d, d), self.frame));
             self.frame = f.min(self.d.frames.len() - 1);
@@ -249,6 +311,7 @@ impl DrawEditor {
     }
 
     pub fn redo(&mut self) {
+        self.picked.clear();
         if let Some((d, f)) = self.redo.pop() {
             self.undo.push((std::mem::replace(&mut self.d, d), self.frame));
             self.frame = f.min(self.d.frames.len() - 1);
@@ -333,24 +396,34 @@ impl DrawEditor {
         }
         self.snapshot();
         let f = if copy { self.cur().clone() } else { DrawFrame { ms: self.cur().ms, ..Default::default() } };
+        self.picked.clear();
         self.frame = (self.frame + 1).min(self.d.frames.len());
         self.d.frames.insert(self.frame, f);
+        self.scroll_to_frame = true;
     }
 
+    /// Het gekozen beeldje weghalen (of alle gekozen beeldjes).
     pub fn delete_frame(&mut self) {
         self.snapshot();
-        if self.d.frames.len() <= 1 {
-            self.d.frames[0] = DrawFrame { ms: self.d.frames[0].ms, ..Default::default() };
-        } else {
-            self.d.frames.remove(self.frame);
-            self.frame = self.frame.min(self.d.frames.len() - 1);
+        let chosen = self.chosen();
+        self.picked.clear();
+        if chosen.len() >= self.d.frames.len() {
+            let ms = self.d.frames[0].ms;
+            self.d.frames = vec![DrawFrame { ms, ..Default::default() }];
+            self.frame = 0;
+            return;
         }
+        for &i in chosen.iter().rev() {
+            self.d.frames.remove(i);
+        }
+        self.frame = chosen[0].min(self.d.frames.len() - 1);
     }
 
     pub fn move_frame(&mut self, right: bool) {
         let j = if right { self.frame + 1 } else { self.frame.wrapping_sub(1) };
         if j < self.d.frames.len() {
             self.snapshot();
+            self.picked.clear();
             self.d.frames.swap(self.frame, j);
             self.frame = j;
         }
@@ -967,40 +1040,90 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
 fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
     ui.horizontal(|ui| {
         ui.label(theme::overline("Beeldjes"));
-        theme::info(ui, "Klik om een beeldje te kiezen. ← en → bladeren, N = beeldje erbij (kopie), Spatie = afspelen.");
-    });
-    let playing_i = d.playing.map(|_| d.shown(now).0);
-    egui::ScrollArea::horizontal().id_salt("drawer_strip").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for i in 0..d.d.frames.len() {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 84.0), Sense::click());
-                let p = ui.painter();
-                let sel = i == d.frame;
-                let fill = if sel {
-                    theme::ACCENT_DIM()
-                } else if resp.hovered() {
-                    theme::HOVER()
-                } else {
-                    theme::RAISED()
-                };
-                p.rect_filled(rect, CornerRadius::same(8), fill);
-                if playing_i == Some(i) {
-                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, theme::ACCENT()), egui::StrokeKind::Inside);
-                }
-                paint_frame(p, Rect::from_min_size(rect.min + Vec2::new(5.0, 5.0), Vec2::splat(56.0)), &d.d.frames[i], 1.0);
-                let ms = d.d.frames[i].ms;
-                p.text(egui::pos2(rect.center().x, rect.bottom() - 11.0), egui::Align2::CENTER_CENTER, format!("{} · {ms} ms", i + 1), egui::FontId::proportional(10.5), theme::MUTED());
-                if resp.clicked() {
-                    d.frame = i;
-                    d.playing = None;
-                }
+        theme::info(ui, "Klik om een beeldje te kiezen. Ctrl+klik = er een bij kiezen, Shift+klik = alles ertussen. ← en → bladeren, N = beeldje erbij (kopie), Spatie = afspelen.");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let n = d.chosen().len();
+            if n > 1 && ui.small_button("Alleen dit").on_hover_text("Alleen het huidige beeldje gekozen").clicked() {
+                d.picked.clear();
             }
-            if d.d.frames.len() < MAX_FRAMES && theme::add_button(ui, "Leeg beeldje erbij", 40.0).clicked() {
-                d.add_frame(false);
+            if ui.small_button("Alles kiezen").on_hover_text("Alle beeldjes kiezen, bijvoorbeeld om hun duur samen te veranderen").clicked() {
+                d.choose_all();
+            }
+            if n > 1 {
+                ui.label(theme::small_label(format!("{n} gekozen")));
             }
         });
     });
+    let playing_i = d.playing.map(|_| d.shown(now).0);
+    let chosen = d.chosen();
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+    let mut clicked = None;
+    let mut add = None;
+    ui.horizontal(|ui| {
+        // De knoppen om een beeldje toe te voegen staan vast rechts, ook bij veel beeldjes.
+        let buttons_w = 2.0 * 40.0 + 2.0 * 6.0 + 4.0;
+        let strip_w = (ui.available_width() - buttons_w).max(80.0);
+        ui.allocate_ui(Vec2::new(strip_w, 90.0), |ui| {
+            egui::ScrollArea::horizontal().id_salt("drawer_strip").max_width(strip_w).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for i in 0..d.d.frames.len() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 84.0), Sense::click());
+                        let p = ui.painter();
+                        let sel = i == d.frame;
+                        let also = !sel && chosen.contains(&i);
+                        if sel && d.scroll_to_frame {
+                            resp.scroll_to_me(Some(egui::Align::Center));
+                            d.scroll_to_frame = false;
+                        }
+                        let fill = if sel {
+                            theme::ACCENT_DIM()
+                        } else if also {
+                            theme::ACCENT_DIM().gamma_multiply(0.55)
+                        } else if resp.hovered() {
+                            theme::HOVER()
+                        } else {
+                            theme::RAISED()
+                        };
+                        p.rect_filled(rect, CornerRadius::same(8), fill);
+                        if playing_i == Some(i) || also {
+                            p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, theme::ACCENT()), egui::StrokeKind::Inside);
+                        }
+                        paint_frame(p, Rect::from_min_size(rect.min + Vec2::new(5.0, 5.0), Vec2::splat(56.0)), &d.d.frames[i], 1.0);
+                        let ms = d.d.frames[i].ms;
+                        p.text(egui::pos2(rect.center().x, rect.bottom() - 11.0), egui::Align2::CENTER_CENTER, format!("{} · {}", i + 1, fmt_ms(ms)), egui::FontId::proportional(10.5), theme::MUTED());
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_enabled_ui(d.d.frames.len() < MAX_FRAMES, |ui| {
+            ui.vertical(|ui| {
+                if theme::add_button(ui, "Leeg beeldje erbij, meteen tekenen", 40.0).clicked() {
+                    add = Some(false);
+                }
+                ui.add_space(4.0);
+                if theme::icon_button_sized(ui, icon::COPY, "Kopie van dit beeldje erbij (N)", 40.0, false).clicked() {
+                    add = Some(true);
+                }
+            });
+        });
+    });
+    if let Some(i) = clicked {
+        d.click_frame(i, ctrl, shift);
+        d.playing = None;
+    }
+    if let Some(copy) = add {
+        d.add_frame(copy);
+        d.playing = None;
+    }
+}
+
+/// Duur als tekst: ms, of seconden vanaf 1 s.
+fn fmt_ms(ms: u32) -> String {
+    if ms >= 1000 { format!("{} s", (f64::from(ms) / 1000.0 * 100.0).round() / 100.0).replace('.', ",") } else { format!("{ms} ms") }
 }
 
 /// Knoppen voor het gekozen beeldje.
@@ -1010,7 +1133,7 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
         if theme::button(ui, icon::COPY, "Kopie erbij").on_hover_text("Dit beeldje nog een keer, erachter (N)").clicked() {
             d.add_frame(true);
         }
-        if theme::button(ui, icon::DELETE, "Weg").on_hover_text("Dit beeldje weghalen").clicked() {
+        if theme::button(ui, icon::DELETE, "Weg").on_hover_text("Dit beeldje weghalen (of alle gekozen beeldjes)").clicked() {
             d.delete_frame();
         }
         if theme::icon_button(ui, icon::PREV, "Naar links schuiven").clicked() {
@@ -1034,11 +1157,13 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(theme::small_label("Duur van dit beeldje"));
-        let mut ms = d.cur().ms as f32;
-        if theme::number(ui, &mut ms, MIN_FRAME_MS as f32..=MAX_FRAME_MS as f32, 0, " ms") {
-            d.snapshot();
-            d.cur_mut().ms = ms.round() as u32;
+        let n = d.chosen().len();
+        ui.label(theme::small_label(if n > 1 { format!("Duur van de {n} gekozen beeldjes") } else { "Duur van dit beeldje".to_string() }));
+        // Vrij in te tikken: elk getal van 1 ms tot een uur (klik en typ, of sleep).
+        let mut ms = d.cur().ms;
+        let dv = egui::DragValue::new(&mut ms).range(EDIT_MIN_FRAME_MS..=EDIT_MAX_FRAME_MS).speed(1.0).suffix(" ms");
+        if ui.add_sized(Vec2::new(90.0, 24.0), dv).on_hover_text("Klik en typ een getal (1 ms of meer), of sleep").changed() {
+            d.set_chosen_ms(ms);
         }
         if theme::pill(ui, "Voor alle beeldjes", false).on_hover_text("Elk beeldje krijgt deze duur").clicked() {
             d.snapshot();
@@ -1052,8 +1177,7 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (label, ms) in [("Snel", 60), ("Normaal", 150), ("Rustig", 400), ("1 s", 1000)] {
             if theme::pill(ui, label, d.cur().ms == ms).clicked() {
-                d.snapshot();
-                d.cur_mut().ms = ms;
+                d.set_chosen_ms(ms);
             }
         }
     });
@@ -1250,6 +1374,40 @@ mod tests {
         assert!(e.cur().is_empty(), "de hele streep in één stap terug");
         e.redo();
         assert_eq!(e.cur().get(1, 0), Rgb::RED);
+    }
+
+    #[test]
+    fn frames_can_be_multi_selected_and_get_any_duration() {
+        let mut d = DrawEditor::new(Drawing::new("t"), Vec::new(), 0, None);
+        for _ in 0..4 {
+            d.add_frame(false);
+        }
+        assert_eq!(d.d.frames.len(), 5);
+        d.click_frame(1, false, false);
+        d.click_frame(3, true, false);
+        assert_eq!(d.chosen(), vec![1, 3], "Ctrl+klik kiest er een bij");
+        d.click_frame(4, false, true);
+        assert_eq!(d.chosen(), vec![1, 3, 4], "Shift+klik kiest alles ertussen");
+        d.click_frame(3, true, false);
+        assert_eq!(d.chosen(), vec![1, 4], "Ctrl+klik op een gekozen beeldje haalt het eraf");
+        // Elke duur, ook 1 ms en meer dan 10 s, voor alle gekozen beeldjes.
+        d.set_chosen_ms(1);
+        assert_eq!(d.d.frames.iter().map(|f| f.ms).collect::<Vec<_>>(), vec![150, 1, 150, 150, 1]);
+        d.set_chosen_ms(90_000);
+        assert_eq!(d.d.frames[1].ms, 90_000);
+        assert!((d.d.frames[1].duration() - 90.0).abs() < 1e-9);
+        d.set_chosen_ms(0);
+        assert_eq!(d.d.frames[4].ms, 1, "minstens 1 ms");
+        // Alles kiezen en samen weghalen laat één leeg beeldje over.
+        d.choose_all();
+        assert_eq!(d.chosen().len(), 5);
+        d.click_frame(0, false, false);
+        d.click_frame(2, true, false);
+        d.delete_frame();
+        assert_eq!(d.d.frames.len(), 3);
+        // Een nieuw beeldje: alleen dat is gekozen.
+        d.add_frame(false);
+        assert_eq!(d.chosen(), vec![d.frame]);
     }
 
     #[test]
