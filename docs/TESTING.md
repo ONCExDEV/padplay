@@ -70,7 +70,7 @@ geraakte projecten. Met `--baseline` worden regressies gemeld en is de exitcode 
 **Elk rapport zegt `verification: "simulated"`.** Er is geen hardware-test in deze pijplijn.
 
 Zet bij testen `PADPLAY_DATA_DIR` op een kopie van de gegevens, zodat de echte bibliotheek niet
-wordt aangeraakt.
+wordt aangeraakt. Met `PADPLAY_NO_DEVICE=1` blijft de testkopie ook van de Launchpad af.
 
 ## Tijdgestempelde replay
 

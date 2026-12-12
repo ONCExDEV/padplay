@@ -400,6 +400,8 @@ pub struct Game {
     pub buttons: ButtonMap,
     pub looper: Looper,
     pub idle: IdleStyle,
+    /// Podium: alles donker tot je drukt en elke pad speelt zijn eigen stukje (zie `set_stage`).
+    stage: bool,
     /// Getoonde pagina.
     pub page: u8,
     /// Volgende stukje (speel-/volgmodus).
@@ -473,6 +475,7 @@ impl Game {
             buttons: ButtonMap::default(),
             looper: Looper::new(120.0),
             idle: IdleStyle::default(),
+            stage: false,
             page: 0,
             cursor: 0,
             running: false,
@@ -565,6 +568,29 @@ impl Game {
             self.mode = mode;
             self.reset();
         }
+    }
+
+    /// Podium aan of uit. Op het Podium is de Launchpad donker tot je drukt: geen knopkleuren,
+    /// aanwijzingen of indeling, alleen de lichten van de cover. Elke pad speelt altijd zijn eigen
+    /// stukje; er zijn geen fouten en geen score.
+    pub fn set_stage(&mut self, on: bool) {
+        if self.stage == on {
+            return;
+        }
+        self.stage = on;
+        if on {
+            self.set_mode(Mode::Song);
+            self.section = None;
+            self.loop_section = false;
+        }
+        // Drukken van ervoor laten niets branden ("tot de volgende pad").
+        self.pad_presses = [f64::NEG_INFINITY; 64];
+        self.edge_presses = [f64::NEG_INFINITY; edge::EDGE_COUNT];
+        self.reset();
+    }
+
+    pub fn on_stage(&self) -> bool {
+        self.stage
     }
 
     pub fn set_map(&mut self, map: SongMap) {
@@ -811,12 +837,12 @@ impl Game {
         let jam = self.mode == Mode::Free;
         if let Some(i) = ev.pad.top_index() {
             let a = self.buttons.top(jam)[i as usize];
-            self.button(a, now);
+            self.edge_button(a, now);
             return;
         }
         if let Some(i) = ev.pad.right_index() {
             let a = self.buttons.right(jam)[i as usize];
-            self.button(a, now);
+            self.edge_button(a, now);
             return;
         }
         let Some(song) = &self.song else { return };
@@ -834,6 +860,7 @@ impl Game {
             }
         }
         match self.mode {
+            _ if self.stage => self.press_stage(ev.pad, now, vel),
             Mode::Song | Mode::Follow => self.press_song(ev.pad, now, vel),
             Mode::Rhythm => self.press_rhythm(ev.pad, now, vel),
             Mode::Free => self.press_free(ev.pad, now, vel),
@@ -869,6 +896,16 @@ impl Game {
         };
         self.handle(PadEvent { pad, pressed: true, velocity: 110 }, now);
         self.handle(PadEvent { pad, pressed: false, velocity: 0 }, now);
+    }
+
+    /// Een randknop op de Launchpad. Op het Podium werken alleen pagina's, opnieuw, pauze en stop:
+    /// een tik op een (donkere) modus- of liedjesknop mag je optreden niet verstoren.
+    fn edge_button(&mut self, a: ButtonAction, now: f64) {
+        use ButtonAction as A;
+        if self.stage && !matches!(a, A::Page(_) | A::PagePrev | A::PageNext | A::Restart | A::PlayPause | A::Stop) {
+            return;
+        }
+        self.button(a, now);
     }
 
     /// Voer de actie van een knop boven/rechts uit.
@@ -1088,20 +1125,36 @@ impl Game {
     fn effect_for_group(&mut self, g: usize, now: f64, vel: f32) {
         let Some(s) = &self.song else { return };
         let grp = &s.map.groups[g];
-        if self.lights.settings.press_effects && grp.page == self.page {
+        if (self.lights.settings.press_effects || self.stage) && grp.page == self.page {
             self.lights.trigger_ordered(&grp.lights, grp.pad, now, 0.5 + 0.5 * vel, grp.light_order);
         }
     }
 
     fn effect_for_kit(&mut self, k: usize, now: f64, vel: f32) {
         let Some(kp) = self.kit().and_then(|kit| kit.pads.get(k)).cloned() else { return };
-        if self.lights.settings.press_effects {
+        if self.lights.settings.press_effects || self.stage {
             self.lights.trigger_layers(&kp.lights, kp.pad, now, 0.5 + 0.5 * vel);
         }
         self.flash(kp.pad, kp.color.lerp(Rgb::WHITE, 0.6), now, 0.15);
     }
 
+    /// Heeft deze pad een eigen licht (effect, of een padkleur na een druk)?
+    fn has_own_light(&self, pad: Pad) -> bool {
+        let Some(s) = &self.song else { return false };
+        if let Some(k) = s.map.kit_pad_at(pad) {
+            return s.map.kit.as_ref().and_then(|kit| kit.pads.get(k)).is_some_and(|p| !p.lights.is_empty());
+        }
+        s.map.group_at(self.page, pad).is_some_and(|g| {
+            let g = &s.map.groups[g];
+            !g.lights.is_empty() || g.glow.show == crate::song::map::PadShow::Press
+        })
+    }
+
     fn flash(&mut self, pad: Pad, color: Rgb, now: f64, duration: f64) {
+        // Podium: alleen het eigen licht van de pad, geen witte flits eroverheen.
+        if self.stage && self.has_own_light(pad) {
+            return;
+        }
         self.flashes.retain(|f| f.pad != pad);
         self.flashes.push(Flash { pad, color, start: now, duration });
     }
@@ -1162,22 +1215,14 @@ impl Game {
         let pressed_group = song.map.group_at(self.page, pad);
         // Een pad van het akkoord dat net speelde (samen gedrukt, iets later dan de eerste):
         // alleen zijn licht, het stukje klinkt al.
-        let mate = match (pressed_group, &self.chord) {
-            (Some(pg), Some((ci, at, done))) if now - at < CHORD_LATE && !done.contains(&pg) && song.map.slices.get(*ci).is_some_and(|sl| sl.has_group(pg)) => {
-                Some((pg, song.map.groups[pg].pad, song.map.groups[pg].color))
-            }
-            _ => None,
-        };
         let hit = pressed_group.filter(|&g| slice.has_group(g));
-        if let Some((pg, gpad, color)) = mate {
-            if let Some((_, _, done)) = &mut self.chord {
-                done.push(pg);
-            }
-            self.effect_for_group(pg, now, vel);
-            self.flash(gpad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+        if let Some(pg) = pressed_group
+            && self.press_mate(pg, now, vel)
+        {
             self.hold = Some((pad, now));
             return;
         }
+        let Some(song) = &self.song else { return };
         if hit.is_none() {
             // Nog een keer de pad van het vorige stukje: dat stukje opnieuw (snel herhalen), geen fout.
             let prev = self.cursor.checked_sub(1);
@@ -1200,6 +1245,47 @@ impl Game {
         self.hold = Some((pad, now));
     }
 
+    /// Hoort groep `pg` bij het akkoord dat net klonk? Dan alleen zijn licht (en `true`).
+    fn press_mate(&mut self, pg: usize, now: f64, vel: f32) -> bool {
+        let Some(song) = &self.song else { return false };
+        let Some((ci, at, done)) = &mut self.chord else { return false };
+        if now - *at >= CHORD_LATE || done.contains(&pg) || !song.map.slices.get(*ci).is_some_and(|sl| sl.has_group(pg)) {
+            return false;
+        }
+        done.push(pg);
+        let (gpad, color) = (song.map.groups[pg].pad, song.map.groups[pg].color);
+        self.effect_for_group(pg, now, vel);
+        self.flash(gpad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
+        true
+    }
+
+    /// Podium: een pad speelt altijd een eigen stukje. Dat is het stukje dat nu aan de beurt is als
+    /// het op deze pad staat, anders het stukje van deze pad dat er het dichtst bij ligt. Daarna
+    /// gaat het liedje vanaf daar verder (stukjes zonder pad en pagina's volgen vanzelf).
+    fn press_stage(&mut self, pad: Pad, now: f64, vel: f32) {
+        let Some(song) = &self.song else { return };
+        let Some(g) = song.map.group_at(self.page, pad) else { return };
+        let slices = &song.map.slices;
+        let cur = self.cursor;
+        let here = slices.get(cur).is_some_and(|s| s.has_group(g));
+        let prev = cur.checked_sub(1).filter(|&p| slices[p].group == g);
+        // Gelijke afstand: liever vooruit dan terug.
+        let near = slices.iter().enumerate().filter(|(_, s)| s.has_group(g)).map(|(i, _)| i).min_by_key(|&i| (i.abs_diff(cur), i < cur));
+        self.paused = false;
+        if self.press_mate(g, now, vel) {
+            return;
+        }
+        if !here && let Some(p) = prev {
+            self.running = true;
+            self.retrigger(p, now, vel);
+            return;
+        }
+        let Some(i) = near else { return };
+        self.running = true;
+        self.cursor = i;
+        self.advance_song(now, vel, false, Some(g));
+    }
+
     /// Stukje `i` nog een keer spelen vanaf het begin (stotteren / snel herhalen).
     /// Het volgende stukje wordt dan verwacht als dit stukje opnieuw klaar is.
     fn retrigger(&mut self, i: usize, now: f64, vel: f32) {
@@ -1216,7 +1302,7 @@ impl Game {
 
     /// Wordt de pad van het laatste stukje lang genoeg vastgehouden om vanzelf door te spelen?
     pub fn holding(&self, now: f64) -> bool {
-        self.settings.hold_to_play && self.hold.is_some_and(|(p, t)| self.held.get(p.index()).copied().unwrap_or(false) && now - t >= HOLD_DELAY)
+        self.settings.hold_to_play && !self.stage && self.hold.is_some_and(|(p, t)| self.held.get(p.index()).copied().unwrap_or(false) && now - t >= HOLD_DELAY)
     }
 
     /// Speel het volgende stukje (goed gedrukt of automatisch). `judge` = timing beoordelen.
@@ -1288,7 +1374,12 @@ impl Game {
             }
             return;
         }
-        if self.cursor >= total {
+        if self.cursor >= total && self.stage {
+            // Podium: geen eindscherm; het liedje staat klaar om weer vooraan te beginnen.
+            self.cursor = 0;
+            self.running = false;
+            self.page = self.next_page().unwrap_or(0);
+        } else if self.cursor >= total {
             self.finished = true;
             self.running = false;
         } else if self.settings.auto_page
@@ -1463,7 +1554,7 @@ impl Game {
             Mode::Song | Mode::Follow => {
                 // Vasthouden: het liedje speelt vanzelf door (zonder punten) tot je loslaat.
                 let holding = self.holding(now);
-                if (self.autoplay || holding || self.cursor_unplaced()) && self.running && !self.paused && !self.finished {
+                if (self.autoplay && !self.stage || holding || self.cursor_unplaced()) && self.running && !self.paused && !self.finished {
                     let due = match self.expected_time(self.cursor) {
                         Some(e) => now >= e,
                         None => true,
@@ -1632,6 +1723,10 @@ impl Game {
     /// Bereken wat de Launchpad toont en wat het scherm toont.
     /// `level` = luidheid van het geluid (0..1).
     pub fn render(&mut self, now: f64, level: f32) -> (Frame, Frame) {
+        if self.stage {
+            let f = self.render_stage(now, level);
+            return (f.clone(), f);
+        }
         let mut device = Frame::default();
         let mut screen = Frame::default();
         let t = self.song_time(now);
@@ -1772,6 +1867,33 @@ impl Game {
             song.map.edge.draw_under(&mut screen, &ctx, &pad_edges);
         }
         (device, screen)
+    }
+
+    /// Het beeld op het Podium: zwart, met alleen de lichten die bij je drukken horen.
+    fn render_stage(&mut self, now: f64, level: f32) -> Frame {
+        let mut f = Frame::default();
+        if self.song.is_none() {
+            return f;
+        }
+        self.lights.settings.background = false;
+        // Op volle sterkte, los van de instelling voor Spelen.
+        self.lights.settings.intensity = 1.0;
+        self.draw_pad_colors(&mut f, now, 0.0, PadColors::PressOnly);
+        self.lights.render(&mut f, now, None);
+        self.draw_flashes(&mut f, now);
+        clear_edge(&mut f);
+        let spill = self.song.as_ref().is_some_and(|s| s.map.edge.spill);
+        let pad_edges = self.lights.edge_light(now, spill);
+        lights::LightEngine::add_edge_light(&mut f, &pad_edges);
+        // Eigen randlicht van de cover pas als je speelt: ervoor is echt alles uit.
+        if self.running
+            && let Some(song) = &self.song
+            && !song.map.edge.is_empty()
+        {
+            let ctx = self.edge_ctx(now, level);
+            song.map.edge.draw_under(&mut f, &ctx, &pad_edges);
+        }
+        f
     }
 
     /// Alles wat het randlicht nodig heeft: tel, luidheid, kleur van het deel, laatste drukken.
@@ -2518,6 +2640,54 @@ mod tests {
         press(&mut g, mates[0], 10.1);
         assert_eq!(g.cursor, 1, "samen gedrukt gaat maar één stukje verder");
         assert_eq!(g.stats.wrong, 0);
+        assert_eq!(g.last_slice.map(|x| x.0), Some(0));
+    }
+
+    #[test]
+    fn stage_is_dark_until_you_press_and_every_pad_sounds() {
+        let mut g = game(Mode::Rhythm, Difficulty::Normal);
+        // Een druk van ervoor en een eigen randlicht mogen vooraf niets laten branden.
+        g.pad_presses[0] = 1.0;
+        g.settings.edge_lights = true;
+        g.settings.device_layout = true;
+        let look = crate::lights::edge::EdgeLook { stops: crate::lights::fx::Stops::from_slice(&[Rgb::new(255, 0, 255)]), ..Default::default() };
+        g.song.as_mut().unwrap().map.edge.set(Pad::right(5), Some(look));
+        g.set_stage(true);
+        let dark = |g: &mut Game, t: f64| {
+            let (dev, scr) = g.render(t, 0.9);
+            (0..100).filter_map(Pad::from_index).all(|p| dev.get(p).is_off() && scr.get(p).is_off())
+        };
+        g.update(2.0);
+        assert!(dark(&mut g, 2.0), "alles uit voor de eerste druk");
+        // Een pad die niet aan de beurt is: geen fout, gewoon zijn eigen stukje.
+        let (first, far, far_pad) = {
+            let m = &g.song.as_ref().unwrap().map;
+            let first = m.slices[0].group;
+            let i = (1..m.slices.len()).find(|&i| m.slices[i].group != first && m.groups[m.slices[i].group].page == g.page).unwrap();
+            (first, i, m.groups[m.slices[i].group].pad)
+        };
+        press(&mut g, far_pad, 3.0);
+        assert_eq!(g.stats.wrong, 0);
+        assert_eq!(g.last_slice.map(|x| x.0), Some(far));
+        assert_eq!(g.cursor, far + 1, "het liedje gaat vanaf daar verder");
+        assert!(!dark(&mut g, 3.05), "na een druk brandt er licht");
+        assert!(!g.render(3.05, 0.5).0.get(Pad::right(5)).is_off(), "eigen randlicht doet mee zodra je speelt");
+        // Modusknoppen doen niets.
+        press(&mut g, Pad::top(7), 3.1);
+        assert_eq!(g.mode, Mode::Song);
+        // Aan het eind geen eindscherm: het liedje staat weer vooraan klaar.
+        g.cursor = g.song.as_ref().unwrap().map.slices.len() - 1;
+        let last = {
+            let m = &g.song.as_ref().unwrap().map;
+            let grp = &m.groups[m.slices[g.cursor].group];
+            (grp.page, grp.pad)
+        };
+        g.page = last.0;
+        press(&mut g, last.1, 20.0);
+        assert!(!g.finished && g.cursor == 0);
+        g.page = g.song.as_ref().unwrap().map.groups[first].page;
+        let p = g.song.as_ref().unwrap().map.groups[first].pad;
+        press(&mut g, p, 22.0);
         assert_eq!(g.last_slice.map(|x| x.0), Some(0));
     }
 

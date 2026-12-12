@@ -1,7 +1,8 @@
 # PadPlay-interface (vanaf 0.3)
 
 ## Indeling
-- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Spelen · Studio · Projecten. Rechts staan het geladen liedje, de cover-kiezer, afspelen/stop met de tijd, de Launchpad-status en Instellingen.
+- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Spelen · Podium · Studio · Projecten. Rechts staan het geladen liedje, de cover-kiezer, afspelen/stop met de tijd, het volume, de Launchpad-status en Instellingen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
+- **Volume** (overal): 0–150 % voor alles wat PadPlay laat horen. Klik op de luidspreker of Ctrl+M = dempen, Ctrl+pijl omhoog/omlaag = 5 % harder/zachter, scrollen boven de regelaar werkt ook.
 - **Browser** (links): hangt af van het scherm.
   - Bibliotheek: lijsten met aantallen, Mijn covers en de muziekmap.
   - Spelen: modus, niveau en oefenen per deel.
@@ -11,6 +12,13 @@
 - **Werkvlak** (midden), met een **inspector** rechts waar dat nodig is:
   - Spelen: Sessie / Looper / Opties.
   - Studio Licht: pad en lagen / laaginstellingen.
+
+## Podium
+Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
+- Alles is uit tot je drukt, ook op de echte Launchpad: geen knopkleuren, aanwijzingen of indeling. Alleen de lichten van de cover of het project branden, op volle sterkte.
+- Elke pad speelt altijd zijn eigen stukje; er zijn geen fouten en geen score. Aan het eind begint het liedje weer vooraan.
+- Op de randknoppen werken alleen pagina's, opnieuw, pauze en stop.
+- De balk bovenaan verschijnt als de muis daar is. Esc = terug, F11 = volledig scherm, spatie of R = opnieuw.
 
 ## Begrippen
 - **Cover**: jouw indeling van een liedje (welk stukje op welke pad, kleuren, lichten).

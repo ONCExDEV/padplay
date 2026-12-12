@@ -219,6 +219,8 @@ pub struct MixCore {
     buffers: Vec<Option<SongBuffer>>,
     voices: Vec<Voice>,
     pub volume: f32,
+    /// Volume dat nu klinkt: glijdt naar `volume`, zodat schuiven niet kraakt (NaN = nog niets gemengd).
+    volume_now: f32,
     fade_in_len: u32,
     fade_out_len: u32,
     rate: u32,
@@ -245,6 +247,7 @@ impl MixCore {
             buffers: vec![None; MAX_SLOTS],
             voices: Vec::with_capacity(MAX_VOICES),
             volume: 0.9,
+            volume_now: f32::NAN,
             fade_in_len: (rate / 1000).max(1) * 2,
             fade_out_len: (rate / 1000).max(1) * 6,
             rate,
@@ -566,7 +569,14 @@ impl MixCore {
             l += a;
             r += b;
         }
-        (soft_clip(l * self.volume), soft_clip(r * self.volume))
+        if self.volume_now.is_nan() {
+            self.volume_now = self.volume;
+        } else if self.volume_now != self.volume {
+            // In ongeveer 10 ms naar het nieuwe volume.
+            let d = self.volume - self.volume_now;
+            self.volume_now = if d.abs() < 1e-4 { self.volume } else { self.volume_now + d * (100.0 / self.rate as f32).min(1.0) };
+        }
+        (soft_clip(l * self.volume_now), soft_clip(r * self.volume_now))
     }
 
     fn cleanup(&mut self) {
@@ -1062,6 +1072,22 @@ mod tests {
         assert_eq!(buffer_label(None), "Standaard");
         assert_eq!(buffer_label(Some(256)), "256 frames");
         assert_eq!(BUFFER_CHOICES.len(), 5);
+    }
+
+    #[test]
+    fn volume_changes_glide_without_a_jump() {
+        let mut c = MixCore::new(48_000);
+        c.volume = 1.0;
+        c.next_frame();
+        assert_eq!(c.volume_now, 1.0, "het eerste volume geldt meteen");
+        c.volume = 0.0;
+        let mut prev = c.volume_now;
+        for _ in 0..9_600 {
+            c.next_frame();
+            assert!(prev - c.volume_now < 0.01, "geen sprong");
+            prev = c.volume_now;
+        }
+        assert_eq!(c.volume_now, 0.0, "en echt stil aan het eind");
     }
 
     #[test]

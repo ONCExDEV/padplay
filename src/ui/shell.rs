@@ -12,7 +12,7 @@ use eframe::egui::{self, Align2, CornerRadius, FontId, RichText, Sense, Vec2};
 use std::sync::atomic::Ordering;
 
 /// De hoofdonderdelen in de bovenbalk. Instellingen zit rechts achter het tandwiel.
-const MAIN_TABS: [(Tab, &str); 4] = [(Tab::Library, "Bibliotheek"), (Tab::Play, "Spelen"), (Tab::Studio, "Studio"), (Tab::Projects, "Projecten")];
+const MAIN_TABS: [(Tab, &str); 5] = [(Tab::Library, "Bibliotheek"), (Tab::Play, "Spelen"), (Tab::Stage, "Podium"), (Tab::Studio, "Studio"), (Tab::Projects, "Projecten")];
 
 /// Standaardbreedte van de browserkolom (zelf te verschuiven tussen MIN en MAX).
 pub const BROWSER_W: f32 = 232.0;
@@ -25,6 +25,9 @@ impl App {
     /// Bovenbalk: merk, onderdelen, het geladen liedje met zijn cover en rechts afspelen en status.
     pub(super) fn topbar(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
+        // In een smaller venster eerst de bijzaken weg, zodat niets over elkaar valt.
+        let compact = ui.available_width() < 1200.0;
+        let narrow = ui.available_width() < 1000.0;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // Browser in- en uitklappen.
@@ -46,8 +49,10 @@ impl App {
                 let col = if k == 0 { theme::ACCENT() } else { theme::TEXT().gamma_multiply(0.35) };
                 ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell)), CornerRadius::same(2), col);
             }
-            ui.label(RichText::new("PadPlay").size(14.0).family(theme::semibold()).color(theme::TEXT()));
-            ui.add_space(14.0);
+            if !narrow {
+                ui.label(RichText::new("PadPlay").size(14.0).family(theme::semibold()).color(theme::TEXT()));
+            }
+            ui.add_space(if narrow { 6.0 } else { 14.0 });
             let names: Vec<&str> = MAIN_TABS.iter().map(|t| t.1).collect();
             let cur = MAIN_TABS.iter().position(|t| t.0 == self.tab || (self.tab == Tab::Profiles && t.0 == Tab::Library)).unwrap_or(usize::MAX);
             if let Some(i) = theme::tab_strip(ui, &names, cur, 13.0) {
@@ -58,13 +63,17 @@ impl App {
                 if theme::icon_button_sized(ui, icon::SETTINGS, "Instellingen", 30.0, self.tab == Tab::Settings).clicked() {
                     self.tab = if self.tab == Tab::Settings { Tab::Library } else { Tab::Settings };
                 }
-                self.device_badge(ui);
+                self.device_badge(ui, !compact);
+                vsep(ui);
+                self.volume_control(ui, narrow);
                 vsep(ui);
                 if self.game.song.is_some() {
-                    self.mini_transport(ui, now);
+                    self.mini_transport(ui, now, !compact);
                     vsep(ui);
                     self.cover_picker(ui);
-                    self.song_chip(ui);
+                    if ui.available_width() >= 110.0 {
+                        self.song_chip(ui);
+                    }
                 } else if self.load_job.is_some() {
                     ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
                     ui.label(theme::small_label("Liedje laden…"));
@@ -87,7 +96,7 @@ impl App {
         };
         let font = FontId::new(12.5, theme::semibold());
         let small = FontId::proportional(11.0);
-        let w = 220.0f32.min(ui.available_width() - 200.0).max(120.0);
+        let w = ui.available_width().min(220.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
         let p = ui.painter();
         if resp.hovered() {
@@ -106,10 +115,12 @@ impl App {
     }
 
     /// Afspelen/pauze en stoppen, met de tijd.
-    fn mini_transport(&mut self, ui: &mut egui::Ui, now: f64) {
+    fn mini_transport(&mut self, ui: &mut egui::Ui, now: f64, time: bool) {
         let dur = self.game.song.as_ref().map(|s| s.analysis.duration).unwrap_or(0.0);
         let t = self.game.song_time(now).clamp(0.0, dur.max(0.0));
-        ui.label(RichText::new(format!("{} / {}", fmt_time(t), fmt_time(dur))).size(11.5).monospace().color(theme::MUTED()));
+        if time {
+            ui.label(RichText::new(format!("{} / {}", fmt_time(t), fmt_time(dur))).size(11.5).monospace().color(theme::MUTED()));
+        }
         if theme::icon_button_sized(ui, icon::STOP, "Stop (Esc)", 28.0, false).clicked() {
             self.game.stop();
         }
@@ -123,8 +134,47 @@ impl App {
         }
     }
 
+    /// Volume van alles wat PadPlay laat horen: luidspreker (klik = dempen), schuif en percentage.
+    /// Scrollen boven de regelaar werkt ook; dubbelklikken op het percentage = 100%.
+    /// `small` = smalle schuif zonder percentage.
+    pub(super) fn volume_control(&mut self, ui: &mut egui::Ui, small: bool) {
+        let muted = self.cfg.muted || self.cfg.volume <= 0.0;
+        let r = ui.allocate_ui_with_layout(Vec2::new(if small { 92.0 } else { 156.0 }, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().slider_width = if small { 56.0 } else { 82.0 };
+            if theme::icon_button_sized(ui, if muted { icon::MUTE } else { icon::VOLUME }, if muted { "Geluid aan (Ctrl+M)" } else { "Geluid uit (Ctrl+M)" }, 28.0, false).clicked() {
+                if muted && self.cfg.volume <= 0.0 {
+                    self.cfg.volume = 0.5;
+                }
+                self.cfg.muted = !muted;
+            }
+            let s = ui.add(egui::Slider::new(&mut self.cfg.volume, 0.0..=crate::config::VOLUME_MAX).show_value(false).step_by(0.01));
+            if s.changed() {
+                self.cfg.muted = false;
+            }
+            s.on_hover_text("Volume van alles in PadPlay (Ctrl+pijl omhoog of omlaag)\nBoven 100% wordt het harder dan normaal");
+            if small {
+                return;
+            }
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 28.0), Sense::click());
+            let text = if self.cfg.muted { "uit".to_string() } else { format!("{:.0}%", self.cfg.volume * 100.0) };
+            ui.painter().text(rect.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(11.5), if muted { theme::FAINT() } else { theme::MUTED() });
+            if resp.on_hover_text("Dubbelklik = 100%").double_clicked() {
+                self.cfg.volume = 1.0;
+                self.cfg.muted = false;
+            }
+        });
+        if r.response.contains_pointer() {
+            let dy = ui.input(|i| i.smooth_scroll_delta().y);
+            if dy != 0.0 {
+                self.cfg.volume = (self.cfg.volume + dy * 0.0015).clamp(0.0, crate::config::VOLUME_MAX);
+                self.cfg.muted = false;
+            }
+        }
+    }
+
     /// Stip en naam van de Launchpad; uitleg bij aanwijzen, klik = Instellingen › Launchpad.
-    fn device_badge(&mut self, ui: &mut egui::Ui) {
+    fn device_badge(&mut self, ui: &mut egui::Ui, named: bool) {
         let (col, name, tip) = match (&self.status.device, self.status.state) {
             (Some(c), LinkState::Ready) => (theme::GOOD, c.model.name().to_string(), "Verbonden".to_string()),
             (Some(c), LinkState::Testing | LinkState::Unverified | LinkState::Initializing) => (theme::ACCENT(), c.model.name().to_string(), self.status.state.label().to_string()),
@@ -132,8 +182,10 @@ impl App {
             _ => (theme::FAINT(), "Geen Launchpad".to_string(), "Sluit je Launchpad aan via USB; speel intussen met muis of toetsen".to_string()),
         };
         let font = FontId::proportional(12.0);
-        let galley = ui.painter().layout_no_wrap(name, font, theme::MUTED());
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 26.0, 28.0), Sense::click());
+        // Smal venster: alleen de stip, de naam staat dan in de uitleg.
+        let tip = if named { tip } else { format!("{name} · {tip}") };
+        let galley = ui.painter().layout_no_wrap(if named { name } else { String::new() }, font, theme::MUTED());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + if named { 26.0 } else { 20.0 }, 28.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(theme::PILL), theme::HOVER());
         }
@@ -152,6 +204,7 @@ impl App {
             Tab::Play => self.game.song.is_some(),
             Tab::Studio => self.game.song.is_some() && matches!(self.editor.sub, super::editor::StudioTab::Light | super::editor::StudioTab::Arrange),
             Tab::Projects => true,
+            Tab::Stage => false,
         }
     }
 
@@ -164,6 +217,7 @@ impl App {
             Tab::Studio => self.studio_undoable(|a| a.studio_browser(ui)),
             Tab::Settings => self.settings_browser(ui),
             Tab::Projects => self.projects_browser(ui),
+            Tab::Stage => {}
         }
     }
 

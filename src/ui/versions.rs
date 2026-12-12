@@ -172,7 +172,8 @@ impl App {
         // De knop: klein label "Cover", de naam en een pijltje; een stip als er iets niet bewaard is.
         let font = egui::FontId::new(12.5, theme::semibold());
         let galley = ui.painter().layout_no_wrap(current.clone(), font, theme::TEXT());
-        let w = (galley.size().x + 74.0).min(220.0);
+        // Ruimte voor het liedje ernaast vrijhouden; een lange naam wordt afgekapt.
+        let w = (galley.size().x + 74.0).min((ui.available_width() - if ui.available_width() > 236.0 { 126.0 } else { 6.0 }).clamp(110.0, 220.0));
         let (rect, btn) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
         let fill = if btn.hovered() { theme::HOVER() } else { theme::RAISED() };
         let p = ui.painter();

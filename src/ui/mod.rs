@@ -16,6 +16,7 @@ mod profiles;
 mod projects;
 mod settings;
 mod shell;
+mod stage;
 mod studio;
 mod take;
 mod theme;
@@ -44,6 +45,8 @@ pub enum Tab {
     Library,
     Profiles,
     Play,
+    /// Podium: alleen de Launchpad, donker tot je drukt.
+    Stage,
     Studio,
     Projects,
     Settings,
@@ -157,6 +160,9 @@ pub struct App {
     drawer: Option<drawing::DrawEditor>,
     /// Geïmporteerde Launchpad-projecten: bibliotheek, import, speler.
     projects: projects::ProjectsState,
+    stage: stage::StageState,
+    /// Volume dat het laatst naar de geluidskaart ging (NaN = opnieuw sturen).
+    volume_sent: f32,
     /// Nieuwere versie op GitHub (controle bij het opstarten).
     update: updater::UpdateState,
 }
@@ -173,7 +179,7 @@ impl App {
         device.set_brightness(cfg.brightness);
         let (audio, audio_error) = match AudioEngine::start_with(cfg.audio_device.as_deref(), cfg.audio_buffer) {
             Ok(a) => {
-                a.set_volume(cfg.volume);
+                a.set_volume(cfg.loudness());
                 (Some(a), None)
             }
             Err(e) => (None, Some(format!("Geen geluid: {e}"))),
@@ -242,6 +248,8 @@ impl App {
             profile_pick: None,
             pending_profile: None,
             projects: projects::ProjectsState::default(),
+            stage: Default::default(),
+            volume_sent: f32::NAN,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
@@ -510,7 +518,10 @@ impl App {
                     self.current_path = Some(job.path.clone());
                     self.cfg.last_track = Some(job.path.clone());
                     self.cfg.push_recent(&job.path);
-                    self.game.mode = self.cfg.mode;
+                    // Het Podium heeft zijn eigen stand.
+                    if !self.game.on_stage() {
+                        self.game.mode = self.cfg.mode;
+                    }
                     self.game.difficulty = song.map.difficulty;
                     self.game.set_song(song);
                     let sub = self.editor.sub;
@@ -518,7 +529,7 @@ impl App {
                     self.editor.sub = sub;
                     self.result_handled = false;
                     self.finished_at = None;
-                    if self.tab != Tab::Studio && self.cfg.scroll_title && !job.autostart {
+                    if !matches!(self.tab, Tab::Studio | Tab::Stage) && self.cfg.scroll_title && !job.autostart {
                         self.device.scroll_text(&title, Rgb::new(52, 211, 153), false, 6);
                     }
                     if self.tab != Tab::Studio && job.autostart {
@@ -659,7 +670,16 @@ impl App {
 
     fn tick(&mut self) {
         let now = self.now();
+        self.stage_tick(now);
         self.pause_game_for_studio(now);
+        // Volume geldt voor alles: spelen, projecten, Studio en beluisteren.
+        let loud = self.cfg.loudness();
+        if loud != self.volume_sent {
+            self.volume_sent = loud;
+            if let Some(a) = &self.game.audio {
+                a.set_volume(loud);
+            }
+        }
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
         // Thema: direct wisselen bij een andere keuze, of als Windows wisselt (bij "Systeem").
@@ -781,7 +801,7 @@ impl App {
                 Action::PrevSong => self.next_song(-1, false),
             }
         }
-        if self.game.mode != self.cfg.mode {
+        if self.game.mode != self.cfg.mode && !self.game.on_stage() {
             self.cfg.mode = self.game.mode;
         }
     }
@@ -988,6 +1008,11 @@ impl App {
             let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
             use egui::Key;
             match key {
+                // Volume: overal hetzelfde.
+                Key::ArrowUp if modifiers.command => self.cfg.nudge_volume(0.05),
+                Key::ArrowDown if modifiers.command => self.cfg.nudge_volume(-0.05),
+                Key::M if modifiers.command => self.cfg.muted = !self.cfg.muted,
+                _ if self.tab == Tab::Stage => self.stage_key(key, modifiers, now),
                 // Opname nakijken: eigen sneltoetsen (ongedaan maken, weghalen, schuiven, afspelen).
                 _ if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Record && self.take_key(key, modifiers, now) => {}
                 // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
@@ -1036,6 +1061,10 @@ impl App {
     /// Meldingen zweven rechtsonder boven alles, in een rond vlak, en vervagen na een paar seconden.
     fn toast_overlay(&self, ctx: &egui::Context) {
         let Some((txt, kind, t0)) = &self.toast else { return };
+        // Op het Podium alleen meldingen over iets dat misging.
+        if self.tab == Tab::Stage && *kind != ToastKind::Bad {
+            return;
+        }
         let age = self.now() - t0;
         if age >= 5.0 {
             return;
@@ -1150,6 +1179,21 @@ impl eframe::App for App {
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(zoom);
         }
+        // Podium: geen balken of kolommen, alleen de Launchpad.
+        if self.tab == Tab::Stage {
+            if self.preview.is_some() {
+                self.stop_preview();
+            }
+            self.studio_frame = None;
+            if self.editor.rec.is_some() {
+                let now = self.now();
+                self.stop_recording(now);
+            }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| self.stage_view(ui));
+            self.toast_overlay(&ctx);
+            self.drop_overlay(&ctx);
+            return;
+        }
         self.update_bar(ui);
         // Bovenbalk.
         egui::Panel::top("topbar")
@@ -1217,6 +1261,8 @@ impl eframe::App for App {
                 Tab::Library => self.library_view(ui),
                 Tab::Profiles => self.profiles_view(ui),
                 Tab::Play => self.play_view(ui),
+                // Wordt hierboven al getekend, zonder balken.
+                Tab::Stage => {}
                 Tab::Studio => self.editor_view(ui),
                 Tab::Projects => self.projects_view(ui),
                 Tab::Settings => self.settings_view(ui),

@@ -174,6 +174,9 @@ pub mod icon {
     pub const LINK: &str = "\u{E71B}";
     pub const CUT: &str = "\u{E8C6}";
     pub const VOLUME: &str = "\u{E767}";
+    pub const MUTE: &str = "\u{E74F}";
+    pub const LARGER: &str = "\u{E740}";
+    pub const SMALLER: &str = "\u{E73F}";
     pub const CHECK: &str = "\u{E73E}";
     pub const CLOSE: &str = "\u{E711}";
     pub const INFO: &str = "\u{E946}";
@@ -336,6 +339,18 @@ pub fn line(alpha: f32) -> Color32 {
 /// LED-kleur naar schermkleur (iets opgehelderd, want LEDs ogen feller dan pixels).
 pub fn led(c: Rgb) -> Color32 {
     let f = |v: u8| -> u8 { (255.0 * (v as f32 / 255.0).powf(0.62)).round() as u8 };
+    Color32::from_rgb(f(c.r), f(c.g), f(c.b))
+}
+
+/// LED-kleur zo verzadigd en fel mogelijk (Podium): de sterkste kleur gaat richting vol, de
+/// verhouding tussen rood, groen en blauw blijft, dus rood wordt niet roze en blauw niet grijs.
+pub fn led_vivid(c: Rgb) -> Color32 {
+    let max = f32::from(c.max_channel());
+    if max <= 0.0 {
+        return Color32::BLACK;
+    }
+    let level = 255.0 * (max / 255.0).powf(0.5);
+    let f = |v: u8| -> u8 { (level * (f32::from(v) / max).powf(0.8)).round() as u8 };
     Color32::from_rgb(f(c.r), f(c.g), f(c.b))
 }
 

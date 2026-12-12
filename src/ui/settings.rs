@@ -300,11 +300,7 @@ impl App {
                 });
             });
             row(ui, "Volume", "", |ui| {
-                if ui.add(egui::Slider::new(&mut self.cfg.volume, 0.0..=1.0).show_value(false)).changed()
-                    && let Some(a) = &self.game.audio
-                {
-                    a.set_volume(self.cfg.volume);
-                }
+                self.volume_control(ui, false);
             });
             let info = self.game.audio.as_ref().map(|a| format!("{} · {} Hz · {:.0} ms", a.device_name, a.sample_rate, a.output_latency() * 1000.0)).unwrap_or_default();
             row(ui, "Testgeluid", &info, |ui| {
@@ -385,7 +381,8 @@ impl App {
         self.game.set_audio(None);
         match AudioEngine::start_with(self.cfg.audio_device.as_deref(), self.cfg.audio_buffer) {
             Ok(a) => {
-                a.set_volume(self.cfg.volume);
+                a.set_volume(self.cfg.loudness());
+                self.volume_sent = f32::NAN;
                 let new_rate = a.sample_rate;
                 let note = a.buffer_note.clone();
                 self.game.set_audio(Some(a));

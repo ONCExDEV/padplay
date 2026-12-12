@@ -36,7 +36,7 @@ const CARD_W: f32 = 184.0;
 
 impl App {
     /// Alle versies van alle liedjes in de bibliotheek, nieuwste eerst.
-    fn build_profiles(&self) -> Vec<ProfileCard> {
+    pub(super) fn build_profiles(&self) -> Vec<ProfileCard> {
         let dir = crate::util::sub_dir("versions");
         let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
         let keys: std::collections::HashMap<String, usize> = self.library.tracks.iter().enumerate().map(|(i, t)| (crate::util::key_from(&t.path, t.size, t.mtime), i)).collect();
@@ -59,7 +59,7 @@ impl App {
     }
 
     /// Een liedje laden (als dat nog niet zo is) en dan iets met zijn profiel doen.
-    fn start_profile(&mut self, path: PathBuf, action: ProfileAction) {
+    pub(super) fn start_profile(&mut self, path: PathBuf, action: ProfileAction) {
         let loaded = self.load_job.is_none() && self.current_path.as_ref() == Some(&path) && self.game.song.is_some();
         if loaded {
             self.run_profile_action(action);
@@ -82,6 +82,8 @@ impl App {
                 if self.versions.active != Some(version) && version < self.versions.list.len() {
                     self.activate_version(Some(version));
                 }
+                // Vanaf het kaartje meteen spelen, zonder eerst de kiezer.
+                self.stage.direct = tab == Tab::Stage;
                 self.tab = tab;
             }
         }
@@ -151,6 +153,10 @@ impl App {
                     r.context_menu(|ui| {
                         if ui.button(theme::icon_text(icon::PLAY, "Spelen")).clicked() {
                             action = Some((c.path.clone(), ProfileAction::Open { version: c.version, tab: Tab::Play }));
+                            ui.close();
+                        }
+                        if ui.button(theme::icon_text(icon::GRID, "Op het Podium")).on_hover_text("Alleen de Launchpad, donker tot je drukt").clicked() {
+                            action = Some((c.path.clone(), ProfileAction::Open { version: c.version, tab: Tab::Stage }));
                             ui.close();
                         }
                         if ui.button(theme::icon_text(icon::STUDIO, "Openen in Studio")).clicked() {

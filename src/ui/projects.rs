@@ -24,7 +24,7 @@ type PlayerAction = Box<dyn FnOnce(&Player)>;
 
 #[derive(Default)]
 pub struct ProjectsState {
-    list: Option<Vec<Summary>>,
+    pub(super) list: Option<Vec<Summary>>,
     import: Option<ImportJob>,
     /// Nog te importeren bronnen. Eén import tegelijk: twee imports van hetzelfde project
     /// zouden in dezelfde projectmap schrijven.
@@ -34,7 +34,7 @@ pub struct ProjectsState {
     import_error: Option<String>,
     /// Herimport miste bestanden: titel en ontbrekende bestanden (vorige versie behouden).
     import_kept: Option<(String, Vec<String>)>,
-    player: Option<Player>,
+    pub(super) player: Option<Player>,
     pad_state: PadState,
     show_diag: bool,
     confirm_delete: Option<String>,
@@ -51,7 +51,7 @@ pub struct ProjectsState {
     /// Zoekterm in de projectbibliotheek.
     search: String,
     /// Open project: id en de lichtsets voor andere Launchpads (naam, uitgang).
-    open_id: Option<String>,
+    pub(super) open_id: Option<String>,
     light_sets: Vec<(String, String)>,
     /// Gekozen lichtset in plaats van de hoofdlichten (`None` = hoofdlichten).
     light_set: Option<usize>,
@@ -131,7 +131,7 @@ fn hw_pads() -> Vec<Pad> {
 impl App {
     /// Neemt de speler of de hardwaretest de Launchpad nu over?
     pub(super) fn project_owns_device(&self) -> bool {
-        self.tab == Tab::Projects && (self.projects.player.is_some() || self.projects.hw.is_some())
+        self.stage_project() || self.tab == Tab::Projects && (self.projects.player.is_some() || self.projects.hw.is_some())
     }
 
     /// Elke frame: import volgen, knoppen naar de speler leiden, hardwaretest tekenen.
@@ -200,8 +200,8 @@ impl App {
                 }
             }
         }
-        // Knoppen rechtstreeks naar de speler, alleen zolang het spelerscherm open is.
-        let want_tap = self.tab == Tab::Projects && self.projects.player.is_some() && self.projects.hw.is_none();
+        // Knoppen rechtstreeks naar de speler, alleen zolang het spelerscherm of het Podium open is.
+        let want_tap = self.stage_project() || self.tab == Tab::Projects && self.projects.player.is_some() && self.projects.hw.is_none();
         if want_tap != self.projects.tapped {
             self.projects.tapped = want_tap;
             match (&self.projects.player, want_tap) {
@@ -352,7 +352,7 @@ impl App {
         }
     }
 
-    fn open_project(&mut self, id: &str) {
+    pub(super) fn open_project(&mut self, id: &str) {
         self.open_project_with_lights(id, None);
     }
 
@@ -795,6 +795,10 @@ impl App {
                 ui.label(theme::dim(format!("{:.0} BPM · {}", project.bpm, project.meta.source)));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::button(ui, icon::GRID, "Podium").on_hover_text("Alleen de Launchpad, groot en donker tot je drukt").clicked() {
+                    self.stage.direct = true;
+                    self.tab = Tab::Stage;
+                }
                 theme::chip(ui, compat_color(project.report.status), project.report.status.label());
                 // Projecten voor meerdere Launchpads: kies welke lichten deze Launchpad toont.
                 if !self.projects.light_sets.is_empty() {

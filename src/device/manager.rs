@@ -391,6 +391,8 @@ impl Worker {
             return;
         }
         let choice = match &self.manual {
+            // Testkopie naast een gewone PadPlay: de Launchpad met rust laten.
+            _ if std::env::var_os("PADPLAY_NO_DEVICE").is_some() => None,
             Some(m) if outs.contains(&m.out_name) => {
                 let model = m.model.or_else(|| Model::detect(&m.out_name)).unwrap_or(Model::MiniMk3);
                 Some(PortChoice { model, out_name: m.out_name.clone(), in_names: m.in_names.clone() })

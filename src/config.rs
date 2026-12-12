@@ -99,7 +99,10 @@ pub struct Config {
     pub preferred_model: Option<Model>,
     /// None = standaard geluidsuitgang.
     pub audio_device: Option<String>,
+    /// Volume van alles wat PadPlay laat horen (1 = normaal, tot `VOLUME_MAX`).
     pub volume: f32,
+    /// Geluid tijdelijk uit; het volume blijft bewaard.
+    pub muted: bool,
     /// Helderheid van de Launchpad (0..1, alleen X / Mini MK3).
     pub brightness: f32,
     pub last_track: Option<PathBuf>,
@@ -206,6 +209,7 @@ impl Default for Config {
             preferred_model: None,
             audio_device: None,
             volume: 0.9,
+            muted: false,
             brightness: 1.0,
             last_track: None,
             scroll_title: false,
@@ -251,7 +255,21 @@ impl Default for Config {
     }
 }
 
+/// Harder dan normaal mag tot hier (pieken worden zacht afgevlakt).
+pub const VOLUME_MAX: f32 = 1.5;
+
 impl Config {
+    /// Wat er echt naar de geluidskaart gaat: het ingestelde volume, of stil.
+    pub fn loudness(&self) -> f32 {
+        if self.muted || !self.volume.is_finite() { 0.0 } else { self.volume.clamp(0.0, VOLUME_MAX) }
+    }
+
+    /// Volume een stapje harder of zachter (in stappen van hele procenten); dan gaat dempen eraf.
+    pub fn nudge_volume(&mut self, by: f32) {
+        self.volume = (((self.volume + by) * 100.0).round() / 100.0).clamp(0.0, VOLUME_MAX);
+        self.muted = false;
+    }
+
     pub fn path() -> PathBuf {
         util::data_dir().join("config.json")
     }
@@ -332,6 +350,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_and_mute() {
+        let old: Config = serde_json::from_str(r#"{"volume":0.8}"#).unwrap();
+        assert!(!old.muted && old.loudness() == 0.8, "oude instellingen blijven hoorbaar");
+        let mut c = Config { volume: 1.48, muted: true, ..Default::default() };
+        assert_eq!(c.loudness(), 0.0);
+        c.nudge_volume(0.05);
+        assert_eq!((c.volume, c.loudness()), (VOLUME_MAX, VOLUME_MAX), "harder zetten heft dempen op, tot het maximum");
+        c.volume = 0.02;
+        c.nudge_volume(-0.05);
+        assert_eq!(c.volume, 0.0);
+    }
 
     #[test]
     fn roundtrip_and_defaults_for_missing_fields() {
