@@ -1122,11 +1122,13 @@ impl Game {
         self.emit(o);
     }
 
-    fn effect_for_group(&mut self, g: usize, now: f64, vel: f32) {
+    /// Het licht van groep `g` bij stukje `i` (een druk kan een eigen licht hebben).
+    fn effect_for_group(&mut self, g: usize, i: usize, now: f64, vel: f32) {
         let Some(s) = &self.song else { return };
         let grp = &s.map.groups[g];
+        let (layers, order) = s.map.press_lights(i, g);
         if (self.lights.settings.press_effects || self.stage) && grp.page == self.page {
-            self.lights.trigger_ordered(&grp.lights, grp.pad, now, 0.5 + 0.5 * vel, grp.light_order);
+            self.lights.trigger_ordered(layers, grp.pad, now, 0.5 + 0.5 * vel, order);
         }
     }
 
@@ -1145,8 +1147,11 @@ impl Game {
             return s.map.kit.as_ref().and_then(|kit| kit.pads.get(k)).is_some_and(|p| !p.lights.is_empty());
         }
         s.map.group_at(self.page, pad).is_some_and(|g| {
-            let g = &s.map.groups[g];
-            !g.lights.is_empty() || g.glow.show == crate::song::map::PadShow::Press
+            let lit = match self.last_slice {
+                Some((i, _)) => !s.map.press_lights(i, g).0.is_empty(),
+                None => !s.map.groups[g].lights.is_empty(),
+            };
+            lit || s.map.groups[g].glow.show == crate::song::map::PadShow::Press
         })
     }
 
@@ -1253,8 +1258,9 @@ impl Game {
             return false;
         }
         done.push(pg);
+        let i = *ci;
         let (gpad, color) = (song.map.groups[pg].pad, song.map.groups[pg].color);
-        self.effect_for_group(pg, now, vel);
+        self.effect_for_group(pg, i, now, vel);
         self.flash(gpad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
         true
     }
@@ -1296,7 +1302,7 @@ impl Game {
         self.play_slice(i, now, true);
         self.anchor = Some((now, slice.start));
         self.played_until = slice.end;
-        self.effect_for_group(g, now, vel);
+        self.effect_for_group(g, i, now, vel);
         self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.12);
     }
 
@@ -1350,7 +1356,7 @@ impl Game {
             for &g in &lit {
                 let Some(grp) = self.song.as_ref().map(|s| &s.map.groups[g]) else { break };
                 let (pad, color) = (grp.pad, grp.color);
-                self.effect_for_group(g, now, vel);
+                self.effect_for_group(g, i, now, vel);
                 self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.18);
             }
         }
@@ -1409,7 +1415,7 @@ impl Game {
         {
             done.push(g);
             let (gpad, color, on_page) = (song.map.groups[g].pad, song.map.groups[g].color, song.map.groups[g].page == self.page);
-            self.effect_for_group(g, now, vel);
+            self.effect_for_group(g, i, now, vel);
             if on_page {
                 self.flash(gpad, color.lerp(Rgb::WHITE, 0.6), now, 0.2);
             }
@@ -1467,7 +1473,7 @@ impl Game {
         self.play_slice(i, now, true);
         self.played_until = end;
         self.anchor = Some((now, start));
-        self.effect_for_group(g, now, vel);
+        self.effect_for_group(g, i, now, vel);
         if flash && on_page {
             self.flash(pad, color.lerp(Rgb::WHITE, 0.6), now, 0.2);
         }
@@ -2644,6 +2650,46 @@ mod tests {
     }
 
     #[test]
+    fn each_press_shows_its_own_light_in_every_mode() {
+        use crate::lights::{LightFx, Shape};
+        for mode in [Mode::Song, Mode::Free] {
+            let mut g = game(mode, Difficulty::Normal);
+            let m = &mut g.song.as_mut().unwrap().map;
+            // Drie stukjes achter elkaar op dezelfde pad; alleen druk 2 is rood, de rest groen.
+            let grp = m.slices[0].group;
+            m.slices.truncate(3);
+            for s in m.slices.iter_mut() {
+                s.group = grp;
+            }
+            m.remove_unused_groups();
+            let green = LightFx::new(Shape::Glow, Rgb::new(0, 255, 0));
+            m.groups[0].lights = vec![green];
+            assert!(m.focus_press(1, 0));
+            m.groups[0].lights = vec![LightFx::new(Shape::Glow, Rgb::RED)];
+            m.unfocus_press();
+            let pad = m.groups[0].pad;
+            g.lights.settings.background = false;
+            if mode == Mode::Song {
+                g.start(0.0);
+            }
+            let mut seen = Vec::new();
+            for k in 0..3 {
+                let t = 10.0 + k as f64 * 5.0;
+                press(&mut g, pad, t);
+                g.lights.clear();
+                let i = g.last_slice.unwrap().0;
+                assert_eq!(i, k, "{mode:?}");
+                g.effect_for_group(0, i, t, 1.0);
+                let mut f = Frame::default();
+                g.lights.render(&mut f, t + 0.1, None);
+                let c = f.get(pad);
+                seen.push(c.r > c.g);
+            }
+            assert_eq!(seen, [false, true, false], "{mode:?}");
+        }
+    }
+
+    #[test]
     fn stage_is_dark_until_you_press_and_every_pad_sounds() {
         let mut g = game(Mode::Rhythm, Difficulty::Normal);
         // Een druk van ervoor en een eigen randlicht mogen vooraf niets laten branden.
@@ -2921,7 +2967,7 @@ mod tests {
                 continue;
             }
             g.lights = crate::lights::LightEngine::default();
-            g.effect_for_group(gi, t, 1.0);
+            g.effect_for_group(gi, usize::MAX, t, 1.0);
             let mut best = 0;
             for k in 0..30 {
                 let at = t + k as f64 * 0.05;

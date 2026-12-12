@@ -148,6 +148,19 @@ pub struct Slice {
     /// stukje en krijgt zijn eigen licht. Leeg = alleen `group`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<usize>,
+    /// Drukken met een eigen licht: op deze pad (`group`) licht dit stukje anders op dan de
+    /// andere stukjes van de pad. Leeg = het gewone licht van de pad.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<PressLight>,
+}
+
+/// Eigen licht van één druk: wat groep `group` bij dit ene stukje laat zien.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PressLight {
+    pub group: usize,
+    pub lights: Vec<LightFx>,
+    #[serde(default, skip_serializing_if = "LayerOrder::is_together")]
+    pub order: LayerOrder,
 }
 
 impl Slice {
@@ -165,7 +178,8 @@ impl Slice {
         std::iter::once(self.group).chain(self.with.iter().copied())
     }
 
-    /// `with` opschonen: geen hoofdpad, geen dubbele, alleen bestaande groepen.
+    /// `with` opschonen: geen hoofdpad, geen dubbele, alleen bestaande groepen. Eigen lichten van
+    /// pads die dit stukje niet (meer) spelen gaan ook weg.
     fn tidy_with(&mut self, groups: usize) {
         let main = self.group;
         let mut seen = Vec::with_capacity(self.with.len());
@@ -174,6 +188,16 @@ impl Slice {
             seen.push(w);
             keep
         });
+        if !self.own.is_empty() {
+            let mut own = std::mem::take(&mut self.own);
+            let mut seen = Vec::with_capacity(own.len());
+            own.retain(|o| {
+                let keep = o.group < groups && self.has_group(o.group) && !seen.contains(&o.group);
+                seen.push(o.group);
+                keep
+            });
+            self.own = own;
+        }
     }
 }
 
@@ -364,6 +388,23 @@ pub struct SongMap {
     /// lichten horen bij de knop, niet bij het stukje.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_lights: Vec<KeptLights>,
+    /// Alleen tijdens het bewerken: van deze druk (stukje, groep) staat het eigen licht nu in
+    /// `groups[groep].lights`, en het gewone licht van de pad zolang in het stukje. Zo werkt alles
+    /// in de Studio ook op één druk. Zie `focus_press`.
+    #[serde(skip)]
+    focus: Option<(usize, usize)>,
+}
+
+/// Lagen die de padkleur volgden, gaan mee met de nieuwe kleur.
+fn follow_color(lights: &mut [LightFx], old: Rgb, new: Rgb) {
+    for fx in lights.iter_mut() {
+        if fx.color == old {
+            fx.color = new;
+        }
+        if fx.color2 == old {
+            fx.color2 = new;
+        }
+    }
 }
 
 /// Bewaarde lichten van een knop (pagina + pad) zonder stukje.
@@ -388,12 +429,97 @@ impl SongMap {
             .filter(|&t| t > 0.0 && t < duration - 0.01)
     }
 
+    // ---- Eigen licht per druk ----
+
+    /// De stukjes die pad `g` speelt, in de volgorde van het liedje: druk 1, druk 2, …
+    pub fn presses_of(&self, g: usize) -> Vec<usize> {
+        self.slices.iter().enumerate().filter(|(_, s)| s.has_group(g)).map(|(i, _)| i).collect()
+    }
+
+    /// Het licht van pad `g` bij stukje `i`: het eigen licht van die druk, anders dat van de pad.
+    pub fn press_lights(&self, i: usize, g: usize) -> (&[LightFx], LayerOrder) {
+        let grp = &self.groups[g];
+        let entry = |i: usize| self.slices.get(i).and_then(|s| s.own.iter().find(|o| o.group == g));
+        let found = match self.focus {
+            Some(f) if f == (i, g) => None,
+            // Van een andere druk staat het licht in de groep: het gewone licht ligt bij die druk.
+            Some((fi, fg)) if fg == g => entry(i).or_else(|| entry(fi)),
+            _ => entry(i),
+        };
+        found.map_or((grp.lights.as_slice(), grp.light_order), |o| (o.lights.as_slice(), o.order))
+    }
+
+    /// Heeft pad `g` bij stukje `i` een ander licht dan normaal?
+    pub fn has_press_light(&self, i: usize, g: usize) -> bool {
+        self.slices.get(i).and_then(|s| s.own.iter().find(|o| o.group == g)).is_some_and(|o| self.focus != Some((i, g)) || o.lights != self.groups[g].lights || o.order != self.groups[g].light_order)
+    }
+
+    /// Het licht van één druk bewerken: tot `unfocus_press` staat het in `groups[g]`. Had de druk
+    /// nog geen eigen licht, dan begint hij met dat van de pad.
+    pub fn focus_press(&mut self, i: usize, g: usize) -> bool {
+        self.unfocus_press();
+        if g >= self.groups.len() || !self.slices.get(i).is_some_and(|s| s.has_group(g)) {
+            return false;
+        }
+        let grp = &self.groups[g];
+        let own = &mut self.slices[i].own;
+        if !own.iter().any(|o| o.group == g) {
+            own.push(PressLight { group: g, lights: grp.lights.clone(), order: grp.light_order });
+        }
+        self.swap_press(i, g);
+        self.focus = Some((i, g));
+        true
+    }
+
+    /// Klaar met één druk: alles weer op zijn plek. Is het licht gelijk aan dat van de pad, dan
+    /// heeft de druk geen eigen licht (meer). Geeft terug welke druk het was.
+    pub fn unfocus_press(&mut self) -> Option<(usize, usize)> {
+        let (i, g) = self.focus.take()?;
+        self.swap_press(i, g);
+        let grp = self.groups.get(g)?;
+        let sl = self.slices.get_mut(i)?;
+        sl.own.retain(|o| o.group != g || o.lights != grp.lights || o.order != grp.light_order);
+        Some((i, g))
+    }
+
+    /// Wordt nu het licht van één druk bewerkt?
+    pub fn press_focused(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    fn swap_press(&mut self, i: usize, g: usize) {
+        if let (Some(sl), Some(grp)) = (self.slices.get_mut(i), self.groups.get_mut(g))
+            && let Some(o) = sl.own.iter_mut().find(|o| o.group == g)
+        {
+            std::mem::swap(&mut o.lights, &mut grp.lights);
+            std::mem::swap(&mut o.order, &mut grp.light_order);
+        }
+    }
+
+    /// Het eigen licht van een druk weghalen: hij doet weer mee met de pad.
+    pub fn clear_press_light(&mut self, i: usize, g: usize) {
+        let focus = self.unfocus_press();
+        if let Some(sl) = self.slices.get_mut(i) {
+            sl.own.retain(|o| o.group != g);
+        }
+        if let Some((i, g)) = focus {
+            self.focus_press(i, g);
+        }
+        self.edited = true;
+    }
+
     /// Tekeningen die de pads gebruiken bij de cover bewaren, en ongebruikte weghalen.
     /// `library` = de eigen tekeningen (nieuwste versie wint).
     pub fn keep_drawings(&mut self, library: &[crate::lights::drawing::Drawing]) {
         use crate::lights::Shape;
-        let pads =
-            self.groups.iter().flat_map(|g| g.lights.iter()).chain(self.kept_lights.iter().flat_map(|k| k.lights.iter())).filter(|f| f.shape == Shape::Drawing && f.drawing != 0).map(|f| f.drawing);
+        let pads = self
+            .groups
+            .iter()
+            .flat_map(|g| g.lights.iter())
+            .chain(self.slices.iter().flat_map(|s| s.own.iter().flat_map(|o| o.lights.iter())))
+            .chain(self.kept_lights.iter().flat_map(|k| k.lights.iter()))
+            .filter(|f| f.shape == Shape::Drawing && f.drawing != 0)
+            .map(|f| f.drawing);
         // Getekend randlicht gaat ook mee.
         let edges = self.edge.looks.iter().filter(|(_, l)| l.anim == crate::lights::edge::EdgeAnim::Drawn && l.drawing != 0).map(|(_, l)| l.drawing);
         let used: std::collections::BTreeSet<u32> = pads.chain(edges).collect();
@@ -556,6 +682,7 @@ impl SongMap {
 
     /// Knip stukje `i` in tweeën op tijd `t` (het nieuwe deel krijgt een nieuwe groep op een vrije pad).
     pub fn split_slice(&mut self, i: usize, t: f64) -> bool {
+        self.unfocus_press();
         let Some(s) = self.slices.get(i).cloned() else { return false };
         if t <= s.start + 0.05 || t >= s.end - 0.05 {
             return false;
@@ -566,11 +693,13 @@ impl SongMap {
         self.slices[i].end = t;
         let label = self.groups[s.group].label;
         let color = self.groups[s.group].color;
-        let lights = self.groups[s.group].lights.clone();
+        let (lights, light_order) = self.press_lights(i, s.group);
+        let lights = lights.to_vec();
         // Een stukje dat nog nergens staat, blijft na het knippen ook nergens staan.
         let (page, pad) = if self.groups[s.group].placed() { self.free_spot(self.groups[s.group].page).unwrap_or((0, Pad::grid(7, 0))) } else { (UNPLACED, Pad::grid(0, 0)) };
-        self.groups.push(Group { page, pad, color, lights, light_order: LayerOrder::default(), label, glow: PadGlow::default() });
+        self.groups.push(Group { page, pad, color, lights, light_order, label, glow: PadGlow::default() });
         second.group = self.groups.len() - 1;
+        second.tidy_with(self.groups.len());
         self.slices.insert(i + 1, second);
         if page != UNPLACED {
             self.pages = self.pages.max(page + 1);
@@ -584,6 +713,7 @@ impl SongMap {
     /// Geeft het aantal extra stukjes terug (0 = niets gedaan).
     pub fn chop_slice(&mut self, i: usize, cuts: &[f64]) -> usize {
         const MIN: f64 = 0.04;
+        self.unfocus_press();
         let Some(s) = self.slices.get(i).cloned() else { return 0 };
         let mut ts: Vec<f64> = cuts.iter().copied().filter(|&t| t > s.start + MIN && t < s.end - MIN).collect();
         ts.sort_by(f64::total_cmp);
@@ -627,6 +757,7 @@ impl SongMap {
     /// keer op dezelfde pad en gaat het liedje gewoon verder, zonder hetzelfde stukje te herhalen.
     /// Geeft (aantal verplaatste stukjes, nieuwe index van de groep) terug.
     pub fn continue_on_pad(&mut self, g: usize, n: Option<usize>) -> (usize, usize) {
+        self.unfocus_press();
         let mut moved = 0;
         let mut i = 0;
         while i < self.slices.len() {
@@ -669,6 +800,7 @@ impl SongMap {
         if i + 1 >= self.slices.len() {
             return false;
         }
+        self.unfocus_press();
         let end = self.slices[i + 1].end;
         self.slices[i].end = end;
         self.slices.remove(i + 1);
@@ -707,6 +839,7 @@ impl SongMap {
     /// Een extra pad weer van stukje `i` afhalen. Een pad die nergens anders meer voor dient,
     /// verdwijnt (zijn lichten blijven bewaard voor die plek).
     pub fn remove_from_chord(&mut self, i: usize, g: usize) -> bool {
+        self.unfocus_press();
         let Some(sl) = self.slices.get_mut(i) else { return false };
         let before = sl.with.len();
         sl.with.retain(|&w| w != g);
@@ -730,6 +863,7 @@ impl SongMap {
 
     /// Laat stukje `i` voortaan op de pad van groep `g` klinken.
     pub fn assign_slice(&mut self, i: usize, g: usize) {
+        self.unfocus_press();
         if i < self.slices.len() && g < self.groups.len() {
             self.slices[i].group = g;
             let n = self.groups.len();
@@ -741,10 +875,12 @@ impl SongMap {
 
     /// Geef stukje `i` een eigen, nieuwe pad. Geeft de nieuwe groep terug.
     pub fn detach_slice(&mut self, i: usize) -> Option<usize> {
+        self.unfocus_press();
         let s = self.slices.get(i)?;
         let old = &self.groups[s.group];
         let (page, pad) = self.free_spot(old.page)?;
-        let g = Group { page, pad, color: old.color, lights: old.lights.clone(), light_order: old.light_order, label: old.label, glow: old.glow };
+        let (lights, light_order) = self.press_lights(i, s.group);
+        let g = Group { page, pad, color: old.color, lights: lights.to_vec(), light_order, label: old.label, glow: old.glow };
         self.groups.push(g);
         let new = self.groups.len() - 1;
         self.slices[i].group = new;
@@ -755,6 +891,7 @@ impl SongMap {
     }
 
     pub fn remove_unused_groups(&mut self) {
+        self.unfocus_press();
         let used: Vec<bool> = (0..self.groups.len()).map(|g| self.slices.iter().any(|s| s.has_group(g))).collect();
         let mut remap = vec![usize::MAX; self.groups.len()];
         let mut new_groups = Vec::new();
@@ -772,6 +909,9 @@ impl SongMap {
             s.group = remap[s.group];
             for w in s.with.iter_mut() {
                 *w = remap[*w];
+            }
+            for o in s.own.iter_mut() {
+                o.group = remap.get(o.group).copied().unwrap_or(usize::MAX);
             }
             s.tidy_with(new_groups.len());
         }
@@ -836,8 +976,12 @@ impl SongMap {
 
     /// Alle lichteffecten weg; alleen de padkleuren blijven.
     pub fn clear_all_lights(&mut self) {
+        self.unfocus_press();
         for g in self.groups.iter_mut() {
             g.lights.clear();
+        }
+        for s in self.slices.iter_mut() {
+            s.own.clear();
         }
         self.edited = true;
     }
@@ -858,18 +1002,10 @@ impl SongMap {
         if label < self.label_colors.len() {
             self.label_colors[label] = color;
         }
-        for g in self.groups.iter_mut().filter(|g| g.label == label) {
-            // Lagen die de padkleur volgden, gaan mee met de nieuwe kleur.
-            let old = g.color;
-            for fx in g.lights.iter_mut() {
-                if fx.color == old {
-                    fx.color = color;
-                }
-                if fx.color2 == old {
-                    fx.color2 = color;
-                }
+        for g in 0..self.groups.len() {
+            if self.groups[g].label == label {
+                self.set_group_color(g, color);
             }
-            g.color = color;
         }
         self.edited = true;
     }
@@ -877,16 +1013,11 @@ impl SongMap {
     /// Kleur van één pad veranderen; lichtlagen die de padkleur volgden gaan mee.
     pub fn set_group_color(&mut self, g: usize, color: Rgb) {
         let Some(grp) = self.groups.get_mut(g) else { return };
-        let old = grp.color;
-        for fx in grp.lights.iter_mut() {
-            if fx.color == old {
-                fx.color = color;
-            }
-            if fx.color2 == old {
-                fx.color2 = color;
-            }
+        let old = std::mem::replace(&mut grp.color, color);
+        follow_color(&mut grp.lights, old, color);
+        for o in self.slices.iter_mut().flat_map(|s| s.own.iter_mut()).filter(|o| o.group == g) {
+            follow_color(&mut o.lights, old, color);
         }
-        grp.color = color;
         self.edited = true;
     }
 
@@ -1026,9 +1157,15 @@ impl SongMap {
         if from == to || from >= self.groups.len() || to >= self.groups.len() {
             return;
         }
+        self.unfocus_press();
         for s in self.slices.iter_mut() {
             if s.group == from {
                 s.group = to;
+            }
+            if !s.own.iter().any(|o| o.group == to) {
+                for o in s.own.iter_mut().filter(|o| o.group == from) {
+                    o.group = to;
+                }
             }
             for w in s.with.iter_mut().filter(|w| **w == from) {
                 *w = to;
@@ -1069,6 +1206,21 @@ impl SongMap {
         chords.sort_by(|x, y| x.0.total_cmp(&y.0));
         let Some(&(first, _)) = chords.first() else { return false };
         let end = end.min(a.duration);
+        self.unfocus_press();
+        // Eigen lichten per druk blijven bij opnieuw opnemen: druk 2 op een pad krijgt weer wat
+        // druk 2 in dit stuk van het liedje had.
+        let mut nth = std::collections::HashMap::<usize, usize>::new();
+        let mut own_of = std::collections::HashMap::<(usize, usize), PressLight>::new();
+        for s in self.slices.iter().filter(|s| s.start >= first - REC_SNAP && s.start < end) {
+            for g in s.groups() {
+                let k = nth.entry(g).or_default();
+                if let Some(o) = s.own.iter().find(|o| o.group == g) {
+                    own_of.insert((g, *k), o.clone());
+                }
+                *k += 1;
+            }
+        }
+        nth.clear();
         let mut before: Vec<Slice> = Vec::new();
         let mut after: Vec<Slice> = Vec::new();
         for s in &self.slices {
@@ -1098,7 +1250,7 @@ impl SongMap {
         if new_slices.is_empty() && first > 0.05 {
             // Begin van het liedje vóór de eerste druk: nog op geen pad (speelt vanzelf).
             self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label: 0, glow: PadGlow::default() });
-            new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5, with: Vec::new() });
+            new_slices.push(Slice { start: 0.0, end: first, group: self.groups.len() - 1, section: 0, downbeat: true, strength: 0.5, with: Vec::new(), own: Vec::new() });
         } else if let Some(l) = new_slices.last_mut() {
             l.end = first;
         }
@@ -1139,7 +1291,13 @@ impl SongMap {
             }
             let g = groups[0];
             let with = groups[1..].to_vec();
-            new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength, with });
+            let mut own = Vec::new();
+            for &g in &groups {
+                let k = nth.entry(g).or_default();
+                own.extend(own_of.remove(&(g, *k)));
+                *k += 1;
+            }
+            new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength, with, own });
         }
         new_slices.extend(after);
         new_slices.retain(|s| s.duration() > 0.0);
@@ -1332,7 +1490,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         let beat = a.beat_at(start + 0.01);
         let strength = a.beat_strength.get(beat).copied().unwrap_or(0.5);
         keys.push((label, pos));
-        slices.push(Slice { start, end, group: 0, section, downbeat, strength, with: Vec::new() });
+        slices.push(Slice { start, end, group: 0, section, downbeat, strength, with: Vec::new(), own: Vec::new() });
     }
 
     // Unieke sleutels per label, in volgorde van eerste verschijning.
@@ -1468,6 +1626,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         drawings: Vec::new(),
         recorded_until: None,
         kept_lights: Vec::new(),
+        focus: None,
     }
 }
 
@@ -1896,6 +2055,61 @@ mod tests {
             assert!(m.groups.iter().all(|g| !zone.contains(g.pad)), "{zone:?}");
             assert!(m.free_spot(0).is_some_and(|(_, p)| !zone.contains(p)));
         }
+    }
+
+    /// Eén druk een ander licht geven raakt de andere drukken en de pad niet, en het overleeft
+    /// bewaren, kleuren, knippen en opnieuw opnemen.
+    #[test]
+    fn one_press_can_have_its_own_light() {
+        use crate::lights::Shape;
+        let a = song();
+        let style = RecordStyle { color: RecColor::Plain, lights: false };
+        let (p, q) = (Pad::grid(0, 0), Pad::grid(3, 3));
+        let takes: Vec<(f64, u8, Pad)> = vec![(0.0, 0, p), (2.0, 0, p), (4.0, 0, q), (6.0, 0, p)];
+        let mut m = SongMap::from_recording(&a, Difficulty::Normal, &takes, 8.0, style).unwrap();
+        let g = m.group_at(0, p).unwrap();
+        let (base, red) = (LightFx::new(Shape::Ripple, Rgb::WHITE), LightFx::new(Shape::Burst, Rgb::RED));
+        m.groups[g].lights = vec![base];
+        let presses = m.presses_of(g);
+        let mine: Vec<usize> = presses.iter().copied().filter(|&i| m.slices[i].start < 8.0).collect();
+        assert_eq!(mine.len(), 3);
+        // Alleen kijken verandert niets.
+        let before = m.clone();
+        assert!(m.focus_press(mine[1], g));
+        assert!(!m.has_press_light(mine[1], g));
+        assert_eq!(m.unfocus_press(), Some((mine[1], g)));
+        assert_eq!(m, before);
+        // Druk 2 rood maken; ook tijdens het bewerken kloppen de andere drukken.
+        m.focus_press(mine[1], g);
+        m.groups[g].lights = vec![red];
+        assert_eq!(m.press_lights(mine[0], g).0, &[base]);
+        assert_eq!(m.press_lights(mine[1], g).0, &[red]);
+        assert!(m.has_press_light(mine[1], g));
+        m.unfocus_press();
+        assert_eq!(m.groups[g].lights, vec![base]);
+        assert_eq!((m.press_lights(mine[0], g).0, m.press_lights(mine[1], g).0, m.press_lights(mine[2], g).0), (&[base][..], &[red][..], &[base][..]));
+        // Bewaren en openen; een oude cover zonder dit veld blijft ook werken.
+        let again: SongMap = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again.groups, m.groups);
+        assert!(again.slices.iter().zip(&m.slices).all(|(x, y)| x.own == y.own));
+        assert!(!serde_json::to_string(&before).unwrap().contains("\"own\""));
+        // Padkleur veranderen: lichten in de padkleur gaan mee, rood blijft rood.
+        m.set_group_color(g, Rgb::WHITE);
+        m.set_group_color(g, Rgb::BLUE);
+        assert_eq!(m.press_lights(mine[1], g).0[0].color, Rgb::RED);
+        // Opnieuw opnemen: druk 2 houdt zijn eigen licht.
+        assert!(m.apply_recording(&takes, 8.0, &a, style));
+        let g = m.group_at(0, p).unwrap();
+        let now = m.presses_of(g);
+        assert!(m.has_press_light(now[1], g) && !m.has_press_light(now[0], g) && !m.has_press_light(now[2], g));
+        // Een eigen pad voor dat stukje neemt zijn licht mee.
+        let mut d = m.clone();
+        let new = d.detach_slice(now[1]).unwrap();
+        assert_eq!(d.groups[new].lights[0].color, Rgb::RED);
+        assert!(d.slices.iter().all(|s| s.own.is_empty()));
+        // Weer gelijk aan de pad.
+        m.clear_press_light(now[1], g);
+        assert!(m.slices.iter().all(|s| s.own.is_empty()));
     }
 
     #[test]

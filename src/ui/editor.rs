@@ -115,12 +115,98 @@ fn studio_pick(map: &crate::song::map::SongMap, g: usize, cursor: Option<(usize,
     map.representative_slice(g)
 }
 
+/// Bewerk je druk `current` van pad `g`, dan is nog eens drukken de volgende druk (na de laatste
+/// weer de eerste). None = `current` hoort bij een andere pad.
+fn next_press(map: &SongMap, g: usize, current: usize) -> Option<usize> {
+    let presses = map.presses_of(g);
+    let k = presses.iter().position(|&i| i == current)?;
+    Some(presses[(k + 1) % presses.len()])
+}
+
+/// Wat er bij "Licht per druk" gekozen is.
+enum PressAct {
+    /// Deze druk bewerken (None = elke druk).
+    Pick(Option<usize>),
+    /// Deze druk weer het gewone licht van de pad geven.
+    Reset(usize),
+}
+
+/// Keuze welke druk van pad `g` je bewerkt: "Elke druk" of druk 1, 2, 3, … Een druk met een eigen
+/// licht heeft een streepje in zijn kleuren. `false` = de pad speelt maar één stukje.
+fn press_picker(ui: &mut egui::Ui, m: &SongMap, g: usize, current: Option<usize>, act: &mut Option<PressAct>) -> bool {
+    let presses = m.presses_of(g);
+    if presses.len() < 2 {
+        return false;
+    }
+    let own = presses.iter().filter(|&&i| m.has_press_light(i, g)).count();
+    ui.horizontal(|ui| {
+        ui.label(theme::strong("Licht per druk"));
+        theme::info(
+            ui,
+            "Druk je vaker op deze pad, dan speelt elke druk een volgend stukje.\n'Elke druk' = het gewone licht van de pad.\nKies een nummer om alleen die druk een ander licht te geven. Druk je daarna op de pad, dan ga je naar de volgende druk.\nCtrl+C / Ctrl+V werkt ook van druk naar druk.",
+        );
+        if own > 0 {
+            ui.label(theme::small_label(format!("{own} eigen")));
+        }
+    });
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().id_salt("press_picker").max_height(104.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            if theme::pill(ui, "Elke druk", current.is_none()).on_hover_text("Het gewone licht van de pad, voor elke druk zonder eigen licht").clicked() {
+                *act = Some(PressAct::Pick(None));
+            }
+            for (k, &i) in presses.iter().enumerate() {
+                let sel = current == Some(i);
+                let special = m.has_press_light(i, g);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, format!("Druk {}", k + 1)));
+                let fill = if resp.hovered() { theme::HOVER() } else { theme::RAISED() };
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(5), fill);
+                p.rect_stroke(r, CornerRadius::same(5), Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { theme::ACCENT() } else { theme::BORDER() }), egui::StrokeKind::Inside);
+                let up = if special { 2.5 } else { 0.0 };
+                p.text(r.center() - Vec2::new(0.0, up), Align2::CENTER_CENTER, (k + 1).to_string(), FontId::proportional(12.0), if sel || special { theme::TEXT() } else { theme::MUTED() });
+                if special {
+                    let colors = layers_colors(m.press_lights(i, g).0);
+                    let strip = Rect::from_min_max(Pos2::new(r.left() + 6.0, r.bottom() - 6.0), Pos2::new(r.right() - 6.0, r.bottom() - 3.0));
+                    if colors.is_empty() {
+                        p.rect_stroke(strip, CornerRadius::ZERO, Stroke::new(1.0, theme::FAINT()), egui::StrokeKind::Inside);
+                    } else {
+                        let w = strip.width() / colors.len() as f32;
+                        for (n, c) in colors.iter().enumerate() {
+                            p.rect_filled(Rect::from_min_size(strip.min + Vec2::new(n as f32 * w, 0.0), Vec2::new(w, strip.height())), CornerRadius::ZERO, theme::led(*c));
+                        }
+                    }
+                }
+                let tip =
+                    format!("Druk {} · {} in het liedje\n{}", k + 1, fmt_time(m.slices[i].start), if special { "Heeft een eigen licht" } else { "Zelfde licht als de pad · klik om te veranderen" });
+                if resp.on_hover_text(tip).clicked() {
+                    *act = Some(PressAct::Pick(Some(i)));
+                }
+            }
+        });
+    });
+    if let Some((k, i)) = current.and_then(|i| Some((presses.iter().position(|&x| x == i)?, i))) {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Je bewerkt alleen druk {}", k + 1)).size(12.0).color(theme::ACCENT()));
+            if m.has_press_light(i, g) && ui.small_button(theme::icon_text(icon::UNDO, "Zelfde als de pad")).on_hover_text("Het eigen licht van deze druk weghalen").clicked() {
+                *act = Some(PressAct::Reset(i));
+            }
+        });
+    }
+    true
+}
+
 pub struct EditorState {
     pub sub: StudioTab,
     pub page: u8,
     pad_state: PadState,
     // ---- Licht ----
     pub(super) sel_pads: Vec<Pad>,
+    /// De druk (het stukje) van de gekozen pad waarvan je het licht bewerkt; None = elke druk.
+    pub(super) press: Option<usize>,
     /// Gekozen randknoppen (bovenrij, logo, rechterkolom) voor het randlicht.
     pub(super) sel_edges: Vec<Pad>,
     /// Wanneer elke randknop in de Studio het laatst is aangeklikt (voorbeeld van "Bij indrukken").
@@ -197,6 +283,7 @@ impl Default for EditorState {
             page: 0,
             pad_state: PadState::default(),
             sel_pads: Vec::new(),
+            press: None,
             sel_edges: Vec::new(),
             edge_presses: [f64::NEG_INFINITY; crate::lights::edge::EDGE_COUNT],
             pad_presses: [f64::NEG_INFINITY; 64],
@@ -1718,7 +1805,11 @@ impl App {
         // Alles wat in dit beeldje aan de indeling verandert, wordt één stap om ongedaan te maken.
         let before = self.game.song.as_ref().map(|s| s.map.clone());
         match self.editor.sub {
-            StudioTab::Light => self.light_view(ui, now),
+            StudioTab::Light => {
+                self.focus_press();
+                self.light_view(ui, now);
+                self.unfocus_press();
+            }
             StudioTab::Arrange => {
                 self.studio_frame = None;
                 self.studio_events.clear();
@@ -1752,14 +1843,56 @@ impl App {
         self.editor.sub = sub;
     }
 
+    /// Is er één druk gekozen, dan bewerkt alles hierna alleen het licht van die druk (tot
+    /// `unfocus_press`). Past de druk niet meer bij de gekozen pad, dan geldt weer elke druk.
+    pub(super) fn focus_press(&mut self) {
+        let Some(i) = self.editor.press else {
+            self.unfocus_press();
+            return;
+        };
+        let groups = self.selected_groups();
+        let ok = self.editor.sub == StudioTab::Light && matches!(groups.as_slice(), [g] if self.editor.sel_pads.len() == 1 && self.game.song.as_mut().is_some_and(|s| s.map.focus_press(i, *g)));
+        if !ok {
+            self.unfocus_press();
+            self.editor.press = None;
+        }
+    }
+
+    pub(super) fn unfocus_press(&mut self) {
+        if let Some(s) = self.game.song.as_mut() {
+            s.map.unfocus_press();
+        }
+    }
+
+    /// Het licht van druk `i` van de gekozen pad gaan bewerken (None = elke druk), en hem laten
+    /// zien en horen.
+    pub(super) fn choose_press(&mut self, press: Option<usize>, now: f64) {
+        self.editor.press = press;
+        self.editor.layer = 0;
+        self.focus_press();
+        let Some(i) = self.editor.press else { return };
+        if let Some((c, r)) = self.editor.sel_pads.first().and_then(|p| p.grid_pos()) {
+            self.editor.pad_presses[r as usize * 8 + c as usize] = now;
+        }
+        self.preview_selection(now);
+        if let Some((a, b, last)) = self.game.play_like_playing(i, now) {
+            self.editor.studio_cursor = Some((i, last + 1));
+            self.editor.audio_preview = Some((a, b, now));
+        }
+    }
+
     pub(super) fn save_map(&mut self) {
         if let Some(s) = &mut self.game.song {
+            let focus = s.map.unfocus_press();
             s.map.edited = true;
             // Een knop die weer een stukje kreeg: zijn bewaarde lichten terug.
             s.map.restore_kept_lights();
             // Gebruikte tekeningen gaan met de cover mee.
             s.map.keep_drawings(&self.cfg.drawings);
             map::save(&s.key, &s.map);
+            if let Some((i, g)) = focus {
+                s.map.focus_press(i, g);
+            }
         }
     }
 
@@ -1880,9 +2013,14 @@ impl App {
             self.editor.sel_pads = vec![pad];
         }
         let Some(g) = s.map.group_at(self.editor.page, pad) else { return };
-        let group = &s.map.groups[g];
-        let pick = studio_pick(&s.map, g, self.editor.studio_cursor);
-        self.editor.fx_engine.trigger_ordered(&group.lights, pad, now, 1.0, group.light_order);
+        let pick = self.editor.press.and_then(|i| next_press(&s.map, g, i)).or_else(|| studio_pick(&s.map, g, self.editor.studio_cursor));
+        let (layers, order) = s.map.press_lights(pick.unwrap_or(usize::MAX), g);
+        self.editor.fx_engine.trigger_ordered(layers, pad, now, 1.0, order);
+        // Bewerk je per druk, dan gaat de keuze mee met het stukje dat je nu hoort.
+        if self.editor.press.is_some() {
+            self.editor.press = pick;
+            self.focus_press();
+        }
         if let Some(i) = pick
             && let Some((a, b, last)) = self.game.play_like_playing(i, now)
         {
@@ -2109,7 +2247,10 @@ impl App {
             if let Some(order) = d.order {
                 s.map.groups[t].light_order = order;
             }
-            if let Some(c) = d.pad_color() {
+            // Bij één druk blijft de kleur van de pad zelf zoals hij is.
+            if let Some(c) = d.pad_color()
+                && !s.map.press_focused()
+            {
                 s.map.set_group_color(t, c);
             }
         }
@@ -2258,7 +2399,9 @@ impl App {
         match act {
             PadAction::Color(c) | PadAction::NeonColor(c) => {
                 for &g in &groups {
-                    m.set_group_color(g, c);
+                    if !m.press_focused() {
+                        m.set_group_color(g, c);
+                    }
                     for fx in m.groups[g].lights.iter_mut() {
                         fx.color = c;
                     }
@@ -2356,6 +2499,7 @@ impl App {
                     return;
                 }
                 structure = true;
+                self.editor.press = None;
                 self.toast_good(format!("{extra} extra tikken op dezelfde pad"));
             }
             PadAction::Preview | PadAction::Copy | PadAction::Paste | PadAction::ClearFx | PadAction::Designer | PadAction::Draw => {}
@@ -2371,12 +2515,21 @@ impl App {
     /// Een wijziging van buiten de Studio-weergave (sneltoets) als één stap ongedaan te maken.
     pub(super) fn studio_undoable(&mut self, f: impl FnOnce(&mut Self)) {
         self.sync_history();
+        // De stappen bewaren altijd de gewone cover; daarbinnen geldt de gekozen druk.
+        let outer = self.game.song.as_mut().is_some_and(|s| s.map.unfocus_press().is_some());
         let before = self.game.song.as_ref().map(|s| s.map.clone());
+        if self.tab == super::Tab::Studio {
+            self.focus_press();
+        }
         f(self);
+        self.unfocus_press();
         if let (Some(b), Some(s)) = (before, &self.game.song)
             && b != s.map
         {
             self.editor.history.record(b);
+        }
+        if outer {
+            self.focus_press();
         }
     }
 
@@ -2429,7 +2582,8 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let Some(&g) = groups.first() else { return };
         let grp = &s.map.groups[g];
-        let clip = StyleClip { padplay_style: 1, color: grp.color, lights: grp.lights.clone(), order: grp.light_order, glow: grp.glow };
+        let (lights, order) = s.map.press_lights(self.editor.press.unwrap_or(usize::MAX), g);
+        let clip = StyleClip { padplay_style: 1, color: grp.color, lights: lights.to_vec(), order, glow: grp.glow };
         // Ook op het klembord: zo komt Ctrl+V altijd binnen, ook in een ander liedje.
         if let Ok(text) = serde_json::to_string(&clip) {
             self.ctx.copy_text(text);
@@ -2452,9 +2606,17 @@ impl App {
             return;
         }
         if let Some(s) = self.game.song.as_mut() {
-            s.map.paste_style(clip.color, &clip.lights, clip.order, &groups);
-            for &g in &groups {
-                s.map.groups[g].glow = clip.glow;
+            if s.map.press_focused() {
+                // Eén druk: alleen het licht, de pad zelf blijft gelijk.
+                for &g in &groups {
+                    s.map.groups[g].lights = clip.lights.clone();
+                    s.map.groups[g].light_order = clip.order;
+                }
+            } else {
+                s.map.paste_style(clip.color, &clip.lights, clip.order, &groups);
+                for &g in &groups {
+                    s.map.groups[g].glow = clip.glow;
+                }
             }
         }
         self.save_map();
@@ -2496,6 +2658,7 @@ impl App {
         let mut open_designer = false;
         let mut open_drawer = false;
         let (mut copy, mut paste) = (false, false);
+        let mut press_act: Option<PressAct> = None;
         let has_clip = self.editor.clip.is_some();
         let song_fx = self.game.song.as_ref().map(|s| fx_search::song_effects(&s.map.groups, &groups, pad_view::pad_name)).unwrap_or_default();
         let sources = FxSources { mine: &self.cfg.user_presets, favorites: &self.cfg.light_favorites, drawings: &self.cfg.drawings, edge_mine: &self.cfg.edge_presets, song: &song_fx };
@@ -2532,27 +2695,35 @@ impl App {
             });
             ui.add_space(14.0);
 
+            // ---- Per druk ----
+            if groups.len() == 1 && press_picker(ui, m, primary, self.editor.press, &mut press_act) {
+                ui.add_space(10.0);
+            }
+
             // ---- Padkleur ----
-            theme::fold(ui, "insp_color", "Padkleur", &grp.color.to_hex(), true, |ui| {
-                let mut c = grp.color;
-                if color_row(ui, &mut c, &recent) {
-                    for &g in &groups {
-                        m.set_group_color(g, c);
+            // Hoort bij de pad zelf, dus niet bij één druk.
+            if !m.press_focused() {
+                theme::fold(ui, "insp_color", "Padkleur", &grp.color.to_hex(), true, |ui| {
+                    let mut c = grp.color;
+                    if color_row(ui, &mut c, &recent) {
+                        for &g in &groups {
+                            m.set_group_color(g, c);
+                        }
+                        remember_color = Some(c);
+                        edit = true;
                     }
-                    remember_color = Some(c);
-                    edit = true;
-                }
-                // Hoe de padkleur op de Launchpad brandt (bij Spelen).
+                    // Hoe de padkleur op de Launchpad brandt (bij Spelen).
+                    ui.add_space(8.0);
+                    let mut glow = grp.glow;
+                    if glow_picker(ui, &mut glow, grp.color) {
+                        for &g in &groups {
+                            m.groups[g].glow = glow;
+                        }
+                        edit = true;
+                    }
+                });
                 ui.add_space(8.0);
-                let mut glow = grp.glow;
-                if glow_picker(ui, &mut glow, grp.color) {
-                    for &g in &groups {
-                        m.groups[g].glow = glow;
-                    }
-                    edit = true;
-                }
-            });
-            ui.add_space(8.0);
+            }
 
             // ---- Kleuren: alleen de kleuren kopiëren en op pads zetten ----
             let own = layers_colors(&m.groups[primary].lights);
@@ -3221,6 +3392,18 @@ impl App {
             self.editor.filter = PresetFilter::Mine;
             self.toast_good(format!("Preset '{name}' bewaard"));
         }
+        match press_act {
+            Some(PressAct::Pick(i)) => self.choose_press(i, now),
+            Some(PressAct::Reset(i)) => {
+                if let Some(s) = self.game.song.as_mut() {
+                    s.map.clear_press_light(i, primary);
+                }
+                self.editor.layer = 0;
+                edit = true;
+                preview = true;
+            }
+            None => {}
+        }
         if edit {
             self.save_map();
         }
@@ -3617,7 +3800,9 @@ impl App {
                     if let Some(order) = preset.order {
                         s.map.groups[g].light_order = order;
                     }
-                    if let Some(c) = preset.pad_color() {
+                    if let Some(c) = preset.pad_color()
+                        && !s.map.press_focused()
+                    {
                         s.map.set_group_color(g, c);
                     }
                 }
@@ -4121,6 +4306,7 @@ impl App {
         let Some(song) = self.game.song.as_mut() else { return };
         let m = &mut song.map;
         let mut play = None;
+        let mut to_light: Option<(u8, Pad)> = None;
         theme::section(ui, "Stukje", |ui| {
             let Some(i) = self.editor.selected_slice.filter(|i| *i < m.slices.len()) else {
                 ui.label(theme::small_label("Kies een stukje in de tijdlijn"));
@@ -4198,6 +4384,12 @@ impl App {
                     self.editor.selected_slice = Some(i + 1);
                     play = Some((m.slices[i + 1].start, m.slices[i + 1].end));
                 }
+                if m.groups[sl.group].placed()
+                    && theme::button(ui, icon::PALETTE, "Licht van dit stukje").on_hover_text("Alleen dit stukje een ander licht geven, ook als er meer op deze pad staan").clicked()
+                {
+                    let g = &m.groups[sl.group];
+                    to_light = Some((g.page, g.pad));
+                }
                 if theme::button(ui, icon::CUT, "In tweeën").clicked() && m.split_slice(i, (sl.start + sl.end) / 2.0) {
                     *edit = Edit::Structure;
                 }
@@ -4264,6 +4456,16 @@ impl App {
                 });
             }
         });
+        if let Some((page, pad)) = to_light {
+            // Is het het enige stukje op de pad, dan is het licht van de pad zelf genoeg.
+            let press = self.editor.selected_slice.filter(|&i| self.game.song.as_ref().and_then(|s| Some(s.map.presses_of(s.map.slices.get(i)?.group).len() > 1)).unwrap_or(false));
+            self.set_studio_tab(StudioTab::Light);
+            self.editor.page = page;
+            self.editor.sel_pads = vec![pad];
+            self.editor.sel_edges.clear();
+            self.editor.press = press;
+            self.editor.layer = 0;
+        }
         if let Some((a, b)) = play {
             self.preview(a, b);
         }
@@ -4354,6 +4556,9 @@ mod tests {
         assert_eq!(studio_pick(&m, g, Some((3, 4))), Some(4));
         // Stukje 4 gespeeld, volgende (5) is van een andere pad: dezelfde pad herhaalt 4.
         assert_eq!(studio_pick(&m, g, Some((4, 5))), Some(4));
+        // Bewerk je per druk, dan loop je alle drukken van de pad af en begint het opnieuw.
+        assert_eq!([3, 4, 9].map(|i| next_press(&m, g, i)), [Some(4), Some(9), Some(first)]);
+        assert_eq!(next_press(&m, g, 5), None);
         // De pad van het volgende stukje speelt dat.
         let other = m.slices[5].group;
         assert_eq!(studio_pick(&m, other, Some((4, 5))), Some(5));

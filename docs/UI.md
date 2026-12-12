@@ -41,6 +41,15 @@ Onder de Launchpad staan de lagen van de gekozen pad als balken op een secondeli
   - Direct beginnen
   - Geen faden
 
+## Licht per druk (Studio › Licht)
+Speelt een pad meer stukjes, dan staat onder de padnaam de rij "Elke druk · 1 · 2 · 3 …".
+- Elke druk: het gewone licht van de pad.
+- Een nummer: alles in Studio Licht verandert alleen die druk. Een streepje in kleur = eigen licht.
+- Nog eens op de pad drukken gaat naar de volgende druk.
+- "Zelfde als de pad" haalt het eigen licht weg. De padkleur hoort bij de pad, niet bij een druk.
+- Vanuit Indeling: "Licht van dit stukje".
+- In de cover: `Slice.own`; tijdens het bewerken wisselt `SongMap::focus_press` / `unfocus_press` het licht om.
+
 ## Bouwstenen (`src/ui/theme.rs`)
 - `tab_strip`
 - `browser_heading` / `browser_row`

@@ -72,7 +72,13 @@ impl App {
             self.cfg.timeline_hidden = !hidden;
         }
         let groups = self.selected_groups();
-        let title = if groups.len() > 1 { format!("Tijdlijn · {} pads (de eerste wordt getoond)", groups.len()) } else { "Tijdlijn".to_string() };
+        let title = if groups.len() > 1 {
+            format!("Tijdlijn · {} pads (de eerste wordt getoond)", groups.len())
+        } else if let Some(k) = self.press_number() {
+            format!("Tijdlijn · alleen druk {k}")
+        } else {
+            "Tijdlijn".to_string()
+        };
         p.text(head.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::new(12.0, theme::semibold()), theme::TEXT());
         // Ingeklapt (of bijna): alleen de kop.
         if h < HEAD_H + RULER_H + 24.0 {
@@ -370,6 +376,13 @@ impl App {
             self.save_map();
             self.studio_press_preview(pad, now);
         }
+    }
+
+    /// Het hoeveelste stukje van de gekozen pad nu bewerkt wordt (1 = de eerste druk).
+    fn press_number(&self) -> Option<usize> {
+        let (i, s) = (self.editor.press?, self.game.song.as_ref()?);
+        let g = *self.selected_groups().first()?;
+        s.map.presses_of(g).iter().position(|&x| x == i).map(|k| k + 1)
     }
 
     /// Het licht van een pad opnieuw laten zien (zonder de selectie te veranderen).
