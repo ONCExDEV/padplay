@@ -191,6 +191,8 @@ impl DeviceManager {
         let _ = self.cmd.send(Cmd::StopText);
     }
 
+    /// Helderheid van alle lampjes: 1 = normaal, hoger maakt zwakke kleuren feller. Geldt ook na
+    /// opnieuw verbinden.
     pub fn set_brightness(&self, level: f32) {
         let _ = self.cmd.send(Cmd::Brightness(level));
     }
@@ -222,6 +224,15 @@ impl Drop for DeviceManager {
     }
 }
 
+/// Helderheid verdeeld over het apparaat zelf (exacte kleuren, maar niet elk model kan het en
+/// nooit feller dan 1) en de kleuren die we sturen: (bericht, versterking van de kleuren).
+fn split_brightness(proto: &Protocol, level: f32) -> (Option<Vec<u8>>, f32) {
+    match proto.brightness(level) {
+        Some(m) => (Some(m), level.max(1.0)),
+        None => (None, level),
+    }
+}
+
 struct Connection {
     choice: PortChoice,
     proto: Protocol,
@@ -234,6 +245,8 @@ struct Connection {
     opened_at: Instant,
     sent: [Led; 100],
     force_full: bool,
+    /// Versterking van de kleuren (zie `split_brightness`).
+    gain: f32,
 }
 
 /// Hoe lang we op het antwoord van het apparaat wachten voor we "niet bevestigd" tonen.
@@ -259,6 +272,7 @@ struct Worker {
     manual: Option<ManualPorts>,
     prefer: Option<Model>,
     conn: Option<Connection>,
+    brightness: f32,
     last_scan: Option<Instant>,
     budget: f32,
     /// Lopende tekst bezig: geen lampjes sturen tot dit moment.
@@ -283,6 +297,7 @@ impl Worker {
             manual,
             prefer,
             conn: None,
+            brightness: 1.0,
             last_scan: None,
             budget: 0.0,
             text_until: None,
@@ -314,10 +329,13 @@ impl Worker {
                     }
                     Cmd::StopText => self.stop_text(),
                     Cmd::Brightness(l) => {
-                        if let Some(c) = &mut self.conn
-                            && let Some(m) = c.proto.brightness(l)
-                        {
-                            let _ = c.out.send(&m);
+                        self.brightness = l;
+                        if let Some(c) = &mut self.conn {
+                            let (msg, gain) = split_brightness(&c.proto, l);
+                            c.gain = gain;
+                            if let Some(m) = msg {
+                                let _ = c.out.send(&m);
+                            }
                         }
                     }
                     Cmd::Manual(m) => {
@@ -496,10 +514,14 @@ impl Worker {
         for m in proto.init() {
             out.send(&m).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        let (msg, gain) = split_brightness(&proto, self.brightness);
+        if let Some(m) = msg {
+            let _ = out.send(&m);
+        }
         if choice.model.has_rgb() && !inputs.is_empty() {
             let _ = out.send(&Protocol::device_inquiry());
         }
-        Ok(Connection { choice, proto, out, inputs, input_errors, alive, opened_at: Instant::now(), sent: [Led::default(); 100], force_full: true })
+        Ok(Connection { choice, proto, out, inputs, input_errors, alive, opened_at: Instant::now(), sent: [Led::default(); 100], force_full: true, gain })
     }
 
     /// Invoerpoorten opnieuw proberen terwijl alleen de lampjes werken.
@@ -622,9 +644,12 @@ impl Worker {
             Ok(s) => (s.frame.clone(), s.palette),
             Err(_) => return,
         };
+        let gain = c.gain;
         let want = |p: Pad| {
             let i = p.index();
-            if palette[i] != NO_PALETTE { Led::Palette(palette[i] & 0x7F) } else { Led::Rgb(frame.0[i]) }
+            let led = if palette[i] != NO_PALETTE { Led::Palette(palette[i] & 0x7F) } else { Led::Rgb(frame.0[i]) };
+            // Normaal blijven paletkleuren exact; alleen bij bijstellen worden ze omgerekend.
+            if gain == 1.0 { led } else { Led::Rgb(led.rgb().gain(gain)) }
         };
         let leds = c.proto.leds();
         let mut changes: Vec<(Pad, Led)> = leds.iter().filter(|p| c.force_full || c.sent[p.index()] != want(**p)).map(|p| (*p, want(*p))).collect();
@@ -665,6 +690,22 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brightness_uses_the_device_when_it_can_and_colours_otherwise() {
+        let mini = Protocol::new(Model::MiniMk3);
+        let (msg, gain) = split_brightness(&mini, 0.5);
+        assert_eq!((msg.unwrap()[7], gain), (64, 1.0));
+        // Feller dan normaal: apparaat op vol, zwakke kleuren omhoog, tint blijft gelijk.
+        let (msg, gain) = split_brightness(&mini, 1.5);
+        assert_eq!((msg.unwrap()[7], gain), (127, 1.5));
+        assert_eq!(Rgb::new(100, 50, 0).gain(gain), Rgb::new(150, 75, 0));
+        assert_eq!(Rgb::new(255, 100, 0).gain(gain), Rgb::new(255, 100, 0), "vol blijft vol");
+        // Zonder eigen helderheid: de kleuren zelf zwakker.
+        let (msg, gain) = split_brightness(&Protocol::new(Model::Mk2), 0.5);
+        assert_eq!((msg, gain), (None, 0.5));
+        assert_eq!(Rgb::new(200, 100, 0).gain(gain), Rgb::new(100, 50, 0));
+    }
 
     #[test]
     fn inquiry_reply_is_recognised() {

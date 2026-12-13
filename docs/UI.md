@@ -15,9 +15,10 @@
 
 ## Podium
 Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
-- Alles is uit tot je drukt, ook op de echte Launchpad: geen knopkleuren, aanwijzingen of indeling. Alleen de lichten van de cover of het project branden, op volle sterkte.
+- Alles is uit tot je drukt, ook op de echte Launchpad: geen knopkleuren, aanwijzingen of indeling. Alleen de lichten van de cover of het project branden.
 - Elke pad speelt altijd zijn eigen stukje; er zijn geen fouten en geen score. Aan het eind begint het liedje weer vooraan.
 - Op de randknoppen werken alleen pagina's, opnieuw, pauze en stop.
+- **Helderheid** (zonnetje in de balk): 5–150 %, op het scherm en de Launchpad, los van de rest van de app. Shift+pijl omhoog/omlaag = 5 % feller/zwakker. Boven 100 % worden alleen zwakke kleuren feller.
 - De balk bovenaan verschijnt als de muis daar is. Esc = terug, F11 = volledig scherm, spatie of R = opnieuw.
 
 ## Begrippen

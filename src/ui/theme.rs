@@ -174,6 +174,7 @@ pub mod icon {
     pub const LINK: &str = "\u{E71B}";
     pub const CUT: &str = "\u{E8C6}";
     pub const VOLUME: &str = "\u{E767}";
+    pub const BRIGHTNESS: &str = "\u{E706}";
     pub const MUTE: &str = "\u{E74F}";
     pub const LARGER: &str = "\u{E740}";
     pub const SMALLER: &str = "\u{E73F}";

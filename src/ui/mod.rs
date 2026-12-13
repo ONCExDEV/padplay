@@ -163,6 +163,7 @@ pub struct App {
     stage: stage::StageState,
     /// Volume dat het laatst naar de geluidskaart ging (NaN = opnieuw sturen).
     volume_sent: f32,
+    brightness_sent: f32,
     /// Nieuwere versie op GitHub (controle bij het opstarten).
     update: updater::UpdateState,
 }
@@ -176,7 +177,6 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
         let device = DeviceManager::start(Arc::new(move || waker_ctx.request_repaint()), cfg.manual_ports.clone(), cfg.preferred_model);
-        device.set_brightness(cfg.brightness);
         let (audio, audio_error) = match AudioEngine::start_with(cfg.audio_device.as_deref(), cfg.audio_buffer) {
             Ok(a) => {
                 a.set_volume(cfg.loudness());
@@ -250,6 +250,7 @@ impl App {
             projects: projects::ProjectsState::default(),
             stage: Default::default(),
             volume_sent: f32::NAN,
+            brightness_sent: f32::NAN,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
@@ -679,6 +680,12 @@ impl App {
             if let Some(a) = &self.game.audio {
                 a.set_volume(loud);
             }
+        }
+        // Helderheid van de Launchpad; het Podium heeft er een eigen regelaar bovenop.
+        let bright = self.cfg.brightness * if self.tab == Tab::Stage { self.cfg.stage_brightness } else { 1.0 };
+        if bright != self.brightness_sent {
+            self.brightness_sent = bright;
+            self.device.set_brightness(bright);
         }
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;

@@ -211,10 +211,8 @@ impl App {
             });
         });
         group(ui, "Apparaat", |ui| {
-            row(ui, "Helderheid", "Mini MK3, X en Pro MK3", |ui| {
-                if ui.add(egui::Slider::new(&mut self.cfg.brightness, 0.1..=1.0).show_value(false)).changed() {
-                    self.device.set_brightness(self.cfg.brightness);
-                }
+            row(ui, "Helderheid", "Voor de hele app; op het Podium kun je het apart bijstellen", |ui| {
+                ui.add(egui::Slider::new(&mut self.cfg.brightness, 0.1..=1.0).show_value(false));
             });
             let mut pref = self.cfg.preferred_model;
             row(ui, "Model", "Normaal automatisch herkend", |ui| {

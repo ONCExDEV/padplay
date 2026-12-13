@@ -59,6 +59,12 @@ impl Rgb {
         Self::from_f32(r * k, g * k, b * k)
     }
 
+    /// Feller of zwakker met behoud van tint: wat al op volle sterkte staat kan niet feller.
+    pub fn gain(self, k: f32) -> Self {
+        let max = f32::from(self.max_channel());
+        if max <= 0.0 { self } else { self.scale(k.clamp(0.0, 255.0 / max)) }
+    }
+
     pub fn lerp(self, other: Rgb, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let [r1, g1, b1] = self.to_f32();

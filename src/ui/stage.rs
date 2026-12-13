@@ -80,6 +80,16 @@ fn source_after(from: Tab, last: Option<Source>, song: bool, project: bool) -> O
     preferred.into_iter().chain(last).chain([Source::Cover, Source::Project]).find(|s| valid(*s))
 }
 
+/// Het beeld op het scherm feller of zwakker. Het scherm tilt zwakke kleuren op (`led_vivid`), dus
+/// in het kwadraat: 50% ziet er dan ook half zo fel uit.
+fn dim(frame: &mut Frame, level: f32) {
+    if level != 1.0 {
+        for c in frame.0.iter_mut() {
+            *c = c.gain(level * level);
+        }
+    }
+}
+
 impl App {
     /// Speelt er op het Podium een project (in plaats van een cover)?
     pub(super) fn stage_project(&self) -> bool {
@@ -130,6 +140,8 @@ impl App {
             Key::F11 => self.toggle_stage_fullscreen(),
             Key::Escape if self.stage_fullscreen() => self.toggle_stage_fullscreen(),
             Key::Escape => self.tab = self.stage.back,
+            Key::ArrowUp if modifiers.shift_only() => self.cfg.set_stage_brightness(self.cfg.stage_brightness + 0.05),
+            Key::ArrowDown if modifiers.shift_only() => self.cfg.set_stage_brightness(self.cfg.stage_brightness - 0.05),
             Key::Space | Key::R if modifiers.is_none() => self.stage_restart(now),
             _ => {}
         }
@@ -161,13 +173,14 @@ impl App {
         let size = room.width().min(room.height()).max(200.0);
         let pad_rect = Rect::from_center_size(pos2(room.center().x, room.top() + room.height().max(size) / 2.0), Vec2::splat(size));
         let project = self.stage_project();
-        let (frame, loading) = if project {
+        let (mut frame, loading) = if project {
             self.projects.picture().unwrap_or_default()
         } else if self.stage.source == Some(Source::Cover) {
             (self.screen_frame.clone(), self.load_job.is_some().then_some(None))
         } else {
             (Frame::default(), self.load_job.is_some().then_some(None))
         };
+        dim(&mut frame, self.cfg.stage_brightness);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pad_rect).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("stage_pads"));
         let opts = PadOptions { stage: true, ..Default::default() };
         let r = pad_view::launchpad(&mut child, &frame, size, &mut self.pad_state, &opts);
@@ -210,6 +223,8 @@ impl App {
         let title = self.stage_title();
         let ui = &mut bar;
         ui.spacing_mut().item_spacing.x = 8.0;
+        // Smal venster: kortere schuiven zonder percentage.
+        let small = full.width() < 860.0;
         if theme::icon_button_sized(ui, icon::PREV, "Terug (Esc)", 30.0, false).clicked() {
             self.tab = self.stage.back;
         }
@@ -218,11 +233,11 @@ impl App {
         }
         if let Some((name, sub)) = title {
             let font = FontId::new(13.5, theme::semibold());
-            let w = (ui.available_width() - 330.0).max(60.0);
+            let w = (ui.available_width() - if small { 340.0 } else { 500.0 }).max(60.0);
             let name = super::library::fit(ui, &name, &font, w);
             ui.add_space(4.0);
             ui.label(egui::RichText::new(name).font(font).color(theme::TEXT()));
-            if ui.available_width() > 430.0 {
+            if ui.available_width() > if small { 430.0 } else { 600.0 } {
                 ui.label(theme::small_label(sub));
             }
         }
@@ -235,8 +250,39 @@ impl App {
                 self.stage_restart(now);
             }
             super::shell::vsep(ui);
-            self.volume_control(ui, false);
+            self.volume_control(ui, small);
+            super::shell::vsep(ui);
+            self.stage_brightness_control(ui, small);
         });
+    }
+
+    /// Hoe fel de lichten op het Podium zijn. Scrollen erboven werkt ook; dubbelklikken op het
+    /// percentage (of klikken op het zonnetje) = 100%.
+    fn stage_brightness_control(&mut self, ui: &mut egui::Ui, small: bool) {
+        let mut level = self.cfg.stage_brightness;
+        let r = ui.allocate_ui_with_layout(Vec2::new(if small { 92.0 } else { 156.0 }, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().slider_width = if small { 56.0 } else { 82.0 };
+            if theme::icon_button_sized(ui, icon::BRIGHTNESS, "Weer normaal (100%)", 28.0, false).clicked() {
+                level = 1.0;
+            }
+            ui.add(egui::Slider::new(&mut level, crate::config::STAGE_BRIGHTNESS).show_value(false).step_by(0.01))
+                .on_hover_text("Hoe fel de lichten zijn, hier en op je Launchpad (Shift+pijl omhoog of omlaag)\nBoven 100% worden zwakke kleuren feller; wat al vol brandt blijft gelijk");
+            if small {
+                return;
+            }
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 28.0), Sense::click());
+            ui.painter().text(rect.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}%", level * 100.0), FontId::proportional(11.5), theme::MUTED());
+            if resp.on_hover_text("Dubbelklik = 100%").double_clicked() {
+                level = 1.0;
+            }
+        });
+        if r.response.contains_pointer() {
+            level += ui.input(|i| i.smooth_scroll_delta().y) * 0.0015;
+        }
+        if level != self.cfg.stage_brightness {
+            self.cfg.stage_brightness = level.clamp(*crate::config::STAGE_BRIGHTNESS.start(), *crate::config::STAGE_BRIGHTNESS.end());
+        }
     }
 
     fn open_stage_picker(&mut self) {

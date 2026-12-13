@@ -95,7 +95,8 @@ fn bloom(painter: &Painter, r: Rect, c: Color32, cell: f32, core: bool) {
     painter.add(egui::epaint::RectShape::filled(r.expand(cell * 0.16), round, additive(c, 0.30)).with_blur_width(cell * 0.5));
     painter.add(egui::epaint::RectShape::filled(r.expand(cell * 0.30), round, additive(c, 0.10)).with_blur_width(cell * 1.0));
     if core {
-        let light = c.lerp_to_gamma(Color32::WHITE, 0.35);
+        // Wit zo sterk als het lampje zelf, anders wordt een zwak rood lampje roze.
+        let light = c.lerp_to_gamma(Color32::from_gray(c.r().max(c.g()).max(c.b())), 0.35);
         painter.add(egui::epaint::RectShape::filled(r.shrink(cell * 0.17), round, additive(light, 0.20)).with_blur_width(cell * 0.2));
     }
 }

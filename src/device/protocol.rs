@@ -272,7 +272,7 @@ impl Protocol {
     /// Helderheid 0..1 (alleen modellen die het ondersteunen).
     pub fn brightness(&self, level: f32) -> Option<Vec<u8>> {
         match self.model {
-            Model::X | Model::MiniMk3 => Some(self.sysex(&[0x08, (level.clamp(0.0, 1.0) * 127.0) as u8])),
+            Model::X | Model::MiniMk3 => Some(self.sysex(&[0x08, (level.clamp(0.0, 1.0) * 127.0).round() as u8])),
             _ => None,
         }
     }

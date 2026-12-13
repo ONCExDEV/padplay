@@ -105,6 +105,8 @@ pub struct Config {
     pub muted: bool,
     /// Helderheid van de Launchpad (0..1, alleen X / Mini MK3).
     pub brightness: f32,
+    /// Hoe fel de lichten op het Podium zijn, op het scherm en de Launchpad (1 = normaal).
+    pub stage_brightness: f32,
     pub last_track: Option<PathBuf>,
     /// Liedjesnaam over de Launchpad laten lopen bij het laden.
     pub scroll_title: bool,
@@ -211,6 +213,7 @@ impl Default for Config {
             volume: 0.9,
             muted: false,
             brightness: 1.0,
+            stage_brightness: 1.0,
             last_track: None,
             scroll_title: false,
             auto_next: false,
@@ -258,6 +261,9 @@ impl Default for Config {
 /// Harder dan normaal mag tot hier (pieken worden zacht afgevlakt).
 pub const VOLUME_MAX: f32 = 1.5;
 
+/// Zo zwak en zo fel kan het Podium.
+pub const STAGE_BRIGHTNESS: std::ops::RangeInclusive<f32> = 0.05..=1.5;
+
 impl Config {
     /// Wat er echt naar de geluidskaart gaat: het ingestelde volume, of stil.
     pub fn loudness(&self) -> f32 {
@@ -268,6 +274,12 @@ impl Config {
     pub fn nudge_volume(&mut self, by: f32) {
         self.volume = (((self.volume + by) * 100.0).round() / 100.0).clamp(0.0, VOLUME_MAX);
         self.muted = false;
+    }
+
+    /// Podiumlicht bijstellen, binnen de grenzen en op hele procenten.
+    pub fn set_stage_brightness(&mut self, level: f32) {
+        let level = if level.is_finite() { level } else { 1.0 };
+        self.stage_brightness = ((level * 100.0).round() / 100.0).clamp(*STAGE_BRIGHTNESS.start(), *STAGE_BRIGHTNESS.end());
     }
 
     pub fn path() -> PathBuf {
@@ -350,6 +362,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_brightness_stays_visible_and_old_settings_are_normal() {
+        let mut c: Config = serde_json::from_str(r#"{"brightness":0.8}"#).unwrap();
+        assert_eq!(c.stage_brightness, 1.0);
+        for (set, got) in [(0.6, 0.6), (-1.0, 0.05), (9.0, 1.5), (f32::NAN, 1.0)] {
+            c.set_stage_brightness(set);
+            assert_eq!(c.stage_brightness, got);
+        }
+    }
 
     #[test]
     fn volume_and_mute() {
