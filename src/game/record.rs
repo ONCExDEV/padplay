@@ -343,11 +343,13 @@ pub struct Recording {
     pub punch: Option<Take>,
     /// Wacht op de eerste druk op een pad: dan pas begint het liedje (op `from`).
     pub wait_pad: bool,
+    /// Echte tijd van de vorige druk in deze opname (vóór het afronden op de maat).
+    last_raw: Option<f64>,
 }
 
 impl Recording {
     pub fn new(from: f64, now: f64, count_in: f64) -> Self {
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None, wait_pad: false }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None, wait_pad: false, last_raw: None }
     }
 
     /// Een opname die pas begint bij de eerste druk op een pad.
@@ -370,7 +372,7 @@ impl Recording {
     /// ervoor blijven staan en zijn meteen zichtbaar.
     pub fn punch_in(take: Take, from: f64, now: f64, count_in: f64) -> Self {
         let kept = if from >= take.end { take.presses.clone() } else { take.kept_before(from) };
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), wait_pad: false }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), wait_pad: false, last_raw: None }
     }
 
     /// Opname klaar: een opname om na te kijken. `stop` = songtijd waar gestopt is.
@@ -395,8 +397,14 @@ impl Recording {
         let mut tq = quantize_time(a, t, q).max(self.from);
         // Zelfde moment: pads die samen gedrukt worden, horen bij elkaar (zoveel als je wilt).
         // Ze krijgen dezelfde tijd; dezelfde pad nog een keer op dat moment telt niet dubbel.
+        // Telt hoe dicht je ze echt na elkaar drukte, niet waar ze na het afronden uitkomen: rond
+        // een tel zouden ze anders op twee verschillende tellen belanden.
+        let raw = self.last_raw.replace(t);
         if let Some(last) = self.presses.last()
-            && (tq - last.0).abs() < CHORD_WINDOW
+            && match raw {
+                Some(r) => (t - r).abs() < CHORD_WINDOW,
+                None => (tq - last.0).abs() < CHORD_WINDOW,
+            }
         {
             // Verder inspelen vanaf het eind van een opname: de bewaarde laatste druk daar is
             // geen akkoord om aan te vullen.
@@ -427,6 +435,7 @@ impl Recording {
     /// (die blijft staan) of vóór het begin van de opname.
     pub fn undo_last(&mut self, lead: f64) -> Option<(f64, (f64, u8, Pad))> {
         let last = self.presses.pop()?;
+        self.last_raw = None;
         // Een pad die op hetzelfde moment gedrukt was, blijft staan maar is geen ondergrens.
         let floor = self.presses.iter().rev().find(|p| p.0 < last.0 - 1e-9).map(|p| p.0 + 0.05).unwrap_or(self.from).max(self.from);
         Some(((last.0 - lead).max(floor).min(last.0), last))
@@ -589,6 +598,25 @@ mod tests {
         assert!(take.undo());
         assert_eq!(take.presses.len(), 4);
         assert_eq!(take.presses[2].2, Pad::grid(2, 0));
+    }
+
+    #[test]
+    fn pads_pressed_together_around_a_beat_stay_together() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let beat = a.beats[4];
+        let mut rec = Recording::new(0.0, 0.0, 0.0);
+        rec.started = true;
+        // Net voor en net na de tel: afgerond zouden ze op twee halve tellen vallen.
+        let (p, q) = (Pad::grid(0, 0), Pad::grid(1, 0));
+        let half = (a.beats[5] - beat) / 2.0;
+        let at = beat + half / 2.0;
+        rec.press(&a, at - 0.03, 0, p, RecQuantize::Half);
+        rec.press(&a, at + 0.03, 0, q, RecQuantize::Half);
+        assert_eq!(rec.presses.len(), 2);
+        assert_eq!(rec.presses[0].0, rec.presses[1].0, "samen gedrukt = hetzelfde moment");
+        // Een echte tweede druk later is wel een nieuw moment.
+        rec.press(&a, at + 0.3, 0, p, RecQuantize::Half);
+        assert!(rec.presses[2].0 > rec.presses[0].0);
     }
 
     #[test]

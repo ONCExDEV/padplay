@@ -443,6 +443,9 @@ pub struct Game {
     /// Laatst gespeelde akkoord: (stukje, klok-tijd, groepen die al gedrukt zijn). De andere pads
     /// van dat akkoord mogen nog even na de eerste komen: die geven hun licht, geen fout.
     chord: Option<(usize, f64, Vec<usize>)>,
+    /// Akkoord dat nog niet compleet is: (stukje, klok-tijd van de eerste pad, gedrukte groepen).
+    /// Het geluid komt pas als alle pads van het stukje gedrukt zijn.
+    gather: Option<(usize, f64, Vec<usize>)>,
     /// Jam: vastgehouden pad speelt door in het liedje: (pad, volgend stukje, wanneer).
     jam_hold: Option<(Pad, usize, f64)>,
     /// Jam: welk stukje elke pad (groep) bij de volgende druk speelt. Een pad met meer stukjes
@@ -462,6 +465,17 @@ pub const HOLD_DELAY: f64 = 0.3;
 
 /// Zo lang na de eerste pad van een akkoord mogen de andere pads nog komen (samen gedrukt).
 const CHORD_LATE: f64 = 0.35;
+
+/// Wat een druk op een pad van een akkoord doet (zie `chord_wait`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChordStep {
+    /// Dit stukje is geen akkoord: gewoon spelen.
+    Single,
+    /// Nog niet alle pads gedrukt: alleen een tikje licht, nog geen geluid.
+    Waiting,
+    /// Alle pads zijn gedrukt: nu stukje `.0` spelen.
+    Complete(usize),
+}
 
 impl Game {
     pub fn new(audio: Option<AudioEngine>) -> Self {
@@ -504,6 +518,7 @@ impl Game {
             session: None,
             hold: None,
             chord: None,
+            gather: None,
             jam_hold: None,
             jam_next: std::collections::HashMap::new(),
             edge_presses: [f64::NEG_INFINITY; edge::EDGE_COUNT],
@@ -879,7 +894,15 @@ impl Game {
                     return;
                 }
                 self.page = g.page;
-                g.pad
+                // Een akkoord: alle pads ervan tegelijk.
+                let pads: Vec<Pad> = sl.groups().map(|h| song.map.groups[h].pad).collect();
+                for &p in &pads {
+                    self.handle(PadEvent { pad: p, pressed: true, velocity: 110 }, now);
+                }
+                for p in pads {
+                    self.handle(PadEvent { pad: p, pressed: false, velocity: 0 }, now);
+                }
+                return;
             }
             Mode::Rhythm => {
                 if !self.running {
@@ -1246,8 +1269,42 @@ impl Game {
             }
             return;
         }
-        self.advance_song(now, vel, true, hit);
+        let who = match hit.map(|g| self.chord_wait(g, self.cursor, now)) {
+            Some(ChordStep::Waiting) => return,
+            // Alle pads van het akkoord gedrukt: ze lichten allemaal op.
+            Some(ChordStep::Complete(_)) => None,
+            _ => hit,
+        };
+        self.advance_song(now, vel, true, who);
         self.hold = Some((pad, now));
+    }
+
+    /// Groep `g` speelt stukje `i`. Is dat een akkoord, dan klinkt het pas als al zijn pads binnen
+    /// `CHORD_LATE` gedrukt zijn. Een pad van een akkoord dat al aan het verzamelen is, telt mee
+    /// voor dat akkoord (ook als `i` een ander stukje is).
+    fn chord_wait(&mut self, g: usize, i: usize, now: f64) -> ChordStep {
+        let Some(song) = &self.song else { return ChordStep::Single };
+        let slices = &song.map.slices;
+        let open = self.gather.take().filter(|(gi, at, done)| now - at < CHORD_LATE && !done.contains(&g) && slices.get(*gi).is_some_and(|s| s.has_group(g)));
+        let (target, mut done, at) = match open {
+            Some((gi, at, done)) => (gi, done, at),
+            None => (i, Vec::new(), now),
+        };
+        let Some(slice) = slices.get(target) else { return ChordStep::Single };
+        if slice.with.is_empty() {
+            return ChordStep::Single;
+        }
+        done.push(g);
+        if slice.groups().all(|h| done.contains(&h)) {
+            return ChordStep::Complete(target);
+        }
+        let grp = &song.map.groups[g];
+        let (pad, color, on_page) = (grp.pad, grp.color, grp.page == self.page);
+        self.gather = Some((target, at, done));
+        if on_page {
+            self.flash(pad, color.scale(0.6), now, 0.25);
+        }
+        ChordStep::Waiting
     }
 
     /// Hoort groep `pg` bij het akkoord dat net klonk? Dan alleen zijn licht (en `true`).
@@ -1287,9 +1344,14 @@ impl Game {
             return;
         }
         let Some(i) = near else { return };
+        let (i, who) = match self.chord_wait(g, i, now) {
+            ChordStep::Waiting => return,
+            ChordStep::Complete(t) => (t, None),
+            ChordStep::Single => (i, Some(g)),
+        };
         self.running = true;
         self.cursor = i;
-        self.advance_song(now, vel, false, Some(g));
+        self.advance_song(now, vel, false, who);
     }
 
     /// Stukje `i` nog een keer spelen vanaf het begin (stotteren / snel herhalen).
@@ -1404,8 +1466,31 @@ impl Game {
             return;
         }
         let k = self.jam_next.get(&g).copied().unwrap_or(0) % mine.len();
-        self.jam_next.insert(g, (k + 1) % mine.len());
-        let i = mine[k];
+        let i = match self.chord_wait(g, mine[k], now) {
+            ChordStep::Waiting => return,
+            ChordStep::Single => {
+                self.jam_next.insert(g, (k + 1) % mine.len());
+                mine[k]
+            }
+            ChordStep::Complete(t) => {
+                // Elke pad van het akkoord gaat bij zijn volgende druk verder na dit stukje.
+                let Some(song) = &self.song else { return };
+                let sl = &song.map.slices;
+                let all: Vec<usize> = sl[t].groups().collect();
+                for &h in &all {
+                    let theirs: Vec<usize> = sl.iter().enumerate().filter(|(_, s)| s.has_group(h)).map(|(j, _)| j).collect();
+                    if let Some(p) = theirs.iter().position(|&j| j == t) {
+                        self.jam_next.insert(h, (p + 1) % theirs.len());
+                    }
+                }
+                self.play_group_slice(g, t, now, vel, true);
+                self.light_chord(t, g, now, vel);
+                self.chord = Some((t, now, all));
+                self.looper.record(Trigger::Group(g), vel, now);
+                return;
+            }
+        };
+        let Some(song) = &self.song else { return };
         // Samen gedrukt met een pad van hetzelfde akkoord dat net klonk: alleen het licht, niet
         // nog een keer hetzelfde geluid erbovenop.
         if let Some((ci, at, done)) = &mut self.chord
@@ -1428,6 +1513,19 @@ impl Game {
         self.looper.record(Trigger::Group(g), vel, now);
         // Blijf je de pad vasthouden, dan speelt het liedje na dit stukje gewoon door.
         self.jam_hold = next.map(|(i, d)| (pad, i, now + d.max(HOLD_DELAY)));
+    }
+
+    /// Alle pads van akkoord `i` behalve `skip` lichten op (die van `skip` deed het al).
+    fn light_chord(&mut self, i: usize, skip: usize, now: f64, vel: f32) {
+        let Some(song) = &self.song else { return };
+        let others: Vec<(usize, Pad, Rgb, bool)> =
+            song.map.slices[i].groups().filter(|&h| h != skip).map(|h| (h, song.map.groups[h].pad, song.map.groups[h].color, song.map.groups[h].page == self.page)).collect();
+        for (h, pad, color, on_page) in others {
+            self.effect_for_group(h, i, now, vel);
+            if on_page {
+                self.flash(pad, color.lerp(Rgb::WHITE, 0.6), now, 0.2);
+            }
+        }
     }
 
     /// Jam: vastgehouden pad → de volgende stukjes van het liedje sluiten naadloos aan.
@@ -2640,13 +2738,47 @@ mod tests {
         g.reset();
         g.page = 0;
         // Eerst een van de extra pads, dan de rest vlak erna: één stukje, geen fouten.
+        // Het geluid komt pas als alle drie de pads gedrukt zijn.
         press(&mut g, mates[1], 10.0);
-        assert_eq!(g.cursor, 1);
         press(&mut g, main, 10.05);
+        assert_eq!((g.cursor, g.last_slice), (0, None), "nog niet alle pads: nog geen geluid");
         press(&mut g, mates[0], 10.1);
         assert_eq!(g.cursor, 1, "samen gedrukt gaat maar één stukje verder");
         assert_eq!(g.stats.wrong, 0);
         assert_eq!(g.last_slice.map(|x| x.0), Some(0));
+        // Te lang wachten op de andere pads: dan telt het niet, opnieuw samen drukken wel.
+        let mut g2 = game(Mode::Song, Difficulty::Normal);
+        g2.song = g.song.clone();
+        g2.reset();
+        g2.page = 0;
+        press(&mut g2, main, 20.0);
+        press(&mut g2, mates[0], 21.0);
+        press(&mut g2, mates[1], 21.05);
+        assert_eq!(g2.cursor, 0, "pads te ver uit elkaar zijn geen akkoord");
+        press(&mut g2, main, 21.1);
+        assert_eq!((g2.cursor, g2.stats.wrong), (1, 0));
+        // Spatie (tik) drukt alle pads van het akkoord.
+        let mut g3 = game(Mode::Song, Difficulty::Normal);
+        g3.song = g.song.clone();
+        g3.reset();
+        g3.page = 0;
+        g3.tap(30.0);
+        assert_eq!(g3.cursor, 1);
+        // Podium en Vrij spelen: ook pas geluid als ze allebei gedrukt zijn.
+        for stage in [true, false] {
+            let mut j = game(Mode::Free, Difficulty::Normal);
+            j.song = g.song.clone();
+            j.reset();
+            j.page = 0;
+            if stage {
+                j.set_stage(true);
+            }
+            press(&mut j, main, 40.0);
+            press(&mut j, mates[0], 40.03);
+            assert_eq!(j.last_slice, None, "stage {stage}");
+            press(&mut j, mates[1], 40.06);
+            assert_eq!(j.last_slice.map(|x| x.0), Some(0), "stage {stage}");
+        }
     }
 
     #[test]

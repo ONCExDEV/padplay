@@ -27,6 +27,7 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
   - Eigen covers heten "Cover 1", "Cover 2", … en kun je een andere naam geven.
   - Oude namen ("Versie 3", "Profiel 2") worden als "Cover 3" / "Cover 2" getoond; de data blijft gelijk.
 - **Stukje**: een deel van het liedje dat bij een druk speelt.
+- **Akkoord**: een stukje met meer pads (samen ingedrukt bij het opnemen). Het klinkt pas als al die pads binnen 0,35 s gedrukt zijn; de eerste geeft alleen een tikje licht. Bij het opnemen telt hoe dicht je ze echt na elkaar drukte (0,08 s), niet waar ze na het afronden op de maat uitkomen.
 - **Laag**: één lichteffect van een pad; een pad kan meerdere lagen hebben.
 
 ## Lichttijdlijn (Studio › Licht)
