@@ -315,6 +315,21 @@ impl App {
         }
     }
 
+    /// De gekozen druk samen laten klinken met de vorige (`true`), of uit zijn akkoord halen.
+    fn take_join(&mut self, join: bool, now: f64) {
+        let Some(rv) = &mut self.editor.take else { return };
+        let Some(i) = rv.take.selected else { return };
+        let done = if join { rv.take.join_prev(i) } else { rv.take.split(i) };
+        if !done {
+            self.toast_info(if join { "Er is geen druk ervoor" } else { "Deze druk staat al los, of er is geen ruimte tot de volgende" });
+            return;
+        }
+        rv.scroll_to = true;
+        if let Some(k) = rv.take.selected {
+            self.take_listen(k, now);
+        }
+    }
+
     fn take_undo(&mut self, redo: bool) {
         let Some(rv) = &mut self.editor.take else { return };
         let ok = if redo { rv.take.redo() } else { rv.take.undo() };
@@ -383,6 +398,8 @@ impl App {
             Key::Z if m.command => self.take_undo(m.shift),
             Key::Y if m.command => self.take_undo(true),
             Key::Delete | Key::Backspace => self.take_remove(),
+            Key::S if m.is_none() => self.take_join(true, now),
+            Key::L if m.is_none() => self.take_join(false, now),
             _ if m.command => return false,
             Key::ArrowLeft if m.shift => self.take_nudge(false, now),
             Key::ArrowRight if m.shift => self.take_nudge(true, now),
@@ -436,8 +453,10 @@ impl App {
             Redo,
             More,
             FromCursor,
+            JoinClose,
         }
         let mut act = Act::None;
+        let close = self.editor.take.as_ref().map(|rv| rv.take.close_to_prev().len()).unwrap_or(0);
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -511,9 +530,22 @@ impl App {
                     "Niets is al veranderd: pas bij Toepassen komt de opname in de indeling.\n\
                      ←/→ = vorige/volgende druk · Shift+←/→ = eerder/later\n\
                      Enter = beluisteren · Spatie = afspelen · Delete = weghalen\n\
+                     S = samen met de vorige druk · L = los maken\n\
                      Ctrl+Z / Ctrl+Y = ongedaan maken / opnieuw",
                 );
             });
+            if close > 0 {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(icon::INFO).color(theme::ACCENT()));
+                    let what = if close == 1 { "1 druk komt" } else { "drukken komen" };
+                    let n = if close == 1 { String::new() } else { format!("{close} ") };
+                    ui.label(RichText::new(format!("{n}{what} vlak na de vorige. Bedoelde je die samen?")).size(12.5).color(theme::TEXT()));
+                    if theme::button(ui, icon::LINK, "Allemaal samen maken").on_hover_text("Elke druk die vlak na de vorige komt, klinkt samen met die druk (één stukje)").clicked() {
+                        act = Act::JoinClose;
+                    }
+                });
+            }
         });
         if let Some(rv) = &mut self.editor.take {
             rv.pad_mode = pad_mode;
@@ -539,6 +571,13 @@ impl App {
             Act::FromCursor => {
                 self.take_record_from(None, true, now);
                 return;
+            }
+            Act::JoinClose => {
+                let n = self.editor.take.as_mut().map(|rv| rv.take.join_all_close()).unwrap_or(0);
+                if n > 0 {
+                    self.take_stop_play();
+                    self.toast_good(format!("{n} keer samen gemaakt · Ctrl+Z maakt het ongedaan"));
+                }
             }
             Act::None => {}
         }
@@ -655,8 +694,16 @@ impl App {
             Later,
             Remove,
             Punch,
+            Join,
+            Split,
         }
         let mut act = Act::None;
+        let together: Option<(Vec<Pad>, bool, f64)> = sel.map(|i| {
+            let ch = rv.take.chord(i);
+            let others = presses[ch.clone()].iter().enumerate().filter(|(k, _)| ch.start + k != i).map(|(_, p)| p.2).collect();
+            let gap = if ch.start > 0 { presses[ch.start].0 - presses[ch.start - 1].0 } else { f64::INFINITY };
+            (others, rv.take.can_split(i), gap)
+        });
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(i) = sel else {
@@ -701,6 +748,32 @@ impl App {
                 format!("Licht: {}", layers.iter().map(|l| l.summary()).collect::<Vec<_>>().join(" + "))
             };
             ui.label(theme::small_label(light));
+            // Samen gedrukt (akkoord) of los.
+            if let Some((others, can_split, gap)) = &together {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if !others.is_empty() {
+                        let names: Vec<String> = others.iter().map(|p| pad_view::pad_name(*p)).collect();
+                        ui.label(RichText::new(format!("Samen met {}", names.join(", "))).size(12.5).color(theme::ACCENT()));
+                        ui.add_enabled_ui(*can_split, |ui| {
+                            if theme::button(ui, icon::CUT, "Los maken").on_hover_text("Deze pad wordt een eigen druk, net na de andere (L)").clicked() {
+                                act = Act::Split;
+                            }
+                        });
+                    } else {
+                        if *gap < record::CLOSE {
+                            ui.label(RichText::new(format!("{:.2} s na de vorige druk: samen bedoeld?", gap)).size(12.5).color(theme::ACCENT()));
+                        } else {
+                            ui.label(theme::small_label("Los: speelt een eigen stukje"));
+                        }
+                        ui.add_enabled_ui(gap.is_finite(), |ui| {
+                            if theme::button(ui, icon::LINK, "Samen met vorige").on_hover_text("Deze druk klinkt samen met de druk ervoor: één stukje, beide pads (S)").clicked() {
+                                act = Act::Join;
+                            }
+                        });
+                    }
+                });
+            }
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if theme::button(ui, icon::SPEAKER, "Beluisteren").on_hover_text("Het stukje van deze druk, met zijn licht (Enter)").clicked() {
@@ -731,6 +804,8 @@ impl App {
             (Act::Later, _) => self.take_nudge(true, now),
             (Act::Remove, _) => self.take_remove(),
             (Act::Punch, Some(i)) => self.take_punch(Some(i), now),
+            (Act::Join, _) => self.take_join(true, now),
+            (Act::Split, _) => self.take_join(false, now),
             _ => {}
         }
     }
@@ -794,6 +869,20 @@ impl App {
             if x1 - x0 > 26.0 {
                 p.text(Pos2::new(x0 + 4.0, lane.top() + 3.0), Align2::LEFT_TOP, format!("{}", k + 1), FontId::proportional(10.0), theme::TEXT().gamma_multiply(if is_sel { 1.0 } else { 0.6 }));
             }
+        }
+        // Samen gedrukt: het aantal pads boven de streep; vlak na elkaar: een boogje ertussen.
+        let mut k = 0;
+        while k < presses.len() {
+            let ch = rv.take.chord(k);
+            let x0 = x_of(presses[k].0);
+            if ch.len() > 1 {
+                p.text(Pos2::new(x0, inner.top() + 1.0), Align2::CENTER_TOP, format!("{}×", ch.len()), FontId::proportional(10.0), theme::ACCENT());
+            }
+            if k > 0 && presses[k].0 - presses[k - 1].0 < record::CLOSE {
+                let xp = x_of(presses[k - 1].0);
+                p.line_segment([Pos2::new(xp, inner.top() + 6.0), Pos2::new(x0, inner.top() + 6.0)], Stroke::new(2.0, theme::ACCENT().gamma_multiply(0.7)));
+            }
+            k = ch.end.max(k + 1);
         }
         if let Some((k, t)) = drag {
             let tq = record::quantize_time(&s.analysis, t, q);
@@ -907,7 +996,16 @@ impl App {
                     painter.text(Pos2::new(r.left() + 42.0, y), Align2::LEFT_CENTER, fmt_precise(p.0), FontId::monospace(12.0), txt);
                     painter.circle_filled(Pos2::new(r.left() + 124.0, y), 5.0, c);
                     painter.text(Pos2::new(r.left() + 136.0, y), Align2::LEFT_CENTER, format!("{} · p{}", pad_view::pad_name(p.2), p.1 + 1), FontId::proportional(12.5), txt);
-                    painter.text(Pos2::new(r.left() + 250.0, y), Align2::LEFT_CENTER, &sections[k], FontId::proportional(12.0), theme::FAINT());
+                    let same = k > 0 && (p.0 - presses[k - 1].0).abs() < 1e-9;
+                    let close = k > 0 && !same && p.0 - presses[k - 1].0 < record::CLOSE;
+                    let (tag, tag_col) = if same {
+                        ("samen met vorige".to_string(), theme::ACCENT())
+                    } else if close {
+                        (format!("{:.2} s na vorige", p.0 - presses[k - 1].0), theme::ACCENT())
+                    } else {
+                        (sections[k].clone(), theme::FAINT())
+                    };
+                    painter.text(Pos2::new(r.left() + 250.0, y), Align2::LEFT_CENTER, tag, FontId::proportional(12.0), tag_col);
                     painter.text(Pos2::new(r.right() - 10.0, y), Align2::RIGHT_CENTER, format!("{:.2} s", next - p.0), FontId::monospace(11.0), theme::FAINT());
                     if resp.clicked() {
                         pick = Some(k);

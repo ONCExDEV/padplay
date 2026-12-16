@@ -4320,7 +4320,7 @@ impl App {
             // Pads die samen met de hoofdpad gedrukt worden (een akkoord).
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::overline("Samen gedrukt"));
-                theme::info(ui, "Pads die je tegelijk met de hoofdpad drukt. Elk ervan speelt dit stukje en geeft zijn eigen licht.\nZet 'Pad erbij' aan en klik op pads om ze toe te voegen; klik nog eens om er een weer af te halen.");
+                theme::info(ui, "Pads die je tegelijk met de hoofdpad drukt: samen één stukje, elk met zijn eigen licht. Bij 'Klinkt' kies je of het geluid meteen komt of pas als je ze allemaal drukt.\nZet 'Pad erbij' aan en klik op pads om ze toe te voegen; klik nog eens om er een weer af te halen.");
             });
             let mut chord_edit: Option<(usize, bool)> = None;
             ui.horizontal_wrapped(|ui| {
@@ -4358,6 +4358,23 @@ impl App {
             });
             if self.editor.chord_add {
                 ui.label(RichText::new("Klik op pads om ze bij dit stukje te zetten").size(12.0).color(theme::ACCENT()));
+            }
+            // Hoe samen gedrukte pads klinken (voor de hele cover).
+            if !sl.with.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::overline("Klinkt"));
+                    let cur = if m.chord_play == map::ChordPlay::All { 1 } else { 0 };
+                    let tips = [
+                        "Het geluid komt meteen bij de eerste pad; de andere pads geven alleen hun licht. Er valt nooit iets stil.",
+                        "Het geluid komt pas als je alle pads van dit stukje gedrukt hebt (binnen 0,6 s). Eén pad alleen doet niets.",
+                    ];
+                    if let Some(k) = theme::segmented(ui, &["Meteen", "Als alle pads gedrukt zijn"], cur, &tips) {
+                        m.chord_play = if k == 1 { map::ChordPlay::All } else { map::ChordPlay::First };
+                        *edit = Edit::Save;
+                    }
+                    theme::info(ui, "Geldt voor alle stukjes met meer pads in deze cover.");
+                });
             }
             match chord_edit {
                 Some((g, true)) if m.make_chord_main(i, g) => {

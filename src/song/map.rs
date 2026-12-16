@@ -357,6 +357,22 @@ pub fn beat_cuts(a: &Analysis, start: f64, end: f64, step: f64) -> Vec<f64> {
     out
 }
 
+/// Hoe een stukje met meer pads (samen gedrukt) klinkt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChordPlay {
+    /// Meteen bij de eerste pad; de andere pads geven alleen hun licht.
+    #[default]
+    First,
+    /// Pas als alle pads gedrukt zijn.
+    All,
+}
+
+impl ChordPlay {
+    fn is_first(&self) -> bool {
+        *self == ChordPlay::First
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SongMap {
     pub version: u32,
@@ -388,6 +404,9 @@ pub struct SongMap {
     /// lichten horen bij de knop, niet bij het stukje.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_lights: Vec<KeptLights>,
+    /// Hoe stukjes met meer pads klinken (voor de hele cover).
+    #[serde(default, skip_serializing_if = "ChordPlay::is_first")]
+    pub chord_play: ChordPlay,
     /// Alleen tijdens het bewerken: van deze druk (stukje, groep) staat het eigen licht nu in
     /// `groups[groep].lights`, en het gewone licht van de pad zolang in het stukje. Zo werkt alles
     /// in de Studio ook op één druk. Zie `focus_press`.
@@ -1626,6 +1645,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         drawings: Vec::new(),
         recorded_until: None,
         kept_lights: Vec::new(),
+        chord_play: ChordPlay::First,
         focus: None,
     }
 }

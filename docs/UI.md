@@ -27,7 +27,8 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
   - Eigen covers heten "Cover 1", "Cover 2", … en kun je een andere naam geven.
   - Oude namen ("Versie 3", "Profiel 2") worden als "Cover 3" / "Cover 2" getoond; de data blijft gelijk.
 - **Stukje**: een deel van het liedje dat bij een druk speelt.
-- **Akkoord**: een stukje met meer pads (samen ingedrukt bij het opnemen). Het klinkt pas als al die pads binnen 0,35 s gedrukt zijn; de eerste geeft alleen een tikje licht. Bij het opnemen telt hoe dicht je ze echt na elkaar drukte (0,08 s), niet waar ze na het afronden op de maat uitkomen.
+- **Akkoord**: een stukje met meer pads (samen ingedrukt bij het opnemen). Jij beslist welke pads samen horen: bij *Opname nakijken* staat bij drukken die vlak na de vorige komen (binnen 0,13 s) een melding; met **Samen met vorige** (S) of **Allemaal samen maken** worden ze één moment, met **Los maken** (L) weer een eigen druk. In de lijst staat 'samen met vorige', in de tijdlijn het aantal pads (2×). Bij het opnemen zelf telt hoe dicht je ze echt na elkaar drukte (0,08 s).
+- **Klinkt** (Indeling, bij een stukje met meer pads): *Meteen* = het geluid komt bij de eerste pad, de andere pads geven alleen hun licht (er valt nooit iets stil); *Als alle pads gedrukt zijn* = pas als je ze allemaal binnen 0,6 s gedrukt hebt. Geldt voor de hele cover; standaard Meteen.
 - **Laag**: één lichteffect van een pad; een pad kan meerdere lagen hebben.
 
 ## Lichttijdlijn (Studio › Licht)

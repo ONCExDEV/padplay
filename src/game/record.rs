@@ -53,6 +53,9 @@ pub const MIN_GAP: f64 = 0.06;
 /// mens drukt een akkoord nooit precies tegelijk in.
 pub const CHORD_WINDOW: f64 = 0.08;
 
+/// Een druk die zo kort na de vorige komt, was waarschijnlijk samen bedoeld (bij het nakijken).
+pub const CLOSE: f64 = 0.13;
+
 /// Stap voor fijn verschuiven zonder raster.
 pub const FINE_STEP: f64 = 0.02;
 
@@ -297,6 +300,88 @@ impl Take {
         self.presses.insert(i, (t, page, pad));
         self.selected = Some(i);
         Some(i)
+    }
+
+    /// Druk `i` samen laten klinken met het moment ervoor (een akkoord): hij krijgt dezelfde tijd.
+    /// Staat die pad daar al, dan blijft er één over.
+    pub fn join_prev(&mut self, i: usize) -> bool {
+        let chord = self.chord(i);
+        if chord.start == 0 || i >= self.presses.len() {
+            return false;
+        }
+        self.snapshot();
+        self.join_to_prev(i..i + 1);
+        true
+    }
+
+    fn join_to_prev(&mut self, which: std::ops::Range<usize>) {
+        let prev = self.chord(which.start - 1);
+        let t = self.presses[prev.start].0;
+        let moved: Vec<Press> = self.presses[which.clone()].to_vec();
+        for p in &mut self.presses[which] {
+            p.0 = t;
+        }
+        let all = self.presses.clone();
+        self.presses = self.clean(all);
+        self.selected = moved.iter().find_map(|m| self.presses.iter().position(|q| q.0 == t && q.1 == m.1 && q.2 == m.2)).or(Some(prev.start.min(self.presses.len().saturating_sub(1))));
+    }
+
+    /// Druk `i` uit zijn akkoord halen: hij wordt een eigen druk, net na de andere pads.
+    pub fn split(&mut self, i: usize) -> bool {
+        let chord = self.chord(i);
+        if chord.len() < 2 {
+            return false;
+        }
+        let t = self.presses[i].0;
+        let next = self.presses.get(chord.end).map(|n| n.0).unwrap_or(self.end);
+        let room = next - t;
+        if room < 2.5 * MIN_GAP {
+            return false;
+        }
+        let nt = t + (room / 2.0).min(0.15);
+        self.snapshot();
+        let p = self.presses.remove(i);
+        let pos = self.presses.partition_point(|q| q.0 <= nt);
+        self.presses.insert(pos, (nt, p.1, p.2));
+        self.selected = Some(pos);
+        true
+    }
+
+    /// Kan druk `i` uit zijn akkoord gehaald worden (zit hij in een akkoord en is er ruimte)?
+    pub fn can_split(&self, i: usize) -> bool {
+        let chord = self.chord(i);
+        let next = self.presses.get(chord.end).map(|n| n.0).unwrap_or(self.end);
+        chord.len() > 1 && self.presses.get(i).is_some_and(|p| next - p.0 >= 2.5 * MIN_GAP)
+    }
+
+    /// Eerste druk van elk moment dat vlak na het vorige komt (binnen `CLOSE`): waarschijnlijk
+    /// samen bedoeld.
+    pub fn close_to_prev(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.presses.len() {
+            let chord = self.chord(i);
+            if chord.start > 0 && self.presses[chord.start].0 - self.presses[chord.start - 1].0 < CLOSE {
+                out.push(chord.start);
+            }
+            i = chord.end;
+        }
+        out
+    }
+
+    /// Alle momenten vlak na het vorige samenvoegen. Geeft hoeveel.
+    pub fn join_all_close(&mut self) -> usize {
+        if self.close_to_prev().is_empty() {
+            return 0;
+        }
+        self.snapshot();
+        let mut n = 0;
+        while let Some(&i) = self.close_to_prev().first() {
+            let chord = self.chord(i);
+            self.join_to_prev(chord);
+            n += 1;
+        }
+        n
     }
 
     /// Waar het liedje begint als je vanaf druk `i` opnieuw opneemt: `lead` seconden ervoor,
@@ -598,6 +683,37 @@ mod tests {
         assert!(take.undo());
         assert_eq!(take.presses.len(), 4);
         assert_eq!(take.presses[2].2, Pad::grid(2, 0));
+    }
+
+    #[test]
+    fn presses_can_be_joined_and_split_while_reviewing() {
+        let (p, q, r) = (Pad::grid(0, 0), Pad::grid(1, 0), Pad::grid(2, 0));
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, p), (1.1, 0, q), (2.0, 0, r), (3.0, 0, p)]);
+        assert_eq!(t.close_to_prev(), vec![1], "0,1 s na de vorige: waarschijnlijk samen");
+        // Samen met de vorige: één moment, één stukje.
+        assert!(t.join_prev(1));
+        assert_eq!(t.chord(0), 0..2);
+        assert_eq!((t.presses[1].0, t.selected), (1.0, Some(1)));
+        assert!(t.close_to_prev().is_empty());
+        // Weer los: een eigen druk net erna, de rest blijft staan.
+        assert!(t.can_split(1));
+        assert!(t.split(1));
+        assert_eq!(t.chord(0), 0..1);
+        assert!(t.presses[1].0 > 1.0 + MIN_GAP && t.presses[1].0 < 2.0 - MIN_GAP && t.presses[1].2 == q);
+        assert_eq!(t.presses.len(), 4);
+        // Een losse druk kun je niet losmaken; de eerste niet met een vorige samenvoegen.
+        assert!(!t.split(3) && !t.join_prev(0));
+        // Ongedaan maken.
+        assert!(t.undo());
+        assert_eq!(t.chord(0), 0..2);
+        // Dezelfde pad bij het vorige moment telt één keer.
+        let mut d = Take::new(0.0, 10.0, &[(1.0, 0, p), (1.05 + MIN_GAP, 0, p)]);
+        assert!(d.join_prev(1));
+        assert_eq!(d.presses.len(), 1);
+        // Alles wat vlak na elkaar kwam in één keer.
+        let mut a = Take::new(0.0, 10.0, &[(1.0, 0, p), (1.1, 0, q), (2.0, 0, r), (2.08, 0, p), (4.0, 0, q)]);
+        assert_eq!(a.join_all_close(), 2);
+        assert_eq!((a.chord(0), a.chord(2), a.presses.len()), (0..2, 2..4, 5));
     }
 
     #[test]

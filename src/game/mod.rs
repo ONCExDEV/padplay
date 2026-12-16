@@ -466,6 +466,10 @@ pub const HOLD_DELAY: f64 = 0.3;
 /// Zo lang na de eerste pad van een akkoord mogen de andere pads nog komen (samen gedrukt).
 const CHORD_LATE: f64 = 0.35;
 
+/// Zo lang mag de laatste pad van een akkoord na de eerste komen als het pas klinkt als ze
+/// allemaal gedrukt zijn (`ChordPlay::All`).
+const GATHER_LATE: f64 = 0.6;
+
 /// Wat een druk op een pad van een akkoord doet (zie `chord_wait`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChordStep {
@@ -1279,13 +1283,16 @@ impl Game {
         self.hold = Some((pad, now));
     }
 
-    /// Groep `g` speelt stukje `i`. Is dat een akkoord, dan klinkt het pas als al zijn pads binnen
-    /// `CHORD_LATE` gedrukt zijn. Een pad van een akkoord dat al aan het verzamelen is, telt mee
+    /// Groep `g` speelt stukje `i`. Is dat een akkoord en wil de cover dat het pas klinkt als alle
+    /// pads gedrukt zijn, dan wacht het tot ze allemaal binnen `GATHER_LATE` gedrukt zijn. Een pad van een akkoord dat al aan het verzamelen is, telt mee
     /// voor dat akkoord (ook als `i` een ander stukje is).
     fn chord_wait(&mut self, g: usize, i: usize, now: f64) -> ChordStep {
         let Some(song) = &self.song else { return ChordStep::Single };
+        if song.map.chord_play == crate::song::map::ChordPlay::First {
+            return ChordStep::Single;
+        }
         let slices = &song.map.slices;
-        let open = self.gather.take().filter(|(gi, at, done)| now - at < CHORD_LATE && !done.contains(&g) && slices.get(*gi).is_some_and(|s| s.has_group(g)));
+        let open = self.gather.take().filter(|(gi, at, done)| now - at < GATHER_LATE && !done.contains(&g) && slices.get(*gi).is_some_and(|s| s.has_group(g)));
         let (target, mut done, at) = match open {
             Some((gi, at, done)) => (gi, done, at),
             None => (i, Vec::new(), now),
@@ -2737,8 +2744,16 @@ mod tests {
         };
         g.reset();
         g.page = 0;
-        // Eerst een van de extra pads, dan de rest vlak erna: één stukje, geen fouten.
-        // Het geluid komt pas als alle drie de pads gedrukt zijn.
+        // Standaard klinkt het meteen bij de eerste pad; de andere geven alleen licht.
+        press(&mut g, mates[1], 10.0);
+        assert_eq!((g.cursor, g.last_slice.map(|x| x.0)), (1, Some(0)));
+        press(&mut g, main, 10.05);
+        press(&mut g, mates[0], 10.1);
+        assert_eq!((g.cursor, g.stats.wrong), (1, 0), "de rest van het akkoord gaat niet verder en is geen fout");
+        // Ingesteld op 'als alle pads gedrukt zijn': het geluid komt pas bij de laatste.
+        g.song.as_mut().unwrap().map.chord_play = crate::song::map::ChordPlay::All;
+        g.reset();
+        g.page = 0;
         press(&mut g, mates[1], 10.0);
         press(&mut g, main, 10.05);
         assert_eq!((g.cursor, g.last_slice), (0, None), "nog niet alle pads: nog geen geluid");
