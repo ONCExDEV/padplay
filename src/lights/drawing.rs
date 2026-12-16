@@ -174,10 +174,12 @@ pub struct Drawing {
     pub frames: Vec<DrawFrame>,
     /// Zacht overlopen van het ene beeldje naar het volgende.
     pub smooth: bool,
-    /// Vanaf de pad: de tekening schuift mee, zodat het ankerpunt op de ingedrukte pad komt.
+    /// Vanaf de pad: de hele tekening (ook de rand) schuift mee, zodat het ankerpunt op de
+    /// ingedrukte pad komt.
     pub follow_pad: bool,
-    /// Ankerpunt (kolom, rij van boven) voor `follow_pad`.
-    pub anchor: (u8, u8),
+    /// Ankerpunt (kolom, rij van boven) voor `follow_pad`. Mag ook een randknop zijn: rij -1 is de
+    /// bovenrij, kolom 8 de rechterkolom.
+    pub anchor: (i8, i8),
     /// Met `follow_pad`: spiegel de tekening naar de kant waar ruimte is als er anders een deel
     /// (zoals de staart) buiten de Launchpad valt. Links getekend, rechts gedrukt: het effect loopt
     /// dan naar links in plaats van over de rand te verdwijnen.
@@ -217,17 +219,23 @@ impl Drawing {
         Self { follow_pad: true, fit_space: false, ..Self::new(name) }
     }
 
-    /// Brandt er ergens in de tekening een pad van de 8×8 (de rand telt niet)?
-    pub fn has_grid(&self) -> bool {
-        self.frames.iter().any(|f| f.cells.iter().any(|c| !c.is_off()))
+    /// Brandt er ergens in de tekening iets (pads, randknoppen of logo)?
+    pub fn has_light(&self) -> bool {
+        self.frames.iter().any(|f| !f.is_empty())
     }
 
-    /// Een goed startpunt voor "vanaf de pad": in het eerste beeldje waar iets brandt, de pad die
-    /// het dichtst bij het midden van dat beeldje ligt (bij één pad: die pad). `None` als de 8×8
-    /// nergens brandt.
-    pub fn guess_anchor(&self) -> Option<(u8, u8)> {
-        let f = self.frames.iter().find(|f| f.cells.iter().any(|c| !c.is_off()))?;
-        let lit: Vec<(i32, i32)> = (0..64).filter(|&i| f.cells.get(i).is_some_and(|c| !c.is_off())).map(|i| (i as i32 % 8, i as i32 / 8)).collect();
+    /// Brandt het startpunt ergens in de tekening?
+    pub fn anchor_lit(&self) -> bool {
+        let (c, r) = (i32::from(self.anchor.0), i32::from(self.anchor.1));
+        self.frames.iter().any(|f| !f.get_at(c, r).is_off())
+    }
+
+    /// Een goed startpunt voor "vanaf de pad": in het eerste beeldje waar iets brandt, de pad of
+    /// randknop die het dichtst bij het midden van dat beeldje ligt (bij één: die). `None` als
+    /// er nergens iets brandt.
+    pub fn guess_anchor(&self) -> Option<(i8, i8)> {
+        let f = self.frames.iter().find(|f| !f.is_empty())?;
+        let lit: Vec<(i32, i32)> = lit_cells(f).collect();
         let n = lit.len() as f32;
         let (mx, my) = (lit.iter().map(|p| p.0 as f32).sum::<f32>() / n, lit.iter().map(|p| p.1 as f32).sum::<f32>() / n);
         let best = lit.iter().min_by(|a, b| {
@@ -235,11 +243,10 @@ impl Drawing {
             let db = (b.0 as f32 - mx).powi(2) + (b.1 as f32 - my).powi(2);
             da.total_cmp(&db)
         })?;
-        Some((best.0 as u8, best.1 as u8))
+        Some((best.0 as i8, best.1 as i8))
     }
 
-    /// Laat de tekening ook randknoppen of het logo branden? De rand staat altijd op zijn vaste
-    /// plek, ook als de pads met de ingedrukte pad meeschuiven.
+    /// Zijn er randknoppen of het logo getekend?
     pub fn has_edge(&self) -> bool {
         self.frames.iter().any(DrawFrame::has_edge)
     }
@@ -268,14 +275,10 @@ impl Drawing {
     /// Hoe ver de tekening (alle beeldjes samen) vanaf het ankerpunt reikt: (links, rechts, boven,
     /// onder) in pads. `None` als alles uit is.
     pub fn reach(&self) -> Option<(i32, i32, i32, i32)> {
-        let (ac, ar) = (self.anchor.0 as i32, self.anchor.1 as i32);
+        let (ac, ar) = (i32::from(self.anchor.0), i32::from(self.anchor.1));
         let mut out: Option<(i32, i32, i32, i32)> = None;
         for f in &self.frames {
-            for (i, cell) in f.cells.iter().enumerate().take(64) {
-                if cell.is_off() {
-                    continue;
-                }
-                let (c, r) = (i as i32 % 8, i as i32 / 8);
+            for (c, r) in lit_cells(f) {
                 let o = out.get_or_insert((0, 0, 0, 0));
                 o.0 = o.0.max(ac - c);
                 o.1 = o.1.max(c - ac);
@@ -296,10 +299,10 @@ impl Drawing {
         let Some((l, r, u, d)) = self.reach() else { return (false, false) };
         let lost = |near: i32, far: i32, before: i32, after: i32| (near - before).max(0) + (far - after).max(0);
         let (oc, or) = (origin.0.round().clamp(0.0, 7.0) as i32, origin.1.round().clamp(0.0, 7.0) as i32);
-        // Zoals getekend moet `l` links van de pad passen (oc pads) en `r` rechts (7 - oc); gespiegeld
-        // wisselen ze van kant.
-        let flip_h = lost(r, l, oc, 7 - oc) < lost(l, r, oc, 7 - oc);
-        let flip_v = lost(d, u, or, 7 - or) < lost(u, d, or, 7 - or);
+        // Zoals getekend moet `l` links van de pad passen (oc pads) en `r` rechts (8 - oc, met de
+        // rechterkolom); gespiegeld wisselen ze van kant. Boven is ook de bovenrij er nog.
+        let flip_h = lost(r, l, oc, 8 - oc) < lost(l, r, oc, 8 - oc);
+        let flip_v = lost(d, u, or + 1, 7 - or) < lost(u, d, or + 1, 7 - or);
         (flip_h, flip_v)
     }
 
@@ -341,23 +344,8 @@ impl Drawing {
     /// tekening die een lampje veranderde winnen (ook als ze het uitzette).
     pub fn last_change(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Option<f64> {
         let (i, _) = self.frame_at(secs)?;
-        let (mut c, mut r) = (col.round() as i32, row.round() as i32);
-        let edge = edge_slot_at(c, r);
-        if edge.is_none() && self.follow_pad {
-            let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
-            if flip.0 {
-                dc = -dc;
-            }
-            if flip.1 {
-                dr = -dr;
-            }
-            c = self.anchor.0 as i32 + dc;
-            r = self.anchor.1 as i32 + dr;
-        }
-        let value = |f: &DrawFrame| match edge {
-            Some(s) => f.edge_get(s),
-            None => f.get(c, r),
-        };
+        let (c, r) = self.source(col, row, origin, flip);
+        let value = |f: &DrawFrame| f.get_at(c, r);
         let mut at = 0.0;
         let mut last: Option<f64> = None;
         let mut prev: Option<Rgb> = None;
@@ -379,33 +367,50 @@ impl Drawing {
     /// Als `color`, met de spiegeling uit `flip_for` (eenmaal per druk berekend).
     pub fn color_flipped(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Rgb {
         let Some((i, k)) = self.frame_at(secs) else { return Rgb::BLACK };
-        let (mut c, mut r) = (col.round() as i32, row.round() as i32);
-        // Randknoppen op hun vaste plek (ook bij tekeningen die met de pad meeschuiven).
-        if let Some(s) = edge_slot_at(c, r) {
-            let now = self.frames[i].edge_get(s);
-            if !self.smooth || i + 1 >= self.frames.len() {
-                return now;
-            }
-            return now.lerp(self.frames[i + 1].edge_get(s), k);
-        }
-        if self.follow_pad {
-            // Afstand tot de ingedrukte pad, eventueel gespiegeld, vanaf het ankerpunt.
-            let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
-            if flip.0 {
-                dc = -dc;
-            }
-            if flip.1 {
-                dr = -dr;
-            }
-            c = self.anchor.0 as i32 + dc;
-            r = self.anchor.1 as i32 + dr;
-        }
-        let now = self.frames[i].get(c, r);
+        let (c, r) = self.source(col, row, origin, flip);
+        let now = self.frames[i].get_at(c, r);
         if !self.smooth || i + 1 >= self.frames.len() {
             return now;
         }
-        now.lerp(self.frames[i + 1].get(c, r), k)
+        now.lerp(self.frames[i + 1].get_at(c, r), k)
     }
+
+    /// Welke cel van de tekening op lampje (`col`, `row`) komt: op een vaste plek dezelfde cel;
+    /// vanaf de pad de cel op dezelfde afstand van het startpunt als dit lampje van de
+    /// ingedrukte pad (eventueel gespiegeld). Pads, randknoppen en logo schuiven samen mee, dus
+    /// een lijn die op een randknop begint blijft één lijn.
+    fn source(&self, col: f32, row: f32, origin: (f32, f32), flip: (bool, bool)) -> (i32, i32) {
+        let (c, r) = (col.round() as i32, row.round() as i32);
+        if !self.follow_pad {
+            return (c, r);
+        }
+        let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
+        if flip.0 {
+            dc = -dc;
+        }
+        if flip.1 {
+            dr = -dr;
+        }
+        (i32::from(self.anchor.0) + dc, i32::from(self.anchor.1) + dr)
+    }
+
+    /// Kan deze tekening randknoppen of het logo laten branden? Vaste plek: als ze getekend zijn.
+    /// Vanaf de pad: altijd als er iets brandt, want de tekening kan over de rand doorlopen.
+    pub fn may_light_edges(&self) -> bool {
+        if self.follow_pad { self.has_light() } else { self.has_edge() }
+    }
+}
+
+/// Alle brandende cellen van een beeldje als (kolom, rij van boven): de 8×8 en de randknoppen
+/// (rij -1 = bovenrij, kolom 8 = rechterkolom, (8, -1) = logo).
+fn lit_cells(f: &DrawFrame) -> impl Iterator<Item = (i32, i32)> + '_ {
+    let grid = (0..64usize).filter(|&i| f.cells.get(i).is_some_and(|c| !c.is_off())).map(|i| (i as i32 % 8, i as i32 / 8));
+    let edges = f.edge.iter().enumerate().filter(|(_, c)| !c.is_off()).filter_map(|(s, _)| {
+        let pad = *super::edge::all().get(s)?;
+        let (c, r) = super::pos(pad);
+        Some((c.round() as i32, r.round() as i32))
+    });
+    grid.chain(edges)
 }
 
 fn new_id() -> u32 {
@@ -538,15 +543,35 @@ mod tests {
         d.frames[0].set_at(8, -1, Rgb::BLACK);
         assert!(!d.has_edge());
         assert!(!serde_json::to_string(&d.frames[0]).unwrap().contains("edge"));
-        // Meeschuivende tekeningen: de rand blijft op zijn vaste plek, de pads schuiven mee.
-        d.frames[0].set_at(0, -1, Rgb::RED);
-        d.frames[0].set(0, 7, Rgb::BLUE);
-        d.follow_pad = true;
-        d.anchor = (0, 7);
-        assert!(d.has_edge());
-        assert_eq!(d.color(0.0, -1.0, 0.0, (5.0, 5.0)), Rgb::RED, "randknop op zijn plek");
-        assert_eq!(d.color(5.0, 5.0, 0.0, (5.0, 5.0)), Rgb::BLUE, "de pad schuift mee");
-        assert!(d.color(0.0, 7.0, 0.0, (5.0, 5.0)).is_off());
+    }
+
+    #[test]
+    fn a_drawing_that_starts_on_an_edge_button_moves_as_one_piece() {
+        // Een lijn die op bovenknop 4 begint en naar beneden loopt.
+        let mut d = Drawing::new_for_pad("van de rand");
+        d.frames[0].set_at(3, -1, Rgb::RED);
+        d.frames[0].set(3, 0, Rgb::RED);
+        d.frames[0].set(3, 1, Rgb::RED);
+        assert_eq!(d.guess_anchor(), Some((3, 0)), "het midden van de lijn");
+        d.anchor = (3, -1);
+        assert!(d.anchor_lit());
+        assert_eq!(d.reach(), Some((0, 0, 0, 2)));
+        // Gedrukt op (5, 4): de hele lijn begint op die pad, de randknop blijft niet achter.
+        let lit: Vec<(i32, i32)> = (-1..8).flat_map(|r| (0..9).map(move |c| (c, r))).filter(|&(c, r)| !d.color(c as f32, r as f32, 0.0, (5.0, 4.0)).is_off()).collect();
+        assert_eq!(lit, vec![(5, 4), (5, 5), (5, 6)]);
+        assert!(d.may_light_edges());
+        // Andersom: een pad die boven het startpunt getekend is, komt op een randknop.
+        let mut up = Drawing::new_for_pad("omhoog");
+        up.frames[0].set(3, 3, Rgb::BLUE);
+        up.frames[0].set(3, 2, Rgb::BLUE);
+        up.anchor = (3, 3);
+        assert!(!up.has_edge());
+        assert!(up.may_light_edges(), "kan over de rand doorlopen");
+        assert_eq!(up.color(2.0, -1.0, 0.0, (2.0, 0.0)), Rgb::BLUE, "bovenknop boven de gedrukte pad");
+        // Op een vaste plek blijft alles waar het getekend is.
+        d.follow_pad = false;
+        assert_eq!(d.color(3.0, -1.0, 0.0, (5.0, 4.0)), Rgb::RED);
+        assert!(d.color(5.0, 4.0, 0.0, (5.0, 4.0)).is_off());
     }
 
     #[test]

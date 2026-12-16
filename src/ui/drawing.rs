@@ -219,7 +219,7 @@ impl DrawEditor {
 
     /// Een bestaande tekening met iets erin heeft al een startpunt.
     fn with_anchor_state(mut self) -> Self {
-        self.anchor_manual = self.d.has_grid();
+        self.anchor_manual = self.d.has_light();
         self
     }
 
@@ -235,7 +235,7 @@ impl DrawEditor {
         self.last_cell = None;
         self.dirty = false;
         self.scroll_to_frame = true;
-        self.anchor_manual = self.d.has_grid();
+        self.anchor_manual = self.d.has_light();
         if self.tool == Tool::Anchor && !self.d.follow_pad {
             self.tool = Tool::Brush;
         }
@@ -251,8 +251,7 @@ impl DrawEditor {
         if follow {
             // Niet omdraaien: het licht begint op de pad, wat niet past valt weg.
             self.d.fit_space = false;
-            let lit = |d: &Drawing| d.frames.iter().any(|f| !f.get(d.anchor.0 as i32, d.anchor.1 as i32).is_off());
-            if !(self.anchor_manual && lit(&self.d))
+            if !(self.anchor_manual && self.d.anchor_lit())
                 && let Some(a) = self.d.guess_anchor()
             {
                 self.d.anchor = a;
@@ -385,8 +384,8 @@ impl DrawEditor {
     pub fn apply_tool(&mut self, col: i32, row: i32, erase: bool) {
         let tool = if erase { Tool::Eraser } else { self.tool };
         let on_edge = lights::drawing::edge_slot_at(col, row).is_some();
-        // De eerste pad die je tekent wordt het startpunt (tot je het zelf kiest).
-        let first = !on_edge && self.d.follow_pad && !self.anchor_manual && !self.d.has_grid();
+        // De eerste pad of randknop die je tekent wordt het startpunt (tot je het zelf kiest).
+        let first = self.d.follow_pad && !self.anchor_manual && !self.d.has_light();
         match tool {
             Tool::Brush | Tool::Eraser => {
                 let c = if tool == Tool::Brush { self.color_at(col, row) } else { Rgb::BLACK };
@@ -419,16 +418,15 @@ impl DrawEditor {
                     self.tool = Tool::Brush;
                 }
             }
-            Tool::Anchor if on_edge => {}
             Tool::Anchor => {
                 self.snapshot();
-                self.d.anchor = (col.clamp(0, 7) as u8, row.clamp(0, 7) as u8);
+                self.d.anchor = (col.clamp(-1, 8) as i8, row.clamp(-1, 8) as i8);
                 self.d.follow_pad = true;
                 self.anchor_manual = true;
             }
         }
-        if first && matches!(tool, Tool::Brush | Tool::Fill) && self.d.has_grid() {
-            self.d.anchor = (col.clamp(0, 7) as u8, row.clamp(0, 7) as u8);
+        if first && matches!(tool, Tool::Brush | Tool::Fill) && self.d.has_light() {
+            self.d.anchor = (col.clamp(-1, 8) as i8, row.clamp(-1, 8) as i8);
         }
     }
 
@@ -739,8 +737,9 @@ impl App {
         d.follow_pad = follow;
         if follow {
             d.fit_space = false;
-            let lit = d.frames.iter().any(|f| !f.get(d.anchor.0 as i32, d.anchor.1 as i32).is_off());
-            if !lit && let Some(a) = d.guess_anchor() {
+            if !d.anchor_lit()
+                && let Some(a) = d.guess_anchor()
+            {
                 d.anchor = a;
             }
         }
@@ -1429,12 +1428,12 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
                 full
             };
             p.rect_filled(rr, CornerRadius::same(6), fill);
-            if hover == Some((c, r)) && d.playing.is_none() && !(edge.is_some() && d.tool == Tool::Anchor) {
+            if hover == Some((c, r)) && d.playing.is_none() {
                 p.rect_stroke(rr, CornerRadius::same(6), Stroke::new(2.0, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
             }
         }
     }
-    if d.d.follow_pad && (d.d.has_grid() || d.anchor_manual) {
+    if d.d.follow_pad && (d.d.has_light() || d.anchor_manual) {
         // Startpunt: deze plek komt op de pad die je indrukt.
         let (ac, ar) = d.d.anchor;
         let o = inner.min + Vec2::new((ac as f32 + 0.5) * cell, (ar as f32 + 1.5) * cell);
@@ -1442,8 +1441,8 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
         p.circle_stroke(o, cell * 0.36, Stroke::new(1.5, Color32::WHITE));
         p.circle_filled(o, 3.5, Color32::WHITE);
     }
-    if d.d.follow_pad && !d.d.has_grid() && !d.anchor_manual && d.playing.is_none() {
-        let msg = "De eerste pad die je tekent wordt het startpunt";
+    if d.d.follow_pad && !d.d.has_light() && !d.anchor_manual && d.playing.is_none() {
+        let msg = "Waar je begint met tekenen, is het startpunt";
         p.text(egui::pos2(inner.left() + 4.0 * cell, inner.top() + 4.5 * cell), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(12.5), Color32::from_white_alpha(150));
     }
     if d.playing.is_some() {
@@ -1792,17 +1791,16 @@ fn drawing_options(ui: &mut egui::Ui, d: &mut DrawEditor, edge_target: bool) {
         }
         ui.add_space(4.0);
         if d.d.follow_pad {
-            let (c, r) = d.d.anchor;
-            let start = super::pad_view::pad_name(Pad::grid(c, r));
+            let start = cell_name(d.d.anchor);
             ui.label(theme::small_label(format!(
-                "Startpunt: pad {start} (de witte cirkel). Die plek komt op de pad die je indrukt; wat erboven getekend is, komt boven die pad. Wat buiten de Launchpad valt, zie je niet."
+                "Startpunt: {start} (de witte cirkel). Die plek komt op de pad die je indrukt en de hele tekening, ook de randknoppen, schuift mee. Wat buiten de Launchpad valt, zie je niet."
             )));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                if theme::pill(ui, "Startpunt kiezen", d.tool == Tool::Anchor).on_hover_text("Klik daarna op het canvas op de pad waar het licht begint (A)").clicked() {
+                if theme::pill(ui, "Startpunt kiezen", d.tool == Tool::Anchor).on_hover_text("Klik daarna op het canvas op de pad of randknop waar het licht begint (A)").clicked() {
                     d.tool = Tool::Anchor;
                 }
-                ui.add_enabled_ui(d.d.has_grid(), |ui| {
+                ui.add_enabled_ui(d.d.has_light(), |ui| {
                     if theme::pill(ui, "Automatisch", false).on_hover_text("Het midden van het eerste beeldje waar iets brandt").clicked()
                         && let Some(a) = d.d.guess_anchor()
                         && a != d.d.anchor
@@ -1828,9 +1826,10 @@ fn drawing_options(ui: &mut egui::Ui, d: &mut DrawEditor, edge_target: bool) {
             ui.add_space(6.0);
             start_preview(ui, d);
         } else {
-            ui.label(theme::small_label("Handig voor een vast plaatje, zoals een hart in het midden of een rand die oplicht."));
+            ui.label(theme::small_label(
+                "Handig voor een vast plaatje, zoals een hart in het midden of een rand die oplicht. Alles, ook de knoppen boven en rechts en het logo, blijft waar je het getekend hebt.",
+            ));
         }
-        ui.label(theme::small_label("De knoppen boven en rechts en het logo blijven altijd op hun eigen plek."));
         ui.add_space(10.0);
     }
     ui.label(theme::overline("Afspelen"));
@@ -1845,23 +1844,33 @@ fn drawing_options(ui: &mut egui::Ui, d: &mut DrawEditor, edge_target: bool) {
     ui.label(theme::small_label("Herhalen, blijven (zolang je vasthoudt of tot de volgende), helderheid en kleurenpalet stel je daarna in de Studio in, bij de laag van de pad."));
 }
 
+/// Naam van een plek op het canvas: een pad ("D8"), een randknop of het logo.
+fn cell_name((c, r): (i8, i8)) -> String {
+    match (c, r) {
+        (8, -1) => "het logo".into(),
+        (0..=7, -1) => format!("bovenknop {}", c + 1),
+        (8, 0..=7) => format!("rechterknop {}", r + 1),
+        _ => format!("pad {}", super::pad_view::pad_name(Pad::grid(c.clamp(0, 7) as u8, r.clamp(0, 7) as u8))),
+    }
+}
+
 /// Klein voorbeeld: klik op een pad en zie waar de tekening dan komt (het volste beeldje).
 fn start_preview(ui: &mut egui::Ui, d: &DrawEditor) {
     let id = ui.scope_id().with("drawer_try_pad");
     let mut at: (u8, u8) = ui.data(|m| m.get_temp(id)).unwrap_or((5, 2));
     ui.horizontal(|ui| {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(150.0), Sense::click());
-        let cell = rect.width() / 8.0;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(160.0), Sense::click());
+        let cell = rect.width() / 9.0;
         if resp.clicked()
             && let Some(q) = resp.interact_pointer_pos()
         {
-            at = (((q.x - rect.left()) / cell).clamp(0.0, 7.0) as u8, ((q.y - rect.top()) / cell).clamp(0.0, 7.0) as u8);
+            at = (((q.x - rect.left()) / cell).clamp(0.0, 7.0) as u8, ((q.y - rect.top()) / cell - 1.0).clamp(0.0, 7.0) as u8);
             ui.data_mut(|m| m.insert_temp(id, at));
         }
         // Het beeldje met de meeste lichten, op het moment dat het begint.
         let (mut best, mut t, mut acc) = ((0usize, 0usize), 0.0, 0.0);
         for f in &d.d.frames {
-            let lit = f.cells.iter().filter(|c| !c.is_off()).count();
+            let lit = f.cells.iter().chain(&f.edge).filter(|c| !c.is_off()).count();
             if lit >= best.0 {
                 best = (lit, 0);
                 t = acc;
@@ -1871,14 +1880,14 @@ fn start_preview(ui: &mut egui::Ui, d: &DrawEditor) {
         let origin = (f32::from(at.0), f32::from(at.1));
         let flip = d.d.flip_for(origin);
         let mut f = DrawFrame::default();
-        for r in 0..8 {
-            for c in 0..8 {
-                f.set(c, r, d.d.color_flipped(c as f32, r as f32, t + 1e-4, origin, flip));
+        for r in -1..8 {
+            for c in 0..9 {
+                f.set_at(c, r, d.d.color_flipped(c as f32, r as f32, t + 1e-4, origin, flip));
             }
         }
         let p = ui.painter();
-        paint_frame(p, rect, &f, 2.0, false);
-        let pr = Rect::from_min_size(rect.min + Vec2::new(f32::from(at.0) * cell, f32::from(at.1) * cell), Vec2::splat(cell)).shrink(0.5);
+        paint_frame(p, rect, &f, 2.0, true);
+        let pr = Rect::from_min_size(rect.min + Vec2::new(f32::from(at.0) * cell, (f32::from(at.1) + 1.0) * cell), Vec2::splat(cell)).shrink(0.5);
         p.rect_stroke(pr, CornerRadius::same(3), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
         ui.vertical(|ui| {
             ui.label(theme::small_label("Probeer het"));
@@ -1945,6 +1954,30 @@ mod tests {
         // Een nieuw beeldje: alleen dat is gekozen.
         d.add_frame(false);
         assert_eq!(d.chosen(), vec![d.frame]);
+    }
+
+    #[test]
+    fn a_line_started_on_an_edge_button_starts_there() {
+        let mut e = DrawEditor::new(Drawing::new_for_pad("van boven"), vec![], 0, None);
+        e.color = Rgb::RED;
+        // Op bovenknop 4 beginnen en naar beneden slepen.
+        e.stroke_to(3, -1, false);
+        e.stroke_to(3, 2, false);
+        e.end_stroke();
+        assert_eq!(e.d.anchor, (3, -1), "de randknop is het startpunt");
+        assert_eq!(e.cur().get(3, 1), Rgb::RED);
+        assert_eq!(cell_name(e.d.anchor), "bovenknop 4");
+        // Gedrukt op (6, 3): de lijn loopt van die pad naar beneden, niets erboven.
+        let d = &e.d;
+        assert!(!d.color(6.0, 3.0, 0.0, (6.0, 3.0)).is_off());
+        assert!(!d.color(6.0, 6.0, 0.0, (6.0, 3.0)).is_off());
+        assert!(d.color(6.0, 2.0, 0.0, (6.0, 3.0)).is_off());
+        assert!(d.color(3.0, -1.0, 0.0, (6.0, 3.0)).is_off(), "de randknop blijft niet achter");
+        // Met Startpunt kiezen kan het ook het logo of een rechterknop zijn.
+        e.tool = Tool::Anchor;
+        e.apply_tool(8, 2, false);
+        assert_eq!(e.d.anchor, (8, 2));
+        assert_eq!(cell_name(e.d.anchor), "rechterknop 3");
     }
 
     #[test]

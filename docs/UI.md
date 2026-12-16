@@ -62,10 +62,11 @@ Openen: het potlood bij Presets, het kaartje "Nieuwe tekening" bij Mijn tekening
 
 ### Waar begint het licht? (tabblad Tekening, en in de Studio bij een tekening-laag)
 - **Vanaf de pad die je indrukt** (standaard voor nieuwe tekeningen): het startpunt (witte cirkel) komt op de ingedrukte pad, net als bij de presets. Wat buiten de Launchpad valt, zie je niet.
-- Het startpunt is vanzelf de eerste pad die je tekent; met Startpunt kiezen (A) of Automatisch (midden van het eerste beeldje) zet je het zelf.
+- Het startpunt is vanzelf de eerste pad of randknop die je tekent; met Startpunt kiezen (A) of Automatisch (midden van het eerste beeldje) zet je het zelf. Het mag ook een randknop of het logo zijn.
 - **Omdraaien als er geen ruimte is** staat standaard uit; aan = spiegelen naar de kant waar ruimte is.
 - **Altijd op dezelfde plek**: voor een vast plaatje.
-- De randknoppen en het logo blijven altijd op hun eigen plek, ook als de pads meeschuiven.
+- De hele tekening schuift als één geheel mee, ook de randknoppen en het logo: een lijn die op een bovenknop begint, begint op de ingedrukte pad. Wat op de plek van een randknop terechtkomt, brandt op die randknop.
+- Op een vaste plek blijft alles waar het getekend is, ook de rand.
 - Het kaartje "Probeer het" laat zien waar de tekening komt bij een druk op een andere pad.
 - De keuze geldt voor de tekening op alle pads (`Drawing::follow_pad`); in de Studio past hij ook de kopie in de cover aan.
 

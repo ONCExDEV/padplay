@@ -3520,7 +3520,7 @@ impl App {
         } else {
             d.frames = super::drawing::bake_layers(layers, origin, 50);
             // Het effect begon op de gekozen pad: die plek wordt het ankerpunt.
-            d.anchor = (origin.0.round().clamp(0.0, 7.0) as u8, origin.1.round().clamp(0.0, 7.0) as u8);
+            d.anchor = (origin.0.round().clamp(0.0, 7.0) as i8, origin.1.round().clamp(0.0, 7.0) as i8);
         }
         let layer = self.editor.layer;
         self.drawer = Some(super::drawing::DrawEditor::new(d, groups, layer, None));

@@ -912,7 +912,7 @@ pub const MAX_TIMING: f32 = 10.0;
 impl LightFx {
     /// Laat deze laag de randknoppen (bovenrij, rechterkolom, logo) branden?
     pub fn lights_edges(&self) -> bool {
-        self.shape == Shape::Edge || self.spill || (self.shape == Shape::Drawing && super::drawing::get(self.drawing).is_some_and(|d| d.has_edge()))
+        self.shape == Shape::Edge || self.spill || (self.shape == Shape::Drawing && super::drawing::get(self.drawing).is_some_and(|d| d.may_light_edges()))
     }
 
     pub fn new(shape: Shape, color: Rgb) -> Self {
@@ -1374,7 +1374,7 @@ impl Instance {
 
     /// Een tekening die zelf randknoppen of het logo laat branden (ook zonder "doorlopen over de rand").
     pub fn draws_edges(&self) -> bool {
-        self.fx.shape == Shape::Edge || self.fx.spill || self.drawn.as_ref().is_some_and(|d| d.has_edge())
+        self.fx.shape == Shape::Edge || self.fx.spill || self.drawn.as_ref().is_some_and(|d| d.may_light_edges())
     }
 
     pub fn alive(&self, now: f64) -> bool {
