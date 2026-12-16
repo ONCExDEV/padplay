@@ -120,6 +120,9 @@ pub struct Config {
     pub light_favorites: Vec<LightFavorite>,
     /// Zelf getekende lichten (teken-editor).
     pub drawings: Vec<crate::lights::drawing::Drawing>,
+    /// Onlangs verwijderde tekeningen (nieuwste eerst), om terug te zetten.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawings_trash: Vec<crate::lights::drawing::Drawing>,
     /// Kleuren die de gebruiker onlangs gekozen heeft (Studio).
     pub recent_colors: Vec<crate::device::Rgb>,
     /// Hoe nieuwe indelingen gemaakt worden.
@@ -221,6 +224,7 @@ impl Default for Config {
             user_presets: Vec::new(),
             light_favorites: Vec::new(),
             drawings: Vec::new(),
+            drawings_trash: Vec::new(),
             recent_colors: Vec::new(),
             layout_style: LayoutStyle::default(),
             buttons: ButtonMap::default(),

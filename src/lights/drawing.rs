@@ -211,9 +211,37 @@ impl Drawing {
         Self { id: new_id(), name: name.into(), ..Default::default() }
     }
 
-    /// Laat de tekening ook randknoppen of het logo branden?
+    /// Een nieuwe tekening voor een pad: begint vanaf de ingedrukte pad, net als de presets.
+    /// Het startpunt wordt de eerste pad die je tekent.
+    pub fn new_for_pad(name: impl Into<String>) -> Self {
+        Self { follow_pad: true, fit_space: false, ..Self::new(name) }
+    }
+
+    /// Brandt er ergens in de tekening een pad van de 8×8 (de rand telt niet)?
+    pub fn has_grid(&self) -> bool {
+        self.frames.iter().any(|f| f.cells.iter().any(|c| !c.is_off()))
+    }
+
+    /// Een goed startpunt voor "vanaf de pad": in het eerste beeldje waar iets brandt, de pad die
+    /// het dichtst bij het midden van dat beeldje ligt (bij één pad: die pad). `None` als de 8×8
+    /// nergens brandt.
+    pub fn guess_anchor(&self) -> Option<(u8, u8)> {
+        let f = self.frames.iter().find(|f| f.cells.iter().any(|c| !c.is_off()))?;
+        let lit: Vec<(i32, i32)> = (0..64).filter(|&i| f.cells.get(i).is_some_and(|c| !c.is_off())).map(|i| (i as i32 % 8, i as i32 / 8)).collect();
+        let n = lit.len() as f32;
+        let (mx, my) = (lit.iter().map(|p| p.0 as f32).sum::<f32>() / n, lit.iter().map(|p| p.1 as f32).sum::<f32>() / n);
+        let best = lit.iter().min_by(|a, b| {
+            let da = (a.0 as f32 - mx).powi(2) + (a.1 as f32 - my).powi(2);
+            let db = (b.0 as f32 - mx).powi(2) + (b.1 as f32 - my).powi(2);
+            da.total_cmp(&db)
+        })?;
+        Some((best.0 as u8, best.1 as u8))
+    }
+
+    /// Laat de tekening ook randknoppen of het logo branden? De rand staat altijd op zijn vaste
+    /// plek, ook als de pads met de ingedrukte pad meeschuiven.
     pub fn has_edge(&self) -> bool {
-        !self.follow_pad && self.frames.iter().any(DrawFrame::has_edge)
+        self.frames.iter().any(DrawFrame::has_edge)
     }
 
     /// Hoe lang alle beeldjes samen duren (s), minstens één korte tik.
@@ -314,7 +342,7 @@ impl Drawing {
     pub fn last_change(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Option<f64> {
         let (i, _) = self.frame_at(secs)?;
         let (mut c, mut r) = (col.round() as i32, row.round() as i32);
-        let edge = if !self.follow_pad { edge_slot_at(c, r) } else { None };
+        let edge = edge_slot_at(c, r);
         if edge.is_none() && self.follow_pad {
             let (mut dc, mut dr) = (c - origin.0.round() as i32, r - origin.1.round() as i32);
             if flip.0 {
@@ -352,10 +380,8 @@ impl Drawing {
     pub fn color_flipped(&self, col: f32, row: f32, secs: f64, origin: (f32, f32), flip: (bool, bool)) -> Rgb {
         let Some((i, k)) = self.frame_at(secs) else { return Rgb::BLACK };
         let (mut c, mut r) = (col.round() as i32, row.round() as i32);
-        // Randknoppen op hun vaste plek (alleen bij tekeningen die niet meeschuiven).
-        if !self.follow_pad
-            && let Some(s) = edge_slot_at(c, r)
-        {
+        // Randknoppen op hun vaste plek (ook bij tekeningen die met de pad meeschuiven).
+        if let Some(s) = edge_slot_at(c, r) {
             let now = self.frames[i].edge_get(s);
             if !self.smooth || i + 1 >= self.frames.len() {
                 return now;
@@ -512,10 +538,47 @@ mod tests {
         d.frames[0].set_at(8, -1, Rgb::BLACK);
         assert!(!d.has_edge());
         assert!(!serde_json::to_string(&d.frames[0]).unwrap().contains("edge"));
-        // Meeschuivende tekeningen gebruiken de rand niet.
+        // Meeschuivende tekeningen: de rand blijft op zijn vaste plek, de pads schuiven mee.
         d.frames[0].set_at(0, -1, Rgb::RED);
+        d.frames[0].set(0, 7, Rgb::BLUE);
         d.follow_pad = true;
-        assert!(!d.has_edge());
+        d.anchor = (0, 7);
+        assert!(d.has_edge());
+        assert_eq!(d.color(0.0, -1.0, 0.0, (5.0, 5.0)), Rgb::RED, "randknop op zijn plek");
+        assert_eq!(d.color(5.0, 5.0, 0.0, (5.0, 5.0)), Rgb::BLUE, "de pad schuift mee");
+        assert!(d.color(0.0, 7.0, 0.0, (5.0, 5.0)).is_off());
+    }
+
+    #[test]
+    fn a_line_drawn_upward_starts_at_the_pressed_pad_and_never_shows_below_it() {
+        // Een lijn die van onder naar boven groeit: beeldje 1 alleen de onderste pad.
+        let mut d = Drawing::new_for_pad("lijn omhoog");
+        d.frames[0].set(3, 7, Rgb::GREEN);
+        for k in 1..8 {
+            let mut f = d.frames[k - 1].clone();
+            f.set(3, 7 - k as i32, Rgb::GREEN);
+            d.frames.push(f);
+        }
+        assert!(d.follow_pad && !d.fit_space, "nieuw voor een pad: vanaf de pad, niet omdraaien");
+        assert_eq!(d.guess_anchor(), Some((3, 7)), "het startpunt is waar de lijn begint");
+        d.anchor = d.guess_anchor().unwrap();
+        // Gedrukt op een pad hoog op de Launchpad (kolom 5, rij 2 van boven).
+        let origin = (5.0, 2.0);
+        let flip = d.flip_for(origin);
+        let end = d.length() - 0.01;
+        for r in 0..8 {
+            for c in 0..8 {
+                let lit = !d.color_flipped(c as f32, r as f32, end, origin, flip).is_off();
+                assert_eq!(lit, c == 5 && r <= 2, "pad ({c},{r})");
+            }
+        }
+        // Een kruis: het midden wordt het startpunt.
+        let mut x = Drawing::new_for_pad("kruis");
+        for (c, r) in [(3, 3), (2, 3), (4, 3), (3, 2), (3, 4)] {
+            x.frames[0].set(c, r, Rgb::RED);
+        }
+        assert_eq!(x.guess_anchor(), Some((3, 3)));
+        assert_eq!(Drawing::new("leeg").guess_anchor(), None);
     }
 
     #[test]

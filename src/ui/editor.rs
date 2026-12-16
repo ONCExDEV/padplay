@@ -54,6 +54,8 @@ impl StudioTab {
 enum PresetFilter {
     #[default]
     All,
+    /// Zelf getekende lichten.
+    Drawings,
     Mine,
     Favorites,
     /// Lichtclips uit de geïmporteerde projecten (als tekeningen op hun eigen plek).
@@ -1347,6 +1349,17 @@ fn paint_color_strip(p: &egui::Painter, rect: Rect, colors: &[Rgb]) {
         let r = Rect::from_min_size(Pos2::new(strip.left() + i as f32 * w, strip.top()), Vec2::new(w, h));
         p.rect_filled(r, CornerRadius::ZERO, theme::led(*c));
     }
+}
+
+/// Een kaartje in de presetlijst.
+struct Card {
+    name: String,
+    layers: Vec<LightFx>,
+    /// Een eigen preset (te verwijderen).
+    mine: bool,
+    order: LayerOrder,
+    /// Een eigen tekening (te verwijderen naar Onlangs verwijderd).
+    drawing: Option<u32>,
 }
 
 /// Wat er gesleept wordt: een lichtpreset (een of meer lagen, met de padkleur waarmee hij gemaakt is).
@@ -2682,6 +2695,7 @@ impl App {
         let mut favorite = None;
         let mut open_designer = false;
         let mut open_drawer = false;
+        let mut drawing_place: Option<(u32, bool)> = None;
         let (mut copy, mut paste) = (false, false);
         let mut press_act: Option<PressAct> = None;
         let has_clip = self.editor.clip.is_some();
@@ -3094,6 +3108,24 @@ impl App {
                         return;
                     }
                     if fx.shape == Shape::Drawing {
+                        if let Some(dr) = lights::drawing::get(fx.drawing) {
+                            ui.label(theme::overline("Waar begint het licht?"));
+                            if let Some(i) = theme::segmented(
+                                ui,
+                                &["Vanaf de pad", "Altijd op dezelfde plek"],
+                                usize::from(!dr.follow_pad),
+                                &["Net als de presets: de tekening begint op de pad die je indrukt", "De tekening staat altijd waar ze getekend is, welke pad je ook indrukt"],
+                            ) {
+                                drawing_place = Some((fx.drawing, i == 0));
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(theme::small_label("Geldt voor deze tekening op alle pads."));
+                                if ui.small_button(theme::icon_text(icon::EDIT, "Bewerken")).on_hover_text("De tekening openen in de teken-editor (startpunt, beeldjes, kleuren)").clicked() {
+                                    open_drawer = true;
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
                         ui.label(theme::overline("Kleuren van de tekening"));
                         let mode = if fx.drawing_recolor {
                             2
@@ -3403,6 +3435,10 @@ impl App {
         if open_drawer {
             self.open_drawer_for_selection();
         }
+        if let Some((id, follow)) = drawing_place {
+            self.set_drawing_follow(id, follow);
+            preview = true;
+        }
         if let Some(c) = remember_color {
             self.cfg.recent_colors.retain(|x| *x != c);
             self.cfg.recent_colors.insert(0, c);
@@ -3557,6 +3593,7 @@ impl App {
         let filter_name = |f: PresetFilter| -> String {
             match f {
                 PresetFilter::All => "Alle presets".into(),
+                PresetFilter::Drawings => "Mijn tekeningen".into(),
                 PresetFilter::Mine => "Mijn presets".into(),
                 PresetFilter::Favorites => "Favorieten".into(),
                 PresetFilter::Projects => "Uit projecten".into(),
@@ -3568,7 +3605,7 @@ impl App {
         let (mut open_designer, mut open_drawer) = (false, false);
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("preset_filter").width(ui.available_width() - 64.0).selected_text(filter_name(filter)).show_ui(ui, |ui| {
-                for f in [PresetFilter::All, PresetFilter::Mine, PresetFilter::Favorites, PresetFilter::Projects, PresetFilter::Edge] {
+                for f in [PresetFilter::All, PresetFilter::Drawings, PresetFilter::Mine, PresetFilter::Favorites, PresetFilter::Projects, PresetFilter::Edge] {
                     ui.selectable_value(&mut filter, f, filter_name(f));
                 }
                 ui.separator();
@@ -3579,7 +3616,7 @@ impl App {
             if theme::icon_button_sized(ui, icon::PALETTE, "Licht-ontwerper: eigen preset met meerdere kleuren, timing en meer", 26.0, false).clicked() {
                 open_designer = true;
             }
-            if theme::icon_button_sized(ui, icon::EDIT, "Licht tekenen, beeldje voor beeldje", 26.0, false).clicked() {
+            if theme::icon_button_sized(ui, icon::EDIT, "Licht tekenen: de tekening van de gekozen laag bewerken, of een nieuwe maken", 26.0, false).clicked() {
                 open_drawer = true;
             }
         });
@@ -3648,36 +3685,38 @@ impl App {
             return;
         }
         let spill = self.game.song.as_ref().is_some_and(|s| s.map.edge.spill);
-        let mut cards = Vec::new();
+        // Kaartjes per groep, elk met een kop: eigen tekeningen, eigen presets, dan de soorten.
+        let mut sections: Vec<(String, Vec<Card>, bool)> = Vec::new();
+        let card = |name: &str, layers: Vec<LightFx>| Card { name: name.to_string(), layers, mine: false, order: LayerOrder::Together, drawing: None };
         if filter == PresetFilter::Favorites {
-            for f in &self.cfg.light_favorites {
-                if f.name.to_lowercase().contains(&q) {
-                    cards.push((f.name.clone(), f.layers.clone(), false, f.order));
-                }
+            let list = self.cfg.light_favorites.iter().filter(|f| f.name.to_lowercase().contains(&q)).map(|f| Card { order: f.order, ..card(&f.name, f.layers.clone()) }).collect();
+            sections.push(("Favorieten".into(), list, false));
+        }
+        if matches!(filter, PresetFilter::All | PresetFilter::Drawings) {
+            let list: Vec<Card> = self
+                .cfg
+                .drawings
+                .iter()
+                .filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || "tekening".contains(&q))
+                .map(|d| Card { drawing: Some(d.id), ..card(&d.name, vec![LightFx::drawn(d.id)]) })
+                .collect();
+            // Bij Alle presets alleen als er iets is (of als je zoekt op tekening).
+            if filter == PresetFilter::Drawings || !list.is_empty() || (q.is_empty() && self.cfg.drawings.is_empty()) {
+                sections.push(("Mijn tekeningen".into(), list, q.is_empty()));
             }
         }
         if matches!(filter, PresetFilter::All | PresetFilter::Mine) {
-            for u in &self.cfg.user_presets {
-                if q.is_empty() || u.name.to_lowercase().contains(&q) {
-                    cards.push((u.name.clone(), vec![u.fx], true, LayerOrder::Together));
-                }
-            }
-            // Eigen tekeningen (verwijderen gaat in de teken-editor).
-            for d in &self.cfg.drawings {
-                if q.is_empty() || d.name.to_lowercase().contains(&q) || "tekening".contains(&q) {
-                    cards.push((d.name.clone(), vec![LightFx::drawn(d.id)], false, LayerOrder::Together));
-                }
+            let list: Vec<Card> = self.cfg.user_presets.iter().filter(|u| q.is_empty() || u.name.to_lowercase().contains(&q)).map(|u| Card { mine: true, ..card(&u.name, vec![u.fx]) }).collect();
+            if filter == PresetFilter::Mine || !list.is_empty() {
+                sections.push(("Mijn presets".into(), list, false));
             }
         }
         let mut loading_projects = false;
         if filter == PresetFilter::Projects {
             match project_light_names(&mut self.editor.project_lights) {
                 Some(list) => {
-                    for (name, id) in list {
-                        if q.is_empty() || name.to_lowercase().contains(&q) {
-                            cards.push((name, vec![LightFx::drawn(id)], false, LayerOrder::Together));
-                        }
-                    }
+                    let list = list.into_iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(name, id)| card(&name, vec![LightFx::drawn(id)])).collect();
+                    sections.push(("Uit projecten".into(), list, false));
                 }
                 None => {
                     loading_projects = true;
@@ -3686,32 +3725,44 @@ impl App {
             }
         }
         if matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
-            for p in presets::all() {
-                if let PresetFilter::Cat(c) = filter
-                    && p.category != c
+            for c in Category::ALL {
+                if let PresetFilter::Cat(only) = filter
+                    && only != c
                 {
                     continue;
                 }
-                let corner_search = matches!(p.fx.shape, Shape::CornerSweep | Shape::CornerReturn) && "hoeksweep".contains(&q);
-                if !q.is_empty() && !corner_search && !p.name.to_lowercase().contains(&q) && !p.fx.shape.name().to_lowercase().contains(&q) && !p.category.name().to_lowercase().contains(&q) {
-                    continue;
+                let list: Vec<Card> = presets::all()
+                    .iter()
+                    .filter(|p| p.category == c)
+                    .filter(|p| {
+                        let corner_search = matches!(p.fx.shape, Shape::CornerSweep | Shape::CornerReturn) && "hoeksweep".contains(&q);
+                        q.is_empty() || corner_search || p.name.to_lowercase().contains(&q) || p.fx.shape.name().to_lowercase().contains(&q) || p.category.name().to_lowercase().contains(&q)
+                    })
+                    .map(|p| card(&p.name, p.apply_all(pad_color)))
+                    .collect();
+                if !list.is_empty() {
+                    sections.push((c.name().to_string(), list, false));
                 }
-                cards.push((p.name.to_string(), p.apply_all(pad_color), false, LayerOrder::Together));
             }
         }
-        if cards.is_empty() {
+        // Eén soort: de kop is al de keuzelijst.
+        let headers = sections.len() > 1;
+        let empty = sections.iter().all(|(_, list, new)| list.is_empty() && !new);
+        if empty {
             ui.add_space(20.0);
             ui.label(theme::dim(match filter {
                 PresetFilter::Projects if loading_projects => "Lichten uit je geïmporteerde projecten worden gelezen…",
                 PresetFilter::Projects if q.is_empty() => "Nog geen lichten: importeer eerst een project bij Projecten.",
                 PresetFilter::Favorites if q.is_empty() => "Bewaar een effect met het hartje of via het rechtermuisknopmenu van een preset.",
-                PresetFilter::Mine if q.is_empty() => "Nog geen eigen presets",
+                PresetFilter::Mine if q.is_empty() => "Nog geen eigen presets. Bewaar een effect bij Eigen preset in de Studio.",
                 _ => "Niets gevonden",
             }));
             return;
         }
         let mut apply = None;
         let mut delete: Option<String> = None;
+        let mut trash_drawing: Option<u32> = None;
+        let mut new_drawing = false;
         let mut favorite = None;
         let mut edit_designer: Option<(String, LightFx, bool)> = None;
         let mut edit_drawer: Option<(String, Vec<LightFx>)> = None;
@@ -3722,79 +3773,146 @@ impl App {
         let card_w = if w > 520.0 { 112.0 } else { 100.0 };
         let per_row = ((w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
         let card_w = ((w - 8.0 * (per_row as f32 - 1.0)) / per_row as f32).floor() - 1.0;
-        let rows: Vec<_> = cards.chunks(per_row).collect();
-        egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]).show_rows(ui, card_w + 18.0 + 8.0, rows.len(), |ui, range| {
-            for chunk in &rows[range] {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    for (name, layers, mine, order) in chunk.iter() {
-                        let selected =
-                            if filter == PresetFilter::Favorites { current == layers && current_order == *order } else { current.get(self.editor.layer).is_some_and(|c| layers.first() == Some(c)) };
-                        let r = preset_card(ui, name, (layers, *order), (origin, spill), now, selected, card_w);
-                        let r = if filter == PresetFilter::Favorites {
-                            let settings = layers.iter().map(|fx| format!("{} · {}× · {} s wachttijd", fx.color.to_hex(), fmt_num(fx.speed), fmt_num(fx.delay))).collect::<Vec<_>>().join("\n");
-                            r.on_hover_text(format!("{settings}\nSleep tussen lichtlagen om de favoriet toe te voegen."))
-                        } else {
-                            r
-                        };
-                        let payload = || PresetDrag { layers: layers.clone(), base, paint: paints && filter != PresetFilter::Favorites, order: (filter == PresetFilter::Favorites).then_some(*order) };
-                        if r.clicked() {
-                            apply = Some(payload());
-                        }
-                        r.dnd_set_drag_payload(payload());
-                        if r.dragged()
-                            && let Some(pos) = ui.ctx().pointer_interact_pos()
-                        {
-                            // Zwevend voorbeeldje onder de muis.
-                            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("preset_drag"));
-                            let painter = ui.ctx().layer_painter(layer);
-                            let rect = Rect::from_center_size(pos + Vec2::new(30.0, 30.0), Vec2::splat(52.0));
-                            painter.add(egui::epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(50) }.as_shape(rect, CornerRadius::same(10)));
-                            paint_preview_full(&painter, rect.shrink(4.0), (layers, *order), (origin, spill), now, 1);
-                        }
-                        r.context_menu(|ui| {
-                            let drawn = layers.iter().all(|f| f.shape == Shape::Drawing);
-                            if !drawn
-                                && let Some(first) = layers.first()
-                                && ui
-                                    .button(theme::icon_text(icon::PALETTE, "Bewerken in de licht-ontwerper"))
-                                    .on_hover_text(if layers.len() > 1 {
-                                        "Alle instellingen van de eerste laag; bewaren als eigen preset"
-                                    } else {
-                                        "Alle instellingen van dit effect; bewaren als eigen preset"
-                                    })
-                                    .clicked()
-                            {
-                                edit_designer = Some((name.clone(), *first, *mine));
-                                ui.close();
-                            }
-                            let label = if drawn { "Bewerken in de teken-editor" } else { "Uit elkaar halen in de teken-editor" };
-                            if ui.button(theme::icon_text(icon::EDIT, label)).on_hover_text("Elk beeldje en elke pad apart aanpassen; bewaren als eigen tekening").clicked() {
-                                edit_drawer = Some((name.clone(), layers.clone()));
-                                ui.close();
-                            }
-                            let colors = layers_colors(layers);
-                            if !colors.is_empty()
-                                && ui.button(theme::icon_text(icon::COPY, "Kleuren kopiëren")).on_hover_text("Alleen de kleuren, niet het effect: zet ze daarna bij Kleuren op een pad").clicked()
-                            {
-                                copy_colors = Some(colors);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if light_favorite_button(ui, self.cfg.is_light_favorite(layers, *order)) {
-                                favorite = Some((name.clone(), layers.clone(), *order));
-                                ui.close();
-                            }
-                            if *mine && ui.button(theme::icon_text(icon::DELETE, "Preset verwijderen")).clicked() {
-                                delete = Some(name.clone());
-                                ui.close();
-                            }
+        // Rijen: koppen en rijen kaartjes (None = het kaartje "Nieuwe tekening").
+        enum Row<'a> {
+            Head(&'a str, usize),
+            Cards(Vec<Option<&'a Card>>),
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        for (title, list, new) in &sections {
+            if headers {
+                rows.push(Row::Head(title, list.len()));
+            }
+            let items: Vec<Option<&Card>> = new.then_some(None).into_iter().chain(list.iter().map(Some)).collect();
+            for chunk in items.chunks(per_row) {
+                rows.push(Row::Cards(chunk.to_vec()));
+            }
+        }
+        const HEAD_H: f32 = 30.0;
+        let row_h = card_w + 18.0 + 8.0;
+        let heights: Vec<f32> = rows.iter().map(|r| if matches!(r, Row::Head(..)) { HEAD_H } else { row_h }).collect();
+        let total: f32 = heights.iter().sum();
+        egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+            ui.set_height(total);
+            let origin_pt = ui.min_rect().min;
+            let mut y = 0.0;
+            for (row, h) in rows.iter().zip(&heights) {
+                let top = y;
+                y += h;
+                if top > view.max.y || top + h < view.min.y {
+                    continue;
+                }
+                let rect = Rect::from_min_size(origin_pt + Vec2::new(0.0, top), Vec2::new(w, *h));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Min)));
+                let ui = &mut ui;
+                match row {
+                    Row::Head(title, n) => {
+                        ui.vertical(|ui| {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(theme::overline(title));
+                                ui.label(theme::small_label(n.to_string()));
+                            });
                         });
                     }
-                });
-                ui.add_space(8.0);
+                    Row::Cards(items) => {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for item in items {
+                            let Some(c) = item else {
+                                // Nieuwe tekening voor de gekozen pad.
+                                let r = card_frame(ui, "Nieuwe tekening", false, card_w, Sense::click(), |p, inner| {
+                                    p.rect_stroke(inner.shrink(4.0), CornerRadius::same(8), Stroke::new(1.0, theme::BORDER_STRONG()), egui::StrokeKind::Inside);
+                                    p.text(inner.center(), Align2::CENTER_CENTER, icon::ADD, FontId::proportional(22.0), theme::ACCENT());
+                                });
+                                if r.on_hover_text("Zelf een licht tekenen, beeldje voor beeldje; daarna met Op pad zetten op de gekozen pad").clicked() {
+                                    new_drawing = true;
+                                }
+                                continue;
+                            };
+                            let (name, layers, mine, order) = (&c.name, &c.layers, c.mine, c.order);
+                            let selected = if filter == PresetFilter::Favorites {
+                                current == layers.as_slice() && current_order == order
+                            } else {
+                                current.get(self.editor.layer).is_some_and(|x| layers.first() == Some(x))
+                            };
+                            let r = preset_card(ui, name, (layers, order), (origin, spill), now, selected, card_w);
+                            let r = if filter == PresetFilter::Favorites {
+                                let settings = layers.iter().map(|fx| format!("{} · {}× · {} s wachttijd", fx.color.to_hex(), fmt_num(fx.speed), fmt_num(fx.delay))).collect::<Vec<_>>().join("\n");
+                                r.on_hover_text(format!("{settings}\nSleep tussen lichtlagen om de favoriet toe te voegen."))
+                            } else {
+                                r
+                            };
+                            let payload =
+                                || PresetDrag { layers: layers.clone(), base, paint: paints && filter != PresetFilter::Favorites, order: (filter == PresetFilter::Favorites).then_some(order) };
+                            if r.clicked() {
+                                apply = Some(payload());
+                            }
+                            r.dnd_set_drag_payload(payload());
+                            if r.dragged()
+                                && let Some(pos) = ui.ctx().pointer_interact_pos()
+                            {
+                                // Zwevend voorbeeldje onder de muis.
+                                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("preset_drag"));
+                                let painter = ui.ctx().layer_painter(layer);
+                                let rect = Rect::from_center_size(pos + Vec2::new(30.0, 30.0), Vec2::splat(52.0));
+                                painter.add(egui::epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(50) }.as_shape(rect, CornerRadius::same(10)));
+                                paint_preview_full(&painter, rect.shrink(4.0), (layers, order), (origin, spill), now, 1);
+                            }
+                            r.context_menu(|ui| {
+                                let drawn = layers.iter().all(|f| f.shape == Shape::Drawing);
+                                if !drawn
+                                    && let Some(first) = layers.first()
+                                    && ui
+                                        .button(theme::icon_text(icon::PALETTE, "Bewerken in de licht-ontwerper"))
+                                        .on_hover_text(if layers.len() > 1 {
+                                            "Alle instellingen van de eerste laag; bewaren als eigen preset"
+                                        } else {
+                                            "Alle instellingen van dit effect; bewaren als eigen preset"
+                                        })
+                                        .clicked()
+                                {
+                                    edit_designer = Some((name.clone(), *first, mine));
+                                    ui.close();
+                                }
+                                let label = if drawn { "Bewerken in de teken-editor" } else { "Uit elkaar halen in de teken-editor" };
+                                if ui.button(theme::icon_text(icon::EDIT, label)).on_hover_text("Elk beeldje en elke pad apart aanpassen; bewaren als eigen tekening").clicked() {
+                                    edit_drawer = Some((name.clone(), layers.clone()));
+                                    ui.close();
+                                }
+                                let colors = layers_colors(layers);
+                                if !colors.is_empty()
+                                    && ui.button(theme::icon_text(icon::COPY, "Kleuren kopiëren")).on_hover_text("Alleen de kleuren, niet het effect: zet ze daarna bij Kleuren op een pad").clicked()
+                                {
+                                    copy_colors = Some(colors);
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if light_favorite_button(ui, self.cfg.is_light_favorite(layers, order)) {
+                                    favorite = Some((name.clone(), layers.clone(), order));
+                                    ui.close();
+                                }
+                                if mine && ui.button(theme::icon_text(icon::DELETE, "Preset verwijderen")).clicked() {
+                                    delete = Some(name.clone());
+                                    ui.close();
+                                }
+                                if let Some(id) = c.drawing
+                                    && ui.button(theme::icon_text(icon::DELETE, "Tekening verwijderen")).on_hover_text("Terug te zetten in de teken-editor bij Onlangs verwijderd").clicked()
+                                {
+                                    trash_drawing = Some(id);
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                }
             }
         });
+        if let Some(id) = trash_drawing {
+            self.trash_drawing(id);
+        }
+        if new_drawing {
+            self.open_drawer_new();
+        }
         if let Some(n) = delete {
             self.cfg.user_presets.retain(|u| u.name != n);
         }

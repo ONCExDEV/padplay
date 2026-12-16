@@ -1501,7 +1501,11 @@ impl Instance {
             let level = f32::from(c.max_channel()) / 255.0;
             let c = if self.fx.drawing_recolor {
                 // Eigen palet over de tekening: vorm en helderheid uit de tekening, kleur van de laag.
-                self.color_at(self.recolor_u(col, row), ph.t, ph.n, e).scale(level)
+                // Regenboog over de tekening: niet helemaal rond, anders krijgen begin en eind
+                // (bijvoorbeeld de pads en de verre rand) allebei de startkleur.
+                let u = self.recolor_u(col, row);
+                let u = if self.fx.palette == Palette::Rainbow { u * 0.85 } else { u };
+                self.color_at(u, ph.t, ph.n, e).scale(level)
             } else {
                 let override_color = if super::drawing::edge_slot_at(col.round() as i32, row.round() as i32).is_some() { self.fx.drawing_edge_color } else { self.fx.drawing_grid_color };
                 override_color.map_or(c, |color| color.scale(level))
@@ -1542,7 +1546,13 @@ impl Instance {
             Direction::DownLeft => (1.0 - x + y) / 2.0,
             Direction::Horizontal => (col - 3.5).abs() / 4.5,
             Direction::Vertical => (row - 3.5).abs() / 4.5,
-            Direction::Auto | Direction::Outward => ((col - self.origin.0).hypot(row - self.origin.1)) / 8.0,
+            Direction::Auto | Direction::Outward => {
+                // Tot de verste hoek van de hele Launchpad (met de rand), zodat de randknoppen
+                // niet allemaal op het einde van het palet vallen.
+                let (ox, oy) = self.origin;
+                let far = [(0.0f32, -1.0f32), (8.0, -1.0), (0.0, 7.0), (8.0, 7.0)].iter().map(|&(x, y)| (x - ox).hypot(y - oy)).fold(1.0f32, f32::max);
+                (col - ox).hypot(row - oy) / far
+            }
         };
         u.clamp(0.0, 1.0)
     }
@@ -2925,6 +2935,31 @@ mod tests {
         let look = crate::lights::edge::EdgeLook { recolor: true, stops: Stops::from_slice(&[Rgb::GREEN, Rgb::BLUE]), ..crate::lights::edge::EdgeLook::drawn(d.id) };
         let layer = LightFx::edge(&look);
         assert!(layer.drawing_recolor && layer.shape == Shape::Drawing && layer.palette == Palette::Multi);
+    }
+
+    #[test]
+    fn a_rainbow_over_a_drawing_gives_the_edge_buttons_their_own_colors() {
+        use super::super::drawing::{self, Drawing};
+        // Rand en pads helemaal aan, zoals veel randtekeningen.
+        let mut d = Drawing::new("regenboogrand");
+        for r in -1..8 {
+            for c in 0..9 {
+                d.frames[0].set_at(c, r, Rgb::WHITE);
+            }
+        }
+        drawing::register(&d);
+        // Zo zet de Studio "Kleurenpalet" + "Regenboog" (kleur wit = start bij rood, richting Auto).
+        let fx = LightFx { drawing_recolor: true, palette: Palette::Rainbow, ..LightFx::drawn(d.id) };
+        let edges: Vec<(f32, f32)> = crate::lights::edge::all().iter().map(|&p| crate::lights::pos(p)).collect();
+        for origin in [(0.0, 7.0), (3.0, 4.0), (7.0, 0.0)] {
+            let inst = Instance::new(fx, origin, 0.0, 1.0, 1, 0);
+            let mut hues: Vec<i32> = edges.iter().map(|&(c, r)| (hue_of(inst.sample(c, r, 0.0)) * 36.0).round() as i32).collect();
+            hues.sort_unstable();
+            hues.dedup();
+            assert!(hues.len() >= 4, "vanaf {origin:?}: de rand heeft meer kleuren dan alleen rood: {hues:?}");
+            let red = edges.iter().filter(|&&(c, r)| inst.sample(c, r, 0.0) == Rgb::RED).count();
+            assert!(red <= 2, "vanaf {origin:?}: {red} randknoppen rood");
+        }
     }
 
     #[test]

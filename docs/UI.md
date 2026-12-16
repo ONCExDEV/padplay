@@ -51,6 +51,24 @@ Onder de Launchpad staan de lagen van de gekozen pad als balken op een secondeli
 - "Stilstaan op het volle beeld" gaat er vanzelf bij aan: de animatie loopt tot dat punt en blijft dan op die kleur staan tot je loslaat. Zet hem uit als de animatie moet blijven doorlopen.
 - In "na elkaar" kan alleen de laatste laag blijven.
 
+## Licht tekenen (teken-editor)
+Openen: het potlood bij Presets, het kaartje "Nieuwe tekening" bij Mijn tekeningen, of "Bewerken" bij een tekening-laag.
+- Kop: naam, of hij bewaard is, Ongedaan/Opnieuw, **Bewaren** en **Op pad B4 zetten** (de pad(s) die in de Studio gekozen waren; vervangt de gekozen laag). Zonder gekozen pad staat die knop uit met uitleg.
+- Links **Mijn tekeningen**: klik = openen, rechtsklik = Kopie maken · Omhoog · Omlaag · Verwijderen. Verwijderen gaat naar **Onlangs verwijderd** (laatste 30, `Config::drawings_trash`) met Terugzetten.
+- Openen, Nieuw of Sluiten met niet bewaarde veranderingen vraagt eerst: Bewaren · Niet bewaren · Annuleren.
+- Midden: gereedschap (Penseel B, Gum E, Vullen F, Kleur pakken I, Startpunt A), het canvas (met de bovenrij, rechterkolom en het logo), Afspelen, ← Beeldje n van m →, **Leeg beeldje** (Shift+N, zonder kopie) en **Kopie** (N).
+- Rechts drie tabbladen: Kleur · Beeldje (duur, kopiëren/plakken, bewerken, snel maken) · Tekening.
+- Onder: de beeldjes op een rij; voorbeeldjes tonen ook de randknoppen als de tekening die gebruikt.
+
+### Waar begint het licht? (tabblad Tekening, en in de Studio bij een tekening-laag)
+- **Vanaf de pad die je indrukt** (standaard voor nieuwe tekeningen): het startpunt (witte cirkel) komt op de ingedrukte pad, net als bij de presets. Wat buiten de Launchpad valt, zie je niet.
+- Het startpunt is vanzelf de eerste pad die je tekent; met Startpunt kiezen (A) of Automatisch (midden van het eerste beeldje) zet je het zelf.
+- **Omdraaien als er geen ruimte is** staat standaard uit; aan = spiegelen naar de kant waar ruimte is.
+- **Altijd op dezelfde plek**: voor een vast plaatje.
+- De randknoppen en het logo blijven altijd op hun eigen plek, ook als de pads meeschuiven.
+- Het kaartje "Probeer het" laat zien waar de tekening komt bij een druk op een andere pad.
+- De keuze geldt voor de tekening op alle pads (`Drawing::follow_pad`); in de Studio past hij ook de kopie in de cover aan.
+
 ## Licht per druk (Studio › Licht)
 Speelt een pad meer stukjes, dan staat onder de padnaam de rij "Elke druk · 1 · 2 · 3 …".
 - Elke druk: het gewone licht van de pad.
