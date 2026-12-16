@@ -40,9 +40,16 @@ Onder de Launchpad staan de lagen van de gekozen pad als balken op een secondeli
 - Shift: zonder afronden (anders wordt afgerond op 0,05 s).
 - Rechtsklik:
   - Blijft tot de volgende druk
+  - Blijft zolang je vasthoudt
   - Lengte automatisch
   - Direct beginnen
   - Geen faden
+
+## Blijven (Studio › Licht, per laag)
+- Eén keer · Seconden · Tot de volgende pad · **Zolang je vasthoudt**.
+- Zolang je vasthoudt: het licht (ook een tekening) blijft zolang de pad ingedrukt is en dooft uit met de uitdoof-tijd als je loslaat. Minstens één keer de animatie (tot het stilstaanpunt), ook bij een korte tik of bij automatisch afspelen.
+- "Stilstaan op het volle beeld" gaat er vanzelf bij aan: de animatie loopt tot dat punt en blijft dan op die kleur staan tot je loslaat. Zet hem uit als de animatie moet blijven doorlopen.
+- In "na elkaar" kan alleen de laatste laag blijven.
 
 ## Licht per druk (Studio › Licht)
 Speelt een pad meer stukjes, dan staat onder de padnaam de rij "Elke druk · 1 · 2 · 3 …".

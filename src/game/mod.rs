@@ -836,6 +836,7 @@ impl Game {
         if idx < 100 {
             self.held[idx] = ev.pressed;
         }
+        self.lights.set_held(ev.pad, ev.pressed);
         if !ev.pressed {
             // Loslaten stopt het doorspelen.
             if self.hold.is_some_and(|(p, _)| p == ev.pad) {

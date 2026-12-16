@@ -429,6 +429,8 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     // ---- Timing ----
     let dur = if fx.latched() {
         format!("blijft · groep {}", fx.latch)
+    } else if fx.held {
+        "zolang ingedrukt".into()
     } else if fx.length > 0.0 {
         format!("{} s", fmt_num(fx.length))
     } else {

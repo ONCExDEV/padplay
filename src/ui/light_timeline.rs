@@ -30,7 +30,7 @@ enum Grip {
 
 /// Begin (s, vanaf de druk) en duur van elke laag, zoals ze echt spelen.
 pub fn layer_spans(layers: &[LightFx], order: LayerOrder) -> Vec<(f64, f64, bool)> {
-    order.schedule(layers).map(|(offset, fx)| (offset + fx.wait(), fx.preview_duration(), fx.latched())).collect()
+    order.schedule(layers).map(|(offset, fx)| (offset + fx.wait(), fx.preview_duration(), fx.latched() || fx.held)).collect()
 }
 
 /// Mooie stap voor de liniaal bij een bepaalde zichtbare duur.
@@ -170,7 +170,17 @@ impl App {
                 p.text(Pos2::new(bar.right() - 4.0, bar.center().y), Align2::RIGHT_CENTER, "»", FontId::proportional(lane_h * 0.6), Color32::from_black_alpha(160));
             }
             if lane_h >= 16.0 {
-                let name = format!("{}{}", fx.shape.name(), if latched { " · blijft tot de volgende druk" } else { "" });
+                let name = format!(
+                    "{}{}",
+                    fx.shape.name(),
+                    if fx.held {
+                        " · zolang je vasthoudt"
+                    } else if latched {
+                        " · blijft tot de volgende druk"
+                    } else {
+                        ""
+                    }
+                );
                 let tclip = bar.shrink2(Vec2::new(6.0, 0.0));
                 p.with_clip_rect(tclip.intersect(rect)).text(
                     Pos2::new(tclip.left() + fi.min(20.0), bar.center().y),
@@ -257,7 +267,7 @@ impl App {
                         let d = snap((orig.delay + dx).clamp(0.0, MAX_TIMING), free);
                         let moved = d - orig.delay;
                         nfx.delay = d;
-                        if !orig.latched() {
+                        if !orig.latched() && !orig.held {
                             nfx.length = (orig_len - moved).clamp(0.05, MAX_LENGTH);
                         }
                     }
@@ -301,7 +311,13 @@ impl App {
                 "{}\nbegint na {:.2} s · duurt {} · opkomen {:.2} s · uitdoven {:.2} s",
                 fx.shape.name(),
                 start,
-                if latched { "tot de volgende druk".to_string() } else { format!("{dur:.2} s") },
+                if fx.held {
+                    "zolang ingedrukt".to_string()
+                } else if latched {
+                    "tot de volgende druk".to_string()
+                } else {
+                    format!("{dur:.2} s")
+                },
                 fx.fade_in,
                 fx.fade_out
             ))
@@ -310,13 +326,28 @@ impl App {
                 let mut latch = f.latched();
                 if ui.checkbox(&mut latch, "Blijft tot de volgende druk").on_hover_text("Het licht blijft branden tot je een andere pad indrukt, en dooft dan uit").changed() {
                     f.latch = if latch { 1 } else { 0 };
+                    if latch {
+                        f.held = false;
+                    }
+                    menu_fx = Some(f);
+                }
+                let mut held = f.held;
+                if ui.checkbox(&mut held, "Blijft zolang je vasthoudt").on_hover_text("Het licht blijft zolang je de pad ingedrukt houdt, en dooft uit als je loslaat").changed() {
+                    f.held = held;
+                    if held {
+                        f.latch = 0;
+                        f.length = 0.0;
+                        if f.freeze <= 0.0 {
+                            f.freeze = f.fullest_point(crate::lights::pos(pad));
+                        }
+                    }
                     menu_fx = Some(f);
                 }
                 let mut freeze = f.freeze > 0.0;
                 if ui
-                    .add_enabled(f.latched() || f.length > 0.0, egui::Checkbox::new(&mut freeze, "Stilstaan op het volle beeld"))
+                    .add_enabled(f.latched() || f.held || f.length > 0.0, egui::Checkbox::new(&mut freeze, "Stilstaan op het volle beeld"))
                     .on_hover_text("De animatie loopt tot het ruitje en blijft daar op volle kleur staan tot het licht uitdooft")
-                    .on_disabled_hover_text("Alleen bij een licht dat blijft (tot de volgende druk of een aantal seconden)")
+                    .on_disabled_hover_text("Alleen bij een licht dat blijft (tot de volgende druk, zolang je vasthoudt of een aantal seconden)")
                     .changed()
                 {
                     f.freeze = if freeze { f.fullest_point(crate::lights::pos(pad)) } else { 0.0 };

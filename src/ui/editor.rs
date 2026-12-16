@@ -608,7 +608,8 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         edge_anim,
         edge_low,
         spill,
-        freeze
+        freeze,
+        held
     );
     // Elk veld van een laag moet hierboven staan: anders springt een schakelaar in de inspector
     // terug (zo ging het met "Ook op de randknoppen"). Een nieuw veld zonder plek hier geeft een
@@ -645,6 +646,7 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         edge_low: _,
         spill: _,
         freeze: _,
+        held: _,
     } = *after;
 }
 
@@ -1094,8 +1096,11 @@ pub(super) fn stay_picker(ui: &mut egui::Ui, fx: &mut LightFx, origin: (f32, f32
         Once,
         Seconds,
         Next,
+        Held,
     }
-    let mode = if fx.latch > 0 {
+    let mode = if fx.held {
+        Mode::Held
+    } else if fx.latch > 0 {
         Mode::Next
     } else if fx.length > 0.0 {
         Mode::Seconds
@@ -1105,11 +1110,13 @@ pub(super) fn stay_picker(ui: &mut egui::Ui, fx: &mut LightFx, origin: (f32, f32
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
         if theme::pill(ui, "Eén keer", mode == Mode::Once).on_hover_text("De animatie speelt één keer en dooft dan uit").clicked() && mode != Mode::Once {
+            fx.held = false;
             fx.latch = 0;
             fx.length = 0.0;
             changed = true;
         }
         if theme::pill(ui, "Seconden", mode == Mode::Seconds).on_hover_text("Het licht blijft een vast aantal seconden (de animatie loopt door of herhaalt)").clicked() && mode != Mode::Seconds {
+            fx.held = false;
             fx.latch = 0;
             if fx.length <= 0.0 {
                 fx.length = 2.0;
@@ -1117,7 +1124,22 @@ pub(super) fn stay_picker(ui: &mut egui::Ui, fx: &mut LightFx, origin: (f32, f32
             changed = true;
         }
         if theme::pill(ui, "Tot de volgende pad", mode == Mode::Next).on_hover_text("Het licht blijft tot je een andere pad indrukt en dooft dan uit").clicked() && mode != Mode::Next {
+            fx.held = false;
             fx.latch = 1;
+            changed = true;
+        }
+        if theme::pill(ui, "Zolang je vasthoudt", mode == Mode::Held)
+            .on_hover_text("Het licht blijft zolang je de pad ingedrukt houdt en dooft uit als je loslaat. Staat het op het volle beeld stil, dan blijft het op die kleur tot je loslaat.")
+            .clicked()
+            && mode != Mode::Held
+        {
+            fx.held = true;
+            fx.latch = 0;
+            fx.length = 0.0;
+            // Op de kleur blijven staan (het volle beeld); uit te zetten met de schakelaar hieronder.
+            if fx.freeze <= 0.0 {
+                fx.freeze = fx.fullest_point(origin);
+            }
             changed = true;
         }
     });
@@ -1134,6 +1156,9 @@ pub(super) fn stay_picker(ui: &mut egui::Ui, fx: &mut LightFx, origin: (f32, f32
             if latch_picker(ui, &mut fx.latch) {
                 changed = true;
             }
+        }
+        Mode::Held => {
+            ui.label(theme::small_label("Blijft zolang je de pad vasthoudt (minstens één keer de animatie). Bij loslaten dooft hij uit met de uitdoof-tijd."));
         }
     }
     if mode != Mode::Once && freeze_picker(ui, fx, origin) {
@@ -1157,7 +1182,7 @@ pub(super) fn freeze_picker(ui: &mut egui::Ui, fx: &mut LightFx, origin: (f32, f
         ui.label("Stilstaan op het volle beeld");
         theme::info(
             ui,
-            "De animatie speelt tot het gekozen punt en blijft dan op volle kleur staan, bijvoorbeeld een lijn die helemaal naar links is gelopen. Pas bij de volgende pad (of na de seconden) dooft hij uit met de uitdoof-tijd.\nIn de lichttijdlijn sleep je het ruitje op de balk om het punt te kiezen.",
+            "De animatie speelt tot het gekozen punt en blijft dan op volle kleur staan, bijvoorbeeld een lijn die helemaal naar links is gelopen. Pas bij loslaten, de volgende pad of na de seconden (wat je bij Blijven koos) dooft hij uit met de uitdoof-tijd.\nIn de lichttijdlijn sleep je het ruitje op de balk om het punt te kiezen.",
         );
     });
     if fx.freeze > 0.0 {
@@ -2835,7 +2860,7 @@ impl App {
                         ui,
                         &["Tegelijk", "Na elkaar"],
                         current,
-                        &["Alle lichtlagen starten samen, met hun eigen wachttijd", "Speelt van boven naar beneden. Alleen de laatste laag kan blijven tot de volgende druk."],
+                        &["Alle lichtlagen starten samen, met hun eigen wachttijd", "Speelt van boven naar beneden. Alleen de laatste laag kan blijven (tot de volgende druk of zolang je vasthoudt)."],
                     ) {
                         let order = [LayerOrder::Together, LayerOrder::Sequential][i];
                         for &g in &groups {
@@ -3185,6 +3210,8 @@ impl App {
                 ui.add_space(8.0);
                 let stay = if fx.latched() {
                     format!("tot de volgende pad · groep {}", fx.latch)
+                } else if fx.held {
+                    "zolang je vasthoudt".into()
                 } else if fx.length > 0.0 {
                     format!("{} s", fmt_num(fx.length))
                 } else {

@@ -33,6 +33,7 @@ impl LayerOrder {
             if self == Self::Sequential && i + 1 < layers.len() {
                 // Een tussenlaag krijgt één begrensde doorloop. De laatste mag blijven staan.
                 fx.latch = 0;
+                fx.held = false;
                 offset += fx.wait() + fx.duration();
             }
             (start, fx)
@@ -84,6 +85,8 @@ pub struct LightEngine {
     last_beat: Option<usize>,
     last_section: Option<usize>,
     pub settings: ShowSettings,
+    /// Welke pads nu ingedrukt zijn (rij × 8 + kolom), voor lichten "zolang ingedrukt".
+    held: [bool; 64],
 }
 
 impl Default for LightEngine {
@@ -105,6 +108,7 @@ impl LightEngine {
             last_beat: None,
             last_section: None,
             settings: ShowSettings::default(),
+            held: [false; 64],
         }
     }
 
@@ -125,6 +129,25 @@ impl LightEngine {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_count(&self) -> usize {
         self.effects.len()
+    }
+
+    /// Een pad ingedrukt of losgelaten: lichten "zolang ingedrukt" van die pad blijven of doven uit.
+    pub fn set_held(&mut self, pad: Pad, down: bool) {
+        if let Some((c, r)) = pad.grid_pos() {
+            self.held[usize::from(r) * 8 + usize::from(c)] = down;
+        }
+    }
+
+    fn let_go_unheld(&mut self, now: f64) {
+        for e in &mut self.effects {
+            if e.fx.held {
+                let (c, r) = e.pressed;
+                let i = (r.round().clamp(0.0, 7.0) as usize) * 8 + c.round().clamp(0.0, 7.0) as usize;
+                if !((0.0..8.0).contains(&c) && (0.0..8.0).contains(&r) && self.held[i]) {
+                    e.let_go(now);
+                }
+            }
+        }
     }
 
     /// Start one effect on a pad.
@@ -207,6 +230,7 @@ impl LightEngine {
         // zodat het rustig doorgaat als je de pad nog eens indrukt.
         if order.is_together()
             && !fx.latched()
+            && !fx.held
             && fx.is_long()
             && fx.wait() == 0.0
             && let Some(e) = self.effects.iter_mut().find(|e| e.fx == *fx && e.origin == origin && e.start <= now && e.alive(now))
@@ -313,6 +337,7 @@ impl LightEngine {
     /// Draw the background plus all active effects on the grid (the rest of the frame is kept).
     pub fn render(&mut self, frame: &mut Frame, now: f64, background: Option<(Rgb, f32)>) {
         self.advance_latches(now);
+        self.let_go_unheld(now);
         self.effects.retain(|e| e.alive(now));
         for pad in Pad::all_grid() {
             let (col, row) = pos(pad);
@@ -426,6 +451,51 @@ pub fn draw_logo(frame: &mut Frame, color: Rgb, phase: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_light_while_held_stays_on_its_colour_until_the_pad_is_let_go() {
+        let pad = Pad::grid(3, 3);
+        let fx = LightFx { held: true, freeze: 1.0, fade_out: 0.2, ..LightFx::new(fx::Shape::Hold, Rgb::RED) };
+        assert!(fx.freezes() && fx.duration().is_infinite());
+        let lit = |e: &mut LightEngine, t: f64| {
+            let mut f = Frame::default();
+            e.render(&mut f, t, None);
+            f.get(pad)
+        };
+        // Vastgehouden: ver na één doorloop nog steeds op volle kleur.
+        let mut e = LightEngine::new();
+        e.set_held(pad, true);
+        e.trigger(&fx, pad, 0.0, 1.0);
+        let c = fx.cycle();
+        let full = lit(&mut e, c + 0.01);
+        assert!(full.r > 100, "brandt na een doorloop: {full:?}");
+        assert_eq!(lit(&mut e, c * 10.0 + 5.0), full, "blijft op dezelfde kleur zolang je vasthoudt");
+        assert_eq!(e.active_count(), 1);
+        // Loslaten: dooft uit met de uitdoof-tijd en is dan weg.
+        e.set_held(pad, false);
+        let t = c * 10.0 + 6.0;
+        lit(&mut e, t);
+        assert!(lit(&mut e, t + 0.1).r < full.r, "dooft uit na loslaten");
+        lit(&mut e, t + 0.5);
+        assert_eq!(e.active_count(), 0);
+        // Zonder vasthouden (afspelen, voorbeeld): één doorloop, dan uit.
+        let mut e = LightEngine::new();
+        e.trigger(&fx, pad, 0.0, 1.0);
+        lit(&mut e, c + 0.01);
+        lit(&mut e, c + 0.5);
+        assert_eq!(e.active_count(), 0);
+        // Opnieuw drukken stapelt niet op een licht dat al uitdooft, maar begint een nieuw.
+        let mut e = LightEngine::new();
+        e.set_held(pad, true);
+        e.trigger(&fx, pad, 0.0, 1.0);
+        lit(&mut e, c + 1.0);
+        e.set_held(pad, false);
+        lit(&mut e, c + 1.05);
+        e.set_held(pad, true);
+        e.trigger(&fx, pad, c + 1.1, 1.0);
+        lit(&mut e, c + 3.0);
+        assert_eq!(e.active_count(), 1, "het oude is uitgedoofd, het nieuwe blijft");
+    }
 
     #[test]
     fn a_newer_drawing_that_turns_a_light_off_wins_like_on_a_launchpad() {

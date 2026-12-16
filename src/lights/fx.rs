@@ -850,6 +850,9 @@ pub struct LightFx {
     /// licht uitdooft. 0 = uit (de animatie loopt door of herhaalt).
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub freeze: f32,
+    /// Blijven zolang de pad ingedrukt blijft (minstens één doorloop); bij loslaten dooft hij uit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 impl Default for LightFx {
@@ -886,6 +889,7 @@ impl Default for LightFx {
             edge_low: 0.08,
             spill: false,
             freeze: 0.0,
+            held: false,
         }
     }
 }
@@ -1041,7 +1045,7 @@ impl LightFx {
 
     /// Staat de animatie stil op een punt (alleen bij een licht dat blijft)?
     pub fn freezes(&self) -> bool {
-        self.freeze > 0.0 && (self.latched() || self.length > 0.0)
+        self.freeze > 0.0 && (self.latched() || self.held || self.length > 0.0)
     }
 
     /// Het punt in de animatie (0..1) waar het meeste licht brandt, vanaf `origin` (kolom, rij):
@@ -1069,7 +1073,7 @@ impl LightFx {
 
     /// Totale duur (s), zonder de wachttijd vooraf. Lang genoeg voor het in- en uitfaden.
     pub fn duration(&self) -> f64 {
-        if self.latched() {
+        if self.latched() || self.held {
             return f64::INFINITY;
         }
         self.preview_duration()
@@ -1119,6 +1123,8 @@ impl LightFx {
         }
         if self.latched() {
             s.push_str(&format!(" · blijft (groep {})", self.latch));
+        } else if self.held {
+            s.push_str(" · zolang ingedrukt");
         } else if self.length > 0.0 {
             s.push_str(&format!(" · {} s", self.length));
         }
@@ -1263,10 +1269,13 @@ pub struct Instance {
     corner: (f32, f32),
     pub(super) latch_batch: u64,
     released_at: Option<f64>,
+    /// De ingedrukte pad (kolom, rij), ook als het effect vanaf een vaste pad start.
+    pub(super) pressed: (f32, f32),
 }
 
 impl Instance {
     pub fn new(fx: LightFx, origin: (f32, f32), start: f64, intensity: f32, seed: u64, n: u32) -> Self {
+        let pressed = origin;
         // Geankerd: hetzelfde effect, maar altijd vanaf de gekozen pad.
         let origin = fx.anchor_pos().unwrap_or(origin);
         let (dir, mirror) = fx.direction.motion(fx.shape, origin);
@@ -1301,6 +1310,7 @@ impl Instance {
             corner,
             latch_batch: 0,
             released_at: None,
+            pressed,
         }
     }
 
@@ -1373,6 +1383,18 @@ impl Instance {
 
     pub(super) fn release(&mut self, now: f64) {
         self.released_at.get_or_insert(now);
+    }
+
+    /// Een licht "zolang ingedrukt" waarvan de pad niet (meer) ingedrukt is: na minstens één
+    /// doorloop (of tot het stilstaanpunt) uitdoven.
+    pub(super) fn let_go(&mut self, now: f64) {
+        if !self.fx.held || self.releasing() {
+            return;
+        }
+        let least = if self.fx.freezes() { self.cycle * f64::from(self.fx.freeze.clamp(0.01, 1.0)) } else { self.cycle };
+        if now - self.start >= least {
+            self.release(now);
+        }
     }
 
     pub(super) fn releasing(&self) -> bool {
