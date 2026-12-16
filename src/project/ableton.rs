@@ -828,6 +828,25 @@ fn has_light_source(devices: Node<'_>) -> bool {
     })
 }
 
+/// Een spoor dat zijn MIDI rechtstreeks naar een Launchpad stuurt en daarvoor alleen Ableton's
+/// eigen MIDI-effecten gebruikt (Chord, Pitch, Arpeggiator, Velocity, Note Length in racks), zonder
+/// instrument: een klassiek lichtspoor zonder Max-devices (bv. "Lights" in oudere covers).
+fn note_light_track(track: Node<'_>, devices: Node<'_>) -> bool {
+    let to_launchpad = midi_route(track, "DeviceChain/MidiOutputRouting/Target").is_some_and(|r| r.starts_with("MidiOut/External") && r.to_ascii_lowercase().contains("launchpad"));
+    if !to_launchpad {
+        return false;
+    }
+    let (mut effects, mut instruments) = (0usize, 0usize);
+    walk(devices, &mut |d| {
+        if !is_on(d) {
+            return;
+        }
+        instruments += usize::from(is_instrument(d));
+        effects += usize::from(matches!(d.tag(), "MidiEffectGroupDevice" | "MidiChord" | "MidiPitcher" | "MidiArpeggiator" | "MidiVelocity" | "MidiNoteLength" | "MidiScale" | "MidiRandom"));
+    });
+    effects > 0 && instruments == 0
+}
+
 /// Alleen concrete poorten en interne trackbestemmingen kunnen een gedeelde route bewijzen.
 fn midi_route<'a>(track: Node<'a>, path: &str) -> Option<&'a str> {
     track.val(path).filter(|route| !route.is_empty() && !route.ends_with("/None"))
@@ -840,7 +859,12 @@ fn light_tracks<'a>(tracks: &[Node<'a>], audio: Option<Node<'a>>) -> Vec<(Node<'
         .filter(|&t| t.tag() == "MidiTrack" && Some(t) != audio && !is_tutorial(t) && t.val_bool("DeviceChain/Mixer/Speaker/Manual").unwrap_or(true))
         .filter_map(|t| track_devices(t).map(|d| (t, d)))
         .collect();
-    let primary = candidates.iter().copied().find(|&(t, _)| name_of(t).eq_ignore_ascii_case("Lights Channel")).or_else(|| candidates.iter().copied().find(|&(_, d)| has_light_source(d)));
+    let primary = candidates
+        .iter()
+        .copied()
+        .find(|&(t, _)| name_of(t).eq_ignore_ascii_case("Lights Channel"))
+        .or_else(|| candidates.iter().copied().find(|&(_, d)| has_light_source(d)))
+        .or_else(|| candidates.iter().copied().find(|&(t, d)| note_light_track(t, d)));
     let Some((track, devices)) = primary else { return Vec::new() };
     let input = "DeviceChain/MidiInputRouting/Target";
     let output = "DeviceChain/MidiOutputRouting/Target";
@@ -1407,6 +1431,10 @@ struct Builder<'r> {
     /// Iris-devices na een rack die de golf van een Resonator erin kleuren.
     iris_after_rack: usize,
     twist_pages: Vec<PageButton>,
+    /// Drum Rack waarvan een macro de pagina is (document-index, macro) en de pagina die nu
+    /// wordt ingelezen: ketenkiezers in de pads die (via hun macro's) aan die macro hangen, kiezen
+    /// keten `pagina` (Bangarang: macro 1 = pagina, ook voor het lichtspoor).
+    page_macro: Option<(u32, usize, usize)>,
     twist_compiled: HashSet<u32>,
     /// Multi-devices (Note-stand) die als wisselende noten in de klanken zijn verwerkt.
     multi_compiled: HashSet<u32>,
@@ -1997,6 +2025,10 @@ impl Builder<'_> {
                     if let Some(i) = self.simpler(d, gain) {
                         press.push(Action::PlaySample { sample: i });
                     }
+                }
+                "InstrumentGroupDevice" if self.page_macro.is_some_and(|(drum, m, _)| selector_reaches_macro(d, drum, m)) => {
+                    let page = self.page_macro.map_or(0, |(_, _, page)| page);
+                    self.rack_chains(d, gain, note, depth, page as i64, press);
                 }
                 "InstrumentGroupDevice" => {
                     let cycled = std::mem::take(&mut cycle_next_rack) && self.rack_cycle(d, gain, note, depth, press);
@@ -3424,18 +3456,18 @@ struct ChainAutomation {
 
 /// Automatisering van de ketenkiezer van `rack` op `track`.
 fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> {
-    let parameters = [rack.child("ChainSelector"), selector_macro(rack)].into_iter().flatten();
+    [rack.child("ChainSelector"), selector_macro(rack)].into_iter().flatten().filter_map(|param| param_automation(track, param)).find(|automation| !automation.points.is_empty())
+}
+
+/// Automatisering van één parameter op `track`.
+fn param_automation(track: Node<'_>, param: Node<'_>) -> Option<ChainAutomation> {
     let envs = track.path("AutomationEnvelopes/Envelopes");
-    parameters
-        .filter_map(|param| {
-            let id = param.path("AutomationTarget")?.attr("Id")?;
-            let (initial, points) = envs
-                .and_then(|envs| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id)))
-                .and_then(envelope_points)
-                .or_else(|| param.path("ArrangerAutomation/Events").map(read_envelope_events))?;
-            Some(ChainAutomation { id: id.into(), initial, points })
-        })
-        .find(|automation| !automation.points.is_empty())
+    let id = param.path("AutomationTarget")?.attr("Id")?;
+    let (initial, points) = envs
+        .and_then(|envs| envs.children().find(|e| e.val("EnvelopeTarget/PointeeId") == Some(id)))
+        .and_then(envelope_points)
+        .or_else(|| param.path("ArrangerAutomation/Events").map(read_envelope_events))?;
+    Some(ChainAutomation { id: id.into(), initial, points })
 }
 
 /// Automatiseringsdoelen die de ketenkiezer van `rack` bepalen: de kiezer zelf en, als hij aan
@@ -3443,6 +3475,61 @@ fn chain_automation(track: Node<'_>, rack: Node<'_>) -> Option<ChainAutomation> 
 /// het macronummer (Senorita: macro "Page", waarden = pagina).
 fn selector_ids(rack: Node<'_>) -> Vec<String> {
     [rack.child("ChainSelector"), selector_macro(rack)].into_iter().flatten().filter_map(|p| p.path("AutomationTarget").and_then(|n| n.attr("Id")).map(str::to_string)).collect()
+}
+
+/// Het rack waar `rack` in zit (het dichtstbijzijnde rack erboven).
+fn enclosing_rack(rack: Node<'_>) -> Option<Node<'_>> {
+    let mut up = rack.parent();
+    while let Some(n) = up {
+        if n.tag().ends_with("GroupDevice") {
+            return Some(n);
+        }
+        up = n.parent();
+    }
+    None
+}
+
+/// Hangt de ketenkiezer van `rack` (via zijn eigen macro en macro's van racks erboven) aan macro
+/// `m` van het rack met document-index `outer`? Ableton bewaart een koppeling aan een macro als
+/// KeyMidi op kanaal 16: bij de kiezer naar een macro van het rack zelf, bij een macro naar een
+/// macro van het rack erboven.
+fn selector_reaches_macro(rack: Node<'_>, outer: u32, m: usize) -> bool {
+    let Some(mut param) = selector_macro(rack) else { return false };
+    let mut owner = rack;
+    for _ in 0..8 {
+        let Some(index) = param.val_i64("KeyMidi/NoteOrController").filter(|_| param.val_i64("KeyMidi/Channel") == Some(16) && param.val_bool("KeyMidi/IsNote") != Some(true)) else {
+            return false;
+        };
+        let Some(up) = enclosing_rack(owner) else { return false };
+        if up.document_index() == outer {
+            return usize::try_from(index).ok() == Some(m);
+        }
+        let Some(next) = up.child(&format!("MacroControls.{index}")) else { return false };
+        param = next;
+        owner = up;
+    }
+    false
+}
+
+/// Een macro van een Drum Rack die in de pads de ketenkiezers bepaalt en ook echt wisselt
+/// (automatisering of knoppen): (macro, aantal pagina's). Elke kiezerwaarde 0..n is een pagina.
+fn drum_page_macro(drum: Node<'_>, envelopes: &HashMap<String, Envelope>, max_pages: usize) -> Option<(usize, usize)> {
+    let racks: Vec<Node<'_>> = drum.subtree().filter(|d| d.tag() == "InstrumentGroupDevice").collect();
+    (0..16).find_map(|m| {
+        let macro_param = drum.child(&format!("MacroControls.{m}"))?;
+        let automated = macro_param.path("AutomationTarget").and_then(|n| n.attr("Id")).is_some_and(|id| envelopes.contains_key(id));
+        let buttons = macro_param.val_bool("KeyMidi/IsNote") == Some(true);
+        if !automated && !buttons {
+            return None;
+        }
+        let paged: Vec<&Node<'_>> = racks.iter().filter(|r| selector_reaches_macro(**r, drum.document_index(), m)).collect();
+        if paged.is_empty() {
+            return None;
+        }
+        let top = paged.iter().flat_map(|r| branches(**r).filter_map(selector)).map(|(_, hi)| hi).max()?;
+        let pages = usize::try_from(top).ok()?.saturating_add(1).clamp(2, max_pages.max(2));
+        Some((m, pages))
+    })
 }
 
 fn selector_macro(rack: Node<'_>) -> Option<Node<'_>> {
@@ -3711,6 +3798,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
         pending_iris_used: false,
         iris_after_rack: 0,
         twist_pages: Vec::new(),
+        page_macro: None,
         twist_compiled: HashSet::new(),
         multi_compiled: HashSet::new(),
         audio_pitch_compiled: HashSet::new(),
@@ -4124,6 +4212,8 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut page_names: Vec<(usize, String)> = Vec::new();
     // Ketenkiezers die PadPlay zelf volgt (hun automatisering = paginawissels).
     let mut page_racks: Vec<(Node<'_>, Node<'_>)> = Vec::new();
+    // Macro's van een Drum Rack die de pagina kiezen (spoor, macro).
+    let mut page_macros: Vec<(Node<'_>, Node<'_>)> = Vec::new();
     if let Some(t) = audio_track {
         let devs = track_devices(t).expect("gecontroleerd");
         // Automatisering van dit spoor, voor geautomatiseerde ketenkiezers in de pads.
@@ -4177,7 +4267,24 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
             }
         } else if let Some(drum) = devs.descendants("DrumGroupDevice").next() {
             page_names.push((0, name_of(t)));
-            b.drum_rack(0, drum, gain);
+            match drum_page_macro(drum, &b.envelopes, limits.max_pages) {
+                // Een macro van de Drum Rack kiest in elke pad de keten: elke waarde is een pagina.
+                Some((m, pages)) => {
+                    for page in 1..pages {
+                        if !page_names.iter().any(|(p, _)| *p == page) {
+                            page_names.push((page, String::new()));
+                        }
+                    }
+                    for page in 0..pages {
+                        b.page_macro = Some((drum.document_index(), m, page));
+                        b.drum_rack(page, drum, gain);
+                    }
+                    b.page_macro = None;
+                    page_macros.extend(drum.child(&format!("MacroControls.{m}")).map(|p| (t, p)));
+                    b.project.report.device("Drum Rack (macro = pagina)", Support::Native, "een macro van de Drum Rack kiest de keten in elke pad; elke waarde is een pagina");
+                }
+                None => b.drum_rack(0, drum, gain),
+            }
         }
         b.eq_stack.clear();
         b.reverb_stack.clear();
@@ -4636,8 +4743,11 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     // Dezelfde wissels, maar elk punt waar de waarde verandert apart (ook als het op dezelfde
     // pagina uitkomt): de grenzen voor het nakijken van de stukken.
     let mut auto_raw: Option<(usize, Vec<PageChange>)> = None;
-    for (t, rack) in &page_racks {
-        if let Some(ca) = chain_automation(*t, *rack) {
+    let automations: Vec<ChainAutomation> =
+        page_racks.iter().filter_map(|(t, rack)| chain_automation(*t, *rack)).chain(page_macros.iter().filter_map(|(t, p)| param_automation(*t, *p)).filter(|a| !a.points.is_empty())).collect();
+    for ca in automations {
+        {
+            // Blok behouden: zelfde opbouw als de lus over de ketenkiezers.
             handled.push(ca.id);
             let (start, mut changes) = page_changes(ca.initial, &ca.points, n_pages);
             for c in &mut changes {
@@ -6864,6 +6974,49 @@ pub(crate) mod tests {
         let [Action::PlaySample { .. }, Action::Cycle { variants }] = p.binding(0, 36).unwrap().press.as_slice() else { panic!("{:?}", p.binding(0, 36).unwrap().press) };
         assert_eq!(variants.iter().map(light).collect::<Vec<_>>(), ["a", "b"]);
         assert!(p.report.devices.iter().any(|d| d.name == "Multi Effect (MIDI)" && d.support == Support::Approximated), "{:?}", p.report.devices);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoals Bangarang: een macro van de Drum Rack (geautomatiseerd) stuurt via de macro van het
+    /// Instrument Rack in elke pad de ketenkiezer. Elke waarde is een pagina; de lijn wordt een
+    /// paginawissel en staat niet meer bij de niet afgespeelde automatisering.
+    #[test]
+    fn drum_rack_macro_that_picks_chains_in_the_pads_becomes_pages() {
+        let dir = std::env::temp_dir().join(format!("padplay-drummacro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Samples/a.wav", b"RIFF");
+        write(&dir, "Samples/b.wav", b"RIFF");
+        let chain = |sel: u8, file: &str| {
+            format!(
+                r#"<InstrumentBranch><BranchSelectorRange><Min Value="{sel}"/><Max Value="{sel}"/></BranchSelectorRange><ZoneSettings><KeyRange><Min Value="0"/><Max Value="127"/></KeyRange></ZoneSettings><DeviceChain><MidiToAudioDeviceChain><Devices>{}</Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch>"#,
+                simpler(file, 99)
+            )
+        };
+        let to_macro = r#"<KeyMidi><Channel Value="16"/><NoteOrController Value="0"/><IsNote Value="false"/></KeyMidi>"#;
+        let pad_rack = format!(
+            r#"<InstrumentGroupDevice><ChainSelector><Manual Value="0"/><AutomationTarget Id="70"/>{to_macro}</ChainSelector><MacroControls.0><Manual Value="0"/><AutomationTarget Id="71"/>{to_macro}</MacroControls.0><Branches>{}{}</Branches></InstrumentGroupDevice>"#,
+            chain(0, "Samples/a.wav"),
+            chain(1, "Samples/b.wav")
+        );
+        let drum =
+            format!(r#"<DrumGroupDevice><MacroControls.0><Manual Value="0"/><AutomationTarget Id="80"/></MacroControls.0><Branches>{}</Branches></DrumGroupDevice>"#, drum_branch(36, 0, &pad_rack));
+        let env = r#"<AutomationEnvelopes><Envelopes><AutomationEnvelope><EnvelopeTarget><PointeeId Value="80"/></EnvelopeTarget><Automation><Events><FloatEvent Time="-63072000" Value="0"/><FloatEvent Time="8" Value="0"/><FloatEvent Time="8" Value="1"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>"#;
+        let base = mini_set("Samples/a.wav", "Lights/none.mid");
+        let start = base.find(r#"<MidiTrack><Name><EffectiveName Value="Audio Channel"/></Name>"#).unwrap();
+        let end = start + base[start..].find("</MidiTrack>").unwrap() + "</MidiTrack>".len();
+        let track = format!(r#"<MidiTrack><Name><EffectiveName Value="Samples"/></Name>{env}<DeviceChain><DeviceChain><Devices>{drum}</Devices></DeviceChain></DeviceChain></MidiTrack>"#);
+        let set = format!("{}{track}{}", &base[..start], &base[end..]);
+        let doc = Doc::parse(set.as_bytes(), &Limits::default()).unwrap();
+        let p = convert(&doc, &Resolver::new(&dir), &Limits::default(), "DrumMacro.als").unwrap().project;
+        assert!(p.validate().is_ok(), "{:?}", p.validate());
+        assert_eq!(p.pages.len(), 2);
+        let file = |page: usize| match p.binding(page, 36).map(|b| b.press.as_slice()) {
+            Some([Action::PlaySample { sample }, ..]) => p.samples[*sample].file.clone(),
+            other => panic!("pagina {page}: {other:?}"),
+        };
+        assert_eq!((file(0), file(1)), ("assets/Samples/a.wav".to_string(), "assets/Samples/b.wav".to_string()));
+        assert!(p.report.devices.iter().any(|d| d.name == "Drum Rack (macro = pagina)"), "{:?}", p.report.devices);
+        assert!(!p.report.issues.iter().any(|i| i.text.contains("Niet afgespeelde automatisering")), "{:?}", p.report.issues);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

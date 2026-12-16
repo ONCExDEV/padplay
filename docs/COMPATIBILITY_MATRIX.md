@@ -26,6 +26,19 @@ en `simulation_on_a_small_project`.
 "Stil" = knoppen die bij indrukken geen geluid en geen licht geven. "Speelbaar" betekent dat er geen
 blokkerende oorzaak is; het betekent niet dat alles klinkt en oplicht als in Ableton.
 
+**Bangarang (omzetversie 49, 2026-12-16).** Twee dingen die eerder ontbraken:
+- Een MIDI-spoor dat rechtstreeks naar een Launchpad stuurt en alleen Ableton's eigen
+  MIDI-effecten heeft (Chord, Pitch, Arpeggiator, Velocity, Note Length in racks), telt nu als
+  lichtspoor, ook zonder Max-devices en zonder de naam "Lights Channel".
+- Een macro van de Drum Rack die via de macro's van de Instrument Racks in de pads de
+  ketenkiezers stuurt, is de paginakeuze: elke waarde is een pagina, en de automatisering ervan
+  zijn de paginawissels.
+
+Resultaat (gesimuleerd): van 1 pagina, 14 knoppen en 0 lichtgebeurtenissen naar 5 pagina's,
+126 knoppen, 131 klanken en 2076 lichtgebeurtenissen. Eén knop (pagina 3, noot 89) is bij de eerste
+druk stil: een MIDI Random met 4 keuzes voor een rack met 3 samples, dus ook in Ableton één keer
+op de vier stil. De andere 28 lokale projecten gaven exact dezelfde uitkomst als met v0.3.27.
+
 ## Gedeelde oorzaken (meest geraakte eerst)
 
 | Oorzaak | Projecten | Gevolg |
