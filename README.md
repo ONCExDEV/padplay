@@ -455,3 +455,9 @@ This shows the analysis in the terminal you started it from.
   - Only changes are sent (diffs).
 - **Sound**: a low-latency mixer (cpal) with short fades, choke groups and separate melody/drum stems, so pieces join up seamlessly.
   Sessions are mixed offline to WAV.
+
+## License
+
+Copyright (C) 2026 ONCExDEV
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE). You may use, change and share it, but anything you distribute or offer over a network that is based on it must also be released under the AGPL-3.0 with its source code.
