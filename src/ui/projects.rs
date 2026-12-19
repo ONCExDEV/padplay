@@ -1,4 +1,4 @@
-//! Projecten: Launchpad-projecten van anderen (Ableton/Kaskobi) importeren en zelfstandig spelen.
+//! Projecten: Launchpad-projecten (Ableton, UniPack, Apollo) importeren en zelfstandig spelen.
 //!
 //! Twee schermen: de projectbibliotheek (importeren, kaartjes) en de speler (virtuele Launchpad,
 //! Spelen / Leren / Automatisch, status en diagnose). Een hardwaretest controleert knoppen en
@@ -6,18 +6,43 @@
 
 use super::pad_view::{self, PadOptions, PadState};
 use super::panes::{self, Pane};
+use super::shell::{Dragged, GroupEvent, NameOf};
 use super::theme::{self, icon};
 use super::{App, Tab};
+use crate::config::ProjectSort;
 use crate::device::palette::palette_rgb;
 use crate::device::{Frame, LinkState, Pad, PadEvent, PaletteLayer};
 use crate::project::importer::{self, ImportJob, Msg, Request};
 use crate::project::model::{Compat, Level, Origin, Project, Severity, Support, TimelineKind};
 use crate::project::runtime::{LearnOptions, Mode, Player, View};
 use crate::project::store::{self, Summary};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Vec2, pos2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Welke projecten de bibliotheek toont.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ProjectView {
+    #[default]
+    All,
+    Favorites,
+    Folder(u32),
+}
+
+/// Wat je met een project doet.
+enum Act {
+    Open(Tab),
+    /// Aangeklikt terwijl het niet kan spelen: zeggen waarom.
+    Why,
+    Favorite,
+    Rename,
+    /// Nieuwe naam (leeg = de oorspronkelijke).
+    Named(String),
+    Move(Option<u32>),
+    MoveNew,
+    Delete,
+}
 
 /// Een knop in het spelerscherm die iets met de speler doet (na het tekenen uitgevoerd).
 type PlayerAction = Box<dyn FnOnce(&Player)>;
@@ -50,6 +75,9 @@ pub struct ProjectsState {
     show_learn: bool,
     /// Zoekterm in de projectbibliotheek.
     search: String,
+    view: ProjectView,
+    /// Krijgt nu een andere naam: id, de tekst en of het veld net open is.
+    naming: Option<(String, String, bool)>,
     /// Open project: id en de lichtsets voor andere Launchpads (naam, uitgang).
     pub(super) open_id: Option<String>,
     light_sets: Vec<(String, String)>,
@@ -61,15 +89,15 @@ pub struct ProjectsState {
 const PROJECT_SIDE: Pane = Pane { id: "project_side", min: 300.0, max: 760.0, on_right: true };
 
 /// Welke projecten (indexen in `list`) de bibliotheek toont: elk woord van de zoekterm moet in de
-/// titel, maker, bron of bestandsnaam staan (hoofdletters maken niet uit); met `only_favs` alleen
-/// favorieten. De volgorde van de lijst blijft.
-fn visible_projects(list: &[Summary], query: &str, favs: &[String], only_favs: bool) -> Vec<usize> {
+/// titel, bron of bestandsnaam staan (hoofdletters maken niet uit), en `keep` kiest de map. De
+/// volgorde van de lijst blijft.
+fn visible_projects(list: &[Summary], query: &str, keep: impl Fn(&Summary) -> bool) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     list.iter()
         .enumerate()
-        .filter(|(_, s)| !only_favs || favs.contains(&s.id))
+        .filter(|(_, s)| keep(s))
         .filter(|(_, s)| {
-            let hay = format!("{} {} {} {}", s.meta.title, s.meta.author, s.meta.source, s.meta.source_file).to_lowercase();
+            let hay = format!("{} {} {}", s.meta.title, s.meta.source, s.meta.source_file).to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .map(|(i, _)| i)
@@ -360,7 +388,13 @@ impl App {
     /// Launchpad) in plaats van de hoofdlichten.
     fn open_project_with_lights(&mut self, id: &str, light_set: Option<usize>) {
         let project = match store::load(id) {
-            Ok(p) => p,
+            Ok(mut p) => {
+                // Je eigen naam voor dit project.
+                if let Some(n) = self.cfg.project_names.get(id) {
+                    p.meta.title = n.clone();
+                }
+                p
+            }
             Err(e) => {
                 self.toast_bad(format!("Kan het project niet openen: {e}"));
                 return;
@@ -373,6 +407,7 @@ impl App {
         };
         let Some(dir) = store::dir(id) else { return };
         self.game.stop();
+        self.player_pause();
         self.close_player();
         let engine = self.game.audio.as_ref().map(|a| a.remote());
         let ctx = self.ctx.clone();
@@ -391,78 +426,126 @@ impl App {
         self.cfg.recent_projects.truncate(6);
     }
 
-    /// Browserkolom: snel een project openen of wisselen, ook terwijl er een speelt.
-    pub(super) fn projects_browser(&mut self, ui: &mut egui::Ui) {
+    /// De lijst met projecten inlezen als dat nog moet, met je eigen namen erin.
+    pub(super) fn load_projects(&mut self) {
         if self.projects.list.is_none() {
-            self.projects.list = Some(store::list());
+            let mut list = store::list();
+            for s in &mut list {
+                if let Some(n) = self.cfg.project_names.get(&s.id) {
+                    s.meta.title = n.clone();
+                }
+            }
+            self.projects.list = Some(list);
         }
+    }
+
+    /// Browserkolom. In de bibliotheek: je mappen. Speelt er een project, dan de lijst, om snel te
+    /// wisselen.
+    pub(super) fn projects_browser(&mut self, ui: &mut egui::Ui) {
+        self.load_projects();
+        if self.projects.player.is_some() {
+            self.project_switcher(ui);
+        } else {
+            self.project_folders(ui);
+        }
+    }
+
+    fn project_folders(&mut self, ui: &mut egui::Ui) {
+        theme::browser_heading(ui, "Projecten");
+        let list = self.projects.list.as_deref().unwrap_or_default();
+        let favorites = list.iter().filter(|s| self.cfg.is_project_favorite(&s.id)).count();
+        let mut view = self.projects.view;
+        let mut drop: Option<(Vec<String>, ProjectView)> = None;
+        for (v, ic, name, n) in [(ProjectView::All, icon::GRID, "Alle projecten", list.len()), (ProjectView::Favorites, icon::HEART, "Favorieten", favorites)] {
+            let r = theme::browser_row(ui, ic, name, Some(n), view == v);
+            if r.clicked() {
+                view = v;
+            }
+            if v == ProjectView::Favorites
+                && let Some(d) = theme::dropped::<Dragged>(ui, &r)
+                && let Dragged::Projects(ids) = &*d
+            {
+                drop = Some((ids.clone(), v));
+            }
+        }
+        ui.add_space(10.0);
+        let folders: Vec<(u32, String, usize)> =
+            self.cfg.project_folders.iter().map(|f| (f.id, f.name.clone(), list.iter().filter(|s| self.cfg.project_folder.get(&s.id) == Some(&f.id)).count())).collect();
+        let selected = if let ProjectView::Folder(id) = view { Some(id) } else { None };
+        match self.group_list(ui, NameOf::ProjectFolder, &folders, selected) {
+            Some(GroupEvent::Select(id)) => view = ProjectView::Folder(id),
+            Some(GroupEvent::Dropped(id, d)) => {
+                if let Dragged::Projects(ids) = &*d {
+                    drop = Some((ids.clone(), ProjectView::Folder(id)));
+                }
+            }
+            None => {}
+        }
+        self.projects.view = view;
+        if let Some((ids, to)) = drop {
+            for id in ids {
+                match to {
+                    ProjectView::Folder(f) => self.move_project(&id, Some(f)),
+                    _ if !self.cfg.is_project_favorite(&id) => self.cfg.toggle_project_favorite(&id),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Een project in een map zetten, of eruit halen.
+    fn move_project(&mut self, id: &str, to: Option<u32>) {
+        match to {
+            Some(f) => {
+                self.cfg.project_folder.insert(id.to_string(), f);
+                let name = self.cfg.project_folders.iter().find(|x| x.id == f).map(|x| x.name.clone()).unwrap_or_default();
+                self.toast_good(format!("Verplaatst naar '{name}'"));
+            }
+            None => {
+                self.cfg.project_folder.remove(id);
+                self.toast_good("Uit de map gehaald");
+            }
+        }
+    }
+
+    /// Lijst om tijdens het spelen van project te wisselen.
+    fn project_switcher(&mut self, ui: &mut egui::Ui) {
         let list = self.projects.list.clone().unwrap_or_default();
-        let busy = self.projects.import.is_some() || self.projects.deleting.is_some();
-        ui.horizontal(|ui| {
-            theme::browser_heading(ui, "Projecten");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    if theme::icon_button(ui, icon::IMPORT, "Project importeren (ZIP, map, .als, UniPack, Apollo)").clicked()
-                        && let Some(files) = rfd::FileDialog::new().set_title("Launchpad-projecten importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_files()
-                    {
-                        self.import_projects(files);
-                    }
-                });
-            });
-        });
         theme::search_field(ui, &mut self.projects.search, "Zoek een project");
         ui.add_space(6.0);
-        let open_id = self.projects.open_id.clone().filter(|_| self.projects.player.is_some());
+        let open_id = self.projects.open_id.clone();
         let mut open: Option<String> = None;
         let row = |ui: &mut egui::Ui, s: &Summary, fav: bool, open: &mut Option<String>| {
-            let font = egui::FontId::proportional(13.0);
-            let w = ui.available_width() - 44.0;
-            let title = super::library::fit(ui, &s.meta.title, &font, w);
             let ic = if !s.status.can_play() {
                 icon::WARNING
             } else if fav {
-                icon::STAR_FILL
+                icon::HEART_FILL
             } else {
                 icon::MUSIC
             };
-            let r = theme::browser_row(ui, ic, &title, None, open_id.as_deref() == Some(s.id.as_str()));
-            let r = r.on_hover_text(format!("{}\n{} · {:.0} BPM · {}", s.meta.title, s.meta.source, s.bpm, s.status.label()));
+            let r = theme::browser_row(ui, ic, &s.meta.title, None, open_id.as_deref() == Some(s.id.as_str()));
             if r.clicked() && s.status.can_play() {
                 *open = Some(s.id.clone());
             }
+            r.on_hover_text(&s.meta.title);
         };
-        let query = self.projects.search.trim().to_lowercase();
         egui::ScrollArea::vertical().id_salt("projects_browser").auto_shrink([false, false]).show(ui, |ui| {
-            if query.is_empty() {
+            if self.projects.search.trim().is_empty() {
                 let recent: Vec<&Summary> = self.cfg.recent_projects.iter().filter_map(|id| list.iter().find(|s| s.id == *id)).collect();
-                if !recent.is_empty() {
-                    theme::browser_heading(ui, "Recent");
+                if recent.len() > 1 {
+                    theme::browser_heading(ui, "Laatst geopend");
                     for s in recent {
                         row(ui, s, self.cfg.is_project_favorite(&s.id), &mut open);
                     }
                     ui.add_space(6.0);
                 }
-                let favs: Vec<&Summary> = list.iter().filter(|s| self.cfg.is_project_favorite(&s.id)).collect();
-                if !favs.is_empty() {
-                    theme::browser_heading(ui, "Favorieten");
-                    for s in favs {
-                        row(ui, s, true, &mut open);
-                    }
-                    ui.add_space(6.0);
-                }
             }
-            let visible = visible_projects(&list, &self.projects.search, &self.cfg.project_favorites, false);
-            theme::browser_heading(ui, &format!("Alle projecten · {}", visible.len()));
-            for i in visible {
-                let s = &list[i];
-                row(ui, s, self.cfg.is_project_favorite(&s.id), &mut open);
-            }
-            if list.is_empty() {
-                ui.add_space(8.0);
-                ui.add(egui::Label::new(theme::small_label("Nog geen projecten. Importeer er een met de knop hierboven, of sleep een bestand in het venster.")).wrap());
+            theme::browser_heading(ui, "Alle projecten");
+            for i in visible_projects(&list, &self.projects.search, |_| true) {
+                row(ui, &list[i], self.cfg.is_project_favorite(&list[i].id), &mut open);
             }
         });
-        if let Some(id) = open {
+        if let Some(id) = open.filter(|id| self.projects.open_id.as_ref() != Some(id)) {
             self.open_project(&id);
         }
     }
@@ -491,29 +574,36 @@ impl App {
     // ---------- bibliotheek ----------
 
     fn project_library(&mut self, ui: &mut egui::Ui) {
-        if self.projects.list.is_none() {
-            self.projects.list = Some(store::list());
-        }
+        self.load_projects();
         let list = self.projects.list.clone().unwrap_or_default();
-        let subtitle = match list.len() {
-            0 => "Launchpad-projecten uit Ableton, zelfstandig gespeeld".to_string(),
-            1 => "1 project".into(),
-            n => format!("{n} projecten"),
-        };
         let busy = self.projects.import.is_some() || self.projects.deleting.is_some();
+        if let ProjectView::Folder(id) = self.projects.view
+            && !self.cfg.project_folders.iter().any(|f| f.id == id)
+        {
+            self.projects.view = ProjectView::All;
+        }
+        let title = match self.projects.view {
+            ProjectView::All => "Projecten".to_string(),
+            ProjectView::Favorites => "Favorieten".into(),
+            ProjectView::Folder(id) => self.cfg.project_folders.iter().find(|f| f.id == id).map(|f| f.name.clone()).unwrap_or_default(),
+        };
+        let n = self.shown_projects(&list).len();
+        let sub = if n == 1 { "1 project".to_string() } else { format!("{n} projecten") };
         let mut pick_file = false;
         let mut pick_dir = false;
         let mut hw = false;
         let mut refresh = false;
-        theme::page_header(ui, "Projecten", &subtitle, |ui| {
+        theme::toolbar(ui, &title, &sub, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                if theme::primary_button(ui, icon::IMPORT, "Project importeren").on_hover_text("ZIP of .als van een Launchpad-project; meerdere tegelijk kiezen kan").clicked() {
+                if theme::header_button(ui, icon::ADD, "Importeren").on_hover_text("ZIP, .als, UniPack of Apollo-project; meerdere tegelijk kiezen kan").clicked() {
                     pick_file = true;
                 }
             });
             // Minder vaak nodig: in het menu.
             let mut delete_all = false;
-            ui.menu_button(egui::RichText::new(icon::MORE).size(15.0), |ui| {
+            let more = theme::icon_button_sized(ui, icon::MORE, "Meer", theme::CONTROL_H, false);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(230.0);
                 ui.add_enabled_ui(!busy, |ui| {
                     if ui.button(theme::icon_text(icon::FOLDER, "Uitgepakte projectmap importeren")).clicked() {
                         pick_dir = true;
@@ -535,18 +625,25 @@ impl App {
                     hw = true;
                     ui.close();
                 }
-            })
-            .response
-            .on_hover_text("Meer");
+            });
             if delete_all {
                 self.projects.confirm_delete_all = true;
             }
+            let mut sort = self.cfg.project_sort;
+            theme::dropdown(ui, "project_sort", sort.name(), 106.0, |ui| {
+                for s in ProjectSort::ALL {
+                    ui.selectable_value(&mut sort, s, s.name());
+                }
+            });
+            self.cfg.project_sort = sort;
+            theme::search_box(ui, &mut self.projects.search, "Zoek een project");
         });
-        ui.add_space(4.0);
+        ui.add_space(14.0);
+        self.confirm_delete_project(ui.ctx());
         if self.projects.confirm_delete_all {
             let mut confirm = false;
             let mut cancel = false;
-            let resp = egui::Modal::new(egui::Id::unique("projects_delete_all")).show(ui.ctx(), |ui| {
+            let resp = theme::modal(ui.ctx(), "projects_delete_all").show(ui.ctx(), |ui| {
                 ui.label(theme::title("Alle projecten verwijderen?"));
                 ui.label(theme::dim("Hiermee verwijder je de geïmporteerde kopieën uit PadPlay. Je originele bestanden blijven staan."));
                 ui.horizontal(|ui| {
@@ -661,117 +758,232 @@ impl App {
         }
 
         if list.is_empty() && !busy {
-            theme::empty_state(ui, icon::IMPORT, "Nog geen projecten", "Sleep een ZIP, map, .als (Ableton), UniPack (UniPad) of .approj (Apollo) van een Launchpad-project in dit venster.");
+            theme::empty_state(ui, icon::IMPORT, "Nog geen projecten", "Sleep een Launchpad-project in dit venster: een ZIP, map, .als (Ableton), UniPack (UniPad) of .approj (Apollo).");
             return;
         }
-        let mut open: Option<String> = None;
-        let mut delete: Option<String> = None;
-        let mut toggle_fav: Option<String> = None;
-        // Zoeken en favorieten.
-        ui.horizontal(|ui| {
-            egui::Frame::new().fill(theme::RAISED()).corner_radius(theme::PILL + 2).inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-                    ui.add(egui::TextEdit::singleline(&mut self.projects.search).hint_text("Zoek op titel of bron").frame(egui::Frame::NONE).desired_width(240.0));
-                    if !self.projects.search.is_empty() && theme::icon_button_sized(ui, icon::CLOSE, "Wissen", 22.0, false).clicked() {
-                        self.projects.search.clear();
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            if theme::pill(ui, "Alles", !self.cfg.project_only_favorites).clicked() {
-                self.cfg.project_only_favorites = false;
-                self.cfg.save();
-            }
-            let fav_count = list.iter().filter(|s| self.cfg.is_project_favorite(&s.id)).count();
-            if theme::pill(ui, &format!("Favorieten · {fav_count}"), self.cfg.project_only_favorites).clicked() {
-                self.cfg.project_only_favorites = true;
-                self.cfg.save();
-            }
-        });
-        ui.add_space(10.0);
-        let visible = visible_projects(&list, &self.projects.search, &self.cfg.project_favorites, self.cfg.project_only_favorites);
+        let visible = self.shown_projects(&list);
         if visible.is_empty() {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                ui.label(theme::dim(if self.cfg.project_only_favorites && self.projects.search.trim().is_empty() {
-                    "Nog geen favorieten. Klik op de ster bij een project."
-                } else {
-                    "Geen projecten gevonden."
-                }))
-            });
+            let (head, text) = match self.projects.view {
+                _ if !self.projects.search.trim().is_empty() => ("Niets gevonden", "Probeer een ander woord."),
+                ProjectView::Favorites => ("Nog geen favorieten", "Wijs een project aan en klik op het hartje."),
+                ProjectView::Folder(_) => ("Deze map is nog leeg", "Sleep er projecten naartoe, of klik met rechts op een project."),
+                ProjectView::All => ("Nog geen projecten", ""),
+            };
+            theme::empty_hint(ui, icon::GRID, head, text);
+            return;
         }
-        egui::ScrollArea::vertical().id_salt("projects_list").auto_shrink([false, false]).show(ui, |ui| {
-            for &i in &visible {
+        let act = self.project_rows(ui, &list, &visible);
+        if let Some((i, a)) = act {
+            self.project_act(&list[i], a);
+        }
+    }
+
+    /// Welke projecten je nu ziet, in de gekozen volgorde.
+    fn shown_projects(&self, list: &[Summary]) -> Vec<usize> {
+        let mut v = visible_projects(list, &self.projects.search, |s| match self.projects.view {
+            ProjectView::All => true,
+            ProjectView::Favorites => self.cfg.is_project_favorite(&s.id),
+            ProjectView::Folder(f) => self.cfg.project_folder.get(&s.id) == Some(&f),
+        });
+        match self.cfg.project_sort {
+            ProjectSort::Newest => {}
+            ProjectSort::Name => v.sort_by_cached_key(|&i| list[i].meta.title.to_lowercase()),
+            ProjectSort::Bpm => v.sort_by(|&a, &b| list[a].bpm.total_cmp(&list[b].bpm)),
+        }
+        v
+    }
+
+    /// De rijen van de bibliotheek: naam met tempo en pads; de rest zie je bij aanwijzen.
+    fn project_rows(&mut self, ui: &mut egui::Ui, list: &[Summary], visible: &[usize]) -> Option<(usize, Act)> {
+        let mut act = None;
+        let row_h = 58.0;
+        let width = ui.available_width() - 6.0;
+        let typing = theme::typing(ui.ctx());
+        let f2 = !typing && ui.input(|i| i.key_pressed(egui::Key::F2));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt("projects_list").auto_shrink([false, false]).show_rows(ui, row_h, visible.len(), |ui, range| {
+            for &i in &visible[range] {
                 let s = &list[i];
-                theme::card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(theme::strong(&s.meta.title).size(16.0));
-                            ui.label(theme::small_label(format!("{} · {:.0} BPM", s.meta.source, s.bpm)));
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                theme::chip(ui, compat_color(s.status), s.status.label());
-                                theme::chip(ui, theme::FAINT(), &format!("{} pagina's", s.pages));
-                                theme::chip(ui, theme::FAINT(), &format!("{} pads", s.pads));
-                                theme::chip(ui, theme::FAINT(), &format!("{} lichteffecten", s.lights));
-                                if s.has_tutorial {
-                                    theme::chip(ui, theme::ACCENT(), "Tutorial");
-                                }
-                            });
-                            if s.meta.converter < crate::project::model::CONVERTER_VERSION {
-                                ui.add_space(4.0);
-                                ui.label(theme::small_label("Omgezet met een oudere PadPlay. Gebruik ‘Alles opnieuw omzetten’ om dit bij te werken."));
-                            }
-                        });
-                        ui.add_enabled_ui(!busy, |ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let confirming = self.projects.confirm_delete.as_deref() == Some(s.id.as_str());
-                                if confirming {
-                                    if theme::button(ui, icon::DELETE, "Echt verwijderen").clicked() {
-                                        delete = Some(s.id.clone());
-                                    }
-                                    if theme::button(ui, icon::CLOSE, "Nee").clicked() {
-                                        self.projects.confirm_delete = None;
-                                    }
-                                } else {
-                                    if theme::icon_button(ui, icon::DELETE, "Verwijderen uit PadPlay (het origineel blijft staan)").clicked() {
-                                        self.projects.confirm_delete = Some(s.id.clone());
-                                    }
-                                    let r = ui.add_enabled_ui(s.status.can_play(), |ui| theme::primary_button(ui, icon::PLAY, "Openen")).inner;
-                                    let r = if s.status.can_play() { r } else { r.on_disabled_hover_text(format!("Kan niet spelen: {}", s.status.label())) };
-                                    if r.clicked() {
-                                        open = Some(s.id.clone());
-                                    }
-                                    let fav = self.cfg.is_project_favorite(&s.id);
-                                    let (glyph, tip) = if fav { (icon::STAR_FILL, "Uit favorieten halen") } else { (icon::STAR, "Aan favorieten toevoegen") };
-                                    if theme::icon_button_sized(ui, glyph, tip, 30.0, fav).clicked() {
-                                        toggle_fav = Some(s.id.clone());
-                                    }
-                                }
-                            })
-                        });
-                    });
-                });
-                ui.add_space(8.0);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                let plays = s.status.can_play();
+                let hovered = resp.hovered();
+                let over = |q: Rect| resp.hover_pos().is_some_and(|p| q.contains(p));
+                if hovered {
+                    ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(theme::CARD_RADIUS), theme::HOVER());
+                }
+                let tile = Rect::from_center_size(pos2(r.left() + 32.0, r.center().y), Vec2::splat(42.0));
+                super::library::placeholder(ui.painter(), tile, &s.meta.title);
+                if hovered && plays {
+                    ui.painter().rect_filled(tile, CornerRadius::same(4), Color32::from_black_alpha(120));
+                    theme::paint_play(ui.painter(), tile.center(), 7.0, false, Color32::WHITE);
+                }
+                let x = r.left() + 68.0;
+                let (bpm_x, pads_x) = (r.right() - 260.0, r.right() - 170.0);
+                let name_r = Rect::from_min_max(pos2(x - 4.0, r.center().y - 22.0), pos2(bpm_x - 24.0, r.center().y + 2.0));
+                if let Some((_, text, fresh)) = self.projects.naming.as_mut().filter(|n| n.0 == s.id) {
+                    match theme::name_field_at(ui, name_r, "", text, fresh) {
+                        theme::Naming::Busy => {}
+                        theme::Naming::Cancel => self.projects.naming = None,
+                        theme::Naming::Done => {
+                            act = Some((i, Act::Named(text.clone())));
+                            self.projects.naming = None;
+                        }
+                    }
+                } else {
+                    let tf = FontId::new(14.0, theme::semibold());
+                    let title = super::library::fit(ui, &s.meta.title, &tf, name_r.width() - 4.0);
+                    ui.painter().text(pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, title, tf, if plays { theme::TEXT() } else { theme::MUTED() });
+                }
+                let p = ui.painter();
+                let small = FontId::proportional(12.5);
+                // Alleen melden wat niet helemaal klopt; "speelbaar" spreekt vanzelf.
+                let pages = if s.pages == 1 { "1 pagina".to_string() } else { format!("{} pagina's", s.pages) };
+                let g = p.layout_no_wrap(pages, small.clone(), theme::MUTED());
+                let gx = x + g.size().x;
+                p.galley(pos2(x, r.center().y + 10.0 - g.size().y / 2.0), g, theme::MUTED());
+                if !matches!(s.status, Compat::FullySupported | Compat::Playable) {
+                    p.circle_filled(pos2(gx + 13.0, r.center().y + 11.0), 3.0, compat_color(s.status));
+                    p.text(pos2(gx + 22.0, r.center().y + 10.0), Align2::LEFT_CENTER, s.status.label(), small.clone(), theme::MUTED());
+                }
+                p.text(pos2(bpm_x, r.center().y), Align2::LEFT_CENTER, format!("{:.0} BPM", s.bpm), small.clone(), theme::MUTED());
+                p.text(pos2(pads_x, r.center().y), Align2::LEFT_CENTER, format!("{} pads", s.pads), small, theme::MUTED());
+                let heart = Rect::from_center_size(pos2(r.right() - 64.0, r.center().y), Vec2::splat(30.0));
+                let more = Rect::from_center_size(pos2(r.right() - 28.0, r.center().y), Vec2::splat(30.0));
+                let fav = self.cfg.is_project_favorite(&s.id);
+                let tint = |q: Rect| if over(q) { theme::TEXT() } else { theme::FAINT() };
+                if fav || hovered {
+                    p.text(heart.center(), Align2::CENTER_CENTER, if fav { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(14.5), if fav { theme::ACCENT() } else { tint(heart) });
+                }
+                if hovered {
+                    p.text(more.center(), Align2::CENTER_CENTER, icon::MORE, FontId::proportional(14.0), tint(more));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if f2 {
+                        act = Some((i, Act::Rename));
+                    }
+                }
+                let menu_click = resp.clicked() && over(more);
+                if resp.clicked() && !menu_click {
+                    if over(heart) {
+                        act = Some((i, Act::Favorite));
+                    } else if plays {
+                        act = Some((i, Act::Open(Tab::Projects)));
+                    } else {
+                        act = Some((i, Act::Why));
+                    }
+                }
+                if resp.drag_started() {
+                    resp.dnd_set_drag_payload(Dragged::Projects(vec![s.id.clone()]));
+                }
+                let menu = egui::Popup::context_menu(&resp).id(resp.id.with("menu"));
+                let menu = if menu_click { menu.open_memory(Some(egui::SetOpenCommand::Bool(true))).at_pointer_fixed() } else { menu };
+                menu.show(|ui| act = self.project_menu(ui, s).map(|a| (i, a)).or(act.take()));
             }
         });
-        if let Some(id) = toggle_fav {
-            self.cfg.toggle_project_favorite(&id);
-            self.cfg.save();
+        act
+    }
+
+    fn project_menu(&self, ui: &mut egui::Ui, s: &Summary) -> Option<Act> {
+        let mut out = None;
+        let mut item = |ui: &mut egui::Ui, ic: &str, text: &str, a: Act| {
+            if ui.button(theme::icon_text(ic, text)).clicked() {
+                out = Some(a);
+                ui.close();
+            }
+        };
+        ui.set_min_width(210.0);
+        if s.status.can_play() {
+            item(ui, icon::PLAY, "Openen", Act::Open(Tab::Projects));
+            item(ui, icon::GRID, "Op het Podium spelen", Act::Open(Tab::Stage));
+            ui.separator();
         }
-        if let Some(id) = delete {
+        item(ui, icon::EDIT, "Naam wijzigen  (F2)", Act::Rename);
+        if self.cfg.project_names.contains_key(&s.id) {
+            item(ui, icon::UNDO, "Oorspronkelijke naam", Act::Named(String::new()));
+        }
+        let fav = self.cfg.is_project_favorite(&s.id);
+        item(ui, if fav { icon::HEART_FILL } else { icon::HEART }, if fav { "Uit favorieten" } else { "Aan favorieten toevoegen" }, Act::Favorite);
+        let now = self.cfg.project_folder.get(&s.id).copied().filter(|id| self.cfg.project_folders.iter().any(|f| f.id == *id));
+        ui.menu_button(theme::icon_text(icon::FOLDER, "Verplaatsen naar"), |ui| {
+            for f in self.cfg.project_folders.iter().filter(|f| now != Some(f.id)) {
+                item(ui, icon::FOLDER, &f.name, Act::Move(Some(f.id)));
+            }
+            item(ui, icon::ADD, "Nieuwe map", Act::MoveNew);
+            if now.is_some() {
+                item(ui, icon::CLOSE, "Uit de map halen", Act::Move(None));
+            }
+        });
+        ui.separator();
+        item(ui, icon::DELETE, "Verwijderen", Act::Delete);
+        ui.separator();
+        ui.label(theme::small_label(format!("{} · {} lichteffecten{}", s.meta.source, s.lights, if s.has_tutorial { " · met tutorial" } else { "" })));
+        if s.meta.converter < crate::project::model::CONVERTER_VERSION {
+            ui.label(theme::small_label("Omgezet met een oudere PadPlay")).on_hover_text("Kies rechtsboven bij het menu 'Alles opnieuw omzetten'");
+        }
+        out
+    }
+
+    fn project_act(&mut self, s: &Summary, a: Act) {
+        match a {
+            Act::Open(tab) => {
+                self.open_project(&s.id);
+                if tab == Tab::Stage && self.projects.has_player() {
+                    self.stage.direct = true;
+                    self.tab = Tab::Stage;
+                }
+            }
+            Act::Why => self.toast_info(format!("Kan niet spelen: {}", s.status.label())),
+            Act::Favorite => self.cfg.toggle_project_favorite(&s.id),
+            Act::Rename => self.projects.naming = Some((s.id.clone(), s.meta.title.clone(), true)),
+            Act::Named(name) => {
+                let name = name.trim();
+                if name.is_empty() {
+                    self.cfg.project_names.remove(&s.id);
+                } else if name != s.meta.title {
+                    self.cfg.project_names.insert(s.id.clone(), name.to_string());
+                }
+                self.projects.list = None;
+            }
+            Act::Move(to) => self.move_project(&s.id, to),
+            Act::MoveNew => {
+                let f = crate::config::add_folder(&mut self.cfg.project_folders, "Nieuwe map");
+                self.cfg.project_folder.insert(s.id.clone(), f);
+                self.start_naming(NameOf::ProjectFolder, f);
+            }
+            Act::Delete => self.projects.confirm_delete = Some(s.id.clone()),
+        }
+    }
+
+    /// Eén project verwijderen: eerst vragen, want dit is niet terug te draaien.
+    fn confirm_delete_project(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.projects.confirm_delete.clone() else { return };
+        let title = self.projects.list().iter().find(|s| s.id == id).map(|s| s.meta.title.clone()).unwrap_or_default();
+        let (mut yes, mut no) = (false, false);
+        let resp = theme::modal(ctx, "project_delete").show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(theme::title(format!("'{title}' verwijderen?")));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(theme::dim("Het project verdwijnt uit PadPlay. Je originele bestand blijft staan.")).wrap());
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                yes = theme::button(ui, icon::DELETE, "Verwijderen").clicked();
+                no = theme::button(ui, icon::CLOSE, "Annuleren").clicked();
+            });
+        });
+        if yes || no || resp.should_close() {
             self.projects.confirm_delete = None;
-            self.cfg.project_favorites.retain(|f| *f != id);
+        }
+        if yes {
             match store::delete(&id) {
-                Ok(()) => self.toast_info("Project verwijderd"),
+                Ok(()) => {
+                    self.cfg.project_favorites.retain(|f| *f != id);
+                    self.cfg.recent_projects.retain(|f| *f != id);
+                    self.cfg.project_names.remove(&id);
+                    self.cfg.project_folder.remove(&id);
+                    self.toast_info(format!("'{title}' verwijderd"));
+                }
                 Err(e) => self.toast_bad(format!("Verwijderen mislukt: {e}")),
             }
             self.projects.list = None;
-        }
-        if let Some(id) = open {
-            self.open_project(&id);
         }
     }
 
@@ -787,12 +999,12 @@ impl App {
 
         // Kop.
         ui.horizontal(|ui| {
-            if theme::icon_button(ui, icon::PREV, "Terug naar de projecten").clicked() {
+            if theme::icon_button(ui, icon::BACK, "Terug naar de projecten").clicked() {
                 back = true;
             }
             ui.vertical(|ui| {
                 ui.label(theme::title(&project.meta.title));
-                ui.label(theme::dim(format!("{:.0} BPM · {}", project.bpm, project.meta.source)));
+                ui.label(theme::dim(format!("{:.0} BPM", project.bpm))).on_hover_text(&project.meta.source);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::button(ui, icon::GRID, "Podium").on_hover_text("Alleen de Launchpad, groot en donker tot je drukt").clicked() {
@@ -1046,7 +1258,7 @@ impl App {
         let mut palette_page = self.projects.hw.as_ref().map(|h| h.palette_page).unwrap_or(0);
         let mut clear = false;
         ui.horizontal(|ui| {
-            if theme::icon_button(ui, icon::PREV, "Terug").clicked() {
+            if theme::icon_button(ui, icon::BACK, "Terug").clicked() {
                 back = true;
             }
             ui.vertical(|ui| {
@@ -1291,21 +1503,19 @@ mod tests {
 
     #[test]
     fn project_search_and_favorites_filter() {
-        let list = vec![summary("a", "Alone Marshmello", "Ableton Live 11"), summary("b", "Faded", "UniPack"), summary("c", "Lost Control", "Ableton Live 12")];
-        let none: Vec<String> = Vec::new();
-        assert_eq!(visible_projects(&list, "", &none, false), [0, 1, 2]);
+        let list = [summary("a", "Alone Marshmello", "Ableton Live 11"), summary("b", "Faded", "UniPack"), summary("c", "Lost Control", "Ableton Live 12")];
+        assert_eq!(visible_projects(&list, "", |_| true), [0, 1, 2]);
         // Hoofdletters maken niet uit; zoeken op titel en op bron.
-        assert_eq!(visible_projects(&list, "FADED", &none, false), [1]);
-        assert_eq!(visible_projects(&list, "ableton", &none, false), [0, 2]);
+        assert_eq!(visible_projects(&list, "FADED", |_| true), [1]);
+        assert_eq!(visible_projects(&list, "ableton", |_| true), [0, 2]);
         // Alle woorden moeten passen, in willekeurige volgorde.
-        assert_eq!(visible_projects(&list, "live lost", &none, false), [2]);
-        assert!(visible_projects(&list, "bestaat niet", &none, false).is_empty());
+        assert_eq!(visible_projects(&list, "live lost", |_| true), [2]);
+        assert!(visible_projects(&list, "bestaat niet", |_| true).is_empty());
         // Favorieten, alleen of gecombineerd met zoeken.
-        let favs = vec!["b".to_string(), "c".to_string()];
-        assert_eq!(visible_projects(&list, "", &favs, true), [1, 2]);
-        assert_eq!(visible_projects(&list, "ableton", &favs, true), [2]);
-        assert_eq!(visible_projects(&list, "", &favs, false), [0, 1, 2]);
+        let favs = ["b".to_string(), "c".to_string()];
+        assert_eq!(visible_projects(&list, "", |s| favs.contains(&s.id)), [1, 2]);
+        assert_eq!(visible_projects(&list, "ableton", |s| favs.contains(&s.id)), [2]);
         // Bronbestand telt ook.
-        assert_eq!(visible_projects(&list, "b.zip", &none, false), [1]);
+        assert_eq!(visible_projects(&list, "b.zip", |_| true), [1]);
     }
 }

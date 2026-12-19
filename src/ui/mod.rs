@@ -12,6 +12,7 @@ mod light_timeline;
 mod pad_view;
 mod panes;
 mod play;
+mod player;
 mod profiles;
 mod projects;
 mod settings;
@@ -21,6 +22,8 @@ mod studio;
 mod take;
 mod theme;
 mod timing;
+#[cfg(feature = "tour")]
+mod tour;
 mod updater;
 mod versions;
 
@@ -111,6 +114,8 @@ pub struct App {
     /// WAV-export op de achtergrond.
     wav_job: Option<Receiver<Result<PathBuf, String>>>,
     toast: Option<(String, ToastKind, f64)>,
+    /// Wat de knop in de melding terugzet.
+    undo: Option<shell::Undo>,
     device_frame: Frame,
     screen_frame: Frame,
     pad_state: PadState,
@@ -140,18 +145,28 @@ pub struct App {
     version_rename: Option<(usize, String)>,
     /// Venster "Naam aanpassen" in de bibliotheek.
     rename: Option<library::Rename>,
-    /// Liedje dat in de bibliotheek beluisterd wordt (zonder het op de Launchpad te openen).
-    preview: Option<library::Preview>,
+    /// De afspeelbalk onderaan.
+    player: player::Player,
+    /// Bibliotheek: gekozen eigen afspeellijst (anders het filter uit de instellingen).
+    playlist: Option<u32>,
+    /// Lijst of map die nu een andere naam krijgt: (soort, nummer, tekst).
+    naming: Option<shell::Naming>,
+    /// Dit liedje in beeld schuiven.
+    scroll_to: Option<usize>,
     /// Instellingen: gekozen categorie.
     settings_page: settings::SettingsPage,
     /// Volgt de muziekmappen: nieuwe en verwijderde liedjes verschijnen vanzelf.
     watcher: Watcher,
     rescan_pending: bool,
-    /// Bibliotheek: alleen liedjes uit deze map tonen.
-    folder_filter: Option<PathBuf>,
+    /// Bibliotheek: liedjes die je met Ctrl of Shift samen gekozen hebt.
+    marked: std::collections::HashSet<PathBuf>,
+    /// Het liedje dat je zelf als laatste aanklikte.
+    picked: Option<PathBuf>,
     /// Profielen: kaartjes (opnieuw opgebouwd als er iets verandert) en het liedjeskiezer-venster.
     profiles: Option<Vec<profiles::ProfileCard>>,
     profile_pick: Option<String>,
+    /// Stand van het scherm Covers.
+    cover_ui: profiles::CoverScreen,
     /// Wat er moet gebeuren zodra het liedje geladen is.
     pending_profile: Option<(PathBuf, profiles::ProfileAction)>,
     /// Licht-ontwerper: eigen presets maken (venster boven de Studio).
@@ -166,6 +181,8 @@ pub struct App {
     brightness_sent: f32,
     /// Nieuwere versie op GitHub (controle bij het opstarten).
     update: updater::UpdateState,
+    #[cfg(feature = "tour")]
+    tour: tour::Tour,
 }
 
 impl App {
@@ -191,6 +208,8 @@ impl App {
         game.idle = cfg.idle;
         game.looper.quantize = cfg.loop_quantize;
         let library = Library::load();
+        // In de balk staat het laatste liedje klaar, stil.
+        let player_track = cfg.player_track.clone().or_else(|| cfg.recent.first().cloned()).filter(|p| library.find(p).is_some());
         let wake = ctx.clone();
         let watcher = Watcher::start(library.folders.clone(), move || wake.request_repaint());
         let mut app = Self {
@@ -218,6 +237,7 @@ impl App {
             kit_job: None,
             wav_job: None,
             toast: None,
+            undo: None,
             device_frame: Frame::default(),
             screen_frame: Frame::default(),
             pad_state: PadState::default(),
@@ -239,19 +259,26 @@ impl App {
             version_sync_time: 0.0,
             version_rename: None,
             rename: None,
-            preview: None,
+            player: player::Player::new(player_track),
+            playlist: None,
+            naming: None,
+            scroll_to: None,
             settings_page: settings::SettingsPage::default(),
             watcher,
             rescan_pending: false,
-            folder_filter: None,
+            marked: Default::default(),
+            picked: None,
             profiles: None,
             profile_pick: None,
+            cover_ui: Default::default(),
             pending_profile: None,
             projects: projects::ProjectsState::default(),
             stage: Default::default(),
             volume_sent: f32::NAN,
             brightness_sent: f32::NAN,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
+            #[cfg(feature = "tour")]
+            tour: tour::Tour::new(),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
@@ -280,19 +307,53 @@ impl App {
         self.clock.elapsed().as_secs_f64()
     }
 
+    fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toast = Some((text.into(), kind, self.now()));
+        self.undo = None;
+    }
+
     fn toast_info(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), ToastKind::Info, self.now()));
+        self.toast(text, ToastKind::Info);
     }
 
     fn toast_good(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), ToastKind::Good, self.now()));
+        self.toast(text, ToastKind::Good);
     }
 
     fn toast_bad(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), ToastKind::Bad, self.now()));
+        self.toast(text, ToastKind::Bad);
+    }
+
+    /// Melding met een knop om het terug te draaien.
+    fn toast_undo(&mut self, text: impl Into<String>, undo: shell::Undo) {
+        self.toast(text, ToastKind::Info);
+        self.undo = Some(undo);
     }
 
     // ---------- achtergrondtaken ----------
+
+    /// Verplaatste en opnieuw getagde liedjes houden hun covers, hartje en plek in afspeellijsten.
+    fn follow_moved(&mut self, tracks: &[crate::song::Track]) {
+        let mut before = std::mem::take(&mut self.library.gone);
+        before.extend(self.library.tracks.iter().cloned());
+        let (moved, gone) = crate::song::moved::compare(&before, tracks);
+        self.library.gone = gone;
+        let data = crate::util::data_dir();
+        for m in &moved {
+            crate::song::moved::move_data(&data, m);
+            if let Some(s) = self.game.song.as_mut().filter(|s| s.key == m.old_key) {
+                s.key = m.new_key.clone();
+                s.track.path = m.to.clone();
+            }
+            if m.from != m.to {
+                self.cfg.replace_path(&m.from, &m.to);
+                self.player.moved(&m.from, &m.to);
+                for p in [&mut self.current_path, &mut self.picked].into_iter().flatten().filter(|p| **p == m.from) {
+                    *p = m.to.clone();
+                }
+            }
+        }
+    }
 
     fn start_scan(&mut self) {
         self.watcher.set_folders(&self.library.folders);
@@ -352,7 +413,6 @@ impl App {
 
     fn load_track(&mut self, idx: usize, autostart: bool) {
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
-        self.stop_preview();
         let rate = self.game.audio_rate();
         let d = self.cfg.difficulty;
         let style = self.cfg.layout_style;
@@ -518,7 +578,9 @@ impl App {
                     }
                     self.current_path = Some(job.path.clone());
                     self.cfg.last_track = Some(job.path.clone());
-                    self.cfg.push_recent(&job.path);
+                    if self.tab != Tab::Library {
+                        self.cfg.push_recent(&job.path);
+                    }
                     // Het Podium heeft zijn eigen stand.
                     if !self.game.on_stage() {
                         self.game.mode = self.cfg.mode;
@@ -530,14 +592,13 @@ impl App {
                     self.editor.sub = sub;
                     self.result_handled = false;
                     self.finished_at = None;
-                    if !matches!(self.tab, Tab::Studio | Tab::Stage) && self.cfg.scroll_title && !job.autostart {
+                    if self.tab == Tab::Play && self.cfg.scroll_title && !job.autostart {
                         self.device.scroll_text(&title, Rgb::new(52, 211, 153), false, 6);
                     }
                     if self.tab != Tab::Studio && job.autostart {
                         let now = self.now();
                         self.game.start(now);
                     }
-                    self.toast_good(format!("Geladen: {title} · {bpm:.0} BPM"));
                     // Vanuit Profielen: nu pas de lege Launchpad maken of de versie openen.
                     if let Some((p, action)) = self.pending_profile.take()
                         && p == job.path
@@ -605,6 +666,7 @@ impl App {
             }
             let added = tracks.iter().filter(|t| !old_paths.contains(&t.path)).count();
             let removed = old_paths.len() + added - tracks.len();
+            self.follow_moved(&tracks);
             self.library.tracks = tracks;
             self.library.save();
             self.covers.set_art(self.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
@@ -657,10 +719,15 @@ impl App {
         self.tab == Tab::Studio
     }
 
-    /// Bij het openen van de Studio een lopend spel pauzeren, zodat drukken en geluid niet
-    /// meer naar Spelen gaan. Verder spelen kan daarna gewoon in Spelen.
-    fn pause_game_for_studio(&mut self, now: f64) {
-        if self.studio_owns_device() && self.prev_tab != Tab::Studio {
+    /// Hoort de Launchpad bij het spel? Alleen in Spelen en op het Podium.
+    fn game_owns_device(&self) -> bool {
+        matches!(self.tab, Tab::Play | Tab::Stage)
+    }
+
+    /// Wie Spelen verlaat, pauzeert het spel: drukken, geluid en lichten horen dan bij het nieuwe
+    /// scherm.
+    fn pause_game_outside_play(&mut self, now: f64) {
+        if self.tab != self.prev_tab && !self.game_owns_device() {
             self.device.stop_text();
             if self.game.running && !self.game.paused {
                 self.game.toggle_pause(now);
@@ -672,7 +739,12 @@ impl App {
     fn tick(&mut self) {
         let now = self.now();
         self.stage_tick(now);
-        self.pause_game_for_studio(now);
+        // Een onderdeel dat uit staat kan niet open blijven.
+        if self.tab == Tab::Play && !self.cfg.play_tab {
+            self.tab = Tab::Library;
+        }
+        self.pause_game_outside_play(now);
+        self.player_tick();
         // Volume geldt voor alles: spelen, projecten, Studio en beluisteren.
         let loud = self.cfg.loudness();
         if loud != self.volume_sent {
@@ -701,6 +773,7 @@ impl App {
         self.game.idle = self.cfg.idle;
         self.cfg.loop_quantize = self.game.looper.quantize;
         let studio = self.studio_owns_device();
+        let game = self.game_owns_device();
         self.projects_tick();
         for timed in self.device.poll_events() {
             let ev = timed.event;
@@ -714,12 +787,13 @@ impl App {
             if studio && (ev.pad.is_grid() || ev.pad.right_index().is_some() || (self.editor.rec.is_some() && ev.pad.top_index().is_some())) {
                 // Tijdens het opnemen hoort ook de bovenrij bij de opname (← = vorige druk weg).
                 self.studio_events.push(ev);
-            } else if !studio {
-                // In de Studio gaan ook de bovenste knoppen niet naar het (gepauzeerde) spel.
+            } else if game {
                 self.game.handle(ev, now);
                 if ev.pressed {
                     self.timing.handled_press(timed.at);
                 }
+            } else if !studio {
+                self.player_button(ev);
             }
         }
         self.handle_actions();
@@ -728,9 +802,11 @@ impl App {
             // Studio levert een volledig beeld, inclusief uitgeschakelde randknoppen.
             let frame = self.designer_frame(now).or_else(|| self.drawer_frame(now)).or_else(|| self.studio_frame.clone()).unwrap_or_default();
             (frame, Frame::default())
-        } else {
+        } else if game {
             let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
             self.game.render(now, (level * 1.6).min(1.0))
+        } else {
+            (self.player_frame(now), Frame::default())
         };
         if self.tab == Tab::Settings && now < self.test_lights_until {
             test_pattern(&mut dev, now);
@@ -760,7 +836,7 @@ impl App {
             } else {
                 self.new_record = false;
             }
-            if !studio && self.status.connected.is_some() && self.cfg.scroll_title {
+            if self.tab == Tab::Play && self.status.connected.is_some() && self.cfg.scroll_title {
                 let grade = self.game.stats.grade();
                 let txt = if self.game.stats.total() > 0 { format!("{grade} {}", self.game.stats.score) } else { "Klaar!".into() };
                 self.device.scroll_text(&txt, Rgb::new(52, 211, 153), false, 5);
@@ -771,7 +847,7 @@ impl App {
             self.finished_at = None;
         }
         if self.cfg.auto_next
-            && self.tab != Tab::Studio
+            && self.tab == Tab::Play
             && self.load_job.is_none()
             && let Some(f) = self.finished_at
             && now - f > 4.0
@@ -781,6 +857,11 @@ impl App {
         }
         self.poll_jobs();
         let pointer_down = self.ctx.input(|i| i.pointer.any_down());
+        // Iets aangepast in de Studio zonder eigen cover: dat wordt er vanzelf een. Zo is alles altijd
+        // bewaard en hoef je nergens op te slaan.
+        if self.tab == Tab::Studio && !pointer_down && self.editor.rec.is_none() {
+            self.adopt_edits();
+        }
         // De actieve versie volgt elke aanpassing.
         if now - self.version_sync_time > 0.4 && self.editor.rec.is_none() {
             self.version_sync_time = now;
@@ -994,7 +1075,7 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) || self.designer.is_some() || self.drawer.is_some() {
+        if theme::typing(ctx) || self.designer.is_some() || self.drawer.is_some() {
             return;
         }
         let now = self.now();
@@ -1032,19 +1113,16 @@ impl App {
                     }
                 }
                 Key::Y if modifiers.command && self.tab == Tab::Studio => self.studio_redo(),
-                Key::S if modifiers.command && self.game.song.is_some() => self.save_as_version(),
+                Key::S if modifiers.command && modifiers.shift && self.tab == Tab::Studio => self.save_as_version(),
+                Key::S if modifiers.command && self.tab == Tab::Studio => self.confirm_saved(),
                 Key::A if modifiers.command && self.tab == Tab::Studio => self.studio_select_all(),
                 Key::Delete | Key::Backspace if self.tab == Tab::Studio => self.studio_undoable(|a| a.studio_clear_fx()),
-                // In de Studio starten de spel-sneltoetsen niets: de Launchpad hoort daar bij de Studio.
-                Key::Space | Key::R | Key::F1 | Key::F2 | Key::F3 | Key::F4 if self.tab == Tab::Studio => {}
+                _ if self.player_key(key, modifiers) => {}
+                Key::Escape if self.editor.rec.is_some() => self.stop_recording(now),
+                // De rest hoort bij Spelen: ergens anders starten die toetsen niets.
+                _ if self.tab != Tab::Play => {}
                 Key::Space => self.game.toggle_pause(now),
-                Key::Escape => {
-                    if self.editor.rec.is_some() {
-                        self.stop_recording(now);
-                    } else {
-                        self.game.stop();
-                    }
-                }
+                Key::Escape => self.game.stop(),
                 Key::R if !modifiers.command => self.game.start(now),
                 Key::ArrowRight if modifiers.command => self.next_song(1, false),
                 Key::ArrowLeft if modifiers.command => self.next_song(-1, false),
@@ -1052,7 +1130,7 @@ impl App {
                 Key::F2 => self.game.set_mode(Mode::Rhythm),
                 Key::F3 => self.game.set_mode(Mode::Follow),
                 Key::F4 => self.game.set_mode(Mode::Free),
-                _ if self.cfg.keyboard_pads && self.tab == Tab::Play => {
+                _ if self.cfg.keyboard_pads => {
                     let name = key.name();
                     if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()) {
                         self.game.tap(now);
@@ -1066,17 +1144,21 @@ impl App {
     // ---------- tekenen ----------
 
     /// Meldingen zweven rechtsonder boven alles, in een rond vlak, en vervagen na een paar seconden.
-    fn toast_overlay(&self, ctx: &egui::Context) {
-        let Some((txt, kind, t0)) = &self.toast else { return };
+    fn toast_overlay(&mut self, ctx: &egui::Context) {
+        let Some((txt, kind, t0)) = self.toast.clone() else { return };
         // Op het Podium alleen meldingen over iets dat misging.
-        if self.tab == Tab::Stage && *kind != ToastKind::Bad {
+        if self.tab == Tab::Stage && kind != ToastKind::Bad {
             return;
         }
         let age = self.now() - t0;
-        if age >= 5.0 {
+        // Met een knop erin blijft hij langer staan.
+        let stay = if self.undo.is_some() { 8.0 } else { 4.0 };
+        if age >= stay {
+            self.undo = None;
             return;
         }
-        let a = if age > 4.2 { ((5.0 - age) / 0.8) as f32 } else { 1.0 };
+        let a = ((stay - age) / 0.6).min(1.0) as f32;
+        let mut undo = false;
         let (ic, col) = match kind {
             ToastKind::Info => (icon::INFO, theme::MUTED()),
             ToastKind::Good => (icon::CHECK, theme::GOOD),
@@ -1085,9 +1167,9 @@ impl App {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("padplay-toast"))
             .order(egui::Order::Foreground)
-            .interactable(false)
+            .interactable(self.undo.is_some())
             .pivot(egui::Align2::RIGHT_BOTTOM)
-            .fixed_pos(screen.right_bottom() - Vec2::new(28.0, 28.0))
+            .fixed_pos(screen.right_bottom() - Vec2::new(24.0, 24.0 + if self.player_visible() { player::BAR_H } else { 0.0 }))
             .show(ctx, |ui| {
                 ui.set_max_width(460.0);
                 egui::Frame::new()
@@ -1100,9 +1182,16 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             ui.label(RichText::new(ic).size(14.0).color(col.gamma_multiply(a)));
                             ui.add(egui::Label::new(RichText::new(txt).size(13.0).color(theme::TEXT().gamma_multiply(a))).wrap());
+                            if self.undo.is_some() {
+                                undo = ui.add(egui::Button::new(RichText::new("Ongedaan maken").family(theme::semibold()).color(theme::ACCENT().gamma_multiply(a))).frame(false)).clicked();
+                            }
                         });
                     });
             });
+        if undo && let Some(u) = self.undo.take() {
+            self.toast = None;
+            self.run_undo(u);
+        }
     }
 
     fn drop_overlay(&self, ctx: &egui::Context) {
@@ -1160,6 +1249,12 @@ fn test_pattern(f: &mut Frame, now: f64) {
 }
 
 impl eframe::App for App {
+    #[cfg(feature = "tour")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.tour.hook(ctx, raw);
+        self.tour_frame();
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick();
         // ~60 beelden per seconde voor de lichten.
@@ -1188,9 +1283,6 @@ impl eframe::App for App {
         }
         // Podium: geen balken of kolommen, alleen de Launchpad.
         if self.tab == Tab::Stage {
-            if self.preview.is_some() {
-                self.stop_preview();
-            }
             self.studio_frame = None;
             if self.editor.rec.is_some() {
                 let now = self.now();
@@ -1209,6 +1301,15 @@ impl eframe::App for App {
             .show_separator_line(true)
             .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(10, 0)))
             .show(ui, |ui| self.topbar(ui));
+        // Afspeelbalk onderaan, over de volle breedte.
+        if self.player_visible() {
+            egui::Panel::bottom("player_bar")
+                .resizable(false)
+                .exact_size(player::BAR_H)
+                .show_separator_line(true)
+                .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(14, 0)))
+                .show(ui, |ui| self.player_bar(ui));
+        }
         // Browser links (vloeiend in- en uitklappen); op een smal venster automatisch dicht.
         let narrow = ctx.content_rect().width() < 1000.0;
         let want = self.has_browser() && !self.cfg.browser_hidden && !narrow;
@@ -1252,10 +1353,6 @@ impl eframe::App for App {
                 g.on_hover_text("Slepen om breder of smaller te maken · dubbelklik = standaard");
             }
         }
-        // Beluisteren stopt zodra je de bibliotheek verlaat of zelf gaat spelen.
-        if self.preview.is_some() && (!matches!(self.tab, Tab::Library | Tab::Profiles) || (self.game.running && !self.game.paused)) {
-            self.stop_preview();
-        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
             if self.tab != Tab::Studio {
                 self.studio_frame = None;
@@ -1278,6 +1375,7 @@ impl eframe::App for App {
         self.designer_window(&ctx);
         self.drawer_window(&ctx);
         self.toast_overlay(&ctx);
+        self.drag_overlay(&ctx);
         self.drop_overlay(&ctx);
     }
 

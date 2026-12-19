@@ -29,6 +29,38 @@ impl App {
         }
     }
 
+    /// Aanpassingen die nog bij geen enkele cover horen een eigen cover geven (en die actief maken).
+    pub(super) fn adopt_edits(&mut self) {
+        let Some(s) = &self.game.song else { return };
+        if self.versions.active.is_some() || !s.map.edited || s.map.press_focused() {
+            return;
+        }
+        if let Some(i) = self.versions.find(&s.map) {
+            self.versions.active = Some(i);
+        } else {
+            let name = self.versions.next_name();
+            let m = s.map.clone();
+            self.versions.add(name.clone(), m);
+            self.toast_good(format!("Bewaard als '{name}' · elke aanpassing wordt vanzelf bewaard"));
+        }
+        self.save_versions();
+    }
+
+    /// Ctrl+S: alles staat al bewaard; zeggen waar.
+    pub(super) fn confirm_saved(&mut self) {
+        self.adopt_edits();
+        if self.game.song.is_none() {
+            return;
+        }
+        let name = self.current_cover_name();
+        if let Some(s) = &self.game.song
+            && self.versions.sync_active(&s.map)
+        {
+            self.save_versions();
+        }
+        self.toast_good(format!("Alles is bewaard in '{name}'"));
+    }
+
     /// Een indeling als de huidige zetten (spel, stukgrootte, opslag, drumgeluiden).
     pub(super) fn apply_map(&mut self, m: SongMap) {
         self.settle_recording(self.now());
@@ -55,12 +87,12 @@ impl App {
         }
     }
 
-    /// Een cover van het geladen liedje echt verwijderen. Was het de cover die nu speelt, dan gaat
+    /// Een cover van het geladen liedje naar de prullenbak. Was het de cover die nu speelt, dan gaat
     /// het liedje terug naar de PadPlay-cover. De indeling blijft niet als "niet bewaard" hangen:
     /// anders zou hij bij de volgende wissel automatisch opnieuw als cover bewaard worden.
     pub(super) fn delete_cover(&mut self, i: usize) {
         let was_active = self.versions.active == Some(i);
-        self.versions.remove(i);
+        self.versions.discard(i);
         self.save_versions();
         if was_active && let Some(s) = &self.game.song {
             let m = map::generate_with(&s.analysis, self.cfg.difficulty, self.cfg.layout_style, None);
@@ -230,7 +262,7 @@ impl App {
             }
             if unsaved {
                 ui.add_space(2.0);
-                if ui.button(theme::icon_text(icon::SAVE, "Aanpassingen bewaren als cover  (Ctrl+S)")).clicked() {
+                if ui.button(theme::icon_text(icon::SAVE, "Aanpassingen bewaren als cover")).clicked() {
                     save = true;
                     ui.close();
                 }
@@ -241,7 +273,7 @@ impl App {
                 if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
                     self.version_rename = Some((i, name));
                 }
-                if ui.button(theme::icon_text(icon::COPY, "Dupliceren")).clicked() {
+                if ui.button(theme::icon_text(icon::COPY, "Dupliceren  (Ctrl+Shift+S)")).on_hover_text("Verder werken in een kopie; deze cover blijft zoals hij is").clicked() {
                     dup = Some(i);
                     ui.close();
                 }
@@ -291,7 +323,8 @@ impl App {
         if let Some(i) = delete {
             let name = self.versions.list.get(i).map(|v| crate::song::versions::display_name(&v.name)).unwrap_or_default();
             self.delete_cover(i);
-            self.toast_info(format!("'{name}' verwijderd"));
+            let key = self.game.song.as_ref().map(|s| s.key.clone()).unwrap_or_default();
+            self.toast_undo(format!("'{name}' verwijderd"), super::shell::Undo::Covers(vec![key]));
         }
         if let Some(p) = pick {
             self.activate_version(p);

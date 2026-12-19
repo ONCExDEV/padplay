@@ -44,19 +44,20 @@ pub enum LibraryFilter {
     All,
     Favorites,
     Recent,
+    /// Van vroeger; je eigen covers staan nu bij Covers. Telt als "Alle liedjes".
     Edited,
     /// Liedjes zonder artiest (en dus meestal zonder echte naam).
     Unnamed,
 }
 
 impl LibraryFilter {
-    pub const ALL: [LibraryFilter; 5] = [LibraryFilter::All, LibraryFilter::Favorites, LibraryFilter::Recent, LibraryFilter::Edited, LibraryFilter::Unnamed];
+    pub const ALL: [LibraryFilter; 4] = [LibraryFilter::All, LibraryFilter::Favorites, LibraryFilter::Recent, LibraryFilter::Unnamed];
 
     pub fn name(self) -> &'static str {
         match self {
-            LibraryFilter::All => "Alles",
+            LibraryFilter::All => "Alle liedjes",
             LibraryFilter::Favorites => "Favorieten",
-            LibraryFilter::Recent => "Recent",
+            LibraryFilter::Recent => "Onlangs gespeeld",
             LibraryFilter::Edited => "Bewerkt",
             LibraryFilter::Unnamed => "Zonder naam",
         }
@@ -83,6 +84,95 @@ impl ThemeMode {
             ThemeMode::Dark => "Donker",
         }
     }
+}
+
+/// Een eigen map (covers, projecten). Wat erin zit, verwijst naar het nummer; de naam mag dus altijd
+/// veranderen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folder {
+    pub id: u32,
+    pub name: String,
+}
+
+/// Een eigen afspeellijst in de bibliotheek.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playlist {
+    pub id: u32,
+    pub name: String,
+    pub tracks: Vec<PathBuf>,
+}
+
+/// Volgorde van de covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CoverSort {
+    #[default]
+    Newest,
+    Name,
+    Song,
+}
+
+impl CoverSort {
+    pub const ALL: [CoverSort; 3] = [CoverSort::Newest, CoverSort::Name, CoverSort::Song];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CoverSort::Newest => "Nieuwste",
+            CoverSort::Name => "Naam",
+            CoverSort::Song => "Liedje",
+        }
+    }
+}
+
+/// Volgorde van de projecten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProjectSort {
+    #[default]
+    Newest,
+    Name,
+    Bpm,
+}
+
+impl ProjectSort {
+    pub const ALL: [ProjectSort; 3] = [ProjectSort::Newest, ProjectSort::Name, ProjectSort::Bpm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ProjectSort::Newest => "Nieuwste",
+            ProjectSort::Name => "Naam",
+            ProjectSort::Bpm => "Tempo",
+        }
+    }
+}
+
+/// Wat de afspeelbalk doet als een liedje (of de lijst) klaar is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Repeat {
+    #[default]
+    Off,
+    One,
+    All,
+}
+
+/// Een naam die nog niet bestaat: "Nieuwe map", "Nieuwe map 2", …
+pub fn free_name<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !taken.clone().any(|t| t.eq_ignore_ascii_case(n))).unwrap_or_default()
+}
+
+/// Een nummer dat nog nooit gebruikt is. Het volgt de klok: covers van een verwijderde map houden hun
+/// nummer (voor "Ongedaan maken") en mogen nooit ineens in een nieuwe map opduiken.
+fn fresh_id(used: impl Iterator<Item = u32>) -> u32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+    used.max().map_or(0, |m| m + 1).max(now)
+}
+
+/// Map toevoegen; geeft het nummer terug.
+pub fn add_folder(list: &mut Vec<Folder>, name: &str) -> u32 {
+    let id = fresh_id(list.iter().map(|f| f.id));
+    let name = free_name(name, list.iter().map(|f| f.name.as_str()));
+    list.push(Folder { id, name });
+    id
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,8 +262,6 @@ pub struct Config {
     pub audio_buffer: Option<u32>,
     /// Projecten-tab: favoriete projecten (project-id's).
     pub project_favorites: Vec<String>,
-    /// Projecten-tab: alleen favorieten tonen.
-    pub project_only_favorites: bool,
     /// Projecten-tab: laatst geopende projecten (nieuwste eerst, max. 6).
     pub recent_projects: Vec<String>,
     /// Bibliotheek als hoesjesraster (anders een lijst).
@@ -186,6 +274,27 @@ pub struct Config {
     pub browser_w: f32,
     /// Lichttijdlijn in de Studio ingeklapt.
     pub timeline_hidden: bool,
+    /// Lichten in de Studio: links staat "Van mij" open (anders "Presets").
+    pub own_lights: bool,
+    /// Het onderdeel Spelen tonen (speelmodi, scores). Standaard uit; de code blijft werken.
+    pub play_tab: bool,
+    /// Muziekbalken op de Launchpad terwijl er een liedje speelt in de afspeelbalk.
+    pub music_lights: bool,
+    /// Laatste liedje in de afspeelbalk.
+    pub player_track: Option<PathBuf>,
+    pub player_shuffle: bool,
+    pub player_repeat: Repeat,
+    /// Eigen afspeellijsten in de bibliotheek.
+    pub playlists: Vec<Playlist>,
+    /// Eigen mappen voor covers.
+    pub cover_folders: Vec<Folder>,
+    pub cover_sort: CoverSort,
+    /// Eigen mappen voor projecten, en welk project (id) in welke map zit.
+    pub project_sort: ProjectSort,
+    pub project_folders: Vec<Folder>,
+    pub project_folder: std::collections::BTreeMap<String, u32>,
+    /// Eigen namen voor projecten (id → naam).
+    pub project_names: std::collections::BTreeMap<String, String>,
 }
 
 /// Stand van een zijpaneel: eigen breedte (`None` = standaardbreedte) en open of ingeklapt.
@@ -251,13 +360,25 @@ impl Default for Config {
             panes: Default::default(),
             audio_buffer: None,
             project_favorites: Vec::new(),
-            project_only_favorites: false,
             recent_projects: Vec::new(),
             library_grid: true,
             ui_scale: 1.0,
             browser_hidden: false,
             browser_w: 232.0,
             timeline_hidden: false,
+            own_lights: false,
+            play_tab: false,
+            music_lights: true,
+            player_track: None,
+            player_shuffle: false,
+            player_repeat: Repeat::Off,
+            playlists: Vec::new(),
+            cover_folders: Vec::new(),
+            cover_sort: CoverSort::Newest,
+            project_sort: ProjectSort::Newest,
+            project_folders: Vec::new(),
+            project_folder: Default::default(),
+            project_names: Default::default(),
         }
     }
 }
@@ -356,6 +477,40 @@ impl Config {
         }
     }
 
+    pub fn playlist(&self, id: u32) -> Option<&Playlist> {
+        self.playlists.iter().find(|p| p.id == id)
+    }
+
+    /// Nieuwe afspeellijst; geeft het nummer terug.
+    pub fn add_playlist(&mut self, name: &str, tracks: Vec<PathBuf>) -> u32 {
+        let id = fresh_id(self.playlists.iter().map(|p| p.id));
+        let name = free_name(name, self.playlists.iter().map(|p| p.name.as_str()));
+        self.playlists.push(Playlist { id, name, tracks });
+        id
+    }
+
+    /// Liedje achteraan in een lijst; false als het er al in staat.
+    pub fn add_to_playlist(&mut self, id: u32, path: &PathBuf) -> bool {
+        match self.playlists.iter_mut().find(|p| p.id == id) {
+            Some(p) if !p.tracks.contains(path) => {
+                p.tracks.push(path.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Een liedje staat nu ergens anders: overal het nieuwe pad.
+    pub fn replace_path(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let lists = self.playlists.iter_mut().flat_map(|p| &mut p.tracks);
+        let one = [&mut self.last_track, &mut self.player_track].into_iter().flatten();
+        for p in lists.chain(&mut self.favorites).chain(&mut self.recent).chain(one) {
+            if p == from {
+                *p = to.to_path_buf();
+            }
+        }
+    }
+
     pub fn push_recent(&mut self, p: &PathBuf) {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.clone());
@@ -409,7 +564,6 @@ mod tests {
         assert!(c.panes.is_empty());
         assert_eq!(c.audio_buffer, None);
         assert!(c.project_favorites.is_empty());
-        assert!(!c.project_only_favorites);
         assert!(c.pane_open("play_side"));
         assert_eq!(c.pane_width("play_side"), None);
         // Een paneel met alleen een breedte (zonder "open") blijft open.
@@ -433,6 +587,28 @@ mod tests {
         // Een onzinnige breedte telt als standaard.
         c.set_pane("bad", Some(f32::NAN), true);
         assert_eq!(c.pane_width("bad"), None);
+    }
+
+    #[test]
+    fn folders_and_playlists_get_free_names_and_numbers() {
+        let mut c: Config = serde_json::from_str("{}").unwrap();
+        assert!(!c.play_tab && c.music_lights, "Spelen staat standaard uit");
+        let a = add_folder(&mut c.cover_folders, "Nieuwe map");
+        let b = add_folder(&mut c.cover_folders, "nieuwe map");
+        assert!(b > a);
+        assert_eq!(c.cover_folders[1].name, "nieuwe map 2");
+        c.cover_folders.remove(0);
+        let d = add_folder(&mut c.cover_folders, "Nieuwe map");
+        assert!(d > b, "een nummer komt niet terug");
+        let p = PathBuf::from("a.mp3");
+        let id = c.add_playlist("Feest", vec![]);
+        assert!(c.add_to_playlist(id, &p));
+        assert!(!c.add_to_playlist(id, &p), "niet dubbel");
+        assert!(!c.add_to_playlist(99, &p));
+        c.replace_path(&p, std::path::Path::new("b.mp3"));
+        assert_eq!(c.playlists[0].tracks, [PathBuf::from("b.mp3")]);
+        let back: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
     }
 
     #[test]

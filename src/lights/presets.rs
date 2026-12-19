@@ -240,12 +240,12 @@ fn movement_presets() -> Vec<Preset> {
         ("Tegelcascade", TileCascade, Auto),
     ];
     let mut out: Vec<_> = starters.iter().map(|&(name, shape, dir)| p(name, c, shape).dir(dir).0).collect();
-    out.insert(0, p("Xenogenesis · Sweep naar het midden", c, CenterSweep).0);
+    out.insert(0, p("Sweep naar het midden", c, CenterSweep).0);
     // Het effect uit de xenogenesis-opname van 6 december: armen met een witte kop en een staart in
     // de padkleur komen over de rij en kolom van de pad binnen, daarna dooft het kruis uit.
     let arms = || l(ArmsIn).fade_to_pad(Rgb::WHITE).pal(Palette::Gradient).size(2.0);
     let arm_presets: Vec<(&str, B)> = vec![
-        ("Xenogenesis · Armen naar de pad", arms()),
+        ("Armen naar de pad", arms()),
         ("Armen naar de pad · links en rechts", arms().dir(Horizontal)),
         ("Armen naar de pad · boven en onder", arms().dir(Vertical)),
         ("Armen naar de pad · diagonaal", arms().dir(UpLeft)),

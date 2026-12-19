@@ -54,15 +54,22 @@ impl StudioTab {
 enum PresetFilter {
     #[default]
     All,
-    /// Zelf getekende lichten.
-    Drawings,
-    Mine,
-    Favorites,
     /// Lichtclips uit de geïmporteerde projecten (als tekeningen op hun eigen plek).
     Projects,
     /// Randlicht: looks en getekende animaties voor de knoppen boven, rechts en het logo.
     Edge,
     Cat(Category),
+}
+
+impl PresetFilter {
+    fn name(self) -> &'static str {
+        match self {
+            PresetFilter::All => "Alle soorten",
+            PresetFilter::Projects => "Uit projecten",
+            PresetFilter::Edge => "Randlicht",
+            PresetFilter::Cat(c) => c.name(),
+        }
+    }
 }
 
 /// Projectlichten, gelezen in een achtergrondtaak (None = nog bezig).
@@ -222,6 +229,8 @@ pub struct EditorState {
     /// Gekozen lagen in de lagenlijst (Ctrl/Shift+klik); bevat altijd `layer`.
     layer_sel: Vec<usize>,
     filter: PresetFilter,
+    /// Eigen licht dat nu een andere naam krijgt: welk, de tekst en of het veld net open is.
+    light_naming: Option<(LightRef, String, bool)>,
     preset_search: String,
     project_lights: Option<ProjectLights>,
     /// Eigen klok voor de presetvoorbeelden (loopt met de voorbeeldsnelheid): (klok, vorige tijd).
@@ -293,6 +302,7 @@ impl Default for EditorState {
             layer: 0,
             layer_sel: Vec::new(),
             filter: PresetFilter::All,
+            light_naming: None,
             preset_search: String::new(),
             project_lights: None,
             preview_clock: (0.0, 0.0),
@@ -849,7 +859,7 @@ fn pad_menu(ui: &mut egui::Ui, info: &PadMenuInfo, act: &mut Option<PadAction>) 
         });
         if !info.mine.is_empty() {
             ui.add_space(6.0);
-            ui.label(theme::small_label("Mijn presets"));
+            ui.label(theme::small_label("Van mij"));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 for (name, fx) in &info.mine {
@@ -1005,7 +1015,7 @@ pub(super) fn glow_picker(ui: &mut egui::Ui, glow: &mut crate::song::map::PadGlo
         ui.label(theme::overline("Op de Launchpad"));
         theme::info(
             ui,
-            "Wanneer de padkleur zelf brandt tijdens het spelen. Altijd: zwak, zodat je ziet waar de pad is. Na een druk: pas als je erop drukt, een aantal seconden of tot je een andere pad indrukt. Nooit: alleen je lichteffecten.\nOp een lege Launchpad (bij Spelen) branden pads met 'Na een druk' ook.",
+            "Wanneer de padkleur zelf brandt tijdens het spelen. Altijd: zwak, zodat je ziet waar de pad is. Na een druk: pas als je erop drukt, een aantal seconden of tot je een andere pad indrukt. Nooit: alleen je lichteffecten.\nOp een lege Launchpad branden pads met 'Na een druk' ook.",
         );
     });
     let shows = [PadShow::Always, PadShow::Press, PadShow::Off];
@@ -1069,7 +1079,7 @@ pub(super) fn glow_picker(ui: &mut egui::Ui, glow: &mut crate::song::map::PadGlo
     ui.horizontal(|ui| {
         ui.label(theme::small_label("Helderheid"));
         let mut level = glow.level;
-        let standard = if glow.show == PadShow::Always { "standaard (zwak)" } else { "standaard (fel)" };
+        let standard = if glow.show == PadShow::Always { "zwak" } else { "fel" };
         if ui.add(egui::Slider::new(&mut level, 0.0..=1.0).step_by(0.01).custom_formatter(move |v, _| if v == 0.0 { standard.to_string() } else { format!("{:.0} %", v * 100.0) })).changed() {
             glow.level = level;
             changed = true;
@@ -1357,9 +1367,31 @@ struct Card {
     layers: Vec<LightFx>,
     /// Een eigen preset (te verwijderen).
     mine: bool,
+    /// Een favoriet: precies zoals bewaard, met eigen kleuren.
+    favorite: bool,
     order: LayerOrder,
     /// Een eigen tekening (te verwijderen naar Onlangs verwijderd).
     drawing: Option<u32>,
+}
+
+/// Een eigen licht dat een andere naam kan krijgen.
+#[derive(Clone, Debug, PartialEq)]
+enum LightRef {
+    Drawing(u32),
+    Preset(String),
+    /// Herkend aan de lagen: twee favorieten mogen dezelfde naam hebben.
+    Favorite(Vec<LightFx>),
+}
+
+impl LightRef {
+    fn of(c: &Card) -> Option<Self> {
+        match c.drawing {
+            Some(id) => Some(LightRef::Drawing(id)),
+            None if c.mine => Some(LightRef::Preset(c.name.clone())),
+            None if c.favorite => Some(LightRef::Favorite(c.layers.clone())),
+            None => None,
+        }
+    }
 }
 
 /// Wat er gesleept wordt: een lichtpreset (een of meer lagen, met de padkleur waarmee hij gemaakt is).
@@ -1796,20 +1828,22 @@ impl App {
             ui.add_space(12.0);
             ui.label(theme::small_label(&info));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let export = theme::icon_button(ui, icon::EXPORT, "Cover exporteren");
-                egui::Popup::menu(&export).show(|ui| {
-                    if ui.button("Cover met liedje (.zip)").clicked() {
+                let more = theme::icon_button(ui, icon::MORE, "Delen en ophalen");
+                egui::Popup::menu(&more).show(|ui| {
+                    if ui.button(theme::icon_text(icon::EXPORT, "Exporteren met liedje (.zip)")).clicked() {
                         export_with_audio = Some(true);
                         ui.close();
                     }
-                    if ui.button("Alleen cover (.padplay)").clicked() {
+                    if ui.button(theme::icon_text(icon::EXPORT, "Exporteren zonder liedje (.padplay)")).clicked() {
                         export_with_audio = Some(false);
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button(theme::icon_text(icon::IMPORT, "Cover importeren…")).on_hover_text("Een .padplay, of een cover met liedje (.zip)").clicked() {
+                        import = true;
+                        ui.close();
+                    }
                 });
-                if theme::icon_button(ui, icon::IMPORT, "Cover importeren (.padplay of cover met liedje .zip)").clicked() {
-                    import = true;
-                }
                 ui.add_space(6.0);
                 ui.add_enabled_ui(can_redo, |ui| {
                     if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
@@ -2669,11 +2703,13 @@ impl App {
             return;
         }
         let groups = self.selected_groups();
-        if groups.is_empty() || self.game.song.as_ref().is_some_and(|s| groups.first().and_then(|&g| s.map.groups.get(g)).is_some_and(|g| g.lights.is_empty())) {
+        theme::fit_sliders(ui);
+        theme::fit_sliders(right);
+        if self.game.song.as_ref().is_some_and(|s| groups.first().and_then(|&g| s.map.groups.get(g)).is_some_and(|g| g.lights.is_empty())) {
             theme::card(right, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(theme::strong("Lichteffect"));
-                ui.label(theme::small_label(if groups.is_empty() { "Kies een pad om zijn lichtlagen te bewerken" } else { "Voeg links een laag toe of sleep een preset op de pad" }));
+                ui.label(theme::small_label("Sleep een preset op de pad of voeg links een laag toe"));
             });
         }
         let Some(&primary) = groups.first() else {
@@ -2681,7 +2717,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(if self.editor.sel_pads.is_empty() { "Kies een pad" } else { "Lege pad" }));
-                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nKlik een knop boven of rechts, of het logo = eigen randlicht\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · Ctrl+S = als cover bewaren\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
+                    theme::info(ui, "Klik = kiezen · Ctrl+klik = meer pads · Ctrl+A = alle\nKlik een knop boven of rechts, of het logo = eigen randlicht\nRechtsklik = snelmenu: kleur, neon, duur, vaker drukken\nSleep een preset naar een pad\nSleep pad → pad = kleur en effect kopiëren\nCtrl+C / Ctrl+V = stijl kopiëren en plakken\nDelete = effect weg · alles wordt vanzelf bewaard\nOp je echte Launchpad branden alleen pads met een eigen kleur (grijze pads blijven uit)");
                 });
             });
             return;
@@ -2751,7 +2787,7 @@ impl App {
                         remember_color = Some(c);
                         edit = true;
                     }
-                    // Hoe de padkleur op de Launchpad brandt (bij Spelen).
+                    // Hoe de padkleur op de Launchpad brandt (tijdens het spelen).
                     ui.add_space(8.0);
                     let mut glow = grp.glow;
                     if glow_picker(ui, &mut glow, grp.color) {
@@ -2883,6 +2919,7 @@ impl App {
                         edit = true;
                         preview = true;
                     }
+                    theme::info(ui, "Sleep een laag om de volgorde te veranderen\nCtrl of Shift + klik = meer lagen kiezen\nRechtsklik = menu");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let add = theme::icon_button_sized(ui, icon::ADD, "Laag toevoegen: zoek een effect, preset of tekening", 24.0, false);
                         if let Some(choice) = fx_search::fx_search_popup(&add, &sources, || project_light_lists(&mut self.editor.project_lights)) {
@@ -2908,8 +2945,6 @@ impl App {
                     || egui::DragAndDrop::has_payload_of_type::<LayerDrag>(ui.ctx());
                 if n_layers == 0 {
                     ui.label(theme::small_label("Sleep een preset hierheen of klik op +"));
-                } else {
-                    ui.label(theme::small_label("Sleep een laag om de volgorde te veranderen · Ctrl/Shift+klik = meer lagen · rechtsklik = menu"));
                 }
                 self.editor.layer = self.editor.layer.min(n_layers.saturating_sub(1));
                 let mut layer_sel = clean_sel(&self.editor.layer_sel, n_layers);
@@ -3180,7 +3215,6 @@ impl App {
                     if fx.palette != old_palette && fx.palette.uses_stops() && fx.stops.n < 2 {
                         fx.stops = crate::lights::fx::Stops::from_slice(&[fx.color, fx.color2]);
                     }
-                    ui.label(theme::small_label(fx.palette.help()));
                     if !matches!(fx.palette, Palette::Random) && !fx.palette.uses_stops() {
                         let label = match fx.palette {
                             Palette::Gradient => "Van",
@@ -3234,7 +3268,7 @@ impl App {
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(fx.direction.name()).color(theme::TEXT()));
+                                ui.add(egui::Label::new(theme::small_label(fx.direction.name())).truncate());
                             });
                         });
                     });
@@ -3368,7 +3402,7 @@ impl App {
                         ui.add(te);
                         let ok = !self.editor.new_preset_name.trim().is_empty();
                         ui.add_enabled_ui(ok, |ui| {
-                            if theme::icon_button(ui, icon::SAVE, "Bewaar dit effect bij 'Mijn presets'").clicked() {
+                            if theme::icon_button(ui, icon::SAVE, "Bewaar dit effect bij 'Van mij'").clicked() {
                                 save_preset = Some(UserPreset { name: self.editor.new_preset_name.trim().to_string(), fx });
                             }
                         });
@@ -3452,7 +3486,7 @@ impl App {
             let name = p.name.clone();
             self.cfg.user_presets.push(p);
             self.editor.new_preset_name.clear();
-            self.editor.filter = PresetFilter::Mine;
+            self.cfg.own_lights = true;
             self.toast_good(format!("Preset '{name}' bewaard"));
         }
         match press_act {
@@ -3583,43 +3617,101 @@ impl App {
         }
     }
 
-    /// Presets in de browserkolom: zoeken, één keuzelijst voor de soort, eigen kleur en daaronder
-    /// de bewegende voorbeelden. Klik = op de gekozen pads, slepen = op een pad of tussen lagen.
+    /// Een eigen tekening, preset of favoriet een andere naam geven.
+    fn rename_light(&mut self, w: LightRef, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        match w {
+            LightRef::Drawing(id) => {
+                let Some(d) = self.cfg.drawings.iter_mut().find(|d| d.id == id) else { return };
+                d.name = name.to_string();
+                lights::drawing::register(d);
+                let d = d.clone();
+                // De kopie in deze cover heet dan ook zo.
+                if let Some(x) = self.game.song.as_mut().and_then(|s| s.map.drawings.iter_mut().find(|x| x.id == id)) {
+                    x.name = d.name;
+                    self.save_map();
+                }
+            }
+            LightRef::Preset(old) => {
+                let others: Vec<String> = self.cfg.user_presets.iter().filter(|u| u.name != old).map(|u| u.name.clone()).collect();
+                if let Some(u) = self.cfg.user_presets.iter_mut().find(|u| u.name == old) {
+                    u.name = crate::config::free_name(name, others.iter().map(String::as_str));
+                }
+            }
+            LightRef::Favorite(layers) => {
+                if let Some(f) = self.cfg.light_favorites.iter_mut().find(|f| f.layers == layers) {
+                    f.name = name.to_string();
+                }
+            }
+        }
+    }
+
+    /// Lichten in de browserkolom. "Presets" = alles van PadPlay, "Van mij" = je eigen tekeningen,
+    /// presets en favorieten. Klik = op de gekozen pads, slepen = op een pad of tussen lagen.
     pub(super) fn preset_tree(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
-        theme::browser_heading(ui, "Presets");
-        theme::search_field(ui, &mut self.editor.preset_search, "Zoek een licht");
-        ui.add_space(6.0);
-        let filter_name = |f: PresetFilter| -> String {
-            match f {
-                PresetFilter::All => "Alle presets".into(),
-                PresetFilter::Drawings => "Mijn tekeningen".into(),
-                PresetFilter::Mine => "Mijn presets".into(),
-                PresetFilter::Favorites => "Favorieten".into(),
-                PresetFilter::Projects => "Uit projecten".into(),
-                PresetFilter::Edge => "Randlicht".into(),
-                PresetFilter::Cat(c) => c.name().to_string(),
-            }
-        };
+        ui.add_space(2.0);
+        if let Some(i) = theme::split_tabs(ui, &["Presets", "Van mij"], usize::from(self.cfg.own_lights)) {
+            self.cfg.own_lights = i == 1;
+        }
+        let own = self.cfg.own_lights;
+        ui.add_space(8.0);
+        let recent = self.cfg.recent_colors.clone();
+        let mut cfg_changed = false;
         let mut filter = self.editor.filter;
         let (mut open_designer, mut open_drawer) = (false, false);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("preset_filter").width(ui.available_width() - 64.0).selected_text(filter_name(filter)).show_ui(ui, |ui| {
-                for f in [PresetFilter::All, PresetFilter::Drawings, PresetFilter::Mine, PresetFilter::Favorites, PresetFilter::Projects, PresetFilter::Edge] {
-                    ui.selectable_value(&mut filter, f, filter_name(f));
-                }
-                ui.separator();
-                for c in Category::ALL {
-                    ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
-                }
+        if own {
+            theme::search_field(ui, &mut self.editor.preset_search, "Zoek in mijn lichten");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let w = (ui.available_width() - 6.0) / 2.0;
+                open_drawer = theme::wide_button(ui, icon::EDIT, "Tekenen", w)
+                    .on_hover_text("Zelf een licht tekenen, beeldje voor beeldje. Staat er een tekening op de gekozen laag, dan gaat die open")
+                    .clicked();
+                open_designer = theme::wide_button(ui, icon::PALETTE, "Ontwerpen", w).on_hover_text("Een eigen preset maken met vorm, kleuren, timing en meer").clicked();
             });
-            if theme::icon_button_sized(ui, icon::PALETTE, "Licht-ontwerper: eigen preset met meerdere kleuren, timing en meer", 26.0, false).clicked() {
-                open_designer = true;
-            }
-            if theme::icon_button_sized(ui, icon::EDIT, "Licht tekenen: de tekening van de gekozen laag bewerken, of een nieuwe maken", 26.0, false).clicked() {
-                open_drawer = true;
-            }
-        });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let w = ui.available_width() - theme::CONTROL_H - 6.0;
+                ui.allocate_ui_with_layout(Vec2::new(w, theme::CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    theme::search_field(ui, &mut self.editor.preset_search, "Zoek een licht")
+                });
+                // Kleur en snelheid van de voorbeelden: één knop, want je stelt het zelden in.
+                let b = theme::icon_button_sized(ui, icon::SLIDERS, "Kleur en snelheid", theme::CONTROL_H, self.cfg.preset_paints_pad);
+                egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_min_width(230.0);
+                    ui.horizontal(|ui| {
+                        cfg_changed |= theme::toggle(ui, &mut self.cfg.preset_paints_pad).changed();
+                        ui.label("Eigen effectkleur")
+                            .on_hover_text("Aan: het effect houdt de kleur die je kiest, en de pad krijgt die kleur ook (ook als de pad grijs is).\nUit: het effect neemt de kleur van de pad over.");
+                    });
+                    ui.add_space(6.0);
+                    ui.label(theme::small_label("Snelheid van de voorbeelden"));
+                    let speeds = [0.5f32, 1.0, 2.0];
+                    let cur = speeds.iter().position(|s| (s - self.cfg.preset_preview_speed).abs() < 0.01).unwrap_or(1);
+                    if let Some(i) = theme::segmented(ui, &["½×", "1×", "2×"], cur, &[]) {
+                        self.cfg.preset_preview_speed = speeds[i];
+                        cfg_changed = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            theme::dropdown(ui, "preset_filter", filter.name(), ui.available_width(), |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for f in [PresetFilter::All, PresetFilter::Edge, PresetFilter::Projects] {
+                        ui.selectable_value(&mut filter, f, f.name());
+                    }
+                    ui.separator();
+                    for c in Category::ALL {
+                        ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
+                    }
+                });
+            });
+        }
         self.editor.filter = filter;
         if open_designer {
             self.open_designer_for_selection();
@@ -3628,26 +3720,7 @@ impl App {
             self.open_drawer_for_selection();
         }
         ui.add_space(4.0);
-        // Kleur van de presets en snelheid van de voorbeelden.
-        let recent = self.cfg.recent_colors.clone();
-        let mut cfg_changed = false;
-        ui.horizontal(|ui| {
-            if theme::toggle(ui, &mut self.cfg.preset_paints_pad).changed() {
-                cfg_changed = true;
-            }
-            ui.label(theme::small_label("Eigen effectkleur"))
-                .on_hover_text("Aan: het effect houdt de kleur die je kiest, en de pad krijgt die kleur ook (ook als de pad grijs is).\nUit: het effect neemt de kleur van de pad over.");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let speeds = [(0.5f32, "½×"), (1.0, "1×"), (2.0, "2×")];
-                let cur = speeds.iter().position(|s| (s.0 - self.cfg.preset_preview_speed).abs() < 0.01).unwrap_or(1);
-                let next = speeds[(cur + 1) % speeds.len()];
-                if ui.small_button(speeds[cur].1).on_hover_text("Snelheid van de voorbeelden (alleen het voorbeeld)").clicked() {
-                    self.cfg.preset_preview_speed = next.0;
-                    cfg_changed = true;
-                }
-            });
-        });
-        if self.cfg.preset_paints_pad {
+        if self.cfg.preset_paints_pad && !own {
             let mut c = self.cfg.preset_color;
             if color_row(ui, &mut c, &recent) {
                 self.cfg.preset_color = c;
@@ -3670,7 +3743,7 @@ impl App {
 
         let groups = self.selected_groups();
         let primary = groups.first().copied();
-        let paints = self.cfg.preset_paints_pad;
+        let paints = self.cfg.preset_paints_pad && !own;
         let (pad_color, origin, current, current_order) = match (primary, &self.game.song) {
             (Some(g), Some(s)) => {
                 let grp = &s.map.groups[g];
@@ -3680,19 +3753,15 @@ impl App {
         };
         let q = self.editor.preset_search.to_lowercase();
         let filter = self.editor.filter;
-        if filter == PresetFilter::Edge {
+        if filter == PresetFilter::Edge && !own {
             self.edge_preset_grid(ui, now, &q);
             return;
         }
         let spill = self.game.song.as_ref().is_some_and(|s| s.map.edge.spill);
-        // Kaartjes per groep, elk met een kop: eigen tekeningen, eigen presets, dan de soorten.
+        // Kaartjes per groep, elk met een kop.
         let mut sections: Vec<(String, Vec<Card>, bool)> = Vec::new();
-        let card = |name: &str, layers: Vec<LightFx>| Card { name: name.to_string(), layers, mine: false, order: LayerOrder::Together, drawing: None };
-        if filter == PresetFilter::Favorites {
-            let list = self.cfg.light_favorites.iter().filter(|f| f.name.to_lowercase().contains(&q)).map(|f| Card { order: f.order, ..card(&f.name, f.layers.clone()) }).collect();
-            sections.push(("Favorieten".into(), list, false));
-        }
-        if matches!(filter, PresetFilter::All | PresetFilter::Drawings) {
+        let card = |name: &str, layers: Vec<LightFx>| Card { name: name.to_string(), layers, mine: false, favorite: false, order: LayerOrder::Together, drawing: None };
+        if own {
             let list: Vec<Card> = self
                 .cfg
                 .drawings
@@ -3700,19 +3769,21 @@ impl App {
                 .filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || "tekening".contains(&q))
                 .map(|d| Card { drawing: Some(d.id), ..card(&d.name, vec![LightFx::drawn(d.id)]) })
                 .collect();
-            // Bij Alle presets alleen als er iets is (of als je zoekt op tekening).
-            if filter == PresetFilter::Drawings || !list.is_empty() || (q.is_empty() && self.cfg.drawings.is_empty()) {
-                sections.push(("Mijn tekeningen".into(), list, q.is_empty()));
+            if !list.is_empty() || q.is_empty() {
+                sections.push(("Tekeningen".into(), list, q.is_empty()));
             }
-        }
-        if matches!(filter, PresetFilter::All | PresetFilter::Mine) {
             let list: Vec<Card> = self.cfg.user_presets.iter().filter(|u| q.is_empty() || u.name.to_lowercase().contains(&q)).map(|u| Card { mine: true, ..card(&u.name, vec![u.fx]) }).collect();
-            if filter == PresetFilter::Mine || !list.is_empty() {
-                sections.push(("Mijn presets".into(), list, false));
+            if !list.is_empty() {
+                sections.push(("Presets".into(), list, false));
+            }
+            let list: Vec<Card> =
+                self.cfg.light_favorites.iter().filter(|f| f.name.to_lowercase().contains(&q)).map(|f| Card { order: f.order, favorite: true, ..card(&f.name, f.layers.clone()) }).collect();
+            if !list.is_empty() {
+                sections.push(("Favorieten".into(), list, false));
             }
         }
         let mut loading_projects = false;
-        if filter == PresetFilter::Projects {
+        if filter == PresetFilter::Projects && !own {
             match project_light_names(&mut self.editor.project_lights) {
                 Some(list) => {
                     let list = list.into_iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(name, id)| card(&name, vec![LightFx::drawn(id)])).collect();
@@ -3724,7 +3795,7 @@ impl App {
                 }
             }
         }
-        if matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
+        if !own && matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
             for c in Category::ALL {
                 if let PresetFilter::Cat(only) = filter
                     && only != c
@@ -3746,15 +3817,13 @@ impl App {
             }
         }
         // Eén soort: de kop is al de keuzelijst.
-        let headers = sections.len() > 1;
+        let headers = own || sections.len() > 1;
         let empty = sections.iter().all(|(_, list, new)| list.is_empty() && !new);
         if empty {
             ui.add_space(20.0);
             ui.label(theme::dim(match filter {
                 PresetFilter::Projects if loading_projects => "Lichten uit je geïmporteerde projecten worden gelezen…",
                 PresetFilter::Projects if q.is_empty() => "Nog geen lichten: importeer eerst een project bij Projecten.",
-                PresetFilter::Favorites if q.is_empty() => "Bewaar een effect met het hartje of via het rechtermuisknopmenu van een preset.",
-                PresetFilter::Mine if q.is_empty() => "Nog geen eigen presets. Bewaar een effect bij Eigen preset in de Studio.",
                 _ => "Niets gevonden",
             }));
             return;
@@ -3767,8 +3836,9 @@ impl App {
         let mut edit_designer: Option<(String, LightFx, bool)> = None;
         let mut edit_drawer: Option<(String, Vec<LightFx>)> = None;
         let mut copy_colors: Option<Vec<Rgb>> = None;
+        let mut renamed: Option<(LightRef, String)> = None;
         // Effectkleur op de pad: de lagen blijven zoals ze zijn (geen aanpassing aan de pad).
-        let base = (filter != PresetFilter::Favorites && !paints).then_some(pad_color);
+        let base = (!paints).then_some(pad_color);
         let w = ui.available_width();
         let card_w = if w > 520.0 { 112.0 } else { 100.0 };
         let per_row = ((w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
@@ -3830,20 +3900,32 @@ impl App {
                                 continue;
                             };
                             let (name, layers, mine, order) = (&c.name, &c.layers, c.mine, c.order);
-                            let selected = if filter == PresetFilter::Favorites {
-                                current == layers.as_slice() && current_order == order
-                            } else {
-                                current.get(self.editor.layer).is_some_and(|x| layers.first() == Some(x))
-                            };
+                            let selected = if c.favorite { current == layers.as_slice() && current_order == order } else { current.get(self.editor.layer).is_some_and(|x| layers.first() == Some(x)) };
+                            // Naam wijzigen: het veld komt op de plek van de naam.
+                            let this = LightRef::of(c);
+                            if let Some((which, text, fresh)) = self.editor.light_naming.as_mut().filter(|n| Some(&n.0) == this.as_ref()) {
+                                let (cell, _) = ui.allocate_exact_size(Vec2::new(card_w, card_w + 18.0), Sense::hover());
+                                let art = Rect::from_min_size(cell.min + Vec2::splat(7.0), Vec2::splat(card_w - 14.0));
+                                paint_preview_full(ui.painter(), art, (layers, order), (origin, spill), now, 1);
+                                let field = Rect::from_min_max(Pos2::new(cell.left(), cell.bottom() - 24.0), cell.max);
+                                match theme::name_field_at(ui, field, "", text, fresh) {
+                                    theme::Naming::Busy => {}
+                                    theme::Naming::Cancel => self.editor.light_naming = None,
+                                    theme::Naming::Done => {
+                                        renamed = Some((which.clone(), text.clone()));
+                                        self.editor.light_naming = None;
+                                    }
+                                }
+                                continue;
+                            }
                             let r = preset_card(ui, name, (layers, order), (origin, spill), now, selected, card_w);
-                            let r = if filter == PresetFilter::Favorites {
+                            let r = if c.favorite {
                                 let settings = layers.iter().map(|fx| format!("{} · {}× · {} s wachttijd", fx.color.to_hex(), fmt_num(fx.speed), fmt_num(fx.delay))).collect::<Vec<_>>().join("\n");
                                 r.on_hover_text(format!("{settings}\nSleep tussen lichtlagen om de favoriet toe te voegen."))
                             } else {
                                 r
                             };
-                            let payload =
-                                || PresetDrag { layers: layers.clone(), base, paint: paints && filter != PresetFilter::Favorites, order: (filter == PresetFilter::Favorites).then_some(order) };
+                            let payload = || PresetDrag { layers: layers.clone(), base: base.filter(|_| !c.favorite), paint: paints && !c.favorite, order: c.favorite.then_some(order) };
                             if r.clicked() {
                                 apply = Some(payload());
                             }
@@ -3859,6 +3941,12 @@ impl App {
                                 paint_preview_full(&painter, rect.shrink(4.0), (layers, order), (origin, spill), now, 1);
                             }
                             r.context_menu(|ui| {
+                                if let Some(w) = LightRef::of(c)
+                                    && ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked()
+                                {
+                                    self.editor.light_naming = Some((w, name.clone(), true));
+                                    ui.close();
+                                }
                                 let drawn = layers.iter().all(|f| f.shape == Shape::Drawing);
                                 if !drawn
                                     && let Some(first) = layers.first()
@@ -3875,7 +3963,7 @@ impl App {
                                     ui.close();
                                 }
                                 let label = if drawn { "Bewerken in de teken-editor" } else { "Uit elkaar halen in de teken-editor" };
-                                if ui.button(theme::icon_text(icon::EDIT, label)).on_hover_text("Elk beeldje en elke pad apart aanpassen; bewaren als eigen tekening").clicked() {
+                                if ui.button(theme::icon_text(icon::GRID, label)).on_hover_text("Elk beeldje en elke pad apart aanpassen; bewaren als eigen tekening").clicked() {
                                     edit_drawer = Some((name.clone(), layers.clone()));
                                     ui.close();
                                 }
@@ -3907,6 +3995,9 @@ impl App {
                 }
             }
         });
+        if let Some((w, text)) = renamed {
+            self.rename_light(w, text.trim());
+        }
         if let Some(id) = trash_drawing {
             self.trash_drawing(id);
         }

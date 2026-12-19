@@ -3,7 +3,7 @@
 
 use super::App;
 use super::theme::{self, ThemeMode, icon};
-use crate::audio::engine::{BUFFER_CHOICES, buffer_label};
+use crate::audio::engine::{BUFFER_CHOICES, GROUP_LISTEN, PlayOpts, SLOT_NONE, buffer_label};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{LinkState, ManualPorts, Model, Rgb};
 use crate::game::{ButtonAction, ButtonMap, GuideColors, HintStyle, IdleStyle};
@@ -14,9 +14,10 @@ use eframe::egui::{self, RichText};
 pub enum SettingsPage {
     #[default]
     Launchpad,
+    Light,
+    Layout,
     Buttons,
     Play,
-    Light,
     Sound,
     Look,
     Keys,
@@ -24,8 +25,17 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub(super) const ALL: [SettingsPage; 8] =
-        [SettingsPage::Launchpad, SettingsPage::Buttons, SettingsPage::Play, SettingsPage::Light, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Keys, SettingsPage::Data];
+    pub(super) const ALL: [SettingsPage; 9] = [
+        SettingsPage::Launchpad,
+        SettingsPage::Light,
+        SettingsPage::Layout,
+        SettingsPage::Play,
+        SettingsPage::Buttons,
+        SettingsPage::Sound,
+        SettingsPage::Look,
+        SettingsPage::Keys,
+        SettingsPage::Data,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -33,6 +43,7 @@ impl SettingsPage {
             SettingsPage::Buttons => "Knoppen",
             SettingsPage::Play => "Spelen",
             SettingsPage::Light => "Licht",
+            SettingsPage::Layout => "Indeling",
             SettingsPage::Sound => "Geluid",
             SettingsPage::Look => "Weergave",
             SettingsPage::Keys => "Sneltoetsen",
@@ -40,12 +51,18 @@ impl SettingsPage {
         }
     }
 
+    /// Hoort alleen bij het onderdeel Spelen (dat standaard uit staat)?
+    pub(super) fn only_play(self) -> bool {
+        matches!(self, SettingsPage::Play | SettingsPage::Buttons)
+    }
+
     pub(super) fn icon(self) -> &'static str {
         match self {
             SettingsPage::Launchpad => icon::GRID,
             SettingsPage::Buttons => icon::SLIDERS,
             SettingsPage::Play => icon::GAME,
-            SettingsPage::Light => icon::BOLT,
+            SettingsPage::Light => icon::BRIGHTNESS,
+            SettingsPage::Layout => icon::DICE,
             SettingsPage::Sound => icon::SPEAKER,
             SettingsPage::Look => icon::EYE,
             SettingsPage::Keys => icon::KEYBOARD,
@@ -111,7 +128,7 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Overzicht van alle sneltoetsen.
-fn shortcuts(ui: &mut egui::Ui) {
+fn shortcuts(ui: &mut egui::Ui, play: bool) {
     let key_row = |ui: &mut egui::Ui, keys: &str, what: &str| {
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
@@ -123,22 +140,41 @@ fn shortcuts(ui: &mut egui::Ui) {
             });
         });
     };
-    group(ui, "Spelen", |ui| {
-        key_row(ui, "Spatie", "Start / pauze");
-        key_row(ui, "R", "Opnieuw beginnen");
-        key_row(ui, "Esc", "Stoppen");
-        key_row(ui, "F1 – F4", "Modus kiezen");
+    group(ui, "Muziek luisteren", |ui| {
+        key_row(ui, "Spatie", "Afspelen / pauze");
+        key_row(ui, "← / →", "5 seconden terug / vooruit");
         key_row(ui, "Ctrl + ← / →", "Vorig / volgend liedje");
-        key_row(ui, "Letters", "Pad tikken (zonder Launchpad)");
+        key_row(ui, "Enter", "Het gekozen liedje afspelen");
+        key_row(ui, "Ctrl of Shift + klik", "Meer liedjes kiezen");
     });
-    group(ui, "Covers", |ui| {
-        key_row(ui, "Ctrl + S", "Bewaren als nieuwe cover");
+    group(ui, "Op de Launchpad zelf", |ui| {
+        key_row(ui, "▲ / ▼", "Harder / zachter");
+        key_row(ui, "◀ / ▶", "Vorig / volgend liedje");
+        key_row(ui, "Vijfde knop", "Afspelen / pauze");
     });
+    group(ui, "Covers en projecten", |ui| {
+        key_row(ui, "F2", "Naam wijzigen van wat je aanwijst");
+        key_row(ui, "Ctrl + klik", "Meer covers kiezen");
+        key_row(ui, "Delete", "Gekozen covers verwijderen");
+        key_row(ui, "Slepen", "Naar een map of lijst links");
+    });
+    if play {
+        group(ui, "Spelen", |ui| {
+            key_row(ui, "Spatie", "Start / pauze");
+            key_row(ui, "R", "Opnieuw beginnen");
+            key_row(ui, "Esc", "Stoppen");
+            key_row(ui, "F1 – F4", "Modus kiezen");
+            key_row(ui, "Letters", "Pad tikken (zonder Launchpad)");
+        });
+    }
     group(ui, "Venster", |ui| {
+        key_row(ui, "Ctrl + M", "Geluid uit of aan");
+        key_row(ui, "Ctrl + ↑ / ↓", "Harder / zachter");
         key_row(ui, "Ctrl + B", "Browserkolom links in- of uitklappen");
         key_row(ui, "Rand slepen", "Browserkolom breder of smaller (dubbelklik = standaard)");
     });
     group(ui, "Studio", |ui| {
+        key_row(ui, "Ctrl + Shift + S", "Verder in een kopie van deze cover");
         key_row(ui, "Ctrl + Z / Y", "Ongedaan maken / opnieuw");
         key_row(ui, "Ctrl + C / V", "Stijl kopiëren / plakken");
         key_row(ui, "Ctrl + A", "Alle pads op de pagina");
@@ -148,25 +184,41 @@ fn shortcuts(ui: &mut egui::Ui) {
     });
 }
 
+/// Testgeluid: drie zachte tonen omhoog (stereo).
+fn test_tone(rate: u32) -> Vec<f32> {
+    let rate = rate as f32;
+    let note = (rate * 0.22) as usize;
+    let mut out = Vec::with_capacity(note * 6);
+    for hz in [523.25f32, 659.25, 783.99] {
+        for i in 0..note {
+            let t = i as f32 / rate;
+            // Kort aanzwellen en uitsterven: geen tikken tussen de tonen.
+            let env = (t * 200.0).min(1.0) * (1.0 - i as f32 / note as f32);
+            let s = (t * hz * std::f32::consts::TAU).sin() * env * 0.3;
+            out.extend([s, s]);
+        }
+    }
+    out
+}
+
 impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
         // De categorieën staan in de browser links; hier alleen de inhoud, in een rustige kolom.
         let page = self.settings_page;
-        theme::page_header(ui, page.name(), "Instellingen", |_| {});
+        theme::toolbar(ui, page.name(), "", |_| {});
+        ui.add_space(14.0);
         let w = ui.available_width().min(680.0);
         egui::ScrollArea::vertical().id_salt(("settings", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(w);
             match page {
                 SettingsPage::Launchpad => self.launchpad_settings(ui),
                 SettingsPage::Buttons => self.button_settings(ui),
-                SettingsPage::Play => {
-                    self.game_settings(ui);
-                    self.layout_settings(ui);
-                }
+                SettingsPage::Play => self.game_settings(ui),
+                SettingsPage::Layout => self.layout_settings(ui),
                 SettingsPage::Light => self.light_settings(ui),
                 SettingsPage::Sound => self.audio_settings(ui),
                 SettingsPage::Look => self.look_settings(ui),
-                SettingsPage::Keys => shortcuts(ui),
+                SettingsPage::Keys => shortcuts(ui, self.cfg.play_tab),
                 SettingsPage::Data => self.data_settings(ui),
             }
         });
@@ -329,7 +381,7 @@ impl App {
                 }
             }
         });
-        group(ui, "Verwerkingstijd binnen PadPlay", |ui| {
+        theme::fold(ui, "timing", "Vertraging meten", "", false, |ui| {
             let t = &self.timing;
             let mut clear = false;
             row(
@@ -365,11 +417,12 @@ impl App {
             self.restart_audio();
         }
         if test {
-            if let (Some(a), Some(s)) = (&self.game.audio, &self.game.song) {
-                let st = s.analysis.bars.get(s.analysis.bars.len() / 3).copied().unwrap_or(0.0);
-                a.play_seconds(st, st + 2.0, true);
+            if let Some(a) = &self.game.audio {
+                let tone = std::sync::Arc::new(test_tone(a.sample_rate));
+                let frames = tone.len() / 2;
+                a.play_buffer(tone, PlayOpts { choke: Some(GROUP_LISTEN), ..PlayOpts::one_shot(SLOT_NONE, 0, frames, GROUP_LISTEN) });
             } else {
-                self.toast_info("Laad eerst een liedje");
+                self.toast_bad("Geen geluidsuitgang gevonden");
             }
         }
     }
@@ -384,6 +437,7 @@ impl App {
                 let new_rate = a.sample_rate;
                 let note = a.buffer_note.clone();
                 self.game.set_audio(Some(a));
+                self.player_audio_changed();
                 self.audio_error = None;
                 if new_rate != old_rate {
                     self.reload_current();
@@ -554,18 +608,21 @@ impl App {
 
     fn light_settings(&mut self, ui: &mut egui::Ui) {
         let mut idle = self.cfg.idle;
-        group(ui, "Lichtshow", |ui| {
-            let s = &mut self.cfg.show;
-            row(ui, "Hoeveelheid", "Hoe druk de automatische lichtshow is", |ui| {
-                ui.add(egui::Slider::new(&mut s.intensity, 0.0..=1.0).show_value(false));
+        if self.cfg.play_tab {
+            group(ui, "Lichtshow bij Spelen", |ui| {
+                let s = &mut self.cfg.show;
+                row(ui, "Hoeveelheid", "Hoe druk de automatische lichtshow is", |ui| {
+                    ui.add(egui::Slider::new(&mut s.intensity, 0.0..=1.0).show_value(false));
+                });
+                switch(ui, "Effect bij elke druk", "", &mut s.press_effects);
+                switch(ui, "Achtergrondgloed", "Zacht, in de kleur van het deel", &mut s.background);
+                switch(ui, "VU-meter rechts", "", &mut s.vu_meter);
+                switch(ui, "Logo op de maat", "", &mut s.logo_pulse);
             });
-            switch(ui, "Effect bij elke druk", "", &mut s.press_effects);
-            switch(ui, "Achtergrondgloed", "Zacht, in de kleur van het deel", &mut s.background);
-            switch(ui, "VU-meter rechts", "", &mut s.vu_meter);
-            switch(ui, "Logo op de maat", "", &mut s.logo_pulse);
-        });
-        group(ui, "Zonder liedje", |ui| {
-            row(ui, "Animatie", "", |ui| {
+        }
+        group(ui, "Als je niet speelt", |ui| {
+            switch(ui, "Muziekbalken", "Bewegen mee met het liedje uit de balk onderaan, in de kleur van het hoesje", &mut self.cfg.music_lights);
+            row(ui, "Rustige animatie", "Wat de Launchpad laat zien als er niets speelt", |ui| {
                 egui::ComboBox::from_id_salt("idle").width(180.0).selected_text(idle.name()).show_ui(ui, |ui| {
                     for s in IdleStyle::ALL {
                         ui.selectable_value(&mut idle, s, s.name());
@@ -597,6 +654,9 @@ impl App {
         group(ui, "Bibliotheek", |ui| {
             switch(ui, "Hoesjes tonen", "", &mut self.cfg.show_covers);
             switch(ui, "Als raster met hoesjes", "Uit = als lijst", &mut self.cfg.library_grid);
+        });
+        group(ui, "Onderdelen", |ui| {
+            switch(ui, "Spelen", "Het onderdeel met speelmodi, scores en aanwijzingen in de bovenbalk tonen", &mut self.cfg.play_tab);
         });
     }
 

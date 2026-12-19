@@ -85,7 +85,7 @@ impl App {
             return;
         }
         let Some(g) = groups.first().copied() else {
-            p.text(rect.center(), Align2::CENTER_CENTER, "Kies een pad: hier zie je zijn lichten in de tijd", FontId::proportional(12.5), theme::FAINT());
+            p.text(rect.center(), Align2::CENTER_CENTER, "De lichten van de gekozen pad verschijnen hier", FontId::proportional(12.5), theme::FAINT());
             return;
         };
         let Some(song) = &self.game.song else { return };
@@ -94,7 +94,7 @@ impl App {
         let order = grp.light_order;
         let pad = grp.pad;
         if layers.is_empty() {
-            p.text(rect.center() + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Deze pad heeft nog geen licht. Sleep een preset uit de browser op de pad.", FontId::proportional(12.5), theme::FAINT());
+            p.text(rect.center() + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Nog geen licht op deze pad", FontId::proportional(12.5), theme::FAINT());
             return;
         }
         let spans = layer_spans(&layers, order);
@@ -103,8 +103,10 @@ impl App {
         let end = spans.iter().zip(&natural).map(|((s, d, latched), nat)| if *latched { s + 0.5 } else { s + d.max(*nat) }).fold(0.0f64, f64::max);
         // Zichtbare duur: alles past, met wat ruimte om te verlengen.
         let total = ui.ctx().animate_value_with_time(egui::Id::unique("light_tl_total"), ((end * 1.25).max(1.0)) as f32, 0.25) as f64;
-        let hint = "Slepen = verschuiven · rand = inkorten · bolletje = faden · Shift = vrij · rechtsklik = meer";
-        p.text(head.right_center() - Vec2::new(72.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.0), theme::FAINT());
+        let hint = "Slepen = verschuiven\nAan de rand slepen = inkorten\nBolletje slepen = faden\nShift = vrij, zonder vastklikken\nRechtsklik = meer";
+        let hint_r = Rect::from_center_size(Pos2::new(head.right() - 74.0, head.center().y), Vec2::splat(22.0));
+        p.text(hint_r.center(), Align2::CENTER_CENTER, icon::INFO, FontId::proportional(12.0), theme::FAINT());
+        ui.interact(hint_r, egui::Id::unique("light_tl_hint"), Sense::hover()).on_hover_text(hint);
         // Afspeelknop: het licht (en het stukje) opnieuw laten zien.
         let play_r = Rect::from_center_size(Pos2::new(head.right() - 46.0, head.center().y), Vec2::splat(22.0));
         let play = ui.interact(play_r, egui::Id::unique("light_tl_play"), Sense::click());

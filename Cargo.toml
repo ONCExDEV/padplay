@@ -1,9 +1,13 @@
 [package]
 name = "padplay"
-version = "0.3.30"
+version = "0.4.0"
 edition = "2024"
 description = "Speel elk liedje op je Novation Launchpad: automatische pads, lichtshow en meespeel-modi."
 license = "AGPL-3.0-only"
+
+[features]
+# Alleen voor de ontwikkelaar: de app van buitenaf bedienen en schermbeelden maken.
+tour = []
 
 [dependencies]
 anyhow = "1.0.105"

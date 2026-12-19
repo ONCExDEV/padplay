@@ -12,6 +12,11 @@ pub struct Version {
     /// Unix-tijd (s) waarop de versie gemaakt is.
     #[serde(default)]
     pub created: u64,
+    /// Nummer van de map waarin de cover staat (`Config::cover_folders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     pub map: SongMap,
 }
 
@@ -21,7 +26,13 @@ pub struct Versions {
     /// Welke versie nu gespeeld wordt (None = automatisch / niet bewaard).
     pub active: Option<usize>,
     pub list: Vec<Version>,
+    /// Onlangs verwijderde covers van dit liedje (nieuwste eerst), om terug te zetten.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trash: Vec<Version>,
 }
+
+/// Zoveel verwijderde covers per liedje blijven bewaard.
+const TRASH_MAX: usize = 20;
 
 /// Naam zoals de gebruiker hem ziet. Eén begrip in de app: een "cover" is jouw indeling van een
 /// liedje. Oude automatische namen ("Versie 3", "Profiel 2") worden als "Cover 3" / "Cover 2" getoond;
@@ -57,7 +68,7 @@ impl Versions {
 
     pub fn save(&self, key: &str) {
         let p = Self::path(key);
-        if self.list.is_empty() {
+        if self.list.is_empty() && self.trash.is_empty() {
             let _ = std::fs::remove_file(p);
         } else {
             let _ = util::save_json(&p, self);
@@ -72,7 +83,7 @@ impl Versions {
 
     /// Nieuwe versie toevoegen en actief maken. Geeft de index terug.
     pub fn add(&mut self, name: impl Into<String>, map: SongMap) -> usize {
-        self.list.push(Version { name: name.into(), created: now_secs(), map });
+        self.list.push(Version { name: name.into(), created: now_secs(), folder: None, favorite: false, map });
         let i = self.list.len() - 1;
         self.active = Some(i);
         i
@@ -97,7 +108,27 @@ impl Versions {
     pub fn duplicate(&mut self, i: usize) -> Option<usize> {
         let v = self.list.get(i)?.clone();
         let name = format!("{} (kopie)", display_name(&v.name));
-        Some(self.add(name, v.map))
+        let j = self.add(name, v.map);
+        // Een kopie hoort bij het origineel: in dezelfde map.
+        self.list[j].folder = v.folder;
+        Some(j)
+    }
+
+    /// Verwijderen naar de prullenbak.
+    pub fn discard(&mut self, i: usize) {
+        if let Some(v) = self.list.get(i).cloned() {
+            self.remove(i);
+            self.trash.insert(0, v);
+            self.trash.truncate(TRASH_MAX);
+        }
+    }
+
+    /// Uit de prullenbak terugzetten, zonder hem meteen te gaan gebruiken.
+    pub fn restore(&mut self, i: usize) {
+        if i < self.trash.len() {
+            let v = self.trash.remove(i);
+            self.list.push(v);
+        }
     }
 
     pub fn remove(&mut self, i: usize) {
@@ -180,6 +211,32 @@ mod tests {
         v.remove(0);
         assert_eq!(v.active, None);
         assert!(v.list.is_empty());
+    }
+
+    #[test]
+    fn deleted_covers_can_come_back_with_their_folder() {
+        let a = analysis::analyze(&analysis::tests::synth_song(120.0, 16, 22050));
+        let m = map::generate(&a, Difficulty::Normal);
+        let mut v = Versions::default();
+        v.add("Een", m.clone());
+        v.list[0].folder = Some(4);
+        let k = v.duplicate(0).unwrap();
+        assert_eq!(v.list[k].folder, Some(4));
+        v.active = Some(0);
+        v.discard(0);
+        assert_eq!((v.list.len(), v.trash.len(), v.active), (1, 1, None));
+        let back: Versions = serde_json::from_slice(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(back.trash.iter().map(|c| (c.name.as_str(), c.folder)).collect::<Vec<_>>(), [("Een", Some(4))]);
+        assert_eq!(back.list[0].folder, Some(4));
+        v.restore(0);
+        assert_eq!(v.list.last().map(|c| (c.name.as_str(), c.folder)), Some(("Een", Some(4))));
+        assert!(v.trash.is_empty() && v.active.is_none());
+        for i in 0..25 {
+            v.add(format!("{i}"), m.clone());
+            v.discard(v.list.len() - 1);
+        }
+        assert_eq!(v.trash.len(), TRASH_MAX);
+        assert_eq!(v.trash[0].name, "24", "nieuwste eerst");
     }
 
     #[test]

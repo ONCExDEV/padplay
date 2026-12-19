@@ -11,7 +11,7 @@ use super::theme::{self, icon};
 use super::{App, Tab};
 use crate::device::{Frame, PadEvent};
 use crate::project::runtime::Mode as ProjectMode;
-use crate::project::store::{self, Summary};
+use crate::project::store::Summary;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Vec2, pos2};
 use std::path::PathBuf;
 
@@ -225,7 +225,7 @@ impl App {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Smal venster: kortere schuiven zonder percentage.
         let small = full.width() < 860.0;
-        if theme::icon_button_sized(ui, icon::PREV, "Terug (Esc)", 30.0, false).clicked() {
+        if theme::icon_button_sized(ui, icon::BACK, "Terug (Esc)", 30.0, false).clicked() {
             self.tab = self.stage.back;
         }
         if theme::button(ui, icon::LIST, "Kiezen").on_hover_text("Een andere cover, een ander liedje of een project").clicked() {
@@ -297,10 +297,8 @@ impl App {
         if !self.stage.picking {
             return;
         }
-        if self.profiles.is_none() {
-            self.profiles = Some(self.build_profiles());
-        }
-        self.projects.load_list();
+        self.load_profiles();
+        self.load_projects();
         let words: Vec<String> = self.stage.query.split_whitespace().map(str::to_lowercase).collect();
         let hit = |text: &str| {
             let t = text.to_lowercase();
@@ -308,13 +306,13 @@ impl App {
         };
         let covers: Vec<&ProfileCard> = self.profiles.iter().flatten().filter(|c| hit(&format!("{} {}", c.song, c.name))).collect();
         let songs = self.library.search(&self.stage.query);
-        let projects: Vec<&Summary> = self.projects.list().iter().filter(|s| s.status.can_play() && hit(&format!("{} {}", s.meta.title, s.meta.author))).collect();
+        let projects: Vec<&Summary> = self.projects.list().iter().filter(|s| s.status.can_play() && hit(&s.meta.title)).collect();
         let mut tab = self.stage.tab;
         let mut query = self.stage.query.clone();
         let mut pick: Option<Pick> = None;
         let mut close = false;
         let height = (ctx.content_rect().height() - 260.0).clamp(160.0, 460.0);
-        let resp = egui::Modal::new(egui::Id::unique("padplay_stage_pick")).show(ctx, |ui| {
+        let resp = theme::modal(ctx, "padplay_stage_pick").show(ctx, |ui| {
             ui.set_width(520.0);
             ui.horizontal(|ui| {
                 ui.label(theme::title("Wat wil je spelen?"));
@@ -325,7 +323,7 @@ impl App {
             ui.add_space(8.0);
             let sel = PickTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
             let tips = ["Je eigen covers", "Elk liedje uit je bibliotheek, met de cover die er het laatst op stond", "Geïmporteerde Launchpad-projecten"];
-            if let Some(i) = theme::segmented(ui, &["Mijn covers", "Liedjes", "Projecten"], sel, &tips) {
+            if let Some(i) = theme::segmented(ui, &["Covers", "Liedjes", "Projecten"], sel, &tips) {
                 tab = PickTab::ALL[i];
             }
             ui.add_space(8.0);
@@ -342,7 +340,7 @@ impl App {
                     match tab {
                         PickTab::Covers => {
                             let c = covers[i];
-                            if pick_row(ui, Thumb::Pads(&c.preview), &c.song, &c.name).clicked() {
+                            if pick_row(ui, Thumb::Pads(&c.preview), &c.head, &c.sub).clicked() {
                                 pick = Some(Pick::Cover(c.path.clone(), c.version));
                             }
                         }
@@ -355,7 +353,7 @@ impl App {
                         }
                         PickTab::Projects => {
                             let s = projects[i];
-                            let sub = if s.meta.author.is_empty() { format!("{:.0} BPM", s.bpm) } else { format!("{} · {:.0} BPM", s.meta.author, s.bpm) };
+                            let sub = format!("{:.0} BPM", s.bpm);
                             if pick_row(ui, Thumb::Icon(icon::GRID), &s.meta.title, &sub).clicked() {
                                 pick = Some(Pick::Project(s.id.clone()));
                             }
@@ -456,13 +454,7 @@ fn pick_row(ui: &mut egui::Ui, thumb: Thumb, title: &str, sub: &str) -> egui::Re
 }
 
 impl super::projects::ProjectsState {
-    fn load_list(&mut self) {
-        if self.list.is_none() {
-            self.list = Some(store::list());
-        }
-    }
-
-    fn list(&self) -> &[Summary] {
+    pub(super) fn list(&self) -> &[Summary] {
         self.list.as_deref().unwrap_or_default()
     }
 

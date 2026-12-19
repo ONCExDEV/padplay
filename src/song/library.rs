@@ -27,10 +27,6 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn key(&self) -> String {
-        util::file_key(&self.path)
-    }
-
     pub fn display(&self) -> String {
         if self.artist.is_empty() { self.title.clone() } else { format!("{} – {}", self.artist, self.title) }
     }
@@ -52,6 +48,9 @@ pub struct Library {
     #[serde(default)]
     pub extra_files: Vec<PathBuf>,
     pub tracks: Vec<Track>,
+    /// Liedjes die er eerst wel waren. Duiken ze ergens anders op, dan horen hun covers er weer bij.
+    #[serde(default)]
+    pub gone: Vec<Track>,
 }
 
 /// Voortgang van een scan (gedeeld met de interface).
@@ -277,7 +276,9 @@ impl Library {
         if let Some(f) = self.folders.first() {
             let f = f.clone();
             self.extra_files.clear();
-            self.tracks.retain(|t| t.path.starts_with(&f));
+            let (keep, away) = std::mem::take(&mut self.tracks).into_iter().partition(|t| t.path.starts_with(&f));
+            self.tracks = keep;
+            self.gone.extend::<Vec<Track>>(away);
         }
     }
 
@@ -401,6 +402,7 @@ mod tests {
             folders: vec![PathBuf::from(r"C:\Music"), PathBuf::from(r"D:\server\audio")],
             extra_files: vec![PathBuf::from(r"E:\los.mp3")],
             tracks: vec![track(r"C:\Music\Phas.mp3", "Phas", ""), track(r"D:\server\audio\abc.mp3", "Lied", "Artiest"), track(r"E:\los.mp3", "Los", "")],
+            gone: vec![],
         };
         // Van vroeger twee mappen: de laatst gekoppelde blijft, de rest verdwijnt.
         lib.keep_one_folder();
@@ -448,7 +450,7 @@ mod tests {
         let tracks = Library::scan(std::slice::from_ref(&dir), &[], &[], &p);
         assert_eq!(tracks.len(), 2);
         assert!((tracks.iter().find(|t| t.title == "Mooi Lied").unwrap().duration - 1.0).abs() < 0.05);
-        let lib = Library { folders: vec![dir.clone()], extra_files: vec![], tracks };
+        let lib = Library { folders: vec![dir.clone()], extra_files: vec![], tracks, gone: vec![] };
         assert_eq!(lib.search("mooi artiest").len(), 1);
         assert_eq!(lib.search("").len(), 2);
         assert_eq!(lib.search("bestaatniet").len(), 0);

@@ -1,12 +1,16 @@
-# PadPlay-interface (vanaf 0.3)
+# PadPlay-interface (vanaf 0.4)
 
 ## Indeling
-- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Spelen · Podium · Studio · Projecten. Rechts staan het geladen liedje, de cover-kiezer, afspelen/stop met de tijd, het volume, de Launchpad-status en Instellingen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
+- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
+- **Spelen** staat uit. Aanzetten: Instellingen › Weergave › Onderdelen (`Config::play_tab`). De code is er nog helemaal.
+- **Afspeelbalk** onderaan (`src/ui/player.rs`) bij Bibliotheek, Covers, Projecten en Instellingen: vorige, speel/pauze, volgende, doorspoelen, en welk liedje het is. Hij staat los van het spel en pauzeert vanzelf in de Studio, op het Podium en in een project.
+- **Launchpad buiten het spelen om**: de rustige animatie, of muziekbalken zolang er een liedje speelt. Nooit de lichten van Spelen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
 - **Volume** (overal): 0–150 % voor alles wat PadPlay laat horen. Klik op de luidspreker of Ctrl+M = dempen, Ctrl+pijl omhoog/omlaag = 5 % harder/zachter, scrollen boven de regelaar werkt ook.
 - **Browser** (links): hangt af van het scherm.
-  - Bibliotheek: lijsten met aantallen, Mijn covers en de muziekmap.
+  - Bibliotheek: alle liedjes, favorieten, onlangs gespeeld en eigen afspeellijsten.
+  - Covers en Projecten: alles, favorieten en eigen mappen (slepen, hernoemen, verwijderen); bij Covers ook Onlangs verwijderd.
   - Spelen: modus, niveau en oefenen per deel.
-  - Studio Licht: presets.
+  - Studio Licht: Presets | Van mij (eigen tekeningen, presets en favorieten).
   - Instellingen: categorieën.
   - Bij een venster smaller dan 1000 px gaat de browser vanzelf dicht.
 - **Werkvlak** (midden), met een **inspector** rechts waar dat nodig is:
@@ -20,6 +24,9 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - Op de randknoppen werken alleen pagina's, opnieuw, pauze en stop.
 - **Helderheid** (zonnetje in de balk): 5–150 %, op het scherm en de Launchpad, los van de rest van de app. Shift+pijl omhoog/omlaag = 5 % feller/zwakker. Boven 100 % worden alleen zwakke kleuren feller.
 - De balk bovenaan verschijnt als de muis daar is. Esc = terug, F11 = volledig scherm, spatie of R = opnieuw.
+
+## Bewaren
+Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt vanzelf "Cover 1"; elke aanpassing daarna gaat daarin. Ctrl+Shift+S = verder in een kopie. Wordt een muziekbestand verplaatst of opnieuw getagd, dan gaan de covers, het hartje en de plek in afspeellijsten mee (`src/song/moved.rs`).
 
 ## Begrippen
 - **Cover**: jouw indeling van een liedje (welk stukje op welke pad, kleuren, lichten).
@@ -52,7 +59,7 @@ Onder de Launchpad staan de lagen van de gekozen pad als balken op een secondeli
 - In "na elkaar" kan alleen de laatste laag blijven.
 
 ## Licht tekenen (teken-editor)
-Openen: het potlood bij Presets, het kaartje "Nieuwe tekening" bij Mijn tekeningen, of "Bewerken" bij een tekening-laag.
+Openen: "Tekenen" of het kaartje "Nieuwe tekening" bij Van mij, of "Bewerken" bij een tekening-laag.
 - Kop: naam, of hij bewaard is, Ongedaan/Opnieuw, **Bewaren** en **Op pad B4 zetten** (de pad(s) die in de Studio gekozen waren; vervangt de gekozen laag). Zonder gekozen pad staat die knop uit met uitleg.
 - Links **Mijn tekeningen**: klik = openen, rechtsklik = Kopie maken · Omhoog · Omlaag · Verwijderen. Verwijderen gaat naar **Onlangs verwijderd** (laatste 30, `Config::drawings_trash`) met Terugzetten.
 - Openen, Nieuw of Sluiten met niet bewaarde veranderingen vraagt eerst: Bewaren · Niet bewaren · Annuleren.
@@ -86,6 +93,9 @@ Speelt een pad meer stukjes, dan staat onder de padnaam de rij "Elke druk · 1 �
 - `prop_row`
 - `hairline`
 - `empty_hint`
+- `toolbar` (kop met titel, aantal en knoppen op één lijn) / `search_box` / `dropdown` / `split_tabs`
+- `modal`
+- `typing` (sneltoetsen mogen niet afgaan tijdens het typen)
 - `sidebar_toggle`
 - `card`
 

@@ -772,7 +772,7 @@ impl App {
             // Nog open: opnieuw bewaren zet hem terug.
             e.dirty = true;
         }
-        self.toast_info(format!("'{name}' verwijderd · terug te zetten bij Onlangs verwijderd"));
+        self.toast_info(format!("'{name}' verwijderd · terug te zetten in de teken-editor"));
     }
 
     /// Een verwijderde tekening terug in "Mijn tekeningen".
@@ -902,7 +902,7 @@ impl App {
             let name = d.d.name.trim().to_string();
             let can_save = !name.is_empty();
             let area = egui::Modal::default_area(egui::Id::unique("drawer_ask")).order(egui::Order::Tooltip);
-            let resp = egui::Modal::new(egui::Id::unique("drawer_ask")).area(area).show(ctx, |ui| {
+            let resp = theme::modal(ctx, "drawer_ask").area(area).show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(theme::title("Niet bewaarde veranderingen"));
                 ui.add_space(4.0);
@@ -931,7 +931,7 @@ impl App {
             }
         }
         // ---- Sneltoetsen (niet tijdens typen of tijdens de vraag) ----
-        let typing = ctx.memory(|m| m.focused().is_some());
+        let typing = theme::typing(ctx);
         let asking = self.drawer.as_ref().is_some_and(|d| d.ask.is_some());
         if !typing
             && !asking
@@ -1013,7 +1013,7 @@ impl App {
         let (edge_target, layer, targets) = (d.edge_target, d.layer, d.targets.clone());
         self.store_drawing(&drawing);
         if !apply {
-            self.toast_good(format!("'{}' bewaard bij Mijn tekeningen", drawing.name));
+            self.toast_good(format!("'{}' bewaard bij 'Van mij'", drawing.name));
             return;
         }
         if edge_target {

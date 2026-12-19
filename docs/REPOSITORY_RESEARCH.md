@@ -22,7 +22,7 @@ Alle tien bestaan. UniConverter bevat ook Launchpad-specifieke code voor UniPack
 
 Git-geschiedenis en beschikbare werkmappen bevestigden geen eerdere clones. De vorige notitie
 beschrijft controle via openbare GitHub-pagina's. Alle tien repositories zijn als ondiepe
-Git-clones opgehaald in de aparte `research`-map bij de Codex-uitvoer van deze chat. Alleen
+Git-clones opgehaald in de aparte `research`-map. Alleen
 bronbestanden en licenties zijn gelezen. Geen builds van derden, installaties of Max-patches
 zijn uitgevoerd. Uit deze repositories is geen code geïntegreerd.
 

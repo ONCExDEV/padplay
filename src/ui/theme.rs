@@ -5,7 +5,7 @@
 
 pub use crate::config::ThemeMode;
 use crate::device::Rgb;
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -160,11 +160,12 @@ pub mod icon {
     pub const PAUSE: &str = "\u{E769}";
     pub const STOP: &str = "\u{E71A}";
     pub const PREV: &str = "\u{E892}";
+    pub const BACK: &str = "\u{E72B}";
     pub const NEXT: &str = "\u{E893}";
     pub const RESTART: &str = "\u{E72C}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const LIBRARY: &str = "\u{E8F1}";
-    pub const STUDIO: &str = "\u{E793}";
+    pub const STUDIO: &str = "\u{E771}";
     pub const GAME: &str = "\u{E7FC}";
     pub const MUSIC: &str = "\u{EC4F}";
     pub const ADD: &str = "\u{E710}";
@@ -197,7 +198,6 @@ pub mod icon {
     pub const HEART: &str = "\u{EB51}";
     pub const HEART_FILL: &str = "\u{EB52}";
     pub const STAR: &str = "\u{E734}";
-    pub const STAR_FILL: &str = "\u{E735}";
     pub const RECORD: &str = "\u{E7C8}";
     pub const LOOP: &str = "\u{E8EE}";
     pub const DRUM: &str = "\u{E8D6}";
@@ -215,6 +215,8 @@ pub mod icon {
     pub const DOWN: &str = "\u{E74B}";
     pub const LIST: &str = "\u{E8FD}";
     pub const MORE: &str = "\u{E712}";
+    pub const HISTORY: &str = "\u{E81C}";
+    pub const INBOX: &str = "\u{E8A5}";
 }
 
 /// Lettertypen: Segoe UI (+ semibold) en Segoe Fluent Icons uit Windows zelf.
@@ -235,7 +237,9 @@ fn install_fonts(ctx: &egui::Context) {
     let mut icons = Vec::new();
     for f in ["SegoeIcons.ttf", "segmdl2.ttf"] {
         if let Some(b) = load(f) {
-            fonts.font_data.insert(format!("icons-{f}"), Arc::new(FontData::from_owned(b)));
+            // De pictogrammen staan zelf iets hoger dan de letters; zo staan ze precies in het midden.
+            let tweak = egui::FontTweak { y_offset_factor: 0.09, ..Default::default() };
+            fonts.font_data.insert(format!("icons-{f}"), Arc::new(FontData::from_owned(b).tweak(tweak)));
             icons.push(format!("icons-{f}"));
         }
     }
@@ -397,37 +401,44 @@ pub fn hairline(ui: &mut egui::Ui) {
 
 /// Onderstreepte tabs (hoofdonderdelen, inspector). Geeft de nieuwe index bij een klik.
 pub fn tab_strip(ui: &mut egui::Ui, tabs: &[&str], selected: usize, size: f32) -> Option<usize> {
+    const GAP: f32 = 2.0;
     let mut out = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (i, t) in tabs.iter().enumerate() {
-            let sel = i == selected;
-            let font = if sel { FontId::new(size, semibold()) } else { FontId::proportional(size) };
-            let galley = ui.painter().layout_no_wrap(t.to_string(), font, TEXT());
-            let w = galley.size().x + 20.0;
-            let h = (size * 2.4).max(28.0);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-            let col = if sel {
-                TEXT()
-            } else if resp.hovered() {
-                TEXT().gamma_multiply(0.85)
-            } else {
-                MUTED()
-            };
-            let p = ui.painter();
-            if resp.hovered() && !sel {
-                p.rect_filled(rect.shrink2(Vec2::new(2.0, 4.0)), CornerRadius::same(PILL), HOVER());
-            }
-            p.galley(rect.center() - galley.size() / 2.0, galley, col);
-            if sel {
-                let y = rect.bottom() - 1.0;
-                p.line_segment([egui::pos2(rect.left() + 8.0, y), egui::pos2(rect.right() - 8.0, y)], Stroke::new(2.0, ACCENT()));
-            }
-            if resp.clicked() && !sel {
-                out = Some(i);
-            }
+    let h = (size * 2.4).max(28.0);
+    let galleys: Vec<_> = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ui.painter().layout_no_wrap(t.to_string(), if i == selected { FontId::new(size, semibold()) } else { FontId::proportional(size) }, Color32::PLACEHOLDER))
+        .collect();
+    let total: f32 = galleys.iter().map(|g| g.size().x + 20.0 + GAP).sum();
+    // Eén vlak voor de hele rij: zo staan de tabs op dezelfde hoogte als de rest van de balk.
+    let (strip, _) = ui.allocate_exact_size(Vec2::new((total - GAP).max(0.0), h), Sense::hover());
+    let mut x = strip.left();
+    for (i, (t, galley)) in tabs.iter().zip(galleys).enumerate() {
+        let sel = i == selected;
+        let rect = Rect::from_min_size(egui::pos2(x, strip.top()), Vec2::new(galley.size().x + 20.0, h));
+        x = rect.right() + GAP;
+        let resp = ui.interact(rect, ui.scope_id().with(("tab", *t)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, *t));
+        let col = if sel {
+            TEXT()
+        } else if resp.hovered() {
+            TEXT().gamma_multiply(0.85)
+        } else {
+            MUTED()
+        };
+        let p = ui.painter();
+        if resp.hovered() && !sel {
+            p.rect_filled(rect.shrink2(Vec2::new(2.0, 4.0)), CornerRadius::same(PILL), HOVER());
         }
-    });
+        p.galley(rect.center() - galley.size() / 2.0, galley, col);
+        if sel {
+            let y = rect.bottom() - 1.0;
+            p.line_segment([egui::pos2(rect.left() + 8.0, y), egui::pos2(rect.right() - 8.0, y)], Stroke::new(2.0, ACCENT()));
+        }
+        if resp.clicked() && !sel {
+            out = Some(i);
+        }
+    }
     out
 }
 
@@ -439,6 +450,61 @@ pub fn browser_heading(ui: &mut egui::Ui, text: &str) {
         ui.label(RichText::new(text).size(11.0).family(semibold()).color(FAINT()));
     });
     ui.add_space(2.0);
+}
+
+/// Kop van een browsergroep met een knop rechts; true = geklikt.
+pub fn browser_heading_action(ui: &mut egui::Ui, text: &str, icon: &str, tooltip: &str) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    ui.painter().text(rect.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, text, FontId::new(11.0, semibold()), FAINT());
+    icon_at(ui, Rect::from_center_size(rect.right_center() - Vec2::new(15.0, 0.0), Vec2::splat(24.0)), icon, 11.0, tooltip).clicked()
+}
+
+/// Is er iets van dit soort op deze rij losgelaten? Tekent ook het kader terwijl je erboven hangt.
+pub fn dropped<T: std::any::Any + Send + Sync>(ui: &egui::Ui, r: &egui::Response) -> Option<Arc<T>> {
+    if r.dnd_hover_payload::<T>().is_some() {
+        ui.painter().rect_stroke(r.rect, CornerRadius::same(PILL), Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+    }
+    r.dnd_release_payload::<T>()
+}
+
+/// Hoe het typen van een naam staat.
+#[derive(PartialEq)]
+pub enum Naming {
+    Busy,
+    Done,
+    Cancel,
+}
+
+/// Naamveld op de plek van een rij. `fresh` = net geopend: dan staat de hele naam geselecteerd.
+pub fn name_field(ui: &mut egui::Ui, icon: &str, text: &mut String, fresh: &mut bool) -> Naming {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    name_field_at(ui, rect, icon, text, fresh)
+}
+
+pub fn name_field_at(ui: &mut egui::Ui, rect: Rect, icon: &str, text: &mut String, fresh: &mut bool) -> Naming {
+    ui.painter().rect(rect, CornerRadius::same(PILL), RAISED(), Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 10.0;
+    if !icon.is_empty() {
+        ui.painter().text(egui::pos2(x + 7.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, FontId::proportional(13.0), ACCENT());
+        x += 24.0;
+    }
+    let field = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(rect.right() - 8.0, rect.bottom()));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt("name_field"));
+    let r = inner.put(field, egui::TextEdit::singleline(text).frame(egui::Frame::NONE).margin(Margin::ZERO).align(egui::Align2::LEFT_CENTER).background_color(Color32::TRANSPARENT));
+    if std::mem::take(fresh) {
+        r.request_focus();
+        let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+        st.store(ui.ctx(), r.id);
+        return Naming::Busy;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        Naming::Cancel
+    } else if r.lost_focus() {
+        Naming::Done
+    } else {
+        Naming::Busy
+    }
 }
 
 /// Rij in een browserlijst: pictogram, naam en rechts een telling.
@@ -459,7 +525,8 @@ pub fn browser_row(ui: &mut egui::Ui, icon: &str, text: &str, count: Option<usiz
     let right = count.map(|n| n.to_string());
     let max_w = rect.right() - x - if right.is_some() { 40.0 } else { 8.0 };
     let font = if selected { FontId::new(13.0, semibold()) } else { FontId::proportional(13.0) };
-    let galley = p.layout(text.to_string(), font, col, max_w.max(20.0));
+    let text = super::library::fit(ui, text, &font, max_w.max(20.0));
+    let galley = p.layout_no_wrap(text, font, col);
     p.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, col);
     if let Some(n) = right {
         p.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, n, FontId::proportional(11.5), FAINT());
@@ -491,19 +558,167 @@ pub fn empty_hint(ui: &mut egui::Ui, icon: &str, heading: &str, text: &str) {
 
 /// Zoekveld met vergrootglas, volle breedte.
 pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
-    egui::Frame::new()
-        .fill(RAISED())
-        .stroke(Stroke::new(1.0, BORDER()))
-        .corner_radius(CornerRadius::same(PILL))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::SEARCH).size(12.0).color(FAINT()));
-                ui.add(egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).desired_width(ui.available_width()).margin(Margin::symmetric(0, 4)))
-            })
-            .inner
-        })
-        .inner
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_H), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(PILL), RAISED());
+    let clear = !text.is_empty();
+    let field = Rect::from_min_max(rect.min + Vec2::new(30.0, 0.0), rect.max - Vec2::new(if clear { 30.0 } else { 10.0 }, 0.0));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt("search_field"));
+    let mut resp = inner.add_sized(
+        field.size(),
+        egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).margin(Margin::ZERO).align(egui::Align2::LEFT_CENTER).background_color(Color32::TRANSPARENT),
+    );
+    let stroke = if resp.has_focus() { ACCENT() } else { BORDER() };
+    let p = ui.painter();
+    p.rect_stroke(rect, CornerRadius::same(PILL), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    p.text(egui::pos2(rect.left() + 16.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, FontId::proportional(12.5), MUTED());
+    if clear {
+        let r = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
+        if icon_at(ui, r, icon::CLOSE, 10.0, "Wissen").clicked() {
+            text.clear();
+            resp.mark_changed();
+        }
+    }
+    resp
+}
+
+/// Zoekveld met een vaste breedte, voor in een kop.
+pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
+    let w = (ui.available_width() - 130.0).clamp(130.0, 260.0);
+    ui.allocate_ui_with_layout(Vec2::new(w, CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| search_field(ui, text, hint)).inner
+}
+
+/// Kop van een scherm: titel met het aantal ernaast, en rechts de bediening (van rechts naar links).
+pub fn toolbar(ui: &mut egui::Ui, heading: &str, sub: &str, controls: impl FnOnce(&mut egui::Ui)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)).id_salt("toolbar"));
+    right.spacing_mut().item_spacing.x = 8.0;
+    controls(&mut right);
+    // De titel krijgt wat er overblijft.
+    let max = right.min_rect().left() - rect.left() - 16.0;
+    let font = FontId::new(20.0, semibold());
+    let small = FontId::proportional(12.5);
+    let sub_w = ui.painter().layout_no_wrap(sub.to_string(), small.clone(), MUTED()).size().x;
+    let with_sub = !sub.is_empty() && max > sub_w + 90.0;
+    let t = super::library::fit(ui, heading, &font, if with_sub { max - sub_w - 12.0 } else { max }.max(20.0));
+    let g = ui.painter().layout_no_wrap(t, font, TEXT());
+    let y = rect.center().y;
+    let (gw, gh) = (g.size().x, g.size().y);
+    ui.painter().galley(egui::pos2(rect.left(), y - gh / 2.0), g, TEXT());
+    if with_sub {
+        ui.painter().text(egui::pos2(rect.left() + gw + 12.0, y + 2.0), egui::Align2::LEFT_CENTER, sub, small, MUTED());
+    }
+}
+
+/// Twee of drie gelijke tabs over de hele breedte van een kolom.
+pub fn split_tabs(ui: &mut egui::Ui, tabs: &[&str], selected: usize) -> Option<usize> {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_H), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(PILL), RAISED(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+    let w = (rect.width() - 4.0) / tabs.len().max(1) as f32;
+    let mut out = None;
+    for (k, t) in tabs.iter().enumerate() {
+        let r = Rect::from_min_size(rect.min + Vec2::new(2.0 + w * k as f32, 2.0), Vec2::new(w, CONTROL_H - 4.0));
+        let resp = ui.interact(r, ui.scope_id().with(("split", *t)), Sense::click());
+        if k == selected {
+            ui.painter().rect_filled(r, CornerRadius::same(PILL - 1), PRESSED());
+        }
+        let on = k == selected;
+        let font = if on { FontId::new(13.0, semibold()) } else { FontId::proportional(13.0) };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *t, font, if on || resp.hovered() { TEXT() } else { MUTED() });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *t));
+        if resp.clicked() && !on {
+            out = Some(k);
+        }
+    }
+    out
+}
+
+/// Knop met een vaste breedte, tekst in het midden.
+pub fn wide_button(ui: &mut egui::Ui, icon: &str, text: &str, w: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::click());
+    ui.painter().rect(rect, CornerRadius::same(PILL), if resp.hovered() { HOVER() } else { RAISED() }, Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+    let ig = ui.painter().layout_no_wrap(icon.to_string(), FontId::proportional(13.0), MUTED());
+    let tg = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), TEXT());
+    let (iw, total) = (ig.size().x, ig.size().x + 8.0 + tg.size().x);
+    let x = rect.center().x - total / 2.0;
+    let y = rect.center().y;
+    ui.painter().galley(egui::pos2(x, y - ig.size().y / 2.0), ig, MUTED());
+    ui.painter().galley(egui::pos2(x + iw + 8.0, y - tg.size().y / 2.0), tg, TEXT());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    resp
+}
+
+/// Keuzelijst in dezelfde stijl en hoogte als het zoekveld.
+pub fn dropdown(ui: &mut egui::Ui, id: &str, text: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CONTROL_H), Sense::click());
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(PILL), if resp.hovered() { HOVER() } else { RAISED() }, Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+    p.text(egui::pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(13.0), TEXT());
+    p.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::CHEVRON_DOWN, FontId::proportional(9.0), MUTED());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, text));
+    egui::Popup::menu(&resp).id(egui::Id::unique(("dropdown", id))).show(|ui| {
+        ui.set_min_width(width - 12.0);
+        add(ui);
+    });
+}
+
+/// Raster of lijst: twee knoppen in één vlak.
+pub fn view_switch(ui: &mut egui::Ui, grid: &mut bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(68.0, CONTROL_H), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(PILL), RAISED(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+    for (k, (ic, tip, on)) in [(icon::GRID, "Als raster", true), (icon::LIST, "Als lijst", false)].into_iter().enumerate() {
+        let r = Rect::from_min_size(rect.min + Vec2::new(2.0 + 32.0 * k as f32, 2.0), Vec2::new(32.0, CONTROL_H - 4.0));
+        let resp = ui.interact(r, ui.scope_id().with(("view", k)), Sense::click());
+        let sel = *grid == on;
+        if sel {
+            ui.painter().rect_filled(r, CornerRadius::same(PILL - 1), PRESSED());
+        }
+        let col = if sel || resp.hovered() { TEXT() } else { MUTED() };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic, FontId::proportional(13.0), col);
+        if resp.on_hover_text(tip).clicked() {
+            *grid = on;
+        }
+    }
+}
+
+/// Hoogte van zoekvelden, knoppen en keuzelijsten in een kop, zodat ze op één lijn staan.
+pub const CONTROL_H: f32 = 32.0;
+
+/// Pictogramknop op een vaste plek (voor eigen getekende balken en kaarten).
+pub fn icon_at(ui: &mut egui::Ui, rect: Rect, icon: &str, size: f32, tooltip: &str) -> egui::Response {
+    let resp = ui.interact(rect, ui.scope_id().with(("icon_at", rect.min.x as i32, rect.min.y as i32, icon)), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(PILL), HOVER());
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(size), if resp.hovered() { TEXT() } else { MUTED() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    if tooltip.is_empty() { resp } else { resp.on_hover_text(tooltip) }
+}
+
+/// Driehoek of pauzeteken, getekend: staat altijd precies in het midden.
+pub fn paint_play(p: &egui::Painter, c: egui::Pos2, r: f32, pause: bool, color: Color32) {
+    if pause {
+        for x in [-0.48, 0.48] {
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(x * r, 0.0), Vec2::new(r * 0.5, r * 1.7)), CornerRadius::same(1), color);
+        }
+    } else {
+        // Zwaartepunt in het midden: de driehoek oogt dan niet te ver naar links.
+        let pts = vec![c + Vec2::new(-0.58 * r, -0.95 * r), c + Vec2::new(1.0 * r, 0.0), c + Vec2::new(-0.58 * r, 0.95 * r)];
+        p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    }
+}
+
+/// Hartje voor favorieten.
+pub fn heart_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let col = if on {
+        ACCENT()
+    } else if resp.hovered() {
+        TEXT()
+    } else {
+        FAINT()
+    };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if on { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(14.5), col);
+    resp.on_hover_text(if on { "Uit favorieten" } else { "Aan favorieten toevoegen" })
 }
 
 /// Bewaarde open/dicht-standen van [`fold`], per id.
@@ -627,6 +842,37 @@ pub fn primary_button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Respon
     ui.add(b)
 }
 
+/// Hoofdknop in de kop van een scherm: even hoog als het zoekveld.
+pub fn header_button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
+        primary_button(ui, icon, text)
+    })
+    .inner
+}
+
+/// Typt iemand nu (of nog net) in een veld? De Enter die een naam bevestigt, mag daarna niet ook nog
+/// een liedje starten.
+pub fn typing(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("padplay_typing");
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.memory(|m| m.focused().is_some()) {
+        ctx.data_mut(|d| d.insert_temp(id, pass));
+        return true;
+    }
+    ctx.data(|d| d.get_temp::<u64>(id)).is_some_and(|last| pass <= last + 1)
+}
+
+/// Venstertje midden in beeld, met overal evenveel ruimte langs de rand.
+pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id)).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(18)))
+}
+
+/// Schuifregelaars zo breed als in deze kolom past, naast een label en de waarde.
+pub fn fit_sliders(ui: &mut egui::Ui) {
+    ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(36.0, 120.0);
+}
+
 /// Gewone knop met pictogram.
 pub fn button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
     ui.add(egui::Button::new(icon_text(icon, text)).fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 28.0)))
@@ -739,9 +985,15 @@ pub fn add_button(ui: &mut egui::Ui, tooltip: &str, size: f32) -> egui::Response
 /// Gesegmenteerde keuze als pillen in een rond vlak. Geeft de gekozen index terug als die verandert.
 pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips: &[&str]) -> Option<usize> {
     let mut out = None;
+    // In een smalle kolom schuiven de keuzes dichter op elkaar, zodat er geen buiten beeld valt.
+    let n = options.len().max(1) as f32;
+    let font = FontId::new(egui::TextStyle::Button.resolve(ui.style()).size, semibold());
+    let text: f32 = options.iter().map(|o| ui.painter().layout_no_wrap(o.to_string(), font.clone(), TEXT()).size().x).sum();
+    let pad = ((ui.available_width() - 6.0 - 2.0 * (n - 1.0) - text) / (2.0 * n)).clamp(3.0, ui.spacing().button_padding.x);
     egui::Frame::new().fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(PILL + 1)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = pad;
             // In een rij van rechts naar links omgekeerd tekenen, zodat de volgorde klopt.
             let rtl = ui.layout().prefer_right_to_left();
             let order: Vec<usize> = if rtl { (0..options.len()).rev().collect() } else { (0..options.len()).collect() };
@@ -830,21 +1082,6 @@ pub fn empty_state(ui: &mut egui::Ui, icon: &str, heading: &str, text: &str) {
         ui.add_space(2.0);
         ui.label(dim(text));
     });
-}
-
-/// Paginakop: titel + ondertitel links, acties rechts.
-pub fn page_header(ui: &mut egui::Ui, heading: &str, subtitle: &str, actions: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(heading).size(16.0).family(semibold()).color(TEXT()));
-            if !subtitle.is_empty() {
-                ui.label(small_label(subtitle));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-    });
-    ui.add_space(10.0);
 }
 
 /// Dunne voortgangsbalk met ronde uiteinden.

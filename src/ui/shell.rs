@@ -1,18 +1,58 @@
 //! De schil van de app, in de stijl van een DAW: één bovenbalk (onderdelen, liedje, cover, afspelen,
 //! Launchpad-status), links een browserkolom die bij het scherm hoort en in het midden het werkvlak.
 
+use super::profiles::CoverId;
 use super::theme::{self, icon};
 use super::{App, Tab};
-use crate::config::LibraryFilter;
+use crate::config::{Folder, LibraryFilter, Playlist};
 use crate::device::LinkState;
 use crate::game::Mode;
 use crate::song::Difficulty;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, CornerRadius, FontId, RichText, Sense, Vec2};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// De hoofdonderdelen in de bovenbalk. Instellingen zit rechts achter het tandwiel.
-const MAIN_TABS: [(Tab, &str); 5] = [(Tab::Library, "Bibliotheek"), (Tab::Play, "Spelen"), (Tab::Stage, "Podium"), (Tab::Studio, "Studio"), (Tab::Projects, "Projecten")];
+const MAIN_TABS: [(Tab, &str); 6] = [(Tab::Library, "Bibliotheek"), (Tab::Profiles, "Covers"), (Tab::Play, "Spelen"), (Tab::Studio, "Studio"), (Tab::Stage, "Podium"), (Tab::Projects, "Projecten")];
+
+/// Wat je naar een map of lijst kunt slepen.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Dragged {
+    Tracks(Vec<PathBuf>),
+    Covers(Vec<CoverId>),
+    Projects(Vec<String>),
+}
+
+/// Waar een naam bij hoort die je in de browser typt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NameOf {
+    Playlist,
+    CoverFolder,
+    ProjectFolder,
+}
+
+pub(super) struct Naming {
+    of: NameOf,
+    id: u32,
+    text: String,
+    fresh: bool,
+}
+
+pub(super) enum GroupEvent {
+    Select(u32),
+    Dropped(u32, Arc<Dragged>),
+}
+
+/// Wat "Ongedaan maken" in een melding terugzet.
+pub(super) enum Undo {
+    Playlist(usize, Playlist),
+    CoverFolder(usize, Folder),
+    ProjectFolder(usize, Folder),
+    /// Verwijderde covers: per cover het liedje (bovenste uit de prullenbak terug).
+    Covers(Vec<String>),
+}
 
 /// Standaardbreedte van de browserkolom (zelf te verschuiven tussen MIN en MAX).
 pub const BROWSER_W: f32 = 232.0;
@@ -22,7 +62,7 @@ pub const BROWSER_MAX: f32 = 720.0;
 pub const CENTER_MIN: f32 = 640.0;
 
 impl App {
-    /// Bovenbalk: merk, onderdelen, het geladen liedje met zijn cover en rechts afspelen en status.
+    /// Bovenbalk: merk, onderdelen, en rechts volume, Launchpad en instellingen.
     pub(super) fn topbar(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
         // In een smaller venster eerst de bijzaken weg, zodat niets over elkaar valt.
@@ -53,10 +93,11 @@ impl App {
                 ui.label(RichText::new("PadPlay").size(14.0).family(theme::semibold()).color(theme::TEXT()));
             }
             ui.add_space(if narrow { 6.0 } else { 14.0 });
-            let names: Vec<&str> = MAIN_TABS.iter().map(|t| t.1).collect();
-            let cur = MAIN_TABS.iter().position(|t| t.0 == self.tab || (self.tab == Tab::Profiles && t.0 == Tab::Library)).unwrap_or(usize::MAX);
+            let tabs: Vec<(Tab, &str)> = MAIN_TABS.into_iter().filter(|t| t.0 != Tab::Play || self.cfg.play_tab).collect();
+            let names: Vec<&str> = tabs.iter().map(|t| t.1).collect();
+            let cur = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(usize::MAX);
             if let Some(i) = theme::tab_strip(ui, &names, cur, 13.0) {
-                self.tab = MAIN_TABS[i].0;
+                self.tab = tabs[i].0;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -66,6 +107,10 @@ impl App {
                 self.device_badge(ui, !compact);
                 vsep(ui);
                 self.volume_control(ui, narrow);
+                // In de Studio (en Spelen) hoort erbij aan welk liedje je werkt.
+                if !matches!(self.tab, Tab::Studio | Tab::Play) {
+                    return;
+                }
                 vsep(ui);
                 if self.game.song.is_some() {
                     self.mini_transport(ui, now, !compact);
@@ -85,7 +130,7 @@ impl App {
         }
     }
 
-    /// Hoesje, titel en tempo van het geladen liedje (klik = naar Spelen).
+    /// Hoesje, titel en tempo van het geladen liedje (klik = opzoeken in de bibliotheek).
     fn song_chip(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.game.song else { return };
         let title = s.track.title.clone();
@@ -109,8 +154,10 @@ impl App {
         let st = super::library::fit(ui, &sub, &small, tw);
         p.text(egui::pos2(cr.right() + 8.0, rect.center().y - 7.0), Align2::LEFT_CENTER, t, font, theme::TEXT());
         p.text(egui::pos2(cr.right() + 8.0, rect.center().y + 8.0), Align2::LEFT_CENTER, st, small, theme::MUTED());
-        if resp.on_hover_text("Geladen liedje · klik om te spelen").clicked() {
-            self.tab = Tab::Play;
+        if resp.on_hover_text("In de bibliotheek laten zien").clicked()
+            && let Some(p) = self.current_path.clone()
+        {
+            self.show_in_library(&p);
         }
     }
 
@@ -211,7 +258,8 @@ impl App {
     /// De browserkolom van het huidige scherm.
     pub(super) fn browser(&mut self, ui: &mut egui::Ui) {
         match self.tab {
-            Tab::Library | Tab::Profiles => self.library_browser(ui),
+            Tab::Library => self.library_browser(ui),
+            Tab::Profiles => self.covers_browser(ui),
             Tab::Play => self.play_browser(ui),
             // Een preset kiezen in de lijst is ook één stap om ongedaan te maken.
             Tab::Studio => self.studio_undoable(|a| a.studio_browser(ui)),
@@ -222,68 +270,209 @@ impl App {
     }
 
     fn library_browser(&mut self, ui: &mut egui::Ui) {
-        let total = self.library.tracks.len();
-        let unnamed = self.library.tracks.iter().filter(|t| t.unnamed()).count();
         theme::browser_heading(ui, "Bibliotheek");
+        let unnamed = self.library.tracks.iter().filter(|t| t.unnamed()).count();
         for f in LibraryFilter::ALL {
-            let n = match f {
-                LibraryFilter::All => Some(total),
-                LibraryFilter::Favorites => Some(self.cfg.favorites.len()),
-                LibraryFilter::Recent => Some(self.cfg.recent.len()),
+            let (ic, n) = match f {
+                LibraryFilter::All | LibraryFilter::Edited => (icon::MUSIC, self.library.tracks.len()),
+                LibraryFilter::Favorites => (icon::HEART, self.cfg.favorites.len()),
+                LibraryFilter::Recent => (icon::HISTORY, self.cfg.recent.len()),
                 LibraryFilter::Unnamed if unnamed == 0 => continue,
-                LibraryFilter::Unnamed => Some(unnamed),
-                LibraryFilter::Edited => None,
+                LibraryFilter::Unnamed => (icon::INFO, unnamed),
             };
-            let ic = match f {
-                LibraryFilter::All => icon::LIBRARY,
-                LibraryFilter::Favorites => icon::HEART,
-                LibraryFilter::Recent => icon::RESTART,
-                LibraryFilter::Edited => icon::EDIT,
-                LibraryFilter::Unnamed => icon::INFO,
-            };
-            let sel = self.tab == Tab::Library && self.cfg.library_filter == f;
-            if theme::browser_row(ui, ic, f.name(), n, sel).clicked() {
+            let r =
+                theme::browser_row(ui, ic, f.name(), Some(n), self.playlist.is_none() && (self.cfg.library_filter == f || f == LibraryFilter::All && self.cfg.library_filter == LibraryFilter::Edited));
+            if r.clicked() {
+                self.playlist = None;
                 self.cfg.library_filter = f;
                 self.filter_dirty = true;
-                self.tab = Tab::Library;
+            }
+            if f == LibraryFilter::Favorites
+                && let Some(d) = theme::dropped::<Dragged>(ui, &r)
+                && let Dragged::Tracks(paths) = &*d
+            {
+                for p in paths {
+                    if !self.cfg.favorites.contains(p) {
+                        self.cfg.favorites.push(p.clone());
+                    }
+                }
+                self.filter_dirty = true;
             }
         }
-        ui.add_space(8.0);
-        theme::browser_heading(ui, "Jouw werk");
-        if theme::browser_row(ui, icon::GRID, "Mijn covers", None, self.tab == Tab::Profiles).on_hover_text("Al je eigen covers van liedjes").clicked() {
-            self.tab = Tab::Profiles;
-        }
-        ui.add_space(8.0);
-        theme::browser_heading(ui, "Muziekmap");
-        let folder = self.library.folder().map(|f| f.to_path_buf());
-        let name = folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Map kiezen".into());
-        let r = theme::browser_row(ui, icon::FOLDER, &name, None, false);
-        let r = match &folder {
-            Some(f) => r.on_hover_text(format!("{}\nKlik om een andere map te kiezen", f.to_string_lossy())),
-            None => r.on_hover_text("Kies de map met je liedjes"),
-        };
-        if r.clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder()
-        {
-            self.link_folder(dir);
-        }
-        let scanning = self.scan_job.is_some();
-        if folder.is_some() && !scanning && theme::browser_row(ui, icon::SYNC, "Opnieuw scannen", None, false).clicked() {
-            self.start_scan();
-        }
-        match &self.analyze_job {
-            Some(job) => {
-                if theme::browser_row(ui, icon::STOP, "Analyse stoppen", None, false).clicked() {
-                    job.cancel.store(true, Ordering::Relaxed);
+        ui.add_space(10.0);
+        let items: Vec<(u32, String, usize)> = self.cfg.playlists.iter().map(|p| (p.id, p.name.clone(), p.tracks.len())).collect();
+        match self.group_list(ui, NameOf::Playlist, &items, self.playlist) {
+            Some(GroupEvent::Select(id)) => {
+                self.playlist = Some(id);
+                self.filter_dirty = true;
+            }
+            Some(GroupEvent::Dropped(id, d)) => {
+                if let Dragged::Tracks(paths) = &*d {
+                    self.add_to_list(id, paths);
                 }
             }
-            None => {
-                if total > 0 && theme::browser_row(ui, icon::BOLT, "Alles vooraf analyseren", None, false).on_hover_text("Tempo en indeling van alle liedjes vooraf berekenen").clicked() {
-                    self.start_analyze_all();
-                }
-            }
+            None => {}
         }
         self.background_jobs(ui);
+    }
+
+    // ---------- mappen en lijsten ----------
+
+    /// Eigen mappen of lijsten in de browser: kiezen, maken, hernoemen (dubbelklik), verwijderen en er
+    /// iets naartoe slepen. Werkt voor afspeellijsten, covers en projecten hetzelfde.
+    pub(super) fn group_list(&mut self, ui: &mut egui::Ui, of: NameOf, items: &[(u32, String, usize)], selected: Option<u32>) -> Option<GroupEvent> {
+        let (heading, tip, ic, empty) = match of {
+            NameOf::Playlist => ("Afspeellijsten", "Nieuwe afspeellijst", icon::LIST, "Maak een lijst met de plus en sleep er liedjes naartoe."),
+            NameOf::CoverFolder => ("Mappen", "Nieuwe map", icon::FOLDER, "Maak een map met de plus en sleep er covers naartoe."),
+            NameOf::ProjectFolder => ("Mappen", "Nieuwe map", icon::FOLDER, "Maak een map met de plus en sleep er projecten naartoe."),
+        };
+        let mut event = None;
+        if theme::browser_heading_action(ui, heading, icon::ADD, tip) {
+            let id = match of {
+                NameOf::Playlist => self.cfg.add_playlist("Nieuwe lijst", Vec::new()),
+                NameOf::CoverFolder => crate::config::add_folder(&mut self.cfg.cover_folders, "Nieuwe map"),
+                NameOf::ProjectFolder => crate::config::add_folder(&mut self.cfg.project_folders, "Nieuwe map"),
+            };
+            self.start_naming(of, id);
+        }
+        if items.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(theme::small_label(empty)).wrap());
+            });
+        }
+        let mut delete = None;
+        for (id, name, n) in items {
+            if self.naming.as_ref().is_some_and(|x| x.of == of && x.id == *id) {
+                self.naming_row(ui, ic);
+                continue;
+            }
+            let r = theme::browser_row(ui, ic, name, Some(*n), selected == Some(*id));
+            if r.double_clicked() {
+                self.start_naming(of, *id);
+            } else if r.clicked() {
+                event = Some(GroupEvent::Select(*id));
+            }
+            if let Some(d) = theme::dropped::<Dragged>(ui, &r) {
+                event = Some(GroupEvent::Dropped(*id, d));
+            }
+            r.context_menu(|ui| {
+                if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
+                    self.start_naming(of, *id);
+                }
+                if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
+                    delete = Some(*id);
+                }
+            });
+        }
+        if let Some(id) = delete {
+            self.delete_group(of, id);
+        }
+        event
+    }
+
+    pub(super) fn start_naming(&mut self, of: NameOf, id: u32) {
+        let text = match of {
+            NameOf::Playlist => self.cfg.playlist(id).map(|p| p.name.clone()),
+            NameOf::CoverFolder => self.cfg.cover_folders.iter().find(|f| f.id == id).map(|f| f.name.clone()),
+            NameOf::ProjectFolder => self.cfg.project_folders.iter().find(|f| f.id == id).map(|f| f.name.clone()),
+        };
+        if let Some(text) = text {
+            self.cfg.browser_hidden = false;
+            self.naming = Some(Naming { of, id, text, fresh: true });
+        }
+    }
+
+    /// Rij waarin je de naam typt. Enter of ergens anders klikken = klaar, Esc = laten zoals het was.
+    fn naming_row(&mut self, ui: &mut egui::Ui, ic: &str) {
+        let Some(n) = &mut self.naming else { return };
+        match theme::name_field(ui, ic, &mut n.text, &mut n.fresh) {
+            theme::Naming::Busy => {}
+            theme::Naming::Cancel => self.naming = None,
+            theme::Naming::Done => {
+                let Some(n) = self.naming.take() else { return };
+                let name = n.text.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let slot = match n.of {
+                    NameOf::Playlist => self.cfg.playlists.iter_mut().find(|p| p.id == n.id).map(|p| &mut p.name),
+                    NameOf::CoverFolder => self.cfg.cover_folders.iter_mut().find(|f| f.id == n.id).map(|f| &mut f.name),
+                    NameOf::ProjectFolder => self.cfg.project_folders.iter_mut().find(|f| f.id == n.id).map(|f| &mut f.name),
+                };
+                if let Some(s) = slot {
+                    *s = name;
+                }
+            }
+        }
+    }
+
+    /// Map of lijst weg. Wat erin zat, blijft bestaan; de map zelf kun je terughalen.
+    fn delete_group(&mut self, of: NameOf, id: u32) {
+        match of {
+            NameOf::Playlist => {
+                if let Some(i) = self.cfg.playlists.iter().position(|p| p.id == id) {
+                    let p = self.cfg.playlists.remove(i);
+                    self.filter_dirty = true;
+                    self.toast_undo(format!("Lijst '{}' verwijderd", p.name), Undo::Playlist(i, p));
+                }
+            }
+            NameOf::CoverFolder => {
+                if let Some(i) = self.cfg.cover_folders.iter().position(|f| f.id == id) {
+                    // De covers houden hun nummer: zonder map staan ze bij "Zonder map", en na
+                    // terughalen weer op hun plek.
+                    let f = self.cfg.cover_folders.remove(i);
+                    self.toast_undo(format!("Map '{}' verwijderd · de covers blijven", f.name), Undo::CoverFolder(i, f));
+                }
+            }
+            NameOf::ProjectFolder => {
+                if let Some(i) = self.cfg.project_folders.iter().position(|f| f.id == id) {
+                    let f = self.cfg.project_folders.remove(i);
+                    self.toast_undo(format!("Map '{}' verwijderd · de projecten blijven", f.name), Undo::ProjectFolder(i, f));
+                }
+            }
+        }
+    }
+
+    /// De knop "Ongedaan maken" in een melding.
+    pub(super) fn run_undo(&mut self, u: Undo) {
+        match u {
+            Undo::Playlist(i, p) => {
+                let i = i.min(self.cfg.playlists.len());
+                self.cfg.playlists.insert(i, p);
+                self.filter_dirty = true;
+            }
+            Undo::CoverFolder(i, f) => {
+                let i = i.min(self.cfg.cover_folders.len());
+                self.cfg.cover_folders.insert(i, f);
+            }
+            Undo::ProjectFolder(i, f) => {
+                let i = i.min(self.cfg.project_folders.len());
+                self.cfg.project_folders.insert(i, f);
+            }
+            Undo::Covers(keys) => {
+                for k in keys {
+                    self.edit_covers(&k, |v| v.restore(0));
+                }
+            }
+        }
+    }
+
+    /// Wat je sleept, als klein label bij de muis.
+    pub(super) fn drag_overlay(&self, ctx: &egui::Context) {
+        let Some(d) = egui::DragAndDrop::payload::<Dragged>(ctx) else { return };
+        let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+        let (n, one, many) = match &*d {
+            Dragged::Tracks(v) => (v.len(), "liedje", "liedjes"),
+            Dragged::Covers(v) => (v.len(), "cover", "covers"),
+            Dragged::Projects(v) => (v.len(), "project", "projecten"),
+        };
+        let top = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("padplay_drag")));
+        let g = top.layout_no_wrap(format!("{n} {}", if n == 1 { one } else { many }), FontId::new(12.5, theme::semibold()), theme::ON_ACCENT);
+        let r = egui::Rect::from_min_size(p + Vec2::new(14.0, 10.0), g.size() + Vec2::new(18.0, 10.0));
+        top.rect_filled(r, CornerRadius::same(theme::PILL), theme::ACCENT());
+        top.galley(r.center() - g.size() / 2.0, g, theme::ON_ACCENT);
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 
     /// Lopende taken onderaan de browser.
@@ -429,7 +618,7 @@ impl App {
 
     fn settings_browser(&mut self, ui: &mut egui::Ui) {
         theme::browser_heading(ui, "Instellingen");
-        for p in super::settings::SettingsPage::ALL {
+        for p in super::settings::SettingsPage::ALL.into_iter().filter(|p| self.cfg.play_tab || !p.only_play()) {
             if theme::browser_row(ui, p.icon(), p.name(), None, self.settings_page == p).clicked() {
                 self.settings_page = p;
             }

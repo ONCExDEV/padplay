@@ -1,6 +1,7 @@
 //! Hoesjes van liedjes: op de achtergrond uit de tags gelezen, verkleind en als textuur bewaard.
 //! Alleen wat op het scherm staat wordt opgevraagd, zodat 2000+ liedjes geen probleem zijn.
 
+use crate::device::Rgb;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,8 @@ pub struct Covers {
     textures: HashMap<PathBuf, Option<egui::TextureHandle>>,
     pending: HashSet<PathBuf>,
     order: Vec<PathBuf>,
+    /// Kleur die bij het hoesje past (voor de muziekbalken op de Launchpad).
+    tints: HashMap<PathBuf, Rgb>,
     tx: Sender<PathBuf>,
     rx: Receiver<(PathBuf, Option<egui::ColorImage>)>,
     art: ArtMap,
@@ -41,7 +44,7 @@ impl Covers {
                 }
             });
         }
-        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tx, rx, art }
+        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tints: HashMap::new(), tx, rx, art }
     }
 
     /// Losse hoesjes bijwerken; liedjes zonder hoesje worden opnieuw geprobeerd.
@@ -68,9 +71,17 @@ impl Covers {
         None
     }
 
+    /// Felste kleur van het hoesje, als dat al ingelezen is.
+    pub fn tint(&self, path: &Path) -> Option<Rgb> {
+        self.tints.get(path).copied()
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok((p, img)) = self.rx.try_recv() {
             self.pending.remove(&p);
+            if let Some(i) = &img {
+                self.tints.insert(p.clone(), tint(i));
+            }
             let tex = img.map(|i| ctx.load_texture(format!("cover:{}", p.display()), i, egui::TextureOptions::LINEAR));
             self.textures.insert(p.clone(), tex);
             self.order.push(p);
@@ -80,6 +91,26 @@ impl Covers {
             }
         }
     }
+}
+
+/// De kleur die een hoesje uitstraalt: kleurige pixels tellen zwaar, grijze nauwelijks. Een grijs
+/// hoesje geeft wit.
+fn tint(img: &egui::ColorImage) -> Rgb {
+    // Twaalf tinten; de tint met het meeste gewicht wint, zodat rood en blauw niet samen paars worden.
+    let mut bins = [[0.0f32; 4]; 12];
+    for c in img.pixels().iter().step_by(7) {
+        let h = egui::ecolor::Hsva::from(*c);
+        let w = h.s * h.s * h.v;
+        let b = &mut bins[((h.h * 12.0) as usize).min(11)];
+        for (x, v) in b.iter_mut().zip([f32::from(c.r()), f32::from(c.g()), f32::from(c.b()), 1.0]) {
+            *x += v * w;
+        }
+    }
+    let total = (img.pixels().len() / 7).max(1) as f32;
+    let Some(b) = bins.iter().max_by(|a, b| a[3].total_cmp(&b[3])).filter(|b| b[3] > total * 0.01) else { return Rgb::WHITE };
+    let c = egui::Color32::from_rgb((b[0] / b[3]) as u8, (b[1] / b[3]) as u8, (b[2] / b[3]) as u8);
+    let h = egui::ecolor::Hsva::from(c);
+    Rgb::hsv(h.h, h.s.max(0.75), 1.0)
 }
 
 /// Eerste afbeelding uit de tags, anders het losse hoesje, anders cover.jpg / folder.jpg in dezelfde map.
@@ -111,4 +142,18 @@ fn folder_picture(path: &Path) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lights_take_the_color_of_the_cover() {
+        let img = |c: egui::Color32| egui::ColorImage::filled([32, 32], c);
+        let red = tint(&img(egui::Color32::from_rgb(180, 40, 30)));
+        assert!(red.r > 200 && red.g < 90 && red.b < 90, "{red:?}");
+        assert_eq!(tint(&img(egui::Color32::from_gray(120))), Rgb::WHITE);
+        assert_eq!(tint(&img(egui::Color32::BLACK)), Rgb::WHITE);
+    }
 }

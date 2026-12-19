@@ -44,39 +44,38 @@ werkt, de rest staat in de kolom "Wat ontbreekt". Niet gebouwd = er is niets van
 
 ## Vijf onderdelen tegelijk (omzetversie 46, 2026-12-09)
 
-Gebouwd door vijf agents in eigen worktrees, daarna samengevoegd en samen getest. Volledige
-verslagen per onderdeel in `docs/rondes/agent1..5-*.md`.
+Vijf onderdelen, los gebouwd en daarna samen getest.
 
-- **Arrangement-audio (agent 1).** Gewarpte clips worden bij het laden vooraf gerenderd op het
+- **Arrangement-audio.** Gewarpte clips worden bij het laden vooraf gerenderd op het
   tempo en de tempokaart: Beats/Tones/Texture/Complex/Complex Pro met eigen WSOLA (toonhoogte
   blijft), Re-Pitch en clips zonder Warp met wisselende snelheid. Warpmarkers per stuk, cliplussen
   (overgang 2 ms), Fade In/Out lineair, crossfades tussen aangrenzende clips, declick 4 ms.
   Tempo Changer in de keten van een pad zet bij vrij spelen het tempo (Squid Game: pad 36 → 150
   BPM, pad 51 → 172 BPM in 12 s). Benaderd: geen Ableton-algoritmen, fadekromming niet,
   lopende klanken schuiven niet mee met een tempowissel.
-- **Audio-effecten (agent 2).** Sends naar returns als parallelle stroom vooraf in de klank
+- **Audio-effecten.** Sends naar returns als parallelle stroom vooraf in de klank
   (send-niveau, pre/post, volume, panorama en aan/uit van de return); Delay en Simple Delay op
   spoor, padketen, groep en return, met staart; effecten van een groep in de klanken van alle
   sporen erin; volumeverloop van audiosporen met tijdlijnclips; Saturator benaderd. Overige
   effecten met eigen reden "Niet ondersteund". Beperking: loslaten van een pad breekt ook de
   return-staart af. Het corpus heeft geen hoorbare sends: alleen synthetische tests.
-- **Kaskobi-lichtdevices (agent 3).** Resonator v3.0.1: Square, AutoStep, LPEdges, TriggerMode 1,
+- **Kaskobi-lichtdevices.** Resonator v3.0.1: Square, AutoStep, LPEdges, TriggerMode 1,
   ColourMode 0 en de uit-golf bij Hold (nieuw clipveld `takes_over`). Resonator v3.0 draait nu op
   dezelfde motor met de eigen paletten per project (het oude xenogenesis-profiel gaf Carol, Fork
   Funeral en Squid Game de verkeerde zeven kleuren); vergeleken met de xenogenesis-opname: kleuren,
   starttijden en herstart kloppen, 21,5 ms naloop voor v3.0 toegevoegd. Velocity met Random vóór
   een Iris telt als "Niet nodig". Geweigerd met reden: Launchpad Position ≠ 13, Device ≠ 0.
-- **Project Control en MIDI (agent 5).** Play Mode Start/Stop/Toggle (`start_transport`,
+- **Project Control en MIDI.** Play Mode Start/Stop/Toggle (`start_transport`,
   `toggle_transport`); triggermenu's eenduidig gelezen; Velocity Drive/Compand alleen waar de
   kromme vastligt, Random als middenwaarde (benaderd); Chord-factoren en Scale Fold. Save
   Yourself pagina 7: 53 Resonator-golven starten op de tijd van hun arp-noot. De lichtnoot 125
   (door toetszone-transpositie) wordt eerlijk weggelaten met een melding. Diagnose: per device
   welke knoppen geraakt worden, niet afgespeelde automatisering per lijn, ongebruikte MIDI-sporen.
-- **Interface (agent 4).** Verschuifbare en inklapbare panelen (Spelen, projectspeler,
+- **Interface.** Verschuifbare en inklapbare panelen (Spelen, projectspeler,
   Instellingen) met onthouden stand; zoeken en favorieten bij Projecten; audiobuffer instelbaar
   met nette terugval; verwerkingstijd binnen PadPlay in Instellingen → Geluid.
 - **Samenvoegen.** Conflicten in `ableton.rs`, `runtime.rs`, `model.rs` opgelost (beide velden
-  `fx` en `render`; cachesleutel met beide). Eén echte tegenstrijdigheid: agent 3 las Gate uit
+  `fx` en `render`; cachesleutel met beide). Eén echte tegenstrijdigheid: het ene onderdeel las Gate uit
   `Operation`, maar dat is noot-aan/loslaten; Gate is `Mode`. Gecorrigeerd met test.
 - **Compat-rapport `target/v46`** (basislijn v45): alle 18 Speelbaar. Verschillen: Carol
   83.122 → 84.187 en xenogenesis 33.911 → 34.687 (eigen paletten); Fork Funeral 73.150 → 72.978
@@ -86,7 +85,7 @@ verslagen per onderdeel in `docs/rondes/agent1..5-*.md`.
   ongebruikte sporen in Disciple, Bella Ciao, Squid Game, Somebody, Save Yourself en Vize.
 - 415 tests geslaagd, 7 genegeerd. Niets hiervan is in Ableton nagemeten of op hardware gehoord,
   behalve de Resonator v3.0-vormen tegen de xenogenesis-opname.
-- Open: Grid Filter wisselen tijdens het spelen (agent 6 loopt), Use Current Scale, Ping Pong /
+- Open: Grid Filter wisselen tijdens het spelen, Use Current Scale, Ping Pong /
   Filter Delay uit Live 9, effectautomatisering, Resonator Launchpad Position ≠ 13.
 
 ## Lichtbestanden volgen het tempo van het arrangement (omzetversie 45)
@@ -763,7 +762,7 @@ Niet bewezen:
 ## Project Control (omzetversie 29)
 
 - `kaskobi.rs::project_controls` leest de aan-schakelaars en triggermenu's, zoals vastgelegd
-  in [de overdracht](HANDOFF_CODEX.md). De aan-schakelaars staan in `MxDBlob`, de menu's
+  in het onderzoek. De aan-schakelaars staan in `MxDBlob`, de menu's
   in `ParameterList/ParameterList`. Menu 33 is interne noot 28 en menu 224 is CC 91.
   Beide komen overeen met de linkerknop op de bovenste rij. De import gebruikt de
   opgeslagen trigger per functie, dus de knop en de functies kunnen per Live Set verschillen.
@@ -803,7 +802,7 @@ dat profiel niet. De corpusmeting blijft op 317 lichtclips en acht niet-nageboot
 instanties. Voor Somebody zijn de akkoordvolgorde en de verwerking van die
 bedieningstoewijzingen nog open.
 
-## Overdracht aan Codex
+## Overdracht
 
 De gedeelde chat en het 26-delige masterplan zijn gelezen. Werkbasis: `main` op
 `22d74a5`, met bestaande lokale wijzigingen aan hardware- en onderzoeksdocumentatie.
@@ -1355,8 +1354,6 @@ Alleen gebouwd en met de bestaande tests gecontroleerd. Er is geen fysieke test 
 
 ## Leren en Automatisch instelbaar (Projecten-tab)
 
-Ontwerp: `docs/superpowers/specs/2026-12-06-leren-instellingen-design.md`. Plan:
-`docs/superpowers/plans/2026-12-06-leren-instellingen.md`.
 
 Nieuw blok "Instellingen" in de speler. Het wordt bewaard in de config en geldt voor alle
 projecten.
@@ -1772,9 +1769,9 @@ Niet in Ableton nagemeten.
 | Offline werken, geen cloud | Gebouwd | – | – |
 | ZIP-, XML- en padbeveiliging, geen code uitvoeren | Gebouwd | Tests | – |
 
-## Gebruikersronde 6 december 2026 (zie OPDRACHT_UPGRADE.md)
+## Gebruikersronde 6 december 2026
 
-Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md). Eerste deel van deze ronde
+Eerste deel van deze ronde
 (geen omzetversie nodig, importuitvoer ongewijzigd):
 
 | Punt | Wat | Bewijs |
@@ -1785,7 +1782,7 @@ Volledige lijst en volgorde staan in [OPDRACHT_UPGRADE.md](OPDRACHT_UPGRADE.md).
 | D1 haperen | Stukjes zonder pad na de laatste druk klinken als één doorlopende stem in plaats van een herstart per stukje (een beeldje te laat). | Test `the_tail_after_the_last_pad_plays_as_one_voice`; niet beluisterd |
 | F1 dubbel profiel | Een opname op een leeg profiel vult dat profiel in plaats van een extra "Versie 1" te maken. | Test `a_recording_fills_the_blank_profile_instead_of_adding_a_second` |
 
-Tweede deel van deze ronde (details en bewijs in de afvinklijst van OPDRACHT_UPGRADE.md):
+Tweede deel van deze ronde:
 
 | Punt | Wat | Bewijs |
 |---|---|---|

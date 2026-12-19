@@ -286,7 +286,7 @@ impl App {
                 Some(u) => *u = p,
                 None => self.cfg.user_presets.push(p),
             }
-            self.toast_good(format!("Preset '{name}' bewaard · je vindt hem bij 'Mijn presets' en in het snelmenu"));
+            self.toast_good(format!("Preset '{name}' bewaard · je vindt hem bij 'Van mij'"));
         }
         if apply && let Some(d) = &self.designer {
             let (fx, layer, targets) = (d.fx, d.layer, d.targets.clone());

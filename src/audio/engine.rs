@@ -23,6 +23,8 @@ pub const SLOT_CLICK: u8 = 3;
 /// Eerste slot voor eigen samples (tot `MAX_SLOTS`).
 pub const SLOT_USER: u8 = 8;
 pub const MAX_SLOTS: usize = 64;
+/// Geen slot: de stem heeft een eigen buffer en stopt dus niet als er een slot wisselt.
+pub const SLOT_NONE: u8 = 255;
 
 /// Groepen voor "choke": een nieuwe stem stopt de stemmen in dezelfde groep.
 pub const GROUP_MELODY: u8 = 1;
@@ -36,6 +38,10 @@ pub const GROUP_BEAT: u8 = 40;
 /// Beat maken: hi-hats van alle sporen kappen elkaar af. Gebruikt door het archief.
 #[allow(dead_code)]
 pub const GROUP_BEAT_HATS: u8 = 60;
+/// De afspeelbalk. Stopt niet mee met `stop_all` (dat is voor het spel, de Studio en projecten).
+pub const GROUP_PLAYER: u8 = 61;
+/// Luisterfragment bij "Naam aanpassen".
+pub const GROUP_LISTEN: u8 = 62;
 /// Live gespeelde noten (toetsenbord op het raster): 128 + toets. Gebruikt door het archief.
 #[allow(dead_code)]
 pub const GROUP_KEYS: u8 = 128;
@@ -460,7 +466,7 @@ impl MixCore {
 
     pub fn stop_all(&mut self) {
         self.pending.clear();
-        self.fade(|_| true);
+        self.fade(|v| v.group != GROUP_PLAYER);
         self.live_off();
     }
 
@@ -1243,6 +1249,31 @@ mod tests {
         assert!(limited <= 10f32.powf(-6.0 / 20.0) + 1e-4 && limited > 0.45, "{limited}");
         // Ander kanaal: geen versterking, geen begrenzing.
         assert!((peak(0) - 0.3).abs() < 0.02, "{}", peak(0));
+    }
+
+    #[test]
+    fn the_player_keeps_playing_when_the_game_goes_silent() {
+        let mut c = MixCore::new(1000);
+        let o = PlayOpts { choke: Some(GROUP_PLAYER), ..PlayOpts::one_shot(SLOT_NONE, 0, 900, GROUP_PLAYER) };
+        c.play_buffer(tone(900, 0.3), o);
+        c.set_buffer(SLOT_USER, Some(tone(500, 0.3)));
+        c.play(PlayOpts::one_shot(SLOT_USER, 0, 500, GROUP_DRUM));
+        c.stop_all();
+        // Een ander liedje in de Studio laden ruimt de slots op; de speler heeft daar geen last van.
+        c.set_buffer(SLOT_USER, None);
+        for _ in 0..100 {
+            c.next_frame();
+        }
+        c.cleanup();
+        assert_eq!(c.voices.iter().map(|v| v.group).collect::<Vec<_>>(), [GROUP_PLAYER]);
+        // Doorspoelen: de oude stem vervaagt, de nieuwe neemt het over.
+        c.play_buffer(tone(900, 0.3), PlayOpts { start: 300, ..o });
+        for _ in 0..50 {
+            c.next_frame();
+        }
+        c.cleanup();
+        assert_eq!(c.voices.len(), 1);
+        assert_eq!(c.voices[0].pos, 350);
     }
 
     #[test]
