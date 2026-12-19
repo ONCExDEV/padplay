@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand bij 0.5.1: 545 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
+Stand bij 0.6.0: 559 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
 map voor de uitvoer nodig). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.

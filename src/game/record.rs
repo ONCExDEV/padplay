@@ -752,6 +752,27 @@ impl Recording {
         Self { over: Some(take), ..Self::new(from, now, count_in) }
     }
 
+    /// Een andere hand over `take` heen vanaf `from`; het liedje wacht op de eerste druk.
+    pub fn over_on_first_pad(take: Take, from: f64) -> Self {
+        let mut r = Self { over: Some(take), ..Self::on_first_pad(from) };
+        r.wait_at(from);
+        r
+    }
+
+    /// Zolang het liedje nog wacht: een ander startpunt. Vlak bij een moment van de andere hand
+    /// wordt dat het startpunt, zodat je eerste druk daar meteen bij hoort.
+    pub fn wait_at(&mut self, t: f64) {
+        if !self.wait_pad {
+            return;
+        }
+        self.from = t.max(0.0);
+        if let Some(take) = &self.over {
+            let near = take.presses.iter().map(|p| p.0).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
+            self.from = near.filter(|n| (n - t).abs() < 0.5).unwrap_or(self.from);
+            self.shown = take.presses.partition_point(|p| p.0 < self.from);
+        }
+    }
+
     /// Opname klaar: een opname om na te kijken. `stop` = songtijd waar gestopt is.
     pub fn finish(self, stop: f64) -> Take {
         if let Some(mut take) = self.over {
@@ -830,6 +851,26 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Start bij eerste pad" met de andere hand: de eerste druk hoort bij het moment waar het wachtte.
+    #[test]
+    fn the_other_hand_can_start_the_song_itself() {
+        let a = Analysis { bpm: 120.0, duration: 20.0, beats: (0..40).map(|i| i as f64 * 0.5).collect(), ..Default::default() };
+        let first = Take::new(0.0, 10.0, &[(1.0, 0, Pad::grid(0, 0)), (2.0, 0, Pad::grid(1, 0)), (3.0, 0, Pad::grid(2, 0))]);
+        let mut r = Recording::over_on_first_pad(first, 1.0);
+        assert_eq!((r.from, r.shown), (1.0, 0));
+        // Ergens anders beginnen kan tot je eerste druk.
+        r.wait_at(2.2);
+        assert_eq!((r.from, r.shown), (2.0, 1));
+        assert!(r.start_at_pad(50.0));
+        r.wait_at(9.0);
+        assert_eq!(r.from, 2.0);
+        r.press(&a, r.from + (50.0 - r.play_at), 0, Pad::grid(7, 7), RecQuantize::Off);
+        r.press(&a, 3.05, 0, Pad::grid(6, 7), RecQuantize::Off);
+        let take = r.finish(4.0);
+        assert_eq!(take.together(), (2, 0));
+        assert_eq!(take.presses.len(), 5);
+    }
 
     #[test]
     fn quantizes_to_beats() {

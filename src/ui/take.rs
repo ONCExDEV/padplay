@@ -71,9 +71,16 @@ pub(super) fn fmt_precise(t: f64) -> String {
 }
 
 /// Volledige golfvorm met opnamemarkers, afspeelkop en een tijdschaal.
-pub(super) fn recording_overview(ui: &mut egui::Ui, analysis: &crate::analysis::Analysis, cursor: f64, range: Option<(f64, f64)>, presses: &[Press], recording: bool) -> Option<f64> {
+pub(super) fn recording_overview(ui: &mut egui::Ui, analysis: &crate::analysis::Analysis, cursor: f64, range: Option<(f64, f64)>, presses: &[Press], recording: bool, movable: bool) -> Option<f64> {
+    let r = overview(ui, analysis, cursor, range, presses, recording, if movable { Sense::click_and_drag() } else { Sense::hover() });
+    let (left, width) = (r.rect.left() + 12.0, (r.rect.width() - 24.0).max(1.0));
+    if movable && (r.clicked() || r.dragged()) { r.interact_pointer_pos().map(|p| f64::from(((p.x - left) / width).clamp(0.0, 1.0)) * analysis.duration.max(0.01)) } else { None }
+}
+
+/// De golfvorm van het hele liedje, met een gemarkeerd stuk, drukken en de afspeelkop.
+pub(super) fn overview(ui: &mut egui::Ui, analysis: &crate::analysis::Analysis, cursor: f64, range: Option<(f64, f64)>, presses: &[Press], recording: bool, sense: Sense) -> egui::Response {
     let duration = analysis.duration.max(0.01);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), if recording { Sense::hover() } else { Sense::click_and_drag() });
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), sense);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::RAISED());
     let inner = rect.shrink2(Vec2::new(12.0, 7.0));
@@ -118,7 +125,7 @@ pub(super) fn recording_overview(ui: &mut egui::Ui, analysis: &crate::analysis::
     if let Some(pos) = response.hover_pos() {
         response.clone().on_hover_text(fmt_precise(at(pos.x)));
     }
-    if !recording && (response.clicked() || response.dragged()) { response.interact_pointer_pos().map(|pos| at(pos.x)) } else { None }
+    response
 }
 
 /// Afstand in pixels waarbinnen je een druk in de tijdlijn pakt.
@@ -535,12 +542,14 @@ impl App {
                     act = Act::FromCursor;
                 }
                 ui.add_space(12.0);
+                theme::room_for(ui, 280.0);
                 ui.label(theme::overline("Schuiven per"));
                 let names: Vec<&str> = RecQuantize::ALL.iter().map(|q| q.name()).collect();
                 let cur = RecQuantize::ALL.iter().position(|q| *q == self.cfg.rec_quantize).unwrap_or(0);
                 if let Some(i) = theme::segmented(ui, &names, cur, &["Kleine stapjes van 20 ms", "Naar de vorige/volgende halve tel", "Naar de vorige/volgende tel"]) {
                     self.cfg.rec_quantize = RecQuantize::ALL[i];
                 }
+                theme::room_for(ui, 350.0);
                 ui.label(theme::overline("Klik op een pad"));
                 let cur = match pad_mode {
                     PadMode::Replace => 0,
@@ -673,7 +682,7 @@ impl App {
         let Some(rv) = &self.editor.take else { return };
         let seek = self.game.song.as_ref().and_then(|song| {
             ui.label(theme::dim(format!("{} / {}  ·  Opname tot {}", fmt_precise(rv.cursor), fmt_precise(song.analysis.duration), fmt_precise(rv.take.end))));
-            recording_overview(ui, &song.analysis, rv.cursor, Some((rv.take.from, rv.take.end)), &rv.take.presses, false)
+            recording_overview(ui, &song.analysis, rv.cursor, Some((rv.take.from, rv.take.end)), &rv.take.presses, false, true)
         });
         if let Some(cursor) = seek {
             self.take_stop_play();

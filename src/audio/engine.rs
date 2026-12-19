@@ -57,6 +57,8 @@ pub const OWNER_BEAT: u8 = 0;
 pub const OWNER_PIANO: u8 = 1;
 pub const OWNER_PROJECT: u8 = 2;
 pub const OWNER_SAMPLES: u8 = 3;
+/// Drums die PadPlay in een cover meespeelt.
+pub const OWNER_KIT: u8 = 4;
 pub const GROUP_PROJECT_ARRANGEMENT: u8 = 69;
 /// Groepen 70..=127 zijn voor geïmporteerde projecten (choke per pagina, opnieuw starten per pad);
 /// 128 en hoger zijn van de toetsen (128 + noot).

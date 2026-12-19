@@ -8,6 +8,7 @@ mod covers;
 mod deck;
 mod designer;
 mod drawing;
+mod drums;
 mod edge_panel;
 mod editor;
 mod extras;
@@ -127,6 +128,8 @@ pub struct App {
     scan_job: Option<ScanJob>,
     analyze_job: Option<AnalyzeJob>,
     kit_job: Option<KitJob>,
+    /// De drums die jij niet speelt worden bij de melodie gemengd.
+    rest_job: Option<Receiver<(String, Vec<crate::analysis::stems::DrumKind>, crate::audio::SongBuffer)>>,
     /// WAV-export op de achtergrond.
     wav_job: Option<Receiver<Result<PathBuf, String>>>,
     toast: Option<(String, ToastKind, f64)>,
@@ -260,6 +263,7 @@ impl App {
             scan_job: None,
             analyze_job: None,
             kit_job: None,
+            rest_job: None,
             wav_job: None,
             toast: None,
             undo: None,
@@ -683,8 +687,14 @@ impl App {
                 if let Some(s) = &mut self.game.song {
                     s.stems = Some(stems);
                 }
+                let free = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).is_some_and(|k| k.zone == Zone::Free);
                 match job.zone {
                     Some(z) => self.install_kit(z, &hits, job.melody_only),
+                    None if self.editor.drums.want.is_some() => {
+                        let kinds = self.editor.drums.want.take().unwrap_or_default();
+                        self.install_own_drums(&kinds);
+                    }
+                    None if free => self.own_drums_resplit(&hits),
                     None => {
                         let (mut n, mut melody) = (0, false);
                         if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()) {
@@ -706,6 +716,7 @@ impl App {
                 }
             }
         }
+        self.rest_tick();
         // Map gevolgd: er kwam iets bij of ging iets weg.
         if self.watcher.changed() {
             self.start_scan();
@@ -947,11 +958,11 @@ impl App {
         let pointer_down = self.ctx.input(|i| i.pointer.any_down());
         // Iets aangepast in de Studio zonder eigen cover: dat wordt er vanzelf een. Zo is alles altijd
         // bewaard en hoef je nergens op te slaan.
-        if self.tab == Tab::Studio && !pointer_down && self.editor.rec.is_none() {
+        if self.tab == Tab::Studio && !pointer_down && !self.studio_recording() {
             self.adopt_edits();
         }
         // De actieve versie volgt elke aanpassing.
-        if now - self.version_sync_time > 0.4 && self.editor.rec.is_none() {
+        if now - self.version_sync_time > 0.4 && !self.studio_recording() {
             self.version_sync_time = now;
             if let Some(s) = &self.game.song
                 && self.versions.sync_active(&s.map)
@@ -1204,6 +1215,9 @@ impl App {
                 _ if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Record && self.take_key(key, modifiers, now) => {}
                 // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
                 Key::Backspace | Key::Z if self.tab == Tab::Studio && self.editor.rec.is_some() && (key == Key::Backspace || (modifiers.command && !modifiers.shift)) => self.rec_back(now),
+                Key::Backspace | Key::Z if self.tab == Tab::Studio && self.studio_recording() && (key == Key::Backspace || modifiers.command) => self.drums_back(),
+                Key::Space if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Drums => self.drums_space(now),
+                Key::Escape if self.tab == Tab::Studio && self.editor.drums.run.is_some() => self.drums_stop(now),
                 Key::Z if modifiers.command && self.tab == Tab::Studio && self.editor.rec.is_none() => {
                     if modifiers.shift {
                         self.studio_redo();
@@ -1393,10 +1407,8 @@ impl eframe::App for App {
         // Podium: geen balken of kolommen, alleen de Launchpad.
         if self.tab == Tab::Stage {
             self.studio_frame = None;
-            if self.editor.rec.is_some() {
-                let now = self.now();
-                self.stop_recording(now);
-            }
+            let now = self.now();
+            self.studio_stop(now);
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| self.stage_view(ui));
             self.video_window(&ctx);
             self.toast_overlay(&ctx);
@@ -1466,10 +1478,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
             if self.tab != Tab::Studio {
                 self.studio_frame = None;
-                if self.editor.rec.is_some() {
-                    let now = self.now();
-                    self.stop_recording(now);
-                }
+                let now = self.now();
+                self.studio_stop(now);
             }
             match self.tab {
                 Tab::Library => self.library_view(ui),

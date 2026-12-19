@@ -16,6 +16,8 @@ pub enum Zone {
     BottomRight,
     LeftHalf,
     RightHalf,
+    /// Geen vaste zone: elke drum staat op de pad die je zelf koos.
+    Free,
 }
 
 impl Zone {
@@ -27,6 +29,7 @@ impl Zone {
             Zone::BottomRight => "Rechtsonder (4×4)",
             Zone::LeftHalf => "Linkerhelft (4×8)",
             Zone::RightHalf => "Rechterhelft (4×8)",
+            Zone::Free => "Zelf gekozen",
         }
     }
 
@@ -37,6 +40,7 @@ impl Zone {
             Zone::BottomRight => (4, 4, 4, 4),
             Zone::LeftHalf => (0, 0, 4, 8),
             Zone::RightHalf => (4, 0, 4, 8),
+            Zone::Free => (0, 0, 0, 0),
         }
     }
 
@@ -137,7 +141,30 @@ pub struct KitHit {
     /// Index in `Kit::pads`.
     pub pad: usize,
     pub strength: f32,
+    /// Zelf opgenomen of neergezet: wanneer je echt drukte. None = in het liedje gevonden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<f64>,
 }
+
+impl KitHit {
+    /// Hoe hard hij klinkt als PadPlay hem speelt.
+    pub fn velocity(&self) -> f32 {
+        if self.raw.is_some() { self.strength.clamp(0.2, 1.0) } else { 0.9 }
+    }
+}
+
+/// Een drukpad van het liedje die plaats maakte voor een drum: gaat die drum weg, dan mag hij terug.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    pub page: u8,
+    pub from: Pad,
+    pub to: (u8, Pad),
+}
+
+/// Zo ver (s) mag je naast een echte drumslag zitten om er bij het rechtzetten op te komen.
+const SNAP: f64 = 0.12;
+/// Twee slagen op dezelfde drum liggen minstens zo ver uit elkaar.
+const HIT_GAP: f64 = 0.04;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,17 +178,166 @@ pub struct Kit {
     pub guide_hits: bool,
     /// De computer speelt de drums mee (jij alleen de melodie).
     pub auto_drums: bool,
+    /// De drums waar geen pad voor is (bv. de hi-hat) blijven in het liedje klinken.
+    pub rest: bool,
+    /// Opgenomen slagen rechtzetten: op de echte drumslagen van het liedje.
+    pub snap: bool,
+    /// Pads van het liedje die plaats maakten.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<Moved>,
 }
 
 impl Default for Kit {
     fn default() -> Self {
-        Self { zone: Zone::BottomLeft, melody_only: true, pads: Vec::new(), hits: Vec::new(), guide_hits: true, auto_drums: false }
+        Self { zone: Zone::BottomLeft, melody_only: true, pads: Vec::new(), hits: Vec::new(), guide_hits: true, auto_drums: false, rest: false, snap: true, moved: Vec::new() }
     }
 }
 
 impl Kit {
     pub fn pad_at(&self, pad: Pad) -> Option<usize> {
         self.pads.iter().position(|k| k.pad == pad)
+    }
+
+    /// Hoort deze pad bij de drums (en dus niet bij het liedje)?
+    pub fn covers(&self, pad: Pad) -> bool {
+        if self.zone == Zone::Free { self.pad_at(pad).is_some() } else { self.zone.contains(pad) }
+    }
+
+    /// Soorten drums die jij speelt.
+    pub fn mine(&self) -> Vec<DrumKind> {
+        DrumKind::ALL.into_iter().filter(|k| self.pads.iter().any(|p| p.kind == *k)).collect()
+    }
+
+    /// De soorten die uit het liedje weg moeten terwijl de andere drums blijven klinken. None = alle
+    /// drums blijven weg.
+    pub fn keeps_rest(&self) -> Option<Vec<DrumKind>> {
+        (self.melody_only && self.rest).then(|| self.mine())
+    }
+
+    /// Een drum erbij op `pad`, met de klappen die in het liedje gevonden zijn. De klank komt uit
+    /// het liedje als daar een goed voorbeeld van is.
+    pub fn add_drum(&mut self, kind: DrumKind, pad: Pad, found: &[DrumHit], duration: f64) -> usize {
+        let color = kind_color(kind);
+        let nr = self.pads.iter().filter(|p| p.kind == kind).count();
+        let name = if nr == 0 { kind.name().to_string() } else { format!("{} {}", kind.name(), nr + 1) };
+        let best = crate::analysis::stems::best_hits(found, kind, nr + 1);
+        let source = match best.get(nr).or(best.last()) {
+            Some(h) => {
+                let (start, end) = crate::samples::hit_range(found, h, duration);
+                KitSource::Stem { start, end }
+            }
+            None => KitSource::synth(main_sound(kind)),
+        };
+        self.pads.push(KitPad { pad, name, kind, source, color, lights: kind_lights(kind, color), gain: 1.0 });
+        let k = self.pads.len() - 1;
+        if nr == 0 {
+            self.back_to_found(k, found, (0.0, duration));
+        }
+        k
+    }
+
+    /// Een drum weg, met zijn klappen.
+    pub fn remove_drum(&mut self, k: usize) {
+        if k >= self.pads.len() {
+            return;
+        }
+        self.pads.remove(k);
+        self.hits.retain(|h| h.pad != k);
+        for h in self.hits.iter_mut().filter(|h| h.pad > k) {
+            h.pad -= 1;
+        }
+    }
+
+    /// Drum `k` in dit stuk weer zoals hij in het liedje gevonden is.
+    pub fn back_to_found(&mut self, k: usize, found: &[DrumHit], (from, to): (f64, f64)) {
+        let Some(kind) = self.pads.get(k).map(|p| p.kind) else { return };
+        let inside = |t: f64| t >= from - 0.01 && t < to;
+        self.hits.retain(|h| h.pad != k || !inside(h.time));
+        self.hits.extend(found.iter().filter(|h| h.kind == kind && h.strength > 0.12 && inside(h.time)).map(|h| KitHit { time: h.time, pad: k, strength: h.strength, raw: None }));
+        self.sort_hits();
+    }
+
+    fn sort_hits(&mut self) {
+        self.hits.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    /// Nieuw gespeelde slagen (songtijd, pad, hoe hard) in het stuk `from..to`. Per drum: wat er in
+    /// het liedje gevonden was maakt in het hele stuk plaats, en je eigen eerdere slagen alleen waar
+    /// je er nu overheen speelde.
+    pub fn record(&mut self, played: &[(f64, usize, f32)], (from, to): (f64, f64)) -> usize {
+        let mut added = 0;
+        for k in 0..self.pads.len() {
+            let mut mine: Vec<(f64, f32)> = played.iter().filter(|p| p.1 == k).map(|p| (p.0, p.2)).collect();
+            mine.sort_by(|a, b| a.0.total_cmp(&b.0));
+            mine.dedup_by(|b, a| b.0 - a.0 < HIT_GAP);
+            let (Some(first), Some(last)) = (mine.first().map(|m| m.0), mine.last().map(|m| m.0)) else { continue };
+            self.hits.retain(|h| {
+                h.pad != k
+                    || match h.raw {
+                        None => h.time < from - 0.01 || h.time >= to,
+                        Some(raw) => raw < first - SNAP || raw > last + SNAP,
+                    }
+            });
+            added += mine.len();
+            self.hits.extend(mine.iter().map(|&(t, strength)| KitHit { time: t, pad: k, strength, raw: Some(t) }));
+        }
+        self.sort_hits();
+        added
+    }
+
+    /// Eigen slagen op hun plek leggen: rechtgezet op de echte drumslag die het dichtstbij is (elke
+    /// slag hoort bij hooguit één), anders op een kwart tel. Met `snap` uit precies waar je drukte.
+    pub fn settle(&mut self, found: &[DrumHit], a: &crate::analysis::Analysis) {
+        for k in 0..self.pads.len() {
+            let kind = self.pads[k].kind;
+            let mine: Vec<(usize, f64)> = self.hits.iter().enumerate().filter(|(_, h)| h.pad == k).filter_map(|(i, h)| Some((i, h.raw?))).collect();
+            let mut place: Vec<Option<f64>> = vec![None; mine.len()];
+            if self.snap {
+                let real: Vec<f64> = found.iter().filter(|h| h.kind == kind).map(|h| h.time).collect();
+                let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+                for (m, &(_, raw)) in mine.iter().enumerate() {
+                    let lo = real.partition_point(|t| *t < raw - SNAP);
+                    pairs.extend(real.iter().enumerate().skip(lo).take_while(|(_, t)| **t <= raw + SNAP).map(|(r, t)| ((t - raw).abs(), m, r)));
+                }
+                pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let mut used = vec![false; real.len()];
+                for (_, m, r) in pairs {
+                    if place[m].is_none() && !used[r] {
+                        place[m] = Some(real[r]);
+                        used[r] = true;
+                    }
+                }
+                for m in 0..mine.len() {
+                    if place[m].is_none() {
+                        let t = quarter(a, mine[m].1);
+                        // Daar staat al een slag: dan blijft hij waar je drukte.
+                        if !place.iter().flatten().any(|p| (p - t).abs() < HIT_GAP) {
+                            place[m] = Some(t);
+                        }
+                    }
+                }
+            }
+            for (m, (i, raw)) in mine.into_iter().enumerate() {
+                self.hits[i].time = place[m].unwrap_or(raw);
+            }
+        }
+        self.sort_hits();
+    }
+
+    /// Op een plek in de tijdlijn klikken: staat er een slag van drum `k` (binnen `near`), dan gaat
+    /// hij weg; anders komt er een bij. Geeft of er nu een slag staat.
+    pub fn toggle_hit(&mut self, k: usize, t: f64, near: f64, found: &[DrumHit], a: &crate::analysis::Analysis) -> bool {
+        let at = self.hits.iter().enumerate().filter(|(_, h)| h.pad == k && (h.time - t).abs() <= near).min_by(|x, y| (x.1.time - t).abs().total_cmp(&(y.1.time - t).abs())).map(|(i, _)| i);
+        if let Some(i) = at {
+            self.hits.remove(i);
+            return false;
+        }
+        let t = if self.snap { quarter(a, t) } else { t };
+        if k < self.pads.len() && !self.hits.iter().any(|h| h.pad == k && (h.time - t).abs() < HIT_GAP) {
+            self.hits.push(KitHit { time: t, pad: k, strength: 0.9, raw: Some(t) });
+            self.settle(found, a);
+        }
+        true
     }
 
     /// Moet het liedje gescheiden worden (melodie zonder drums, of een pad uit het drumdeel)?
@@ -224,6 +400,14 @@ pub fn build_kit(hits: &[DrumHit], zone: Zone) -> Kit {
     Kit { zone, pads, hits, ..Default::default() }
 }
 
+/// Dichtstbijzijnde kwart tel (zestiende noot).
+pub fn quarter(a: &crate::analysis::Analysis, t: f64) -> f64 {
+    let b = a.beat_at(t);
+    let (Some(&start), period) = (a.beats.get(b), a.beat_period()) else { return t };
+    let len = a.beats.get(b + 1).map_or(period, |n| n - start).max(0.05);
+    (start + ((t - start) / len * 4.0).round() * len / 4.0).max(0.0)
+}
+
 /// Klappen uit het liedje koppelen aan de pads die ze het best spelen: eerst de hoofdklank van die
 /// soort (kick, snare, dichte hi-hat), anders de eerste pad van die soort. Losse "percussie" uit de
 /// herkenning is vaak ruis (stemmen, gitaar) en wijzen we niet aan.
@@ -232,7 +416,7 @@ pub fn guide_hits(hits: &[DrumHit], pads: &[KitPad]) -> Vec<KitHit> {
         pads.iter().position(|p| matches!(p.source, KitSource::Synth { sound, tune, .. } if sound == main_sound(kind) && tune.abs() < 0.05)).or_else(|| pads.iter().position(|p| p.kind == kind))
     };
     let lookup: Vec<Option<usize>> = DrumKind::ALL.iter().map(|&k| pad_for(k)).collect();
-    hits.iter().filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc).filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength })).collect()
+    hits.iter().filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc).filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength, raw: None })).collect()
 }
 
 /// Alle pads van de kit een klap uit het liedje zelf geven. Pads van dezelfde soort krijgen elk een
@@ -298,6 +482,72 @@ mod tests {
         }
         built_in_sounds(&mut kit);
         assert_eq!(kit.pads, before.pads);
+    }
+
+    fn beat() -> (Vec<DrumHit>, crate::analysis::Analysis) {
+        // Kick op elke tel, hi-hat op elke halve tel (120 BPM).
+        let mut hits: Vec<DrumHit> = (0..16).flat_map(|i| [hit(f64::from(i) * 0.5, DrumKind::Kick, 100.0), hit(f64::from(i) * 0.25, DrumKind::HiHat, 9000.0)]).collect();
+        hits.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let a = crate::analysis::Analysis { bpm: 120.0, duration: 8.0, beats: (0..16).map(|i| f64::from(i) * 0.5).collect(), ..Default::default() };
+        (hits, a)
+    }
+
+    #[test]
+    fn own_drums_replace_only_what_you_played_and_land_on_the_real_hits() {
+        let (found, a) = beat();
+        let mut kit = Kit { zone: Zone::Free, ..Default::default() };
+        let kick = kit.add_drum(DrumKind::Kick, Pad::grid(6, 7), &found, 8.0);
+        let hat = kit.add_drum(DrumKind::HiHat, Pad::grid(7, 7), &found, 8.0);
+        assert!(kit.covers(Pad::grid(6, 7)) && !kit.covers(Pad::grid(5, 7)));
+        assert_eq!(kit.mine(), [DrumKind::Kick, DrumKind::HiHat]);
+        let count = |kit: &Kit, k| kit.hits.iter().filter(|h| h.pad == k).count();
+        assert_eq!((count(&kit, kick), count(&kit, hat)), (16, 16));
+        // Iets te vroeg en te laat gespeeld in 2..4 s, met één extra slag tussendoor.
+        assert_eq!(kit.record(&[(2.03, kick, 1.0), (2.46, kick, 0.8), (2.77, kick, 0.5), (3.08, kick, 1.0)], (2.0, 4.0)), 4);
+        kit.settle(&found, &a);
+        let mine: Vec<f64> = kit.hits.iter().filter(|h| h.pad == kick && h.raw.is_some()).map(|h| h.time).collect();
+        assert_eq!(mine, [2.0, 2.5, 2.75, 3.0]);
+        // Buiten het stuk en bij de andere drum verandert er niets; binnen het stuk is het jouw ritme.
+        assert_eq!((count(&kit, kick), count(&kit, hat)), (12 + 4, 16));
+        // Rechtzetten uit: precies zoals je drukte, en weer aan.
+        kit.snap = false;
+        kit.settle(&found, &a);
+        assert!(kit.hits.iter().any(|h| h.time == 2.46));
+        kit.snap = true;
+        kit.settle(&found, &a);
+        assert!(!kit.hits.iter().any(|h| h.time == 2.46));
+        // Nog een keer, alleen het begin: de laatste slagen blijven.
+        kit.record(&[(2.01, kick, 1.0)], (2.0, 4.0));
+        kit.settle(&found, &a);
+        assert_eq!(kit.hits.iter().filter(|h| h.raw.is_some()).map(|h| h.time).collect::<Vec<_>>(), [2.0, 2.5, 2.75, 3.0]);
+        // Terug naar het liedje.
+        kit.back_to_found(kick, &found, (2.0, 4.0));
+        assert_eq!((count(&kit, kick), kit.hits.iter().filter(|h| h.raw.is_some()).count()), (16, 0));
+    }
+
+    #[test]
+    fn two_presses_never_land_on_the_same_hit() {
+        let (found, a) = beat();
+        let mut kit = Kit { zone: Zone::Free, ..Default::default() };
+        let kick = kit.add_drum(DrumKind::Kick, Pad::grid(6, 7), &found, 8.0);
+        kit.record(&[(0.95, kick, 1.0), (1.04, kick, 1.0)], (0.0, 8.0));
+        kit.settle(&found, &a);
+        let t: Vec<f64> = kit.hits.iter().map(|h| h.time).collect();
+        assert_eq!(t.len(), 2);
+        assert!(t[1] - t[0] >= HIT_GAP, "{t:?}");
+    }
+
+    #[test]
+    fn a_click_puts_a_hit_down_or_takes_it_away() {
+        let (found, a) = beat();
+        let mut kit = Kit { zone: Zone::Free, ..Default::default() };
+        let kick = kit.add_drum(DrumKind::Kick, Pad::grid(6, 7), &found, 8.0);
+        assert!(!kit.toggle_hit(kick, 1.01, 0.05, &found, &a));
+        assert_eq!(kit.hits.len(), 15);
+        assert!(kit.toggle_hit(kick, 1.24, 0.05, &found, &a));
+        assert!(kit.hits.iter().any(|h| h.time == 1.25 && h.raw.is_some()));
+        kit.remove_drum(kick);
+        assert!(kit.hits.is_empty() && kit.pads.is_empty());
     }
 
     #[test]

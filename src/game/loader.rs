@@ -2,7 +2,7 @@
 //! samplefrequentie van de geluidskaart, de indeling laden en (als er een drumkit is) melodie en
 //! drums scheiden. Draait op een achtergrondthread.
 
-use crate::analysis::stems::{self, DrumHit};
+use crate::analysis::stems::{self, DrumHit, DrumKind};
 use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
@@ -18,6 +18,16 @@ pub struct Stems {
     pub melody: SongBuffer,
     pub drums: SongBuffer,
     pub hits: Vec<DrumHit>,
+    /// Melodie met de drums die jij niet speelt erbij: (wat jij speelt, geluid).
+    pub with_rest: Option<(Vec<DrumKind>, SongBuffer)>,
+}
+
+impl Stems {
+    /// De melodie met alle drums behalve die in `mine` (een seconde werk).
+    pub fn mix_rest(&self, mine: &[DrumKind], rate: u32) -> SongBuffer {
+        let rest = stems::without_kinds(&self.drums, &self.hits, mine, rate);
+        SongBuffer::new(self.melody.iter().enumerate().map(|(i, x)| x + rest.get(i).copied().unwrap_or(0.0)).collect())
+    }
 }
 
 #[derive(Clone)]
@@ -33,6 +43,30 @@ pub struct LoadedSong {
     pub stems: Option<Stems>,
     /// Eigen samples per kitpad (zelfde volgorde als `map.kit.pads`).
     pub samples: Vec<Option<SongBuffer>>,
+}
+
+impl LoadedSong {
+    /// Wat er onder jouw drums klinkt (None = gewoon het liedje): de melodie, met de drums die jij
+    /// niet speelt erbij als de cover dat wil.
+    pub fn backing(&self) -> Option<&SongBuffer> {
+        let (stems, kit) = (self.stems.as_ref()?, self.map.kit.as_ref().filter(|k| k.melody_only)?);
+        match (kit.keeps_rest(), &stems.with_rest) {
+            (Some(mine), Some((done, b))) if mine == *done => Some(b),
+            _ => Some(&stems.melody),
+        }
+    }
+
+    /// Alles klaarzetten wat de drums van deze cover nodig hebben.
+    fn prepare_drums(&mut self) {
+        let Some(kit) = &self.map.kit else { return };
+        if self.stems.is_none() && kit.needs_stems() {
+            self.stems = Some(compute_stems(&self.key, &self.buffer, self.rate));
+        }
+        if let (Some(mine), Some(s)) = (kit.keeps_rest(), &mut self.stems) {
+            s.with_rest = Some((mine.clone(), s.mix_rest(&mine, self.rate)));
+        }
+        self.samples = load_kit_samples(&self.map, self.rate);
+    }
 }
 
 pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: LayoutStyle) -> anyhow::Result<LoadedSong> {
@@ -53,10 +87,10 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     track.bpm = Some(analysis.bpm as f32);
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
     track.duration = analysis.duration;
+    let mut s = LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems: None, samples: Vec::new() };
     // Scheiden (traag) alleen als de melodie zonder drums moet of een pad uit het drumdeel speelt.
-    let stems = map.kit.as_ref().is_some_and(|k| k.needs_stems()).then(|| compute_stems(&key, &samples, rate));
-    let kit_samples = load_kit_samples(&map, rate);
-    Ok(LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems, samples: kit_samples })
+    s.prepare_drums();
+    Ok(s)
 }
 
 /// Een liedje met een bepaalde cover erop, ook als er nu een andere aan staat.
@@ -66,6 +100,8 @@ pub fn load_cover(track: &Track, rate: u32, difficulty: Difficulty, style: Layou
     let mut map = versions.list.get(version).map(|v| v.map.clone()).ok_or_else(|| anyhow::anyhow!("deze cover bestaat niet meer"))?;
     let _ = map.sanitize();
     s.map = map;
+    s.samples.clear();
+    s.prepare_drums();
     Ok(s)
 }
 
@@ -76,7 +112,7 @@ pub fn compute_stems(key: &str, buffer: &[f32], rate: u32) -> Stems {
         return s;
     }
     let sep = stems::separate(buffer, rate);
-    Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits }
+    Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits, with_rest: None }
 }
 
 fn split_stems(key: &str, buffer: &[f32], rate: u32) -> Option<Stems> {
@@ -87,7 +123,7 @@ fn split_stems(key: &str, buffer: &[f32], rate: u32) -> Option<Stems> {
         return None;
     }
     let melody = buffer.iter().enumerate().map(|(i, x)| x - drums.get(i).copied().unwrap_or(0.0)).collect();
-    Some(Stems { melody: SongBuffer::new(melody), drums, hits: info.hits })
+    Some(Stems { melody: SongBuffer::new(melody), drums, hits: info.hits, with_rest: None })
 }
 
 /// Een eigen geluid inlezen (max. 12 s) op de samplefrequentie van de geluidskaart.

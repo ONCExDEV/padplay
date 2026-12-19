@@ -349,6 +349,105 @@ pub fn detect_hits(drums: &[f32], rate: u32) -> Vec<DrumHit> {
     hits
 }
 
+/// Het drumspoor zonder de soorten in `mine`: rond elke klap daarvan gaat alleen het stuk van het
+/// geluid weg waar die soort klinkt (een kick laag, een hi-hat hoog). Speelt er verder niets, dan is
+/// het stil; zo blijven er geen restjes over.
+pub fn without_kinds(drums: &[f32], hits: &[DrumHit], mine: &[DrumKind], rate: u32) -> Vec<f32> {
+    let frames = drums.len() / 2;
+    let others: Vec<f64> = hits.iter().filter(|h| !mine.contains(&h.kind)).map(|h| h.time).collect();
+    let gone: Vec<(f64, DrumKind)> = hits.iter().filter(|h| mine.contains(&h.kind)).map(|h| (h.time, h.kind)).collect();
+    if others.is_empty() || frames == 0 {
+        return vec![0.0; drums.len()];
+    }
+    if gone.is_empty() {
+        return drums.to_vec();
+    }
+    let n = if rate > 60_000 { 4096 } else { 2048 };
+    let hop = n / 4;
+    let hz = rate as f32 / n as f32;
+    let window: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
+    let mut planner = FftPlanner::<f32>::new();
+    let (fft, ifft) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
+    // Welk deel van het geluid bij een soort hoort, en hoe lang de harde tik van het begin over alles
+    // heen klinkt.
+    let band = |k: DrumKind| match k {
+        DrumKind::Kick => (0.0, 260.0),
+        DrumKind::Snare => (140.0, 7000.0),
+        DrumKind::HiHat => (5000.0, 30_000.0),
+        DrumKind::Perc => (120.0, 12_000.0),
+    };
+    let edge = n as f64 / 2.0 / f64::from(rate);
+    let mut out = vec![0.0f32; drums.len()];
+    let mut sum = vec![0.0f32; frames];
+    let mut buf = vec![Complex32::default(); n];
+    let mut gain = vec![1.0f32; n / 2 + 1];
+    let (mut first, mut next_other) = (0usize, 0usize);
+    for f in 0..frames.div_ceil(hop) + 1 {
+        let s0 = (f * hop) as isize - (n / 2) as isize;
+        let t = (f * hop) as f64 / f64::from(rate);
+        while next_other < others.len() && others[next_other] <= t + edge {
+            next_other += 1;
+        }
+        // Hoe lang geleden iets klonk dat moet blijven: daarna zacht naar stil.
+        let quiet = next_other.checked_sub(1).map_or(f64::INFINITY, |i| t - others[i]);
+        let open = (1.0 - (quiet - 0.9) / 0.4).clamp(0.0, 1.0) as f32;
+        gain.fill(open);
+        while first < gone.len() && gone[first].0 < t - 0.6 {
+            first += 1;
+        }
+        for &(at, kind) in gone[first..].iter().take_while(|g| g.0 <= t + edge) {
+            let dt = t - at;
+            // Klinkt er precies tegelijk iets anders, dan blijft de tik daarvan staan.
+            let i = others.partition_point(|o| *o < at - 0.03);
+            let alone = others.get(i).is_none_or(|o| *o > at + 0.03);
+            let body = (1.0 - (dt - kind.length()) / 0.08).clamp(0.0, 1.0) as f32;
+            let tick = if alone { (1.0 - (dt - 0.03) / 0.04).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let (lo, hi) = band(kind);
+            for (k, g) in gain.iter_mut().enumerate() {
+                let fr = k as f32 * hz;
+                let in_band = fr >= lo && fr <= hi;
+                *g *= 1.0 - if in_band { body.max(tick) } else { tick };
+            }
+        }
+        if gain.iter().all(|g| *g < 1e-3) {
+            // Niets te horen: alleen het gewicht telt mee.
+            for (i, w) in window.iter().enumerate() {
+                let k = s0 + i as isize;
+                if k >= 0 && (k as usize) < frames {
+                    sum[k as usize] += w * w;
+                }
+            }
+            continue;
+        }
+        // Links en rechts in één keer: de versterking is voor beide gelijk.
+        for (i, b) in buf.iter_mut().enumerate() {
+            let k = s0 + i as isize;
+            *b = if k >= 0 && (k as usize) < frames { Complex32::new(drums[k as usize * 2] * window[i], drums[k as usize * 2 + 1] * window[i]) } else { Complex32::default() };
+        }
+        fft.process(&mut buf);
+        for (k, b) in buf.iter_mut().enumerate() {
+            *b *= gain[k.min(n - k)];
+        }
+        ifft.process(&mut buf);
+        for (i, b) in buf.iter().enumerate() {
+            let k = s0 + i as isize;
+            if k >= 0 && (k as usize) < frames {
+                let (k, w) = (k as usize, window[i]);
+                out[k * 2] += b.re / n as f32 * w;
+                out[k * 2 + 1] += b.im / n as f32 * w;
+                sum[k] += w * w;
+            }
+        }
+    }
+    for (k, w) in sum.iter().enumerate() {
+        if *w > 1e-3 {
+            out[k * 2] /= w;
+            out[k * 2 + 1] /= w;
+        }
+    }
+    out
+}
+
 /// De mooiste losse klappen van één soort, beste eerst: hard, en met zo lang mogelijk niets erna.
 /// Klappen die precies samenvallen met een andere soort komen achteraan.
 pub fn best_hits(hits: &[DrumHit], kind: DrumKind, n: usize) -> Vec<DrumHit> {
@@ -370,6 +469,52 @@ pub fn best_hits(hits: &[DrumHit], kind: DrumKind, n: usize) -> Vec<DrumHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Andere drums blijven klinken als jij de kick speelt, en niets blijft over als jij alles doet.
+    #[test]
+    fn drums_you_play_leave_and_the_others_stay() {
+        let rate = 44_100u32;
+        let n = rate as usize * 4;
+        let mut x = vec![0.0f32; n * 2];
+        let mut hits = Vec::new();
+        let mut put = |t: f64, hz: f32, len: f32, kind| {
+            hits.push(DrumHit { time: t, kind, strength: 1.0, centroid: hz });
+            let s0 = (t * f64::from(rate)) as usize;
+            for i in 0..(len * 3.0 * rate as f32) as usize {
+                if s0 + i < n {
+                    let s = i as f32 / rate as f32;
+                    let v = 0.5 * (-s / len * 2.0).exp() * (std::f32::consts::TAU * hz * s).sin();
+                    x[(s0 + i) * 2] += v;
+                    x[(s0 + i) * 2 + 1] += v * 0.5;
+                }
+            }
+        };
+        for i in 0..4 {
+            put(f64::from(i) + 0.2, 60.0, 0.15, DrumKind::Kick);
+            put(f64::from(i) + 0.2, 9000.0, 0.04, DrumKind::HiHat);
+            put(f64::from(i) + 0.7, 9000.0, 0.04, DrumKind::HiHat);
+        }
+        let level = |b: &[f32], t: f64, hz: f32| {
+            let s0 = (t * f64::from(rate)) as usize;
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for i in 0..3000 {
+                let a = std::f32::consts::TAU * hz * i as f32 / rate as f32;
+                re += b[(s0 + i) * 2] * a.cos();
+                im += b[(s0 + i) * 2] * a.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        let out = without_kinds(&x, &hits, &[DrumKind::Kick], rate);
+        assert_eq!(out.len(), x.len());
+        for i in 0..4 {
+            let t = f64::from(i) + 0.2;
+            assert!(level(&out, t, 60.0) < level(&x, t, 60.0) * 0.1, "kick weg");
+            assert!(level(&out, t, 9000.0) > level(&x, t, 9000.0) * 0.8, "hi-hat op de kick blijft");
+            assert!(level(&out, t + 0.5, 9000.0) > level(&x, t + 0.5, 9000.0) * 0.9, "losse hi-hat blijft");
+        }
+        assert!(without_kinds(&x, &hits, &[DrumKind::Kick, DrumKind::HiHat], rate).iter().all(|v| *v == 0.0));
+        assert_eq!(without_kinds(&x, &hits, &[DrumKind::Snare], rate), x);
+    }
 
     #[test]
     fn splits_tones_from_clicks_and_finds_kicks() {

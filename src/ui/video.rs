@@ -95,17 +95,20 @@ fn liveliest<'a>(frames: impl Iterator<Item = &'a Frame>) -> Frame {
     frames.max_by_key(|f| sum(f)).cloned().unwrap_or_default()
 }
 
-/// Van en tot voor een stuk van `len` seconden: begint bij het hardste deel (het refrein).
+/// Van en tot voor een stuk van `len` seconden: begint bij het hardste deel (het refrein). Speelt de
+/// cover alleen een deel van het liedje, dan blijft het daarbinnen.
 fn part(song: &LoadedSong, len: f64) -> (f64, f64) {
     let a = &song.analysis;
-    if len >= a.duration {
-        return (0.0, a.duration);
+    let (first, last) = song.map.played_span(a.duration);
+    if len >= last - first {
+        return (first, last);
     }
-    let top = a.sections.iter().map(|s| s.energy).fold(0.0, f32::max);
-    let start = a.sections.iter().find(|s| s.energy >= top - 0.02).and_then(|s| a.bars.get(s.start_bar)).copied().unwrap_or(0.0);
-    let from = start.min(a.duration - len).max(0.0);
+    let parts = || a.sections.iter().filter_map(|s| Some((s.energy, *a.bars.get(s.start_bar)?))).filter(|(_, t)| (first..last).contains(t));
+    let top = parts().map(|s| s.0).fold(0.0, f32::max);
+    let start = parts().find(|s| s.0 >= top - 0.02).map_or(first, |s| s.1);
+    let from = start.min(last - len).max(first);
     // Op het begin van een stukje beginnen, niet er middenin.
-    let from = song.map.slices.iter().map(|s| s.start).filter(|s| *s <= from + 0.02).fold(0.0, f64::max);
+    let from = song.map.slices.iter().map(|s| s.start).filter(|s| *s <= from + 0.02).fold(first, f64::max);
     (from, from + len)
 }
 
@@ -355,7 +358,9 @@ impl App {
                         d.format = Format::ALL[i];
                     }
                     if let Source::Cover(s) = &d.source {
-                        let fits: Vec<&str> = LENGTHS.iter().filter(|l| l.1.is_infinite() || l.1 < s.analysis.duration - 5.0).map(|l| l.0).collect();
+                        let (a, b) = s.map.played_span(s.analysis.duration);
+                        let whole = b - a;
+                        let fits: Vec<&str> = LENGTHS.iter().filter(|l| l.1.is_infinite() || l.1 < whole - 5.0).map(|l| l.0).collect();
                         if fits.len() > 1 {
                             ui.add_space(12.0);
                             ui.label(theme::overline("Lengte"));

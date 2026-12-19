@@ -16,6 +16,9 @@ use eframe::egui::{self, RichText, Sense, Vec2};
 /// Bovenste knop (0..8) die tijdens het opnemen de vorige druk weghaalt: de pijl naar links.
 const REC_BACK_BUTTON: u8 = 2;
 
+/// Licht voor een pad zonder eigen kleur die meespeelt tijdens het opnemen.
+pub(super) const REC_LIGHT: Rgb = Rgb::new(200, 200, 210);
+
 /// Kleur voor een pad die tijdens het opnemen nieuw is (zoals hij straks ook wordt).
 pub(super) fn rec_color(style: RecordStyle, label_color: Option<Rgb>) -> Rgb {
     match style.color {
@@ -25,16 +28,26 @@ pub(super) fn rec_color(style: RecordStyle, label_color: Option<Rgb>) -> Rgb {
     }
 }
 
+/// De drumpads kunnen door ongedaan maken veranderd zijn: hun geluiden opnieuw klaarzetten.
+fn refresh_kit(game: &mut crate::game::Game) {
+    if let Some(s) = game.song.as_mut().filter(|s| s.map.kit.is_some()) {
+        s.samples = crate::game::loader::load_kit_samples(&s.map, s.rate);
+        game.refresh_buffers();
+    }
+}
+
 impl App {
     // =====================================================================
     // Ongedaan maken
     // =====================================================================
 
     pub(super) fn studio_undo(&mut self) {
+        self.drums_stop(self.now());
         self.step_history(true);
     }
 
     pub(super) fn studio_redo(&mut self) {
+        self.drums_stop(self.now());
         self.step_history(false);
     }
 
@@ -46,6 +59,8 @@ impl App {
             s.map = m;
             crate::lights::drawing::register_all(&s.map.drawings);
             map::save(&s.key, &s.map);
+            self.editor.kit_sel = None;
+            refresh_kit(&mut self.game);
             self.game.reset();
             self.toast_info(if back { "Ongedaan gemaakt" } else { "Opnieuw gedaan" });
         }
@@ -157,6 +172,7 @@ impl App {
             s.map.slices.iter().rev().filter(|slice| slice.start < from).find_map(|slice| s.map.groups.get(slice.group).filter(|g| g.placed()).map(|g| g.page)).unwrap_or(0)
         };
         self.game.stop();
+        self.editor.rec_drums.clear();
         self.editor.rec = Some(if self.cfg.rec_start_on_pad { Recording::on_first_pad(from) } else { Recording::new(from, now, count_in) });
         self.editor.rec_last_beat = None;
         self.editor.fx_engine.clear();
@@ -165,18 +181,23 @@ impl App {
     /// Een andere hand over `take` heen opnemen. Het liedje begint opnieuw, de opname licht mee op.
     pub(super) fn record_hand(&mut self, mut take: Take, blank: bool, now: f64) {
         let Some(s) = &self.game.song else { return };
-        // "Start bij eerste pad" kan hier niet: de eerste hand speelt al vanaf het begin.
-        let count_in = if self.cfg.rec_count_in || self.cfg.rec_start_on_pad { s.analysis.beat_period() * 4.0 } else { 0.0 };
+        let count_in = if self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
+        // Speelt de cover maar een deel, dan begint de andere hand daar ook.
+        let part = s.map.part.filter(|_| !blank).map_or(0.0, |p| p.0);
+        let from = take.presses.iter().map(|p| p.0).find(|t| *t >= part - 0.05).unwrap_or(if part > 0.0 { part } else { take.from });
         self.game.stop();
         if let Some(a) = &self.game.audio {
             a.stop_all();
         }
         take.window = self.cfg.rec_together.clamp(record::TOGETHER_MIN, record::TOGETHER_MAX);
         self.editor.rec_blank = blank;
-        self.editor.rec_page = take.page_at(take.from);
         self.editor.rec_last_beat = None;
+        self.editor.rec_drums.clear();
         self.editor.fx_engine.clear();
-        self.editor.rec = Some(Recording::over(take, now, count_in));
+        // Start bij eerste pad: het liedje wacht bij het eerste moment van de andere hand.
+        let on_pad = self.cfg.rec_start_on_pad;
+        self.editor.rec_page = take.page_at(if on_pad { from } else { take.from });
+        self.editor.rec = Some(if on_pad { Recording::over_on_first_pad(take, from) } else { Recording::over(take, now, count_in) });
     }
 
     /// De opname onder de andere hand: pagina's wisselen mee en zijn drukken lichten op.
@@ -192,7 +213,7 @@ impl App {
         // Alleen de pad zelf, zonder zijn effect: zo blijven je eigen drukken goed te zien.
         for p in due {
             let color = self.take_look(blank, &p).0;
-            let color = if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color };
+            let color = if color == map::PLAIN { REC_LIGHT } else { color };
             let fx = crate::lights::LightFx::new(crate::lights::Shape::Glow, color);
             self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
         }
@@ -215,6 +236,21 @@ impl App {
         self.editor.fx_engine.clear();
         let blank = self.editor.rec_blank;
         let dur = self.game.song.as_ref().map(|s| s.analysis.duration).unwrap_or(0.0);
+        // Drums die je erbij speelde staan meteen in de cover; de andere drukken kijk je eerst na.
+        let drums = std::mem::take(&mut self.editor.rec_drums);
+        if rec.started && !drums.is_empty() {
+            let end = t.unwrap_or(dur).clamp(rec.from, dur.max(rec.from));
+            let mut n = 0;
+            self.studio_undoable(|a| n = a.keep_hits(&drums, (rec.from, end)));
+            self.game.reset();
+            if rec.presses.is_empty() && rec.punch.is_none() {
+                self.toast_good(format!("{n} drumslagen opgenomen · je vindt ze bij Drums"));
+                if let Some(take) = rec.over.filter(|t| t.cover.is_none() || t.hands() > 0) {
+                    self.editor.take = Some(TakeReview::new(take, blank));
+                }
+                return;
+            }
+        }
         if rec.over.is_some() && (!rec.started || rec.presses.is_empty()) {
             // Niets gespeeld: de opname eronder blijft zoals hij was.
             self.toast_info("Geen drukken opgenomen");
@@ -259,9 +295,7 @@ impl App {
 
     /// Bewaar voor wisselen van liedje of versie het concept, zodat het later kan worden hervat.
     pub(super) fn settle_recording(&mut self, now: f64) {
-        if self.editor.rec.is_some() {
-            self.stop_recording(now);
-        }
+        self.studio_stop(now);
         self.follow_cover();
         self.save_recording_draft();
         self.take_stop_play();
@@ -361,14 +395,20 @@ impl App {
             }
             if now >= rec.play_at {
                 rec.started = true;
-                if let Some(a) = &self.game.audio {
-                    a.play_seconds(rec.from, dur, true);
-                }
+                let from = rec.from;
+                self.play_for_recording(from);
             }
         }
+        let Some(rec) = &self.editor.rec else { return };
         if rec.started && rec.from + (now - rec.play_at) >= dur - 0.05 {
             self.stop_recording(now);
             return;
+        }
+        // De drums van de cover klinken mee, behalve die je nu zelf speelt.
+        if rec.started && !self.editor.rec_blank {
+            let t = rec.from + (now - rec.play_at);
+            let mine: Vec<usize> = self.editor.rec_drums.iter().map(|h| h.1).collect();
+            self.editor.kit_ahead = self.sound_hits(t, self.editor.kit_ahead, dur, false, &|k| mine.contains(&k));
         }
         self.follow_first_hand(now);
     }
@@ -377,7 +417,6 @@ impl App {
     /// tot vlak vóór die druk, zodat je hem meteen opnieuw kunt doen.
     pub(super) fn rec_back(&mut self, now: f64) {
         let Some(s) = &self.game.song else { return };
-        let dur = s.analysis.duration;
         let lead = (s.analysis.beat_period() * 2.0).max(0.8);
         let Some(rec) = &mut self.editor.rec else { return };
         if !rec.started {
@@ -392,14 +431,23 @@ impl App {
         if let Some(under) = &rec.over {
             rec.shown = under.presses.partition_point(|p| p.0 < target);
         }
-        if let Some(a) = &self.game.audio {
-            a.play_seconds(target, dur, true);
-        }
+        self.editor.rec_drums.retain(|h| h.0 < target);
+        self.play_for_recording(target);
         if page == self.editor.rec_page {
             let fx = crate::lights::LightFx::new(crate::lights::Shape::Glow, Rgb::new(255, 40, 70));
             self.editor.fx_engine.trigger(&fx, pad, now, 1.0);
         }
         self.toast_info(format!("Druk op {} weggehaald · verder vanaf {}", pad_view::pad_name(pad), fmt_time(target)));
+    }
+
+    /// Start bij eerste pad: deze druk start het liedje en is zelf de eerste opgenomen druk.
+    fn rec_begin(&mut self, now: f64) {
+        if let Some(rec) = &mut self.editor.rec
+            && rec.start_at_pad(now)
+        {
+            let from = rec.from;
+            self.play_for_recording(from);
+        }
     }
 
     fn rec_press(&mut self, pad: Pad, now: f64, join: bool) {
@@ -422,22 +470,21 @@ impl App {
             Some((k, s.map.kit.as_ref()?.pads.get(k)?.lights.clone()))
         });
         if let Some((k, layers)) = kit_hit {
-            // Drums klinken mee maar worden niet opgenomen.
+            // Een drum klinkt meteen en wacht nergens op; hij knipt het liedje ook niet.
             self.game.play_kit_sound(k, 0.9);
             self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
+            self.rec_begin(now);
+            if let Some(rec) = self.editor.rec.as_ref().filter(|r| r.started) {
+                self.editor.rec_drums.push((rec.from + (now - rec.play_at), k, 0.9));
+            }
             return;
         }
         let Some(s) = &self.game.song else { return };
         if (!blank && s.map.in_kit_zone(pad)) || !pad.is_grid() {
             return;
         }
-        // Start bij eerste pad: deze druk start het liedje en is zelf de eerste opgenomen druk.
-        if let Some(rec) = &mut self.editor.rec
-            && rec.start_at_pad(now)
-            && let Some(a) = &self.game.audio
-        {
-            a.play_seconds(rec.from, s.analysis.duration, true);
-        }
+        self.rec_begin(now);
+        let Some(s) = &self.game.song else { return };
         let Some(t) = self.rec_time(now) else { return };
         let page = self.editor.rec_page;
         let existing = if blank { None } else { s.map.group_at(page, pad).map(|g| s.map.groups[g].color) };
@@ -528,8 +575,8 @@ impl App {
                 if rec {
                     return;
                 }
-                ui.scope(|ui| {
                     if !blank {
+                    theme::room_for(ui, 240.0);
                     ui.label(theme::overline("Vanaf"));
                     let secs: Vec<(Option<usize>, String)> = match &self.game.song {
                         Some(s) => std::iter::once((None, "Begin".to_string()))
@@ -547,6 +594,7 @@ impl App {
                     });
                     ui.add_space(8.0);
                     }
+                    theme::room_for(ui, 230.0);
                     ui.label(theme::overline("Op de tel"));
                     let names: Vec<&str> = RecQuantize::ALL.iter().map(|q| q.name()).collect();
                     let cur = RecQuantize::ALL.iter().position(|q| *q == self.cfg.rec_quantize).unwrap_or(0);
@@ -566,6 +614,7 @@ impl App {
                     }
                     ui.add_space(8.0);
                     // Kleur en lichten van nieuwe pads: standaard niets automatisch.
+                    theme::room_for(ui, 350.0);
                     ui.label(theme::overline("Nieuwe pads"));
                     let st = &mut self.cfg.rec_style;
                     let cur = match st.color {
@@ -592,7 +641,6 @@ impl App {
                         st.lights = !st.lights;
                     }
                     theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen\nVerkeerde pad? Backspace, Ctrl+Z of ← op de Launchpad = vorige druk weg en even terugspoelen");
-                });
                 if blank && !rec {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::button(ui, icon::CLOSE, "Annuleren").clicked() {
@@ -643,6 +691,14 @@ impl App {
             let c = if c == map::PLAIN { Rgb::new(150, 150, 160) } else { c };
             frame.set(p.2, c.scale(0.2));
         }
+        // Wacht het liedje op je eerste druk, dan knippert wat de eerste hand daar speelt.
+        if let (Some(r), Some(under)) = (self.editor.rec.as_ref().filter(|r| r.wait_pad), under) {
+            let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (now * 5.0).sin() as f32);
+            for p in under.presses.iter().filter(|p| (p.0 - r.from).abs() < 1e-6 && p.1 == page) {
+                frame.set(p.2, REC_LIGHT.scale(pulse));
+                dev_extra.push((p.2, REC_LIGHT.scale(pulse)));
+            }
+        }
         for (pg, pad) in &rec_pads {
             if *pg == page {
                 let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
@@ -689,8 +745,18 @@ impl App {
         let cursor = rec.map_or(start, |r| if r.started { t.unwrap_or(r.from) } else { r.from });
         let range = rec.map(|r| (r.from, cursor.max(r.from)));
         ui.label(theme::dim(format!("{} / {}", fmt_precise(cursor), fmt_precise(dur))));
-        if let Some(time) = recording_overview(ui, &s.analysis, cursor, range, &presses, rec.is_some()) {
-            self.editor.rec_cursor = Some(time);
+        // Ook terwijl het liedje op je eerste druk wacht, kun je nog ergens anders beginnen.
+        let waiting = rec.is_some_and(|r| r.wait_pad);
+        if let Some(time) = recording_overview(ui, &s.analysis, cursor, range, &presses, rec.is_some(), rec.is_none() || waiting) {
+            match &mut self.editor.rec {
+                Some(r) => {
+                    r.wait_at(time);
+                    if let Some(page) = r.over.as_ref().map(|t| t.page_at(r.from)) {
+                        self.editor.rec_page = page;
+                    }
+                }
+                None => self.editor.rec_cursor = Some(time),
+            }
         }
         ui.add_space(12.0);
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
@@ -716,6 +782,12 @@ impl App {
                         (Some(_), false) if waiting_pad => {
                             ui.label(RichText::new("Klaar").size(40.0).family(theme::semibold()).color(theme::REC));
                             ui.label(theme::dim("Druk op een pad: het liedje begint bij je eerste druk"));
+                            let hand = self.editor.rec.as_ref().is_some_and(|r| r.over.is_some());
+                            ui.label(theme::small_label(if hand {
+                                "De pads die knipperen speelt je eerste hand daar. Klik op de golfvorm om ergens anders te beginnen."
+                            } else {
+                                "Klik op de golfvorm om ergens anders te beginnen."
+                            }));
                         }
                         (Some(tt), false) => {
                             let left = ((-(tt - self.editor.rec.as_ref().map(|r| r.from).unwrap_or(0.0))) / beat).ceil().max(1.0);
@@ -748,123 +820,7 @@ impl App {
     // Drums
     // =====================================================================
 
-    pub(super) fn drums_view(&mut self, ui: &mut egui::Ui, now: f64) {
-        let events = std::mem::take(&mut self.studio_events);
-        if self.kit_job.is_some() {
-            self.studio_frame = None;
-            ui.add_space(ui.available_height() * 0.3);
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT()));
-                ui.add_space(10.0);
-                ui.label(theme::strong("Drums worden uit het liedje gehaald…"));
-            });
-            return;
-        }
-        let has_kit = self.game.song.as_ref().is_some_and(|s| s.map.kit.is_some());
-        if !has_kit {
-            self.studio_frame = None;
-            theme::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(theme::strong(theme::icon_text(icon::DRUM, "Drumkit")).size(17.0));
-                    theme::info(ui, "Een vaste zone met drumpads: kick, snare, hi-hats, toms, bekkens en meer. De klanken zijn ingebouwd en altijd schoon; per pad kun je ze stemmen, korter of langer maken of een eigen geluid kiezen.");
-                });
-                ui.add_space(12.0);
-                ui.label(theme::overline("Zone"));
-                ui.add_space(2.0);
-                let names: Vec<&str> = Zone::ALL.iter().map(|z| z.name()).collect();
-                let cur = Zone::ALL.iter().position(|z| *z == self.cfg.kit_zone).unwrap_or(0);
-                if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
-                    self.cfg.kit_zone = Zone::ALL[i];
-                }
-                ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    let z = self.cfg.kit_zone;
-                    if theme::primary_button(ui, icon::DRUM, "Drumkit maken").on_hover_text("Meteen klaar. Het liedje speelt gewoon, jij drumt erbij.").clicked() {
-                        self.make_kit(z, false);
-                    }
-                    if theme::button(ui, icon::SYNC, "Met drums uit het liedje")
-                        .on_hover_text("Haalt eerst de drums uit het liedje (duurt even). De melodie-pads spelen dan zonder drums en de drumpads lichten op wanneer er een klap komt.")
-                        .clicked()
-                    {
-                        self.make_kit(z, true);
-                    }
-                });
-                ui.add_space(6.0);
-                // Met de AI (Instellingen › Onderdelen) is dat wel schoon.
-                if !crate::download::Extra::Split.ready() {
-                    ui.label(theme::small_label("Drums uit een liedje halen lukt zonder AI nooit helemaal schoon: de melodie houdt soms een beetje drums over."));
-                }
-            });
-            return;
-        }
-        // Drukken op de Launchpad: kitpad kiezen en horen.
-        for ev in events.into_iter().filter(|e| e.pressed) {
-            self.drum_press(ev.pad, now);
-        }
-        let avail = ui.available_size();
-        let grid = (avail.y - 40.0).min(avail.x * 0.45).clamp(240.0, 560.0);
-        let mut frame = Frame::default();
-        let mut selected: Vec<Pad> = Vec::new();
-        let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
-        {
-            let s = self.game.song.as_ref().unwrap();
-            let kit = s.map.kit.as_ref().unwrap();
-            for (_, g) in s.map.groups_on_page(0) {
-                frame.set(g.pad, g.color.scale(0.1));
-            }
-            for (k, kp) in kit.pads.iter().enumerate() {
-                let c = kp.color.scale(if self.editor.kit_sel == Some(k) { 0.8 } else { 0.4 });
-                frame.set(kp.pad, c);
-                dev_extra.push((kp.pad, c));
-                if self.editor.kit_sel == Some(k) {
-                    selected.push(kp.pad);
-                }
-            }
-        }
-        self.editor.fx_engine.render(&mut frame, now, None);
-        let device = self.studio_device(&frame, 0, false, &dev_extra, now);
-        let names: Vec<(Pad, String)> = {
-            let kit = self.game.song.as_ref().unwrap().map.kit.as_ref().unwrap();
-            kit.pads.iter().map(|k| (k.pad, k.kind.name().chars().take(2).collect())).collect()
-        };
-        let text_fn = |p: Pad| -> Option<String> { names.iter().find(|(pp, _)| *pp == p).map(|(_, n)| n.clone()) };
-        let opts = PadOptions { selected: &selected, pad_text: Some(&text_fn), ..Default::default() };
-        let mut pressed: Vec<Pad> = Vec::new();
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.drum_pad_state, &opts);
-                pressed = r.pressed;
-            });
-            self.studio_frame = Some(device);
-            ui.add_space(20.0);
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical().id_salt("drum_side").auto_shrink([false, false]).show(ui, |ui| {
-                    self.kit_settings(ui);
-                    ui.add_space(12.0);
-                    self.kit_pad_editor(ui, now);
-                });
-            });
-        });
-        for p in pressed {
-            self.drum_press(p, now);
-        }
-    }
-
-    fn drum_press(&mut self, pad: Pad, now: f64) {
-        let Some((k, layers)) = self.game.song.as_ref().and_then(|s| {
-            let k = s.map.kit_pad_at(pad)?;
-            Some((k, s.map.kit.as_ref()?.pads.get(k)?.lights.clone()))
-        }) else {
-            return;
-        };
-        self.editor.kit_sel = Some(k);
-        self.game.play_kit_sound(k, 0.9);
-        self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
-    }
-
-    fn kit_settings(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn kit_settings(&mut self, ui: &mut egui::Ui) {
         let mut save = false;
         let mut rebuild: Option<Zone> = None;
         let mut remove = false;
@@ -967,7 +923,7 @@ impl App {
         self.game.refresh_buffers();
     }
 
-    fn kit_pad_editor(&mut self, ui: &mut egui::Ui, now: f64) {
+    pub(super) fn kit_pad_editor(&mut self, ui: &mut egui::Ui, now: f64) {
         let Some(k) = self.editor.kit_sel else {
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());

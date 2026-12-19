@@ -211,9 +211,29 @@ You switch with the cover picker at the top of the Studio.
   that goes into it. **Ctrl+Shift+S** continues in a copy.
 - Double-click a version to rename it; right-click to rename, duplicate or delete it.
 
+## Play the drums yourself
+
+In the Studio → **Drums** tab you choose which drums of the song you play: **Kick**, **Snare**, **Hi-hat**. Press
+**Klaarzetten** (*get ready*): those drums are taken out of the song and put on your pads. Everything is optional, per cover.
+
+- **Put them where you like**: drag a drum to another pad, or press **Andere pad** and then the pad on your Launchpad.
+  A pad of the song that was there moves to a free spot, and comes back when you take the drum away.
+- **Drums opnemen** (*record drums*): play along, with a count-in or with **Start bij eerste pad** (*start on first pad*):
+  the song waits, and your first hit starts it and counts. Choose a part and it repeats, so you can record one drum per
+  round. A drum you play again replaces its old hits; the others stay. **Backspace** removes the last hit.
+- **Rechtzetten** (*straighten*, on by default) moves your hits onto the real drum hits of the song. Off = exactly as
+  you pressed.
+- Every drum has a row with its hits: bright = yours, dim = found in the song. Click to add or remove a hit.
+- **Andere drums horen** (*hear the other drums*): what you do not play keeps sounding in the song. No drumming today?
+  Choose **Speelt PadPlay** and PadPlay plays your hits.
+- You can also hit your drum pads while recording with **Andere hand opnemen**; they are saved along.
+
+**Only a part of the song**: choose a section at the top of the Studio, or drag over the waveform in *Drums*. The cover
+then plays just that part, also on the Podium and in a video.
+
 ## Drumkit
 
-In the Studio → **Drums** tab you add a **drum kit** in a fixed zone — 4×4 bottom left, 4×4 bottom right, or the
+Want a whole kit? In the same tab you add a **drum kit** in a fixed zone — 4×4 bottom left, 4×4 bottom right, or the
 left/right half (4×8) — on every page. The melody pieces go on the rest of the grid, so you play two things at once.
 
 - **Built-in sounds, no download**: kick, 808 kick, hard kick, snare, tight snare, clap, rimshot, snap, closed/pedal/open
@@ -221,7 +241,7 @@ left/right half (4×8) — on every page. The melody pieces go on the rest of th
   PadPlay itself (like a drum machine), so they always sound clean. The layout is like a drum machine: kick, snare and
   hi-hats on the bottom row. A closed hi-hat cuts off an open one.
 - **Drumkit maken** is ready instantly: the song plays as normal and you drum along.
-- **Met drums uit het liedje** (*with the drums taken out of the song*) first separates melody and drums
+- **Zonder de drums van het liedje** (*without the drums of the song*) first separates melody and drums
   (harmonic/percussive separation, a few seconds). Then the melody pads play without drums, and the drum pads light up
   right before a kick, snare or hi-hat in the song. You can turn this on later too with **Melodie zonder drums**.
   With the optional AI the separation is clean; without it, some drums stay in the melody.
@@ -407,6 +427,8 @@ Started from **+ → Leeg inspelen**, the recording starts on an empty Launchpad
 
 **Andere hand opnemen** (*record your other hand*): play one hand first, then the other one over it.
 The song starts again and the pads of your first hand light up as they play; pages change by themselves.
+- With **Start bij eerste pad** the song waits: the pads your first hand plays there blink, and your first press starts the
+  song. Click the waveform to start somewhere else.
 - What you press at (almost) the same time is joined. The rest becomes a press of its own.
 - The slider **Samen binnen** (*together within*, 0.05–0.30 s) sets how far apart the two hands may be. You see the result
   right away, for example "38 samen · 5 los", with both hands below each other on the timeline.
@@ -425,7 +447,7 @@ plays by itself, and can be placed later.
 
 ### Drums
 
-See *Drumkit* above.
+See *Play the drums yourself* and *Drumkit* above.
 
 Everything is saved automatically, per song and per version.
 

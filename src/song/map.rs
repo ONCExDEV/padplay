@@ -373,6 +373,9 @@ impl ChordPlay {
     }
 }
 
+/// Een deel van het liedje is minstens zo lang (s).
+pub const MIN_PART: f64 = 1.0;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SongMap {
     pub version: u32,
@@ -407,6 +410,9 @@ pub struct SongMap {
     /// Hoe stukjes met meer pads klinken (voor de hele cover).
     #[serde(default, skip_serializing_if = "ChordPlay::is_first")]
     pub chord_play: ChordPlay,
+    /// Alleen dit deel van het liedje spelen (begin en eind in s). None = het hele liedje.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<(f64, f64)>,
     /// Alleen tijdens het bewerken: van deze druk (stukje, groep) staat het eigen licht nu in
     /// `groups[groep].lights`, en het gewone licht van de pad zolang in het stukje. Zo werkt alles
     /// in de Studio ook op één druk. Zie `focus_press`.
@@ -567,7 +573,100 @@ impl SongMap {
 
     /// Hoort deze pad bij de drumzone?
     pub fn in_kit_zone(&self, pad: Pad) -> bool {
-        self.kit.as_ref().is_some_and(|k| k.zone.contains(pad))
+        self.kit.as_ref().is_some_and(|k| k.covers(pad))
+    }
+
+    /// Stukjes die meespelen: allemaal, of alleen die in het gekozen deel.
+    pub fn played(&self) -> std::ops::Range<usize> {
+        let all = 0..self.slices.len();
+        let Some((from, to)) = self.part else { return all };
+        let a = self.slices.partition_point(|s| s.end <= from + 0.05);
+        let b = self.slices.partition_point(|s| s.start < to - 0.05);
+        if a < b { a..b } else { all }
+    }
+
+    /// Begin en eind (s) van stukje `i` zoals het klinkt: niet voorbij het gekozen deel.
+    pub fn span(&self, i: usize) -> (f64, f64) {
+        let Some(s) = self.slices.get(i) else { return (0.0, 0.0) };
+        match self.part {
+            Some((from, to)) if self.played().contains(&i) && s.end > from && s.start < to => (s.start.max(from), s.end.min(to)),
+            _ => (s.start, s.end),
+        }
+    }
+
+    /// Het deel dat speelt (s).
+    pub fn played_span(&self, duration: f64) -> (f64, f64) {
+        self.part.map_or((0.0, duration), |(a, b)| (a.clamp(0.0, duration), b.clamp(0.0, duration)))
+    }
+
+    /// Pads voor nieuwe drums: zo laag en ver naar rechts mogelijk, liefst waar geen stukje staat.
+    pub fn drum_spots(&self, n: usize) -> Vec<Pad> {
+        let mut free: Vec<Pad> = (0..64u8).map(|i| Pad::grid(7 - i % 8, 7 - i / 8)).filter(|p| !self.in_kit_zone(*p)).collect();
+        free.sort_by_key(|p| self.groups.iter().filter(|g| g.placed() && g.pad == *p).count());
+        free.truncate(n);
+        free
+    }
+
+    /// Drum `k` op een andere pad. Staat daar een drum, dan wisselen ze; staat er een stukje van het
+    /// liedje, dan maakt dat plaats.
+    pub fn place_drum(&mut self, k: usize, pad: Pad) -> bool {
+        let Some(kit) = &mut self.kit else { return false };
+        if !pad.is_grid() || kit.pads.get(k).is_none_or(|p| p.pad == pad) {
+            return false;
+        }
+        let old = kit.pads[k].pad;
+        if let Some(other) = kit.pad_at(pad) {
+            kit.pads[other].pad = old;
+        }
+        kit.pads[k].pad = pad;
+        self.make_room(pad, Some(old));
+        self.give_back();
+        self.edited = true;
+        true
+    }
+
+    /// Stukjes onder een drumpad verhuizen: naar `prefer` als dat kan, anders naar een vrije pad.
+    pub fn make_room(&mut self, pad: Pad, prefer: Option<Pad>) {
+        for g in 0..self.groups.len() {
+            if !self.groups[g].placed() || self.groups[g].pad != pad {
+                continue;
+            }
+            let page = self.groups[g].page;
+            self.groups[g].page = UNPLACED;
+            let near = prefer.filter(|p| self.group_at(page, *p).is_none() && !self.in_kit_zone(*p)).map(|p| (page, p));
+            let Some(to) = near.or_else(|| self.free_spot(page)) else { continue };
+            (self.groups[g].page, self.groups[g].pad) = to;
+            self.pages = self.pages.max(to.0 + 1);
+            if let Some(kit) = &mut self.kit {
+                match kit.moved.iter_mut().find(|m| m.to == (page, pad)) {
+                    Some(m) => m.to = to,
+                    None => kit.moved.push(super::kit::Moved { page, from: pad, to }),
+                }
+            }
+        }
+    }
+
+    /// Stukjes die plaats maakten voor een drum die daar niet meer staat, gaan terug.
+    pub fn give_back(&mut self) {
+        let moved = self.kit.as_mut().map(|k| std::mem::take(&mut k.moved)).unwrap_or_default();
+        self.put_back(moved);
+    }
+
+    fn put_back(&mut self, moved: Vec<super::kit::Moved>) {
+        for m in moved {
+            // Zelf al verplaatst: dan blijft het staan.
+            let Some(g) = self.group_at(m.to.0, m.to.1) else { continue };
+            if m.from == m.to.1 && m.page == m.to.0 {
+                continue;
+            }
+            if self.in_kit_zone(m.from) || self.group_at(m.page, m.from).is_some() {
+                if let Some(kit) = &mut self.kit {
+                    kit.moved.push(m);
+                }
+            } else {
+                (self.groups[g].page, self.groups[g].pad) = (m.page, m.from);
+            }
+        }
     }
 
     /// Eerste stukje van een groep (wat er klinkt in Jam).
@@ -615,6 +714,10 @@ impl SongMap {
         }
         let used_pages = self.groups.iter().filter(|g| g.placed()).map(|g| g.page + 1).max().unwrap_or(1);
         self.pages = self.pages.clamp(1, MAX_PAGES).max(used_pages);
+        if self.part.is_some_and(|(a, b)| !(a.is_finite() && b.is_finite() && a >= 0.0 && b - a >= MIN_PART)) {
+            self.part = None;
+            notes.push("Het gekozen deel klopte niet: het hele liedje speelt".to_string());
+        }
         if let Some(kit) = &mut self.kit {
             let n = kit.pads.len();
             let before = kit.hits.len();
@@ -962,7 +1065,8 @@ impl SongMap {
     /// Drumkit erbij zetten (of weghalen) zonder de eigen indeling kwijt te raken: pads die in de
     /// drumzone staan, verhuizen naar een vrije plek (of worden "nog niet geplaatst" als alles vol is).
     pub fn set_kit(&mut self, kit: Option<Kit>) {
-        self.kit = kit;
+        let moved = std::mem::replace(&mut self.kit, kit).map(|k| k.moved).unwrap_or_default();
+        self.put_back(moved);
         self.edited = true;
         if self.kit.is_none() {
             return;
@@ -1435,7 +1539,7 @@ impl Occupancy {
         let mut blocked = [false; 64];
         if let Some(k) = kit {
             for (i, b) in blocked.iter_mut().enumerate() {
-                *b = k.zone.contains(Pad::grid((i % 8) as u8, (i / 8) as u8));
+                *b = k.covers(Pad::grid((i % 8) as u8, (i / 8) as u8));
             }
         }
         Self { used: vec![[false; 64]; MAX_PAGES as usize], blocked }
@@ -1681,6 +1785,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         edge: Default::default(),
         drawings: Vec::new(),
         recorded_until: None,
+        part: None,
         kept_lights: Vec::new(),
         chord_play: ChordPlay::First,
         focus: None,
@@ -2029,9 +2134,10 @@ mod tests {
             zone: Zone::default(),
             melody_only: false,
             pads: Vec::new(),
-            hits: vec![crate::song::kit::KitHit { time: 1.0, pad: 999, strength: 1.0 }],
+            hits: vec![crate::song::kit::KitHit { time: 1.0, pad: 999, strength: 1.0, raw: None }],
             guide_hits: false,
             auto_drums: false,
+            ..Default::default()
         });
         let notes = m.sanitize();
         assert!(notes.len() >= 3, "{notes:?}");
@@ -2100,6 +2206,47 @@ mod tests {
         // Rijen-stijl is anders dan patronen.
         let rows = generate_with(&a, Difficulty::Hard, LayoutStyle::Rows, None);
         assert_ne!(rows.groups.iter().map(|g| g.pad).collect::<Vec<_>>(), m.groups.iter().map(|g| g.pad).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_drum_takes_a_pad_and_gives_it_back() {
+        use crate::analysis::stems::DrumKind;
+        let a = song();
+        let mut m = generate_with(&a, Difficulty::Normal, LayoutStyle::Patterns, None);
+        let before: Vec<(u8, Pad)> = m.groups.iter().map(|g| (g.page, g.pad)).collect();
+        let (busy, page) = m.groups.iter().find(|g| g.placed()).map(|g| (g.pad, g.page)).unwrap();
+        let mut kit = Kit { zone: Zone::Free, ..Default::default() };
+        let spot = m.drum_spots(1)[0];
+        kit.add_drum(DrumKind::Kick, spot, &[], a.duration);
+        m.kit = Some(kit);
+        m.make_room(spot, None);
+        // Op een pad met een stukje: dat stukje gaat opzij en speelt nog steeds.
+        assert!(m.place_drum(0, busy));
+        assert!(m.group_at(page, busy).is_none() && m.in_kit_zone(busy));
+        assert!(m.groups.iter().all(|g| !g.placed() || g.pad != busy));
+        assert_eq!(m.unplaced_count(), before.iter().filter(|b| b.0 == UNPLACED).count());
+        // Nog een keer verplaatsen: het eerste stukje gaat terug.
+        let next = m.groups.iter().find(|g| g.placed() && g.pad != busy).map(|g| g.pad).unwrap();
+        assert!(m.place_drum(0, next));
+        assert!(m.group_at(page, busy).is_some());
+        // Drum weg: alles staat weer zoals het stond.
+        m.set_kit(None);
+        assert_eq!(m.groups.iter().map(|g| (g.page, g.pad)).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn a_part_cuts_the_first_and_last_piece() {
+        let a = song();
+        let mut m = generate_with(&a, Difficulty::Normal, LayoutStyle::Patterns, None);
+        assert_eq!(m.played(), 0..m.slices.len());
+        let (s2, s5) = (m.slices[2].clone(), m.slices[5].clone());
+        let (from, to) = ((s2.start + s2.end) / 2.0, (s5.start + s5.end) / 2.0);
+        m.part = Some((from, to));
+        assert_eq!(m.played(), 2..6);
+        assert_eq!((m.span(2), m.span(5)), ((from, s2.end), (s5.start, to)));
+        assert_eq!(m.span(0), (m.slices[0].start, m.slices[0].end));
+        m.part = Some((3.0, f64::NAN));
+        assert!(!m.sanitize().is_empty() && m.part.is_none());
     }
 
     #[test]

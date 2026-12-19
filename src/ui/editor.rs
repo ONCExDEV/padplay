@@ -281,6 +281,11 @@ pub struct EditorState {
     menu_pad: Option<Pad>,
     // ---- Drums ----
     pub kit_sel: Option<usize>,
+    pub drums: super::drums::DrumsState,
+    /// Drumslagen die je tijdens het gewone opnemen speelt.
+    pub rec_drums: Vec<crate::game::drumrun::Hit>,
+    /// Tot waar (songtijd) de drums van de cover tijdens het opnemen al klaarstaan.
+    pub kit_ahead: f64,
     /// Na het splitsen krijgen de drumpads de klanken van het liedje.
     pub kit_from_song: bool,
     pub drum_pad_state: PadState,
@@ -344,6 +349,9 @@ impl Default for EditorState {
             menu_pad: None,
             kit_sel: None,
             kit_from_song: false,
+            drums: Default::default(),
+            rec_drums: Vec::new(),
+            kit_ahead: 0.0,
             drum_pad_state: PadState::default(),
             rec_pad_state: PadState::default(),
         }
@@ -1843,7 +1851,9 @@ impl App {
                 go = Some(subs[i]);
             }
             ui.add_space(12.0);
-            ui.label(theme::small_label(&info));
+            if ui.available_width() > 600.0 {
+                ui.label(theme::small_label(&info));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = theme::icon_button(ui, icon::MORE, "Delen en ophalen");
                 egui::Popup::menu(&more).show(|ui| {
@@ -1872,6 +1882,10 @@ impl App {
                         undo = true;
                     }
                 });
+                if !self.editor.rec_blank && !self.studio_recording() {
+                    ui.add_space(6.0);
+                    self.part_menu(ui);
+                }
                 if self.editor.sub == StudioTab::Light {
                     ui.add_space(6.0);
                     self.autoshow_button(ui, now);
@@ -1929,10 +1943,8 @@ impl App {
         if sub == self.editor.sub {
             return;
         }
-        if self.editor.rec.is_some() {
-            let now = self.now();
-            self.stop_recording(now);
-        }
+        let now = self.now();
+        self.studio_stop(now);
         self.editor.rec_blank = false;
         self.editor.sub = sub;
     }

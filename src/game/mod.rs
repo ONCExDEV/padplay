@@ -12,6 +12,7 @@
 //! Alle functies krijgen de tijd (`now`, seconden) mee, zodat alles zonder geluidskaart te testen is.
 
 pub mod buttons;
+pub mod drumrun;
 pub mod loader;
 pub mod looper;
 pub mod record;
@@ -385,6 +386,8 @@ pub fn fade_level(dt: f64, approach: f64) -> f32 {
 
 /// Hoe lang een drumklap van tevoren oplicht.
 const KIT_APPROACH: f64 = 0.7;
+/// Zo ver vooruit krijgt de geluidskaart een drumklap die PadPlay speelt, zodat hij precies op tijd is.
+pub const KIT_AHEAD: f64 = 0.04;
 /// Zo lang (s) loopt een stukje door na zijn eind, zodat een iets te late druk geen stilte geeft.
 const SEAM_OVERHANG: f64 = 0.15;
 /// Zo ver (s) mag een druk naast het naadpunt liggen om de muziek gewoon door te laten lopen.
@@ -656,6 +659,15 @@ impl Game {
         self.next_target = 0;
         self.kit_next = 0;
         self.kit_judged = vec![false; self.kit().map(|k| k.hits.len()).unwrap_or(0)];
+        // Speelt deze cover alleen een deel van het liedje, dan begint hij daar.
+        if self.mode != Mode::Rhythm
+            && let Some((first, (from, _))) = self.song.as_ref().filter(|s| s.map.part.is_some()).map(|s| (s.map.played().start, s.map.span(s.map.played().start)))
+        {
+            self.cursor = first;
+            self.start_time = from;
+            self.played_until = from;
+            self.rewind_kit(from);
+        }
         self.page = self.next_page().unwrap_or(0);
         self.targets = match (&self.song, self.mode) {
             (Some(s), Mode::Rhythm) => make_targets(&s.analysis, &s.map, self.difficulty, &s.key),
@@ -786,7 +798,7 @@ impl Game {
             }
             _ => match self.anchor {
                 Some((w, s)) => (s + now - w).min(self.played_until),
-                None => self.last_slice.map(|(i, _)| song.map.slices[i].end.min(self.played_until)).unwrap_or(self.start_time),
+                None => self.last_slice.map(|(i, _)| song.map.span(i).1.min(self.played_until)).unwrap_or(self.start_time),
             },
         }
     }
@@ -795,8 +807,8 @@ impl Game {
     pub fn expected_time(&self, slice: usize) -> Option<f64> {
         let song = self.song.as_ref()?;
         let (w, s) = self.anchor?;
-        let st = song.map.slices.get(slice)?.start;
-        Some(w + (st - s))
+        song.map.slices.get(slice)?;
+        Some(w + (song.map.span(slice).0 - s))
     }
 
     fn next_page(&self) -> Option<u8> {
@@ -1009,9 +1021,9 @@ impl Game {
     }
 
     /// Bron voor de melodie-stukjes: zonder drums als de kit dat vraagt en de scheiding klaar is.
-    fn melody_slot(&self) -> u8 {
+    pub fn melody_slot(&self) -> u8 {
         match &self.song {
-            Some(s) if s.stems.is_some() && s.map.kit.as_ref().is_some_and(|k| k.melody_only) => SLOT_MELODY,
+            Some(s) if s.backing().is_some() => SLOT_MELODY,
             _ => SLOT_SONG,
         }
     }
@@ -1028,7 +1040,7 @@ impl Game {
     fn play_slices(&mut self, i: usize, last: usize, now: f64, choke: bool, seamless: bool) {
         let slot = self.melody_slot();
         let Some(s) = &self.song else { return };
-        let (start, mut end) = (s.map.slices[i].start, s.map.slices[last.max(i)].end);
+        let (start, mut end) = (s.map.span(i).0, s.map.span(last.max(i)).1);
         if seamless {
             end = (end + SEAM_OVERHANG).min(s.analysis.duration);
         }
@@ -1051,7 +1063,7 @@ impl Game {
         let s = self.song.as_ref()?;
         s.map.slices.get(i)?;
         let last = self.auto_run_end(i);
-        let (start, end) = (s.map.slices[i].start, (s.map.slices[last].end + SEAM_OVERHANG).min(s.analysis.duration));
+        let (start, end) = (s.map.span(i).0, (s.map.span(last).1 + SEAM_OVERHANG).min(s.analysis.duration));
         self.play_slices(i, last, now, true, true);
         Some((start, end, last))
     }
@@ -1063,11 +1075,12 @@ impl Game {
         let Some(s) = &self.song else { return i };
         let slices = &s.map.slices;
         let looping = self.looping_section();
+        let stop = s.map.played().end;
         let mut j = i;
         while let (Some(cur), Some(next)) = (slices.get(j), slices.get(j + 1)) {
             let seamless = (next.start - cur.end).abs() < 0.02;
             let same_loop = looping.is_none_or(|sec| next.section == sec);
-            if s.map.groups[next.group].placed() || !seamless || !same_loop {
+            if s.map.groups[next.group].placed() || !seamless || !same_loop || j + 1 == stop {
                 break;
             }
             j += 1;
@@ -1123,7 +1136,7 @@ impl Game {
         let Some(s) = &self.song else { return Vec::new() };
         let mut v = vec![(SLOT_SONG, s.buffer.clone())];
         if let Some(st) = &s.stems {
-            v.push((SLOT_MELODY, st.melody.clone()));
+            v.push((SLOT_MELODY, s.backing().unwrap_or(&st.melody).clone()));
             v.push((SLOT_DRUMS, st.drums.clone()));
         }
         for (i, b) in s.samples.iter().enumerate() {
@@ -1138,17 +1151,35 @@ impl Game {
 
     /// Geluid van een kitpad.
     pub fn play_kit_sound(&mut self, k: usize, vel: f32) {
-        let (Some(a), Some(s)) = (&self.audio, &self.song) else { return };
-        let Some(kp) = s.map.kit.as_ref().and_then(|kit| kit.pads.get(k)) else { return };
+        if let Some(o) = self.kit_sound(k, vel) {
+            self.emit(o);
+        }
+    }
+
+    /// Een drumklap die pas over `wait` seconden klinkt, precies op tijd.
+    pub fn play_kit_sound_in(&mut self, k: usize, vel: f32, wait: f64) {
+        let Some(o) = self.kit_sound(k, vel) else { return };
+        if let Some(a) = &self.audio {
+            a.at(std::time::Instant::now() + std::time::Duration::from_secs_f64(wait.clamp(0.0, 1.0)), eng::OWNER_KIT, eng::Due::Play(o, None));
+        }
+        if let Some((t0, ev)) = &mut self.session {
+            ev.push(OfflineEvent::Play(self.last_now + wait - *t0, o));
+        }
+    }
+
+    fn kit_sound(&self, k: usize, vel: f32) -> Option<PlayOpts> {
+        let s = self.song.as_ref()?;
+        let kp = s.map.kit.as_ref()?.pads.get(k)?;
         let mut o = match &kp.source {
             KitSource::Stem { start, end } => {
-                let (st, en) = a.frames(*start, *end);
+                let at = |t: f64| (t.max(0.0) * f64::from(s.rate)) as usize;
+                let (st, en) = (at(*start), at(*end));
                 let slot = if s.stems.is_some() { SLOT_DRUMS } else { SLOT_SONG };
                 PlayOpts::one_shot(slot, st, en, GROUP_DRUM)
             }
             KitSource::File { .. } | KitSource::Synth { .. } => {
                 if s.samples.get(k).is_none_or(|b| b.is_none()) || k + SLOT_USER as usize >= eng::MAX_SLOTS {
-                    return;
+                    return None;
                 }
                 PlayOpts::one_shot(SLOT_USER + k as u8, 0, usize::MAX, GROUP_DRUM)
             }
@@ -1158,7 +1189,22 @@ impl Game {
             o.choke = Some(g);
             o.group = g;
         }
-        self.emit(o);
+        Some(o)
+    }
+
+    /// Het liedje van `from` tot `to` zoals deze cover klinkt: met jouw drums als die erin zitten.
+    pub fn cover_sound(&self, from: f64, to: f64) -> Option<Vec<f32>> {
+        let s = self.song.as_ref()?;
+        s.backing()?;
+        let kit = s.map.kit.as_ref()?;
+        let at = |t: f64| (t.max(0.0) * f64::from(s.rate)) as usize;
+        let mut ev = vec![OfflineEvent::Play(0.0, PlayOpts { slot: SLOT_MELODY, ..PlayOpts::song(at(from), at(to), true) })];
+        ev.extend(kit.hits.iter().filter(|h| h.time >= from && h.time < to).filter_map(|h| Some(OfflineEvent::Play(h.time - from, self.kit_sound(h.pad, h.velocity())?))));
+        // Een slag zonder geluid op het eind: zo loopt het mengen tot daar door.
+        ev.push(OfflineEvent::StopAll(to - from));
+        let mut out = crate::audio::engine::render_offline(s.rate, &self.session_buffers(), &ev, 0.0);
+        out.resize((((to - from) * f64::from(s.rate)).ceil() as usize) * 2, 0.0);
+        Some(out)
     }
 
     /// Het licht van groep `g` bij stukje `i` (een druk kan een eigen licht hebben).
@@ -1203,9 +1249,28 @@ impl Game {
         self.flashes.push(Flash { pad, color, start: now, duration });
     }
 
+    /// Podium: staat het begin van de cover op geen pad, dan begint het liedje bij je eerste drumklap.
+    fn drum_starts_song(&mut self, now: f64) {
+        if !self.stage || self.running || !self.cursor_unplaced() {
+            return;
+        }
+        // Het laatste stukje loopt nog (of net niet meer): dan hoort de klap daarbij.
+        if let Some((w, s)) = self.anchor
+            && now < w + (self.played_until - s) + 0.3
+        {
+            return;
+        }
+        let Some(from) = self.song.as_ref().map(|s| s.map.span(self.cursor).0) else { return };
+        self.anchor = None;
+        self.rewind_kit(from);
+        self.running = true;
+        self.advance_song(now, 0.8, false, None);
+    }
+
     fn press_kit(&mut self, k: usize, now: f64, vel: f32) {
         self.play_kit_sound(k, vel);
         self.effect_for_kit(k, now, vel);
+        self.drum_starts_song(now);
         match self.mode {
             Mode::Free => self.looper.record(Trigger::Kit(k), vel, now),
             Mode::Song | Mode::Follow if self.running => {
@@ -1269,7 +1334,7 @@ impl Game {
         let Some(song) = &self.song else { return };
         if hit.is_none() {
             // Nog een keer de pad van het vorige stukje: dat stukje opnieuw (snel herhalen), geen fout.
-            let prev = self.cursor.checked_sub(1);
+            let prev = self.cursor.checked_sub(1).filter(|p| song.map.played().contains(p));
             if self.settings.retrigger
                 && let (Some(pg), Some(prev)) = (pressed_group, prev)
                 && repeats(&song.map, prev, pg)
@@ -1349,10 +1414,11 @@ impl Game {
         let Some(g) = song.map.group_at(self.page, pad) else { return };
         let slices = &song.map.slices;
         let cur = self.cursor;
+        let range = song.map.played();
         let here = slices.get(cur).is_some_and(|s| s.has_group(g));
-        let prev = cur.checked_sub(1).filter(|&p| repeats(&song.map, p, g));
+        let prev = cur.checked_sub(1).filter(|&p| range.contains(&p) && repeats(&song.map, p, g));
         // Gelijke afstand: liever vooruit dan terug.
-        let near = slices.iter().enumerate().filter(|(_, s)| s.has_group(g)).map(|(i, _)| i).min_by_key(|&i| (i.abs_diff(cur), i < cur));
+        let near = slices.iter().enumerate().take(range.end).skip(range.start).filter(|(_, s)| s.has_group(g)).map(|(i, _)| i).min_by_key(|&i| (i.abs_diff(cur), i < cur));
         self.paused = false;
         if self.press_mate(g, now, vel) {
             return;
@@ -1368,6 +1434,12 @@ impl Game {
             ChordStep::Complete(t) => (t, None),
             ChordStep::Single => (i, Some(g)),
         };
+        // Vooraan begonnen of teruggesprongen: de drums beginnen daar ook weer.
+        if (!self.running || i < cur)
+            && let Some(from) = self.song.as_ref().map(|s| s.map.span(i).0)
+        {
+            self.rewind_kit(from);
+        }
         self.running = true;
         self.cursor = i;
         self.advance_song(now, vel, false, who);
@@ -1395,9 +1467,11 @@ impl Game {
         let Some(slice) = song.map.slices.get(i).cloned() else { return };
         let g = slice.group;
         let (pad, color) = (song.map.groups[g].pad, song.map.groups[g].color);
+        let (from, to) = song.map.span(i);
         self.play_slice(i, now, true);
-        self.anchor = Some((now, slice.start));
-        self.played_until = slice.end;
+        self.anchor = Some((now, from));
+        self.played_until = to;
+        self.rewind_kit(from);
         self.effect_for_group(g, i, now, vel);
         self.flash(pad, color.lerp(Rgb::WHITE, 0.5), now, 0.12);
     }
@@ -1413,7 +1487,8 @@ impl Game {
     fn advance_song(&mut self, now: f64, vel: f32, judge: bool, who: Option<usize>) {
         let Some(song) = &self.song else { return };
         let i = self.cursor;
-        let Some(slice) = song.map.slices.get(i).cloned() else { return };
+        let Some(mut slice) = song.map.slices.get(i).cloned() else { return };
+        (slice.start, slice.end) = song.map.span(i);
         let placed = song.map.groups[slice.group].placed();
         let scale = 1.4 * self.settings.leniency;
         // Beoordeel de timing als er al een ritme loopt (niet voor stukjes die vanzelf spelen).
@@ -1435,7 +1510,7 @@ impl Game {
             Some(g) => vec![g],
             None => slice.groups().collect(),
         };
-        let total = song.map.slices.len();
+        let std::ops::Range { start: first_played, end: total } = song.map.played();
         // Een stukje dat vanzelf speelt en al in de doorlopende stem van een eerder stukje zit,
         // niet opnieuw starten; de klok volgt wel het geplande moment.
         let covered = !placed && self.covered_to.is_some_and(|c| c >= i);
@@ -1478,7 +1553,7 @@ impl Game {
         }
         if self.cursor >= total && self.stage {
             // Podium: geen eindscherm; het liedje staat klaar om weer vooraan te beginnen.
-            self.cursor = 0;
+            self.cursor = first_played;
             self.running = false;
             self.page = self.next_page().unwrap_or(0);
         } else if self.cursor >= total {
@@ -1495,7 +1570,7 @@ impl Game {
         let Some(song) = &self.song else { return };
         let Some(g) = song.map.group_at(self.page, pad) else { return };
         // Het volgende stukje van deze pad (na het laatste weer het eerste).
-        let mine: Vec<usize> = song.map.slices.iter().enumerate().filter(|(_, sl)| sl.has_group(g)).map(|(i, _)| i).collect();
+        let mine: Vec<usize> = song.map.slices.iter().enumerate().filter(|(i, sl)| song.map.played().contains(i) && sl.has_group(g)).map(|(i, _)| i).collect();
         if mine.is_empty() {
             return;
         }
@@ -1727,14 +1802,16 @@ impl Game {
 
     /// Drumklappen: automatisch meespelen (demo / "computer speelt drums") of als gemist tellen.
     fn update_kit(&mut self, now: f64) {
-        if !self.running && !self.autoplay && !self.finished {
+        // Op het Podium is het laatste stukje al "klaar" bij de druk: de drums spelen het nog uit.
+        if !self.running && !self.autoplay && !self.finished && !(self.stage && self.last_slice.is_some()) {
             return;
         }
         let t = self.song_time(now);
+        let until = self.played_until;
         let Some(kit) = self.song.as_ref().and_then(|s| s.map.kit.as_ref()) else { return };
         let auto = kit.melody_only && (self.autoplay || kit.auto_drums);
         let window = 0.15 * self.settings.leniency * 1.4;
-        let mut play: Vec<usize> = Vec::new();
+        let mut play: Vec<(usize, f32, f64)> = Vec::new();
         let mut missed = 0;
         let mut k = self.kit_next;
         while let Some(h) = kit.hits.get(k) {
@@ -1743,10 +1820,11 @@ impl Game {
                 continue;
             }
             if auto {
-                if h.time <= t {
+                // Klappen net voor het volgende stukje wachten op je druk.
+                if h.time <= t || (h.time <= t + KIT_AHEAD && h.time < until - 0.03) {
                     // Alleen klappen die net aan de beurt zijn (niet na een sprong vooruit).
                     if t - h.time < 0.25 {
-                        play.push(h.pad);
+                        play.push((h.pad, h.velocity(), (h.time - t).max(0.0)));
                     }
                     self.kit_judged[k] = true;
                     k += 1;
@@ -1764,8 +1842,8 @@ impl Game {
         }
         self.kit_next = k;
         self.drum_stats.1 += missed;
-        for p in play {
-            self.play_kit_sound(p, 0.9);
+        for (p, vel, wait) in play {
+            self.play_kit_sound_in(p, vel, wait);
             self.effect_for_kit(p, now, 0.7);
         }
     }
@@ -2317,7 +2395,7 @@ fn clear_edge(f: &mut Frame) {
 
 /// Melodie, drums en eigen samples naar de geluidskaart sturen.
 fn upload_extra(a: &AudioEngine, s: &LoadedSong) {
-    a.set_buffer(SLOT_MELODY, s.stems.as_ref().map(|x| x.melody.clone()));
+    a.set_buffer(SLOT_MELODY, s.backing().or(s.stems.as_ref().map(|x| &x.melody)).cloned());
     a.set_buffer(SLOT_DRUMS, s.stems.as_ref().map(|x| x.drums.clone()));
     let n = (eng::MAX_SLOTS - SLOT_USER as usize).min(s.samples.len().max(32));
     for i in 0..n {
@@ -3255,6 +3333,119 @@ mod tests {
         assert!(c.g > c.r && c.g > 100, "{c:?}");
     }
 
+    /// Alleen een deel van het liedje: het begint en eindigt daar, ook op het Podium.
+    #[test]
+    fn only_the_chosen_part_plays() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let (from, to) = {
+            let m = &mut g.song.as_mut().unwrap().map;
+            let part = (m.slices[4].start, m.slices[8].end);
+            m.part = Some(part);
+            part
+        };
+        g.set_stage(true);
+        assert_eq!((g.cursor, g.song_time(0.0)), (4, from));
+        let mut now = 10.0;
+        for round in 0..2 {
+            for i in 4..=8 {
+                assert_eq!(g.cursor, i, "ronde {round}");
+                let pad = next_pad(&g);
+                press(&mut g, pad, now);
+                g.update(now);
+                let (a, b) = g.song.as_ref().unwrap().map.span(i);
+                assert!((g.song_time(now) - a).abs() < 1e-9);
+                now += b - a;
+            }
+            assert!((g.song_time(now) - to).abs() < 1e-6);
+            assert_eq!((g.cursor, g.running), (4, false));
+            now += 3.0;
+        }
+        // Een pad die buiten het deel nog een stukje heeft, speelt toch een stukje in het deel.
+        g.reset();
+        for p in Pad::all_grid() {
+            g.reset();
+            press(&mut g, p, now);
+            assert!(g.last_slice.is_none_or(|(i, _)| (4..=8).contains(&i)));
+            now += 1.0;
+        }
+    }
+
+    /// Alleen drums, verder geen pads: de eerste klap start het deel, en na afloop kan het opnieuw.
+    #[test]
+    fn a_drum_starts_a_cover_without_other_pads() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let drum = Pad::grid(7, 7);
+        let (from, to) = {
+            let m = &mut g.song.as_mut().unwrap().map;
+            for x in &mut m.groups {
+                x.page = crate::song::map::UNPLACED;
+            }
+            m.kit = Some(Kit { zone: Zone::Free, pads: vec![KitPad { pad: drum, ..Default::default() }], ..Default::default() });
+            let part = (m.slices[3].start, m.slices[6].end);
+            m.part = Some(part);
+            part
+        };
+        g.set_stage(true);
+        g.update(1.0);
+        assert!(!g.running, "wacht op de eerste klap");
+        for start in [2.0, 2.0 + (to - from) + 1.0] {
+            press(&mut g, drum, start);
+            assert!((g.song_time(start) - from).abs() < 1e-9);
+            let mut now = start;
+            while now < start + (to - from) - 0.05 {
+                now += 0.01;
+                g.update(now);
+                if ((now - start) * 100.0) as i64 % 40 == 0 {
+                    press(&mut g, drum, now);
+                }
+                assert!((g.song_time(now) - (from + now - start)).abs() < 0.06, "{now}");
+            }
+            g.update(start + (to - from) + 0.5);
+            assert!(!g.running);
+        }
+    }
+
+    /// PadPlay speelt de drums op het Podium elke ronde mee, ook in het laatste stukje.
+    #[test]
+    fn own_drums_play_along_every_round() {
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let want = {
+            let s = g.song.as_mut().unwrap();
+            let kit = Kit {
+                zone: Zone::Free,
+                pads: vec![KitPad { pad: s.map.drum_spots(1)[0], ..Default::default() }],
+                hits: (0..200).map(|i| KitHit { time: 0.1 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: Some(0.0) }).collect(),
+                auto_drums: true,
+                ..Default::default()
+            };
+            let (a, b) = (s.map.slices[2].start, s.map.slices[4].end);
+            let n = kit.hits.iter().filter(|h| h.time >= a && h.time < b).count();
+            s.map.kit = Some(kit);
+            s.map.part = Some((a, b));
+            n
+        };
+        g.set_stage(true);
+        let mut now = 5.0;
+        for _ in 0..2 {
+            g.start_session(now);
+            for i in 2..=4 {
+                let pad = next_pad(&g);
+                press(&mut g, pad, now);
+                let len = g.song.as_ref().map(|s| s.map.slices[i].duration()).unwrap();
+                let end = now + len;
+                while now < end - 0.004 {
+                    g.update(now);
+                    now += 0.008;
+                }
+                now = end;
+                g.update(now);
+            }
+            let before = g.kit_judged.iter().filter(|j| **j).count();
+            assert!(before >= want, "{before} van {want}");
+            now += 2.0;
+        }
+    }
+
     #[test]
     fn kit_pads_play_and_guide() {
         let mut g = game(Mode::Song, Difficulty::Normal);
@@ -3263,7 +3454,7 @@ mod tests {
             let kit = Kit {
                 zone: Zone::BottomLeft,
                 pads: vec![KitPad { pad: Pad::grid(0, 7), ..Default::default() }],
-                hits: (0..20).map(|i| KitHit { time: 0.5 + i as f64 * 0.5, pad: 0, strength: 0.8 }).collect(),
+                hits: (0..20).map(|i| KitHit { time: 0.5 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: None }).collect(),
                 ..Default::default()
             };
             s.map = crate::song::map::generate_with(&s.analysis, Difficulty::Normal, crate::song::LayoutStyle::Patterns, Some(kit));

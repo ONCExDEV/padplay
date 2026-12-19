@@ -60,7 +60,16 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - **Klinkt** (Indeling, bij een stukje met meer pads): *Meteen* = het geluid komt bij de eerste pad, de andere pads geven alleen hun licht (er valt nooit iets stil); *Als alle pads gedrukt zijn* = pas als je ze allemaal binnen 0,3 s gedrukt hebt. Geldt voor de hele cover; standaard Meteen.
 - **Laag**: één lichteffect van een pad; een pad kan meerdere lagen hebben.
 
+## Drums zelf spelen (Studio › Drums)
+- Zonder drums: een kaart om Kick, Snare en Hi-hat te kiezen (**Klaarzetten**), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
+- Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
+- Een gekozen deel herhaalt. Bij de overgang worden de slagen van die ronde bewaard; alleen de drums die je in die ronde speelde, worden vervangen.
+- **Deel van het liedje** (`SongMap::part`): keuze rechtsboven in de Studio, geldt ook op het Podium en in een video.
+- De drums die je niet speelt, worden op de achtergrond bij het liedje gemengd (`App::rest_tick`).
+
 ## Andere hand opnemen (Studio › Opnemen)
+- **Start bij eerste pad**: het liedje wacht, de pads van de eerste hand op dat moment knipperen, en je eerste druk start het. Klik op de golfvorm = ergens anders beginnen (`Recording::wait_at`).
+- Drumpads die je erbij speelt, staan na het stoppen in de cover.
 - Knop **Andere hand opnemen**: bij een bestaande cover, en bij het nakijken van een opname. Het liedje begint opnieuw; de pads van de eerste hand lichten op en de pagina's wisselen vanzelf mee.
 - Wat dichter dan **Samen binnen** (0,05–0,30 s, standaard 0,15) bij een moment van de eerste hand komt, hoort daarbij en krijgt de tijd van de eerste hand. De rest wordt een eigen moment. Elk moment krijgt hooguit één druk van die hand: de dichtstbijzijnde. Er wordt met de echte tijden vergeleken, niet met de afgeronde.
 - Nakijken: elke hand heeft een eigen rij in de tijdlijn, een groene streep = samen. Scrollen verschuift, Ctrl+scrollen zoomt. Zelf samengevoegd of losgemaakt blijft zo als je de schuif verzet.

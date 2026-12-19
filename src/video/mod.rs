@@ -165,10 +165,12 @@ struct Performed {
 
 impl Performed {
     fn new(song: LoadedSong, from: f64) -> Self {
-        let next = song.map.slices.iter().position(|s| s.start >= from - 0.02).unwrap_or(song.map.slices.len());
+        // Ook een stukje waar het begin van het gekozen deel middenin valt.
+        let next = (0..song.map.slices.len()).find(|&i| song.map.span(i).0 >= from - 0.02).unwrap_or(song.map.slices.len());
         let mut game = Game::new(None);
         game.set_song(song);
         game.set_stage(true);
+        game.autoplay = true;
         game.cursor = next;
         Self { game, from, next, held: Vec::new(), level: 0.0 }
     }
@@ -179,7 +181,7 @@ impl Picture for Performed {
         let song_t = self.from + t;
         let mut press = Vec::new();
         if let Some(song) = &self.game.song {
-            while let Some(s) = song.map.slices.get(self.next).filter(|s| s.start <= song_t) {
+            while let Some(s) = song.map.slices.get(self.next).filter(|_| song.map.span(self.next).0 <= song_t) {
                 for g in s.groups() {
                     if let Some(g) = song.map.groups.get(g).filter(|g| g.placed()) {
                         press.push((g.page, g.pad));
@@ -224,11 +226,16 @@ fn make(wish: &Wish, path: &Path, tell: &mut dyn FnMut(f32) -> bool) -> anyhow::
             (Box::new(Recorded { take: t.clone(), k: 0 }), s, t.secs)
         }
         What::Cover(song, from, to) => {
-            let mut s = cut(&song.buffer, song.rate, *from, *to);
+            let shown = Performed::new((**song).clone(), *from);
+            // Speel je de drums zelf, dan hoor je die ook in de video.
+            let mut s = match shown.game.cover_sound(*from, *to) {
+                Some(x) => pcm(&if song.rate == RATE { x } else { resample_stereo(&x, song.rate, RATE) }),
+                None => cut(&song.buffer, song.rate, *from, *to),
+            };
             if *to < song.analysis.duration - 0.5 {
                 fade(&mut s);
             }
-            (Box::new(Performed::new((**song).clone(), *from)), s, (to - from).max(0.0))
+            (Box::new(shown), s, (to - from).max(0.0))
         }
     };
     anyhow::ensure!(secs > 0.2, "er is nog niets om te bewaren");
