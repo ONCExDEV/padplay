@@ -53,7 +53,7 @@ impl SettingsPage {
             SettingsPage::Keys => "Sneltoetsen",
             SettingsPage::Extras => "Onderdelen",
             SettingsPage::Backup => "Back-up",
-            SettingsPage::Data => "Gegevens",
+            SettingsPage::Data => "Opslag",
         }
     }
 
@@ -229,7 +229,7 @@ impl App {
                 SettingsPage::Keys => shortcuts(ui, self.cfg.play_tab),
                 SettingsPage::Extras => self.extras_settings(ui),
                 SettingsPage::Backup => self.backup_settings(ui),
-                SettingsPage::Data => self.data_settings(ui),
+                SettingsPage::Data => self.storage_settings(ui),
             }
         });
     }
@@ -672,38 +672,5 @@ impl App {
         group(ui, "Onderdelen", |ui| {
             switch(ui, "Spelen", "Het onderdeel met speelmodi, scores en aanwijzingen in de bovenbalk tonen", &mut self.cfg.play_tab);
         });
-    }
-
-    fn data_settings(&mut self, ui: &mut egui::Ui) {
-        group(ui, "Bibliotheek", |ui| {
-            row(ui, "Liedjes", "", |ui| {
-                ui.label(theme::dim(format!("{}", self.library.tracks.len())));
-            });
-        });
-        let dir = crate::util::data_dir();
-        let mut clear = false;
-        group(ui, "Opslag", |ui| {
-            row(ui, "Gegevensmap", &dir.to_string_lossy(), |ui| {
-                if theme::button(ui, icon::FOLDER, "Openen").clicked() {
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                }
-            });
-            row(ui, "Analyse-cache", "Alles wordt opnieuw geanalyseerd; je covers en aanpassingen blijven", |ui| {
-                if theme::button(ui, icon::DELETE, "Wissen").clicked() {
-                    clear = true;
-                }
-            });
-            row(ui, "Versie", "", |ui| {
-                ui.label(theme::dim(format!("PadPlay {}", env!("CARGO_PKG_VERSION"))));
-            });
-        });
-        if clear {
-            let _ = std::fs::remove_dir_all(crate::util::sub_dir("analysis"));
-            for t in self.library.tracks.iter_mut() {
-                t.bpm = None;
-            }
-            self.library.save();
-            self.toast_good("Analyse-cache gewist");
-        }
     }
 }

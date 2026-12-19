@@ -983,7 +983,6 @@ pub fn add_button(ui: &mut egui::Ui, tooltip: &str, size: f32) -> egui::Response
     resp.on_hover_text(tooltip)
 }
 
-/// Gesegmenteerde keuze als pillen in een rond vlak. Geeft de gekozen index terug als die verandert.
 /// Past `width` niet meer op deze regel, ga dan naar de volgende (alleen in een rij die afbreekt).
 pub fn room_for(ui: &mut egui::Ui, width: f32) {
     if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width && ui.cursor().left() > ui.max_rect().left() + 1.0 {
@@ -991,6 +990,7 @@ pub fn room_for(ui: &mut egui::Ui, width: f32) {
     }
 }
 
+/// Gesegmenteerde keuze als pillen in een rond vlak. Geeft de gekozen index terug als die verandert.
 pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips: &[&str]) -> Option<usize> {
     let mut out = None;
     // In een smalle kolom schuiven de keuzes dichter op elkaar, zodat er geen buiten beeld valt.

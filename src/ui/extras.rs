@@ -237,7 +237,12 @@ impl App {
         if !songs.is_empty() {
             let size: u64 = songs.iter().map(|k| parts::size(k)).sum();
             ui.add_space(4.0);
-            ui.label(theme::small_label(format!("{} gesplitst · {}", if songs.len() == 1 { "1 liedje".into() } else { format!("{} liedjes", songs.len()) }, download::fmt_size(size))));
+            ui.horizontal(|ui| {
+                ui.label(theme::small_label(format!("{} gesplitst · {}", if songs.len() == 1 { "1 liedje".into() } else { format!("{} liedjes", songs.len()) }, download::fmt_size(size))));
+                if theme::button(ui, icon::FOLDER, "Bekijken en opruimen").clicked() {
+                    self.settings_page = super::settings::SettingsPage::Data;
+                }
+            });
         }
         ui.allocate_space(Vec2::new(0.0, 4.0));
     }

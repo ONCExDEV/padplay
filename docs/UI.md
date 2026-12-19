@@ -60,6 +60,10 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - **Klinkt** (Indeling, bij een stukje met meer pads): *Meteen* = het geluid komt bij de eerste pad, de andere pads geven alleen hun licht (er valt nooit iets stil); *Als alle pads gedrukt zijn* = pas als je ze allemaal binnen 0,3 s gedrukt hebt. Geldt voor de hele cover; standaard Meteen.
 - **Laag**: één lichteffect van een pad; een pad kan meerdere lagen hebben.
 
+## Opslag (Instellingen › Opslag)
+- Gesplitste liedjes en projecten met naam en grootte (`src/ui/storage.rs`), met per regel een weghaalknop. Worden losse sporen nog gebruikt door een cover, een samplebord of de Looper, dan staat dat eronder en komt er eerst een vraag.
+- De lijst wordt op de achtergrond gemaakt bij het openen en na elke verandering.
+
 ## Drums zelf spelen (Studio › Drums)
 - Zonder drums: een kaart om Kick, Snare en Hi-hat te kiezen (**Klaarzetten**), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
 - Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.

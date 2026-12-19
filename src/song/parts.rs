@@ -83,6 +83,30 @@ pub fn size(key: &str) -> u64 {
     Part::ALL.iter().filter_map(|p| std::fs::metadata(dir(key).join(p.file())).ok()).map(|m| m.len()).sum()
 }
 
+/// De losse sporen van een liedje weghalen. Zonder `info.json` telt het meteen niet meer als gesplitst.
+pub fn remove(key: &str) -> anyhow::Result<()> {
+    remove_at(&root(), key)
+}
+
+fn remove_at(root: &Path, key: &str) -> anyhow::Result<()> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(anyhow!("ongeldig liedje"));
+    }
+    let d = root.join(key);
+    if !d.is_dir() {
+        return Ok(());
+    }
+    // Eerst de grote bestanden: lukt dat niet, dan blijft het liedje in de lijst staan.
+    for p in Part::ALL {
+        match std::fs::remove_file(d.join(p.file())) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    std::fs::remove_dir_all(d)?;
+    Ok(())
+}
+
 /// Golfvorm voor op het scherm: de piek per stukje.
 pub fn wave(stereo: &[f32], rate: u32) -> Vec<f32> {
     let step = ((f64::from(rate) / WAVE_RATE) as usize).max(1) * 2;
@@ -154,6 +178,22 @@ pub fn write_flac(path: &Path, rate: u32, stereo: &[f32]) -> anyhow::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_touches_only_that_song() {
+        let d = tempfile::tempdir().unwrap();
+        for k in ["ab12", "cd34"] {
+            std::fs::create_dir_all(d.path().join(k)).unwrap();
+            std::fs::write(d.path().join(k).join("drums.flac"), b"x").unwrap();
+            std::fs::write(d.path().join(k).join("info.json"), b"{}").unwrap();
+        }
+        for bad in ["", "..", "../ab12", "."] {
+            assert!(remove_at(d.path(), bad).is_err());
+        }
+        remove_at(d.path(), "ab12").unwrap();
+        remove_at(d.path(), "ab12").unwrap();
+        assert!(!d.path().join("ab12").exists() && d.path().join("cd34/info.json").is_file());
+    }
 
     #[test]
     fn flac_comes_back_the_same() {

@@ -953,8 +953,15 @@ impl App {
         }
     }
 
+    /// Vanuit een ander scherm: de lijst kan nog niet (of niet meer goed) geladen zijn.
+    pub(super) fn ask_delete_project(&mut self, id: Option<String>) {
+        self.projects.list = None;
+        self.load_projects();
+        self.projects.confirm_delete = id;
+    }
+
     /// Eén project verwijderen: eerst vragen, want dit is niet terug te draaien.
-    fn confirm_delete_project(&mut self, ctx: &egui::Context) {
+    pub(super) fn confirm_delete_project(&mut self, ctx: &egui::Context) {
         let Some(id) = self.projects.confirm_delete.clone() else { return };
         let title = self.projects.list().iter().find(|s| s.id == id).map(|s| s.meta.title.clone()).unwrap_or_default();
         let (mut yes, mut no) = (false, false);

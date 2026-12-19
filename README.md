@@ -528,7 +528,8 @@ One category at a time, short rows with a switch or a choice; hover a label for 
 - **Geluid** (*Sound*): output device, volume and test sound.
 - **Weergave** (*Appearance*): theme — **Systeem** (follows Windows), **Licht** (light) or **Donker** (dark) —, album covers, and the switch for the Play tab.
 - **Sneltoetsen** (*Shortcuts*): every keyboard shortcut at a glance.
-- **Gegevens** (*Data*): data folder, clear the analysis cache.
+- **Opslag** (*Storage*): every split song and project by name, with its size and a button to remove it. Songs and covers
+  stay; splitting again is always possible. Also the data folder and clearing the analysis.
 
 ## Tips
 

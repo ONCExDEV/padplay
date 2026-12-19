@@ -29,6 +29,7 @@ mod samples;
 mod settings;
 mod shell;
 mod stage;
+mod storage;
 mod studio;
 mod take;
 pub mod theme;
@@ -197,6 +198,7 @@ pub struct App {
     stage: stage::StageState,
     /// Optionele downloads en het splitsen van liedjes.
     extras: extras::Extras,
+    storage: storage::Storage,
     deck: deck::Deck,
     samples: samples::SamplesState,
     looper: looper::LooperState,
@@ -304,6 +306,7 @@ impl App {
             projects: projects::ProjectsState::default(),
             stage: Default::default(),
             extras: Default::default(),
+            storage: Default::default(),
             deck: Default::default(),
             samples: Default::default(),
             looper: Default::default(),
