@@ -6,9 +6,8 @@
 cargo test
 ```
 
-Stand bij overdracht op 2026-12-05: 204 geslaagd, 0 mislukt, 3 genegeerd.
-Na omzetversie 17: 214 geslaagd, 0 mislukt, 3 genegeerd. Twee genegeerde tests hebben de lokale
-projecten nodig, één is een hulpje voor Resonator-tabellen. Onder meer:
+Stand bij 0.5.0: 538 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
+map voor de uitvoer nodig). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
 - `ableton::tests::fixed_velocity_on_tutorial_sets_guide_color` – regressie voor Dash.
@@ -55,6 +54,16 @@ projecten nodig, één is een hulpje voor Resonator-tabellen. Onder meer:
   het Lightweight-bestand, verschillende lichtgroepen, hergebruik en afwijzing van een onbekende groep.
 - `runtime::tests::grouped_light_clips_clear_their_predecessor_across_pages` controleert
   zichtbare kleuren en het annuleren van geplande events binnen dezelfde groep.
+
+## Schermen
+
+`cargo run --features tour` met `PADPLAY_TOUR_DIR=<map>` leest opdrachten uit `cmd.txt` (klikken, toetsen, pads,
+schermafdrukken). Gebruik daarbij `PADPLAY_DATA_DIR` (eigen gegevens), `PADPLAY_NO_MIDI=1` (laat de echte Launchpad
+met rust) en `PADPLAY_SAVE_DIR` (geen vensters van Windows).
+
+## Video
+
+`PADPLAY_VIDEO_OUT=<map> cargo test video_samples -- --ignored` maakt van elke vorm een voorbeeld.
 
 ## Batch-diagnose van projecten
 

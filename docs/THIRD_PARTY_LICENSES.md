@@ -14,6 +14,9 @@
 | rusqlite (met gebundelde SQLite, publiek domein) | MIT |
 | rustysynth | MIT |
 | zip | MIT |
+| ort (verbinding met ONNX Runtime) | MIT of Apache-2.0 |
+| flacenc | Apache-2.0 |
+| windows | MIT of Apache-2.0 |
 | embed-resource (build) | MIT |
 
 Controleer bij een release de volledige afhankelijkheidsboom met een hulpmiddel als `cargo about`
@@ -21,8 +24,15 @@ of `cargo deny`; dat is nog niet gedaan.
 
 ## Data
 
-- GeneralUser GS SoundFont (S. Christian Collins) – alleen gebruikt door het gearchiveerde
-  Beat/Piano-deel; het bestand zelf wordt niet meegecommit (`*.sf2` staat in `.gitignore`).
+Deze onderdelen zitten niet in PadPlay. Je kunt ze in de app downloaden (Instellingen › Onderdelen); elk
+bestand wordt met een vaste SHA-256 gecontroleerd (`src/download.rs`).
+
+- Demucs (htdemucs) als ONNX-model, om liedjes te splitsen – MIT.
+- ONNX Runtime – MIT.
+- GeneralUser GS SoundFont – eigen licentie: vrij te gebruiken, ook voor muziek die je verkoopt.
+
+Video's worden gemaakt met Media Foundation, een onderdeel van Windows.
+
 - Geen samples of projecten van derden in de repository.
 
 ## Externe repositories

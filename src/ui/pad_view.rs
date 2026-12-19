@@ -25,6 +25,8 @@ pub struct PadOptions<'a> {
     pub selected: &'a [Pad],
     /// Tekst in de pads (editor: nummer van het stukje).
     pub pad_text: Option<&'a dyn Fn(Pad) -> Option<String>>,
+    /// Naam onderin de pad, afgekapt als hij niet past.
+    pub pad_name: Option<&'a dyn Fn(Pad) -> Option<String>>,
     /// Pad waar iets op losgelaten kan worden (slepen van een preset).
     pub drop_target: Option<Pad>,
     /// Podium: zwarte behuizing, rustige opdruk en felle, verzadigde kleuren met een gloed.
@@ -201,6 +203,11 @@ impl Layout {
     }
 }
 
+/// Midden van een pad als de Launchpad in `rect` getekend is.
+pub fn pad_center(rect: Rect, pad: Pad) -> Pos2 {
+    Layout::new(rect).cell_rect(pad).center()
+}
+
 fn all_pads() -> impl Iterator<Item = Pad> {
     let grid = Pad::all_grid();
     let top = (0..8u8).map(Pad::top);
@@ -249,6 +256,15 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
         {
             let text_col = if !c.is_off() && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
             painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::monospace(cell * 0.24), text_col);
+        }
+        if cell > 30.0
+            && let Some(f) = opts.pad_name
+            && let Some(t) = f(pad)
+        {
+            let font = FontId::proportional((cell * 0.19).clamp(8.5, 12.0));
+            let col = if !c.is_off() && c.max_channel() > 140 { Color32::from_black_alpha(200) } else { theme::DEVICE_TEXT };
+            let t = super::library::fit(ui, &t, &font, r.width() - 6.0);
+            painter.text(r.center_bottom() - vec2(0.0, cell * 0.07), Align2::CENTER_BOTTOM, t, font, col);
         }
     }
 

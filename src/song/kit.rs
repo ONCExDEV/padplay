@@ -235,6 +235,34 @@ pub fn guide_hits(hits: &[DrumHit], pads: &[KitPad]) -> Vec<KitHit> {
     hits.iter().filter(|h| h.strength > 0.12 && h.kind != DrumKind::Perc).filter_map(|h| Some(KitHit { time: h.time, pad: lookup[h.kind.index()]?, strength: h.strength })).collect()
 }
 
+/// Alle pads van de kit een klap uit het liedje zelf geven. Pads van dezelfde soort krijgen elk een
+/// andere klap. Komt een soort niet voor, dan houdt die pad zijn klank. Geeft hoeveel er lukten.
+pub fn sounds_from_song(kit: &mut Kit, hits: &[DrumHit], duration: f64) -> usize {
+    let mut n = 0;
+    for kind in DrumKind::ALL {
+        let best = crate::analysis::stems::best_hits(hits, kind, 8);
+        if best.is_empty() {
+            continue;
+        }
+        for (i, p) in kit.pads.iter_mut().filter(|p| p.kind == kind).enumerate() {
+            let (start, end) = crate::samples::hit_range(hits, &best[i % best.len()], duration);
+            p.source = KitSource::Stem { start, end };
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Terug naar de ingebouwde klanken.
+pub fn built_in_sounds(kit: &mut Kit) {
+    let fresh = build_kit(&[], kit.zone);
+    for (i, p) in kit.pads.iter_mut().enumerate() {
+        if matches!(p.source, KitSource::Stem { .. }) {
+            p.source = fresh.pads.get(i).filter(|f| f.kind == p.kind).map_or_else(|| KitSource::synth(main_sound(p.kind)), |f| f.source.clone());
+        }
+    }
+}
+
 /// Het schoonste voorbeeld van een soort klap in het (gescheiden) drumdeel: hard, en met zoveel
 /// mogelijk ruimte tot de volgende klap. Geeft (begin, eind) in seconden.
 pub fn song_sample(hits: &[DrumHit], kind: DrumKind, duration: f64) -> Option<(f64, f64)> {
@@ -252,6 +280,24 @@ mod tests {
 
     fn hit(time: f64, kind: DrumKind, centroid: f32) -> DrumHit {
         DrumHit { time, kind, strength: 0.8, centroid }
+    }
+
+    #[test]
+    fn a_kit_can_take_its_sounds_from_the_song_and_go_back() {
+        let hits: Vec<DrumHit> = (0..16).map(|i| hit(f64::from(i) * 0.5, if i % 2 == 0 { DrumKind::Kick } else { DrumKind::Snare }, 100.0)).collect();
+        let mut kit = build_kit(&[], Zone::default());
+        let before = kit.clone();
+        let want = kit.pads.iter().filter(|p| matches!(p.kind, DrumKind::Kick | DrumKind::Snare)).count();
+        assert!(want >= 2);
+        assert_eq!(sounds_from_song(&mut kit, &hits, 8.0), want);
+        for p in &kit.pads {
+            match p.source {
+                KitSource::Stem { start, end } => assert!(end > start && end <= 8.0),
+                _ => assert!(!matches!(p.kind, DrumKind::Kick | DrumKind::Snare)),
+            }
+        }
+        built_in_sounds(&mut kit);
+        assert_eq!(kit.pads, before.pads);
     }
 
     #[test]

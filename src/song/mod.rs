@@ -5,6 +5,7 @@ pub mod library;
 pub mod map;
 pub mod moved;
 pub mod names;
+pub mod parts;
 pub mod versions;
 
 pub use library::{Library, ScanProgress, Track, Watcher};

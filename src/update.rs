@@ -11,7 +11,7 @@
 use anyhow::{Context, bail};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Publieke repo met de broncode en de releases.
 pub const REPO: &str = "ONCExDEV/padplay";
@@ -89,7 +89,7 @@ fn curl() -> PathBuf {
     root.join("System32").join("curl.exe")
 }
 
-fn run_curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
+fn command(args: &[&str]) -> Command {
     let mut cmd = Command::new(curl());
     // Een algemene naam: GitHub vraagt een User-Agent, er gaat geen persoonlijke informatie mee.
     cmd.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--user-agent", "PadPlay-updater"]).args(args);
@@ -99,7 +99,20 @@ fn run_curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().context("curl.exe van Windows niet gevonden")?;
+    cmd
+}
+
+/// Een groot bestand ophalen naar `dest`, zonder erop te wachten (voor `download.rs`). Groter dan
+/// `size` wordt het nooit.
+pub fn curl_download(url: &str, dest: &Path, size: u64) -> anyhow::Result<std::process::Child> {
+    let (target, max) = (dest.to_string_lossy().into_owned(), size.to_string());
+    let mut cmd = command(&["--retry", "2", "--speed-limit", "1000", "--speed-time", "60", "--max-filesize", &max, "--output", &target, url]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.spawn().context("curl.exe van Windows niet gevonden")
+}
+
+fn run_curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
+    let out = command(args).output().context("curl.exe van Windows niet gevonden")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("{}", err.trim().lines().last().unwrap_or("download mislukt"));

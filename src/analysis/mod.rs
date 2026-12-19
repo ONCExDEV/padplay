@@ -2,7 +2,9 @@
 // Signaalbewerking leest het duidelijkst met indexlussen over banden en frames.
 #![allow(clippy::needless_range_loop)]
 
+pub mod demucs;
 pub mod dsp;
+pub mod key;
 pub mod sections;
 pub mod stems;
 pub mod tempo;
@@ -28,7 +30,7 @@ pub struct Section {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Analysis {
     pub version: u32,
     pub duration: f64,

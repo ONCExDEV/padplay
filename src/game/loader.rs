@@ -7,6 +7,7 @@ use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
 use crate::song::kit::KitSource;
+use crate::song::parts::{self, Part};
 use crate::song::{Difficulty, LayoutStyle, SongMap, Track, map};
 use crate::util;
 use std::path::Path;
@@ -53,15 +54,40 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
     track.duration = analysis.duration;
     // Scheiden (traag) alleen als de melodie zonder drums moet of een pad uit het drumdeel speelt.
-    let stems = map.kit.as_ref().is_some_and(|k| k.needs_stems()).then(|| compute_stems(&samples, rate));
+    let stems = map.kit.as_ref().is_some_and(|k| k.needs_stems()).then(|| compute_stems(&key, &samples, rate));
     let kit_samples = load_kit_samples(&map, rate);
     Ok(LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems, samples: kit_samples })
 }
 
-/// Melodie en drums scheiden (een paar seconden werk).
-pub fn compute_stems(buffer: &[f32], rate: u32) -> Stems {
+/// Een liedje met een bepaalde cover erop, ook als er nu een andere aan staat.
+pub fn load_cover(track: &Track, rate: u32, difficulty: Difficulty, style: LayoutStyle, version: usize) -> anyhow::Result<LoadedSong> {
+    let mut s = load_song(track, rate, difficulty, style)?;
+    let versions = crate::song::Versions::load(&s.key);
+    let mut map = versions.list.get(version).map(|v| v.map.clone()).ok_or_else(|| anyhow::anyhow!("deze cover bestaat niet meer"))?;
+    let _ = map.sanitize();
+    s.map = map;
+    Ok(s)
+}
+
+/// Melodie en drums apart. Is het liedje met AI gesplitst, dan komen die sporen van schijf; anders
+/// worden ze hier ter plekke gescheiden (een paar seconden werk, minder schoon).
+pub fn compute_stems(key: &str, buffer: &[f32], rate: u32) -> Stems {
+    if let Some(s) = split_stems(key, buffer, rate) {
+        return s;
+    }
     let sep = stems::separate(buffer, rate);
     Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits }
+}
+
+fn split_stems(key: &str, buffer: &[f32], rate: u32) -> Option<Stems> {
+    let info = parts::info(key).filter(|_| parts::exists(key))?;
+    let drums = parts::load(key, Part::Drums, rate).ok()?;
+    // Melodie = het liedje min de drums: zo mist er niets en klinkt alles samen als het origineel.
+    if drums.len().abs_diff(buffer.len()) > rate as usize {
+        return None;
+    }
+    let melody = buffer.iter().enumerate().map(|(i, x)| x - drums.get(i).copied().unwrap_or(0.0)).collect();
+    Some(Stems { melody: SongBuffer::new(melody), drums, hits: info.hits })
 }
 
 /// Een eigen geluid inlezen (max. 12 s) op de samplefrequentie van de geluidskaart.

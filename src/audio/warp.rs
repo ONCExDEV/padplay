@@ -98,6 +98,19 @@ pub fn render(input: &[f32], rate: u32, clip: &ClipRender, scale: f64) -> Vec<f3
     out
 }
 
+/// Rekken en/of verschuiven in toonhoogte (halve tonen), los van elkaar. Geeft `clip.length`
+/// seconden op de samplefrequentie van de bron.
+pub fn stretch(input: &[f32], rate: u32, clip: &ClipRender, semitones: f32) -> Vec<f32> {
+    if semitones.abs() < 0.005 {
+        return render(input, rate, clip, 1.0);
+    }
+    let p = 2f64.powf(f64::from(semitones) / 12.0);
+    let long = render(input, rate, clip, p);
+    let n = (clip.length * f64::from(rate)).round() as usize;
+    let reader = Reader::default();
+    (0..n).flat_map(|i| reader.read(&long, i as f64 * p, p)).collect()
+}
+
 fn sample(buf: &[f32], i: isize) -> f32 {
     if i >= 0 && (i as usize) < buf.len() { buf[i as usize] } else { 0.0 }
 }

@@ -4,17 +4,22 @@
 
 mod analysis;
 mod audio;
+mod backup;
 mod config;
 mod device;
+mod download;
 mod game;
 mod lights;
 #[allow(dead_code)] // `ico` gebruikt alleen build.rs
 mod logo;
+mod mix;
 mod project;
+mod samples;
 mod song;
 mod ui;
 mod update;
 mod util;
+mod video;
 
 use eframe::egui;
 
@@ -60,6 +65,7 @@ fn main() {
         return;
     }
     update::cleanup();
+    backup::finish_at_start();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)

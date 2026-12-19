@@ -1,17 +1,22 @@
 # Architectuur
 
 PadPlay is één Rust-programma (edition 2024) voor Windows met een egui/eframe-interface. Er is geen
-server en geen netwerkcode. Ongeveer 29.000 regels Rust in `src/`.
+eigen server. Het netwerk wordt alleen gebruikt om te kijken of er een nieuwe versie is (`update.rs`) en voor
+onderdelen die je zelf kiest te downloaden (`download.rs`), beide via de `curl` van Windows.
 
 ## Modules
 
 | Map | Wat |
 |---|---|
-| `audio/` | Decoderen (symphonia), resampling, de mixer met lage vertraging (`engine.rs`, cpal), ingebouwde drums, effecten, Ableton-Limiter en EQ Eight voor projecten (`mastering.rs`). |
-| `analysis/` | Tempo, tellen, maten, secties en stems van een liedje (eigen DSP, rustfft). |
+| `audio/` | Decoderen (symphonia), resampling, de mixer met lage vertraging (`engine.rs`, cpal), ingebouwde drums, effecten, Ableton-Limiter en EQ Eight voor projecten (`mastering.rs`), de sporenspeler van de Looper (`rack.rs`), instrumenten (`instruments.rs`), live effecten (`perform.rs`) en opnemen via microfoon of line-in (`input.rs`). |
+| `analysis/` | Tempo, tellen, maten, secties, toonsoort en stems van een liedje (eigen DSP, rustfft); splitsen met AI (`demucs.rs`). |
 | `song/` | De muziekbibliotheek (SQLite via rusqlite), het automatisch gemaakte padplan (`map.rs`), versies. |
-| `lights/` | Lichteffecten per pad (`fx.rs`), presets, randlicht van de knoppen boven/rechts en het logo (`edge.rs`). |
+| `lights/` | Lichteffecten per pad (`fx.rs`), presets, randlicht van de knoppen boven/rechts en het logo (`edge.rs`), de automatische lichtshow (`autoshow.rs`). |
 | `game/` | Spelen: invoer van de Launchpad, timing, looper, opname, scores. |
+| `samples/` | Sampleborden: wat er op elke pad staat en hoe een bord vanzelf gevuld wordt. |
+| `mix/` | Looper-sessies: sporen, clips en noten; live loopen (`live.rs`) en uitrekenen naar geluid (`render.rs`). |
+| `video/` | Een optreden als MP4: beeldjes tekenen (`paint.rs`) en coderen met Windows (`encode.rs`). |
+| `backup.rs` | Back-up maken en terugzetten. Terugzetten wisselt de mappen pas bij de volgende start. |
 | `device/` | Launchpad-modellen, MIDI-poorten (midir), het protocol per generatie, kleurpalet. |
 | `project/` | Projecten van anderen importeren en afspelen (Ableton Live Sets met Kaskobi-devices, Apollo, UniPack). |
 | `ui/` | Alle schermen. `pad_view.rs` tekent de virtuele Launchpad. |

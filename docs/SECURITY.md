@@ -32,5 +32,8 @@ zou ontsnappen wordt niet gebruikt.
 ## Overig
 
 - MIDI-bestanden: max. 32 MB en 4 miljoen gebeurtenissen.
-- Er is geen netwerkcode en er worden geen sleutels of tokens opgeslagen.
+- Netwerk: alleen de controle op een nieuwe versie en downloads die je zelf start. Elke download heeft een vaste
+  SHA-256; klopt die niet, dan wordt het bestand weggegooid. Er worden geen sleutels of tokens opgeslagen.
+- Een back-up terugzetten (`src/backup.rs`): alleen ZIP's van PadPlay, geen paden buiten de gegevensmap, en eerst
+  helemaal uitpakken en controleren voor er iets vervangen wordt.
 - Elke importstap draait op een achtergrondthread; de diagnose vangt een paniek op per project.

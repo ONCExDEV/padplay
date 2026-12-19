@@ -15,7 +15,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// De hoofdonderdelen in de bovenbalk. Instellingen zit rechts achter het tandwiel.
-const MAIN_TABS: [(Tab, &str); 6] = [(Tab::Library, "Bibliotheek"), (Tab::Profiles, "Covers"), (Tab::Play, "Spelen"), (Tab::Studio, "Studio"), (Tab::Stage, "Podium"), (Tab::Projects, "Projecten")];
+const MAIN_TABS: [(Tab, &str); 8] = [
+    (Tab::Library, "Bibliotheek"),
+    (Tab::Profiles, "Covers"),
+    (Tab::Play, "Spelen"),
+    (Tab::Studio, "Studio"),
+    (Tab::Samples, "Samples"),
+    (Tab::Looper, "Looper"),
+    (Tab::Stage, "Podium"),
+    (Tab::Projects, "Projecten"),
+];
 
 /// Wat je naar een map of lijst kunt slepen.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +61,12 @@ pub(super) enum Undo {
     ProjectFolder(usize, Folder),
     /// Verwijderde covers: per cover het liedje (bovenste uit de prullenbak terug).
     Covers(Vec<String>),
+    /// Sampleboard (nummer).
+    Board(String),
+    /// Looper-sessie (nummer).
+    Session(String),
+    /// De opname die je niet bewaarde.
+    Video,
 }
 
 /// Standaardbreedte van de browserkolom (zelf te verschuiven tussen MIN en MAX).
@@ -105,6 +120,7 @@ impl App {
                     self.tab = if self.tab == Tab::Settings { Tab::Library } else { Tab::Settings };
                 }
                 self.device_badge(ui, !compact);
+                self.video_badge(ui);
                 vsep(ui);
                 self.volume_control(ui, narrow);
                 // In de Studio (en Spelen) hoort erbij aan welk liedje je werkt.
@@ -250,7 +266,7 @@ impl App {
             Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Play => self.game.song.is_some(),
             Tab::Studio => self.game.song.is_some() && matches!(self.editor.sub, super::editor::StudioTab::Light | super::editor::StudioTab::Arrange),
-            Tab::Projects => true,
+            Tab::Projects | Tab::Samples | Tab::Looper => true,
             Tab::Stage => false,
         }
     }
@@ -265,6 +281,8 @@ impl App {
             Tab::Studio => self.studio_undoable(|a| a.studio_browser(ui)),
             Tab::Settings => self.settings_browser(ui),
             Tab::Projects => self.projects_browser(ui),
+            Tab::Samples => self.samples_browser(ui),
+            Tab::Looper => self.looper_browser(ui),
             Tab::Stage => {}
         }
     }
@@ -450,6 +468,9 @@ impl App {
                 let i = i.min(self.cfg.project_folders.len());
                 self.cfg.project_folders.insert(i, f);
             }
+            Undo::Board(id) => self.samples_restored(&id),
+            Undo::Session(id) => self.looper_restored(&id),
+            Undo::Video => self.video_restore(),
             Undo::Covers(keys) => {
                 for k in keys {
                     self.edit_covers(&k, |v| v.restore(0));

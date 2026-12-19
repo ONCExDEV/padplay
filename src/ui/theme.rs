@@ -989,7 +989,7 @@ pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips:
     let n = options.len().max(1) as f32;
     let font = FontId::new(egui::TextStyle::Button.resolve(ui.style()).size, semibold());
     let text: f32 = options.iter().map(|o| ui.painter().layout_no_wrap(o.to_string(), font.clone(), TEXT()).size().x).sum();
-    let pad = ((ui.available_width() - 6.0 - 2.0 * (n - 1.0) - text) / (2.0 * n)).clamp(3.0, ui.spacing().button_padding.x);
+    let pad = ((ui.available_width() - 6.0 - 2.0 * (n - 1.0) - text) / (2.0 * n)).clamp(3.0, ui.spacing().button_padding.x.max(10.0));
     egui::Frame::new().fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(PILL + 1)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;

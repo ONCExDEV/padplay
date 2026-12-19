@@ -4,7 +4,11 @@ pub mod decode;
 pub mod drums;
 pub mod engine;
 pub mod fx;
+pub mod input;
+pub mod instruments;
 pub mod mastering;
+pub mod perform;
+pub mod rack;
 pub mod resample;
 pub mod warp;
 

@@ -378,6 +378,9 @@ impl Worker {
     }
 
     fn list_ports() -> (Vec<String>, Vec<String>) {
+        if ports::midi_off() {
+            return Default::default();
+        }
         let ins = MidiInput::new("PadPlay scan").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default();
         let outs = MidiOutput::new("PadPlay scan").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default();
         (ins, outs)

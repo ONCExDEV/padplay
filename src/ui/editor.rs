@@ -281,8 +281,17 @@ pub struct EditorState {
     menu_pad: Option<Pad>,
     // ---- Drums ----
     pub kit_sel: Option<usize>,
+    /// Na het splitsen krijgen de drumpads de klanken van het liedje.
+    pub kit_from_song: bool,
     pub drum_pad_state: PadState,
     pub rec_pad_state: PadState,
+}
+
+impl EditorState {
+    /// Is dit het stuk dat als laatste als voorbeeld gestart is?
+    pub(super) fn previewing(&self, from: f64, to: f64) -> bool {
+        self.audio_preview.is_some_and(|(a, b, _)| (a, b) == (from, to))
+    }
 }
 
 impl Default for EditorState {
@@ -334,6 +343,7 @@ impl Default for EditorState {
             grid_hover: None,
             menu_pad: None,
             kit_sel: None,
+            kit_from_song: false,
             drum_pad_state: PadState::default(),
             rec_pad_state: PadState::default(),
         }
@@ -688,6 +698,13 @@ impl History {
     fn own(&mut self, owner: Option<(String, Option<usize>)>) {
         if self.owner != owner {
             *self = Self { owner, ..Self::default() };
+        }
+    }
+
+    /// Hetzelfde werk heet nu anders (de eerste aanpassing maakt een eigen cover): alles blijft.
+    pub(super) fn renamed(&mut self, key: &str, active: Option<usize>) {
+        if let Some(o) = self.owner.as_mut().filter(|o| o.0 == key) {
+            o.1 = active;
         }
     }
 
@@ -1855,6 +1872,10 @@ impl App {
                         undo = true;
                     }
                 });
+                if self.editor.sub == StudioTab::Light {
+                    ui.add_space(6.0);
+                    self.autoshow_button(ui, now);
+                }
             });
         });
         theme::hairline(ui);

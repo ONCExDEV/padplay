@@ -31,6 +31,11 @@ impl Track {
         if self.artist.is_empty() { self.title.clone() } else { format!("{} – {}", self.artist, self.title) }
     }
 
+    /// Sleutel waaronder analyses, covers en losse sporen bewaard worden (zonder het bestand te openen).
+    pub fn key(&self) -> String {
+        crate::util::key_from(&self.path, self.size, self.mtime)
+    }
+
     /// Nog geen artiest bekend (geen tags, geen database, niet zelf benoemd).
     pub fn unnamed(&self) -> bool {
         self.artist.trim().is_empty()

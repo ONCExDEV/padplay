@@ -264,6 +264,21 @@ pub struct Config {
     pub project_favorites: Vec<String>,
     /// Projecten-tab: laatst geopende projecten (nieuwste eerst, max. 6).
     pub recent_projects: Vec<String>,
+    /// Sampleboard dat het laatst open stond.
+    pub last_board: Option<String>,
+    /// Looper-sessie die het laatst open stond.
+    pub last_session: Option<String>,
+    /// Podium: live effecten op de rechterrij.
+    pub stage_fx: bool,
+    /// Video: vorm (0 = staand, 1 = vierkant, 2 = liggend) en of de titel erbij komt.
+    pub video_format: u8,
+    pub video_title: bool,
+    /// Map voor back-ups (`None` = Documenten), of de projecten meegaan en wanneer de laatste was.
+    pub backup_dir: Option<PathBuf>,
+    pub backup_projects: bool,
+    pub last_backup: Option<String>,
+    /// Microfoon of line-in voor de Looper (`None` = standaard van Windows).
+    pub input_device: Option<String>,
     /// Bibliotheek als hoesjesraster (anders een lijst).
     pub library_grid: bool,
     /// Grootte van de hele interface (1 = normaal; kleiner voor laptops, groter voor grote schermen).
@@ -361,6 +376,15 @@ impl Default for Config {
             audio_buffer: None,
             project_favorites: Vec::new(),
             recent_projects: Vec::new(),
+            last_board: None,
+            last_session: None,
+            stage_fx: false,
+            video_format: 0,
+            video_title: true,
+            backup_dir: None,
+            backup_projects: true,
+            last_backup: None,
+            input_device: None,
             library_grid: true,
             ui_scale: 1.0,
             browser_hidden: false,

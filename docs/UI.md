@@ -1,7 +1,7 @@
-# PadPlay-interface (vanaf 0.4)
+# PadPlay-interface (vanaf 0.5)
 
 ## Indeling
-- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
+- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Samples · Looper · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
 - **Spelen** staat uit. Aanzetten: Instellingen › Weergave › Onderdelen (`Config::play_tab`). De code is er nog helemaal.
 - **Afspeelbalk** onderaan (`src/ui/player.rs`) bij Bibliotheek, Covers, Projecten en Instellingen: vorige, speel/pauze, volgende, doorspoelen, en welk liedje het is. Hij staat los van het spel en pauzeert vanzelf in de Studio, op het Podium en in een project.
 - **Launchpad buiten het spelen om**: de rustige animatie, of muziekbalken zolang er een liedje speelt. Nooit de lichten van Spelen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
@@ -24,6 +24,28 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - Op de randknoppen werken alleen pagina's, opnieuw, pauze en stop.
 - **Helderheid** (zonnetje in de balk): 5–150 %, op het scherm en de Launchpad, los van de rest van de app. Shift+pijl omhoog/omlaag = 5 % feller/zwakker. Boven 100 % worden alleen zwakke kleuren feller.
 - De balk bovenaan verschijnt als de muis daar is. Esc = terug, F11 = volledig scherm, spatie of R = opnieuw.
+
+- **Opnemen** in de balk: neemt je spel op (beeld en geluid, hooguit 15 minuten). Nog eens = klaar, dan komt het venster "Als video bewaren". Weggeklikt? Dan staat er "Ongedaan maken".
+- **Live effecten** (schuifjes in de balk, `Config::stage_fx`): de rechterrij is dan echo, galm, opbouw, dof, stotter, hakken, achteruit en platenstop. Vasthouden = aan.
+
+## Samples
+- Links: borden en liedjes. Boven: de golven per deel (drums, bas, zang, rest) met M en S. Onder: de Launchpad met het bord; rechts de gekozen pad.
+- Slepen over een golf = een nieuw stuk. Pad op pad slepen = verplaatsen.
+- Bovenrij van de Launchpad: delen dempen, speel/pauze. Rechterrij: live effecten.
+
+## Looper
+- **Loopen**: kolommen zijn sporen, vakjes zijn loops. **Tijdlijn**: sporen onder elkaar met blokken.
+- Links: sessies, geluid (opnames en borden) en liedjes, te slepen naar de tijdlijn.
+- Launchpad: de bovenrij kiest Loops, Spelen of Effecten.
+- **Twee liedjes mixen** (bij Liedjes, of op een lege tijdlijn): `src/ui/blend.rs`.
+
+## Lichtshow (Studio › Licht)
+Eén knop, met sfeer (Rustig, Levendig, Feest), kleuren en "Randknoppen doen mee". Elke keuze rekent vanaf het begin; alles samen is één stap terug.
+
+## Video en back-up
+- Cover → rechtsklik → **Als video bewaren**. Venster sluiten mag: in de bovenbalk staat dan "Video 43%".
+- Instellingen › **Back-up**: maken met één klik, terugzetten, terugdraaien.
+- Instellingen › **Onderdelen**: optionele downloads.
 
 ## Bewaren
 Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt vanzelf "Cover 1"; elke aanpassing daarna gaat daarin. Ctrl+Shift+S = verder in een kopie. Wordt een muziekbestand verplaatst of opnieuw getagd, dan gaan de covers, het hartje en de plek in afspeellijsten mee (`src/song/moved.rs`).

@@ -21,11 +21,13 @@ pub enum SettingsPage {
     Sound,
     Look,
     Keys,
+    Extras,
+    Backup,
     Data,
 }
 
 impl SettingsPage {
-    pub(super) const ALL: [SettingsPage; 9] = [
+    pub(super) const ALL: [SettingsPage; 11] = [
         SettingsPage::Launchpad,
         SettingsPage::Light,
         SettingsPage::Layout,
@@ -34,6 +36,8 @@ impl SettingsPage {
         SettingsPage::Sound,
         SettingsPage::Look,
         SettingsPage::Keys,
+        SettingsPage::Extras,
+        SettingsPage::Backup,
         SettingsPage::Data,
     ];
 
@@ -47,6 +51,8 @@ impl SettingsPage {
             SettingsPage::Sound => "Geluid",
             SettingsPage::Look => "Weergave",
             SettingsPage::Keys => "Sneltoetsen",
+            SettingsPage::Extras => "Onderdelen",
+            SettingsPage::Backup => "Back-up",
             SettingsPage::Data => "Gegevens",
         }
     }
@@ -66,13 +72,15 @@ impl SettingsPage {
             SettingsPage::Sound => icon::SPEAKER,
             SettingsPage::Look => icon::EYE,
             SettingsPage::Keys => icon::KEYBOARD,
+            SettingsPage::Extras => icon::IMPORT,
+            SettingsPage::Backup => icon::SAVE,
             SettingsPage::Data => icon::FOLDER,
         }
     }
 }
 
 /// Eén rij: label links (uitleg bij aanwijzen), bediening rechts.
-fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
         let r = ui.label(RichText::new(label).size(13.0).color(theme::TEXT().gamma_multiply(0.9)));
@@ -84,7 +92,7 @@ fn row(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&mut egu
 }
 
 /// Rij met een aan/uit-schakelaar.
-fn switch(ui: &mut egui::Ui, label: &str, help: &str, value: &mut bool) {
+pub(super) fn switch(ui: &mut egui::Ui, label: &str, help: &str, value: &mut bool) {
     row(ui, label, help, |ui| {
         theme::toggle(ui, value);
     });
@@ -115,7 +123,7 @@ pub(super) fn guide_color_settings(ui: &mut egui::Ui, colors: &mut GuideColors) 
 }
 
 /// Groep rijen met een klein kopje en een haarlijn, zonder kaart.
-fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(title).size(12.5).family(theme::semibold()).color(theme::TEXT()));
     ui.add_space(2.0);
     theme::hairline(ui);
@@ -219,6 +227,8 @@ impl App {
                 SettingsPage::Sound => self.audio_settings(ui),
                 SettingsPage::Look => self.look_settings(ui),
                 SettingsPage::Keys => shortcuts(ui, self.cfg.play_tab),
+                SettingsPage::Extras => self.extras_settings(ui),
+                SettingsPage::Backup => self.backup_settings(ui),
                 SettingsPage::Data => self.data_settings(ui),
             }
         });
@@ -438,6 +448,10 @@ impl App {
                 let note = a.buffer_note.clone();
                 self.game.set_audio(Some(a));
                 self.player_audio_changed();
+                self.deck.sources.clear();
+                self.samples_reload();
+                self.looper_reload();
+                self.perform_reset();
                 self.audio_error = None;
                 if new_rate != old_rate {
                     self.reload_current();

@@ -1,31 +1,43 @@
 //! De app: zwevende panelen (zijbalk, hoofdvlak, spelerbalk), achtergrondtaken en de koppeling
 //! tussen Launchpad, spel en scherm.
 
+mod autoshow;
+mod backup;
+mod blend;
 mod covers;
+mod deck;
 mod designer;
 mod drawing;
 mod edge_panel;
 mod editor;
+mod extras;
 mod fx_search;
 mod library;
 mod light_timeline;
+mod looper;
+mod looper_view;
+mod notes;
 mod pad_view;
 mod panes;
+mod perform;
 mod play;
 mod player;
 mod profiles;
 mod projects;
+mod samples;
 mod settings;
 mod shell;
 mod stage;
 mod studio;
 mod take;
-mod theme;
+pub mod theme;
+mod timeline;
 mod timing;
 #[cfg(feature = "tour")]
 mod tour;
 mod updater;
 mod versions;
+mod video;
 
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::config::Config;
@@ -51,6 +63,10 @@ pub enum Tab {
     /// Podium: alleen de Launchpad, donker tot je drukt.
     Stage,
     Studio,
+    /// Stukjes uit liedjes op de pads.
+    Samples,
+    /// Loopen en stapelen op een tijdlijn.
+    Looper,
     Projects,
     Settings,
 }
@@ -176,6 +192,15 @@ pub struct App {
     /// Geïmporteerde Launchpad-projecten: bibliotheek, import, speler.
     projects: projects::ProjectsState,
     stage: stage::StageState,
+    /// Optionele downloads en het splitsen van liedjes.
+    extras: extras::Extras,
+    deck: deck::Deck,
+    samples: samples::SamplesState,
+    looper: looper::LooperState,
+    perform: perform::PerformState,
+    autoshow: autoshow::AutoShow,
+    video: video::VideoState,
+    backup: backup::BackupState,
     /// Volume dat het laatst naar de geluidskaart ging (NaN = opnieuw sturen).
     volume_sent: f32,
     brightness_sent: f32,
@@ -274,6 +299,14 @@ impl App {
             pending_profile: None,
             projects: projects::ProjectsState::default(),
             stage: Default::default(),
+            extras: Default::default(),
+            deck: Default::default(),
+            samples: Default::default(),
+            looper: Default::default(),
+            perform: Default::default(),
+            autoshow: Default::default(),
+            video: Default::default(),
+            backup: Default::default(),
             volume_sent: f32::NAN,
             brightness_sent: f32::NAN,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
@@ -338,6 +371,13 @@ impl App {
         before.extend(self.library.tracks.iter().cloned());
         let (moved, gone) = crate::song::moved::compare(&before, tracks);
         self.library.gone = gone;
+        if !moved.is_empty() {
+            crate::samples::follow_moved(&moved);
+            crate::mix::follow_moved(&moved);
+            for m in &moved {
+                self.deck.forget(&m.from);
+            }
+        }
         let data = crate::util::data_dir();
         for m in &moved {
             crate::song::moved::move_data(&data, m);
@@ -352,6 +392,10 @@ impl App {
                     *p = m.to.clone();
                 }
             }
+        }
+        if !moved.is_empty() {
+            self.samples_reload();
+            self.looper_reload();
         }
     }
 
@@ -459,12 +503,22 @@ impl App {
         let (buffer, rate, key) = (s.buffer.clone(), s.rate, s.key.clone());
         let (tx, rx) = bounded(1);
         let ctx = self.ctx.clone();
+        let song_key = key.clone();
+        // Met de AI erbij worden de drums veel schoner; dat duurt ongeveer een minuut.
+        let ai = crate::download::Extra::Split.ready() && !crate::song::parts::exists(&key);
+        let (path, title) = (s.track.path.clone(), s.track.title.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(game::loader::compute_stems(&buffer, rate));
+            if ai {
+                let split = crate::analysis::demucs::split_file(&path, &Default::default()).and_then(|x| crate::song::parts::save(&song_key, &title, &x));
+                if let Err(e) = split {
+                    eprintln!("splitsen: {e:#}");
+                }
+            }
+            let _ = tx.send(game::loader::compute_stems(&song_key, &buffer, rate));
             ctx.request_repaint();
         });
         self.kit_job = Some(KitJob { key, zone, melody_only, rx });
-        self.toast_info("Drums worden uit het liedje gehaald… (een paar seconden)");
+        self.toast_info(format!("Drums worden uit het liedje gehaald… ({})", if ai { "ongeveer een minuut" } else { "een paar seconden" }));
     }
 
     /// Nieuwe kit in `zone` zetten. Een eigen indeling blijft staan (pads in de zone verhuizen);
@@ -645,6 +699,9 @@ impl App {
                         self.game.reset();
                         let m = if melody { " · melodie zonder drums" } else { "" };
                         self.toast_good(format!("Drums uit het liedje gehaald{m} · {n} klappen aangewezen"));
+                        if std::mem::take(&mut self.editor.kit_from_song) {
+                            self.kit_sounds(true);
+                        }
                     }
                 }
             }
@@ -775,10 +832,20 @@ impl App {
         let studio = self.studio_owns_device();
         let game = self.game_owns_device();
         self.projects_tick();
-        for timed in self.device.poll_events() {
+        #[allow(unused_mut)]
+        let mut events = self.device.poll_events();
+        #[cfg(feature = "tour")]
+        events.extend(std::mem::take(&mut self.tour.pads).into_iter().map(|event| crate::device::TimedPadEvent { event, at: Instant::now() }));
+        for timed in events {
             let ev = timed.event;
             // Teken-editor open: pads op de Launchpad tekenen mee.
             if studio && self.drawer_event(ev) {
+                continue;
+            }
+            if self.stage_fx()
+                && let Some(i) = ev.pad.right_index()
+            {
+                self.perform_button(i as usize, ev.pressed);
                 continue;
             }
             if self.project_hw_event(ev) {
@@ -792,6 +859,10 @@ impl App {
                 if ev.pressed {
                     self.timing.handled_press(timed.at);
                 }
+            } else if self.samples_owns_device() {
+                self.samples_event(ev);
+            } else if self.tab == Tab::Looper {
+                self.looper_event(ev, timed.at);
             } else if !studio {
                 self.player_button(ev);
             }
@@ -805,9 +876,18 @@ impl App {
         } else if game {
             let level = self.game.audio.as_ref().map(|a| a.level()).unwrap_or(0.0);
             self.game.render(now, (level * 1.6).min(1.0))
+        } else if self.samples_owns_device() {
+            (self.samples_frame(now), Frame::default())
+        } else if self.tab == Tab::Looper {
+            (self.looper_frame(now), Frame::default())
         } else {
             (self.player_frame(now), Frame::default())
         };
+        let mut scr = scr;
+        if self.stage_fx() {
+            self.perform_column(&mut dev, 8);
+            self.perform_column(&mut scr, 8);
+        }
         if self.tab == Tab::Settings && now < self.test_lights_until {
             test_pattern(&mut dev, now);
         }
@@ -855,6 +935,14 @@ impl App {
             self.finished_at = None;
             self.next_song(1, true);
         }
+        self.extras_tick();
+        self.deck_tick();
+        self.samples_tick();
+        self.looper_tick();
+        self.perform_tick();
+        self.video_tick(now);
+        self.backup_tick();
+        self.autoshow_tick(now);
         self.poll_jobs();
         let pointer_down = self.ctx.input(|i| i.pointer.any_down());
         // Iets aangepast in de Studio zonder eigen cover: dat wordt er vanzelf een. Zo is alles altijd
@@ -926,6 +1014,15 @@ impl App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if dropped.is_empty() {
             return;
+        }
+        // In Samples en de Looper is een geluidsbestand materiaal, geen nieuw liedje.
+        if dropped.iter().any(|p| crate::audio::is_audio_file(p)) {
+            if self.tab == Tab::Samples {
+                return self.samples_add_files(&dropped);
+            }
+            if self.tab == Tab::Looper {
+                return self.looper_add_files(&dropped);
+            }
         }
         // Een cover met liedje (ZIP van PadPlay) openen; die is geen Launchpad-project.
         if let Some(zip) = dropped.iter().find(|p| map::is_cover_zip(p)) {
@@ -1101,6 +1198,8 @@ impl App {
                 Key::ArrowDown if modifiers.command => self.cfg.nudge_volume(-0.05),
                 Key::M if modifiers.command => self.cfg.muted = !self.cfg.muted,
                 _ if self.tab == Tab::Stage => self.stage_key(key, modifiers, now),
+                _ if self.tab == Tab::Samples && self.samples_key(key, modifiers) => {}
+                _ if self.tab == Tab::Looper && self.looper_key(key, modifiers) => {}
                 // Opname nakijken: eigen sneltoetsen (ongedaan maken, weghalen, schuiven, afspelen).
                 _ if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Record && self.take_key(key, modifiers, now) => {}
                 // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
@@ -1232,6 +1331,16 @@ impl App {
     }
 }
 
+/// Vragen waar een bestand heen moet.
+fn ask_save(title: &str, name: &str, kinds: &[(&str, &str)]) -> Option<PathBuf> {
+    // De testversie klikt niet in vensters van Windows.
+    #[cfg(feature = "tour")]
+    if let Ok(dir) = std::env::var("PADPLAY_SAVE_DIR") {
+        return Some(PathBuf::from(dir).join(name));
+    }
+    kinds.iter().fold(rfd::FileDialog::new().set_title(title).set_file_name(name), |d, (label, ext)| d.add_filter(*label, &[ext])).save_file()
+}
+
 /// Bestandsnaam zonder tekens die Windows niet toestaat.
 pub fn safe_file_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
@@ -1289,6 +1398,7 @@ impl eframe::App for App {
                 self.stop_recording(now);
             }
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| self.stage_view(ui));
+            self.video_window(&ctx);
             self.toast_overlay(&ctx);
             self.drop_overlay(&ctx);
             return;
@@ -1369,11 +1479,14 @@ impl eframe::App for App {
                 Tab::Stage => {}
                 Tab::Studio => self.editor_view(ui),
                 Tab::Projects => self.projects_view(ui),
+                Tab::Samples => self.samples_view(ui),
+                Tab::Looper => self.looper_view(ui),
                 Tab::Settings => self.settings_view(ui),
             }
         });
         self.designer_window(&ctx);
         self.drawer_window(&ctx);
+        self.video_window(&ctx);
         self.toast_overlay(&ctx);
         self.drag_overlay(&ctx);
         self.drop_overlay(&ctx);
@@ -1386,6 +1499,8 @@ impl eframe::App for App {
             self.versions.sync_active(&s.map);
             self.versions.save(&s.key);
         }
+        self.samples_close();
+        self.looper_close();
         self.cfg.save();
         self.library.save();
         self.scores.save();

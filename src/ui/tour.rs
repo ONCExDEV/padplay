@@ -18,6 +18,10 @@ pub struct Tour {
     /// Er wordt nog een schermbeeld gemaakt.
     shot: Arc<AtomicBool>,
     busy: bool,
+    /// Wachten tot dit moment (`sleep SECONDEN`, voor alles wat op de klok loopt).
+    until: Option<std::time::Instant>,
+    /// Nagespeelde drukken op de Launchpad.
+    pub pads: Vec<crate::device::PadEvent>,
 }
 
 impl Tour {
@@ -33,6 +37,9 @@ impl Tour {
         raw.events.clear();
         raw.focused = true;
         if self.shot.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.until.is_some_and(|t| std::time::Instant::now() < t) {
             return;
         }
         if self.wait > 0 {
@@ -59,6 +66,7 @@ impl Tour {
         let button = |raw: &mut egui::RawInput, pos: Pos2, button: PointerButton, pressed: bool| raw.events.push(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
         match cmd {
             "size" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(at(0).x, at(0).y))),
+            "sleep" => self.until = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(nums.first().copied().unwrap_or(1.0).clamp(0.0, 30.0))),
             "wait" => self.wait = nums.first().copied().unwrap_or(10.0) as u32,
             "move" => {
                 self.pos = at(0);
@@ -115,6 +123,17 @@ impl Tour {
                         raw.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
                     }
                 }
+            }
+            // lp KOLOM RIJ (van boven, 0..8), of `lp top K` / `lp right K`; `lpup` laat los.
+            "lp" | "lpup" => {
+                let w: Vec<&str> = rest.split_whitespace().collect();
+                let n = |i: usize| w.get(i).and_then(|x| x.parse::<u8>().ok()).unwrap_or(0).min(7);
+                let pad = match w.first() {
+                    Some(&"top") => crate::device::Pad::top(n(1)),
+                    Some(&"right") => crate::device::Pad::right(n(1)),
+                    _ => crate::device::Pad::grid(n(0), n(1)),
+                };
+                self.pads.push(crate::device::PadEvent { pad, pressed: cmd == "lp", velocity: 110 });
             }
             "shot" => {
                 self.shot.store(true, Ordering::Relaxed);

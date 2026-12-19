@@ -4,6 +4,8 @@ PadPlay turns any song into a playable cover for your **Novation Launchpad**, au
 Drop a song in and the app works out the tempo, beats, bars and song sections (intro, verse, chorus…).
 It then cuts the song into pieces, puts them on the pads and adds a matching RGB light show.
 Design your own cover in the Studio, play it on the Podium, or just listen to your music from the player bar.
+There are separate places to **sample** songs, **loop** with your Launchpad and keyboard, and **mix** songs together,
+and you can save a performance as a **video**.
 
 Works with **every Launchpad generation**:
 - Launchpad (MK1), S and Mini
@@ -68,6 +70,67 @@ bar you can drag (time played on the left, time left on the right). It goes on w
 - Moved or re-tagged a music file? Its covers, heart and place in playlists move along.
 - Sort by title, artist, BPM, length or date added; search across title and artist.
 - Built for big libraries (thousands of songs): only the visible rows are drawn.
+
+## Samples
+
+Cut songs up and play the pieces.
+
+- Pick a song and press **Nieuw bord vullen** (*fill a new board*): PadPlay puts its best drum hits, beats, bass, vocals
+  and melody on the pads, sorted and coloured.
+- With the optional AI (see *Optional downloads*) the song is first split into **drums, bass, vocals and the rest**.
+  You see each part as its own wave, with mute and solo. Without the AI everything still works on the whole song.
+- Drag over a wave to cut your own piece, click a pad to change it (start, end, volume, pitch, how it plays), or add a
+  sound file of your own.
+- The top row mutes parts while the song plays on, so you can drum over it yourself.
+- **Naar de Looper** takes the whole board to the Looper.
+
+## Looper
+
+Make your own tracks, live or on a timeline.
+
+- **Loopen**: a grid of loops. Click an empty slot and play; click again and it keeps going, in time.
+  On the Launchpad the pads are the loops, and the top row switches between *Loops*, *Spelen* (play notes or drums) and
+  *Effecten*.
+- **Tijdlijn** (*timeline*): tracks under each other, like a video editor. Drag songs, samples and recordings onto it,
+  cut, copy, stretch, fade and snap to the beat. Songs follow the tempo and key of the session.
+- **Keyboard**: plug in a USB MIDI keyboard (such as a Yamaha PSR) and it plays the chosen track, with the sounds of
+  PadPlay or its own. You can also record through a microphone or line-in.
+- Double-click a loop with notes to change them.
+- **Bewaren als geluid** saves the timeline as WAV or FLAC.
+
+### Mix two songs
+
+In the Looper choose **Twee liedjes mixen**, pick two songs and which part of each you want (for example the music of one
+and the vocals of the other). PadPlay matches tempo and key and lines up the choruses. It warns you when the tempos are
+far apart.
+
+## Live effects
+
+Echo, reverb, build-up, muffle, stutter, chop, reverse and tape stop, on the right-hand buttons of the Launchpad.
+Hold = on, let go = off; the rhythm effects stay in time. On the Podium you switch them on with the sliders button in the bar;
+in Samples and the Looper they are always there.
+
+## Video
+
+- **Record yourself**: on the Podium press **Opnemen**, play, and press it again. Silence at the start and end is cut off.
+- **Any cover**: right-click it → **Als video bewaren**. PadPlay plays it perfectly on time, the whole song or just
+  30 or 60 seconds starting at the chorus.
+- Portrait (TikTok, Reels, Shorts), square or landscape (YouTube), 60 frames per second, with or without a title. You get a normal MP4.
+  It is made in the background, with the video encoder that is part of Windows.
+
+## Backup
+
+Settings → **Back-up** → **Back-up maken**: all your covers, drawings, samples, sessions, projects, playlists and settings in one
+file. Restoring replaces what is there now, and can be undone. Your music files are not in it.
+
+## Optional downloads
+
+PadPlay works without them. Get or remove them in Settings → **Onderdelen**; everything runs on your own computer.
+
+| What | Size | For |
+|---|---|---|
+| AI to split songs (Demucs) | 182 MB | clean drums, bass, vocals and the rest |
+| Instruments and drum kits (GeneralUser GS) | 32 MB | piano, strings, guitar, brass and real drum kits in the Looper |
 
 ## Play modes (off by default)
 
@@ -161,7 +224,8 @@ left/right half (4×8) — on every page. The melody pieces go on the rest of th
 - **Met drums uit het liedje** (*with the drums taken out of the song*) first separates melody and drums
   (harmonic/percussive separation, a few seconds). Then the melody pads play without drums, and the drum pads light up
   right before a kick, snare or hi-hat in the song. You can turn this on later too with **Melodie zonder drums**.
-  Separation without AI is never perfect; see `docs/onderzoek-geluiden-daw.md` for the AI option.
+  With the optional AI the separation is clean; without it, some drums stay in the melody.
+- **Klanken uit het liedje** (*sounds from the song*) gives every drum pad a hit from the song itself.
 - Per drum pad: **Ingebouwd** (pick any sound, **pitch** ±12 semitones, **length** 25–300 %), **Uit het liedje**
   (*from the song*, a hit cut from the drum part) or **Eigen bestand** (*your own file*, wav/mp3/flac). Also a name,
   type, volume, colour and light effect.
@@ -183,7 +247,7 @@ left/right half (4×8) — on every page. The melody pieces go on the rest of th
   piece after piece, instead of repeating one piece.
 - Both options can be switched off in Settings → Spelen.
 
-## Looper (Jam)
+## Loops in Jam
 
 Four loop tracks. Press a loop button: it **records** from the next bar, press again to **play**, again to **mute**.
 Quantise (off, 1/16, 1/8, 1/4), metronome, song tempo. Loops replay both the sound and the light effects.
@@ -229,6 +293,9 @@ Load a song and open **Studio**. Dragging a single song into the window opens it
 Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
 
 ### Licht (*Light*)
+
+- **Lichtshow** (*light show*): one button lights the whole cover to the music. Choose calm, lively or party and a set of
+  colours; you see it right away, and Ctrl+Z takes it back.
 
 - **Pick pads.** Click a pad on the grid to choose it; you hear its piece and see its effect. **Ctrl+click** picks several pads at once. You can also press pads on the real Launchpad.
 - **Padkleur** (*pad colour*): quick colours, recent colours, or any colour you like.

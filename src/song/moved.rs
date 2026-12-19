@@ -73,6 +73,11 @@ pub fn move_data(data: &Path, m: &Moved) {
             let _ = std::fs::rename(&from, &to);
         }
     }
+    // De gesplitste sporen: een map per liedje.
+    let (from, to) = (data.join("sporen").join(&m.old_key), data.join("sporen").join(&m.new_key));
+    if from.is_dir() && !to.exists() {
+        let _ = std::fs::rename(&from, &to);
+    }
     for dir in ["maps", "recordings"] {
         let Ok(rd) = std::fs::read_dir(data.join(dir)) else { continue };
         for e in rd.flatten() {

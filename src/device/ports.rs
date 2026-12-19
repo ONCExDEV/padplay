@@ -7,6 +7,12 @@
 
 use super::model::Model;
 
+/// Alleen voor de ontwikkelaar: een proefrit laat de aangesloten apparaten met rust, zodat iemand
+/// anders er ondertussen gewoon op kan spelen.
+pub fn midi_off() -> bool {
+    cfg!(feature = "tour") && std::env::var_os("PADPLAY_NO_MIDI").is_some()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortChoice {
     pub model: Model,

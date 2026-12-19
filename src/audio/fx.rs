@@ -102,7 +102,7 @@ impl Default for MasterParams {
 
 /// Toestandsvariabel filter (TPT), stabiel bij elke instelling.
 #[derive(Clone, Copy, Default)]
-struct Svf {
+pub(crate) struct Svf {
     ic1: f32,
     ic2: f32,
 }
@@ -110,7 +110,7 @@ struct Svf {
 impl Svf {
     /// (laagdoorlaat, hoogdoorlaat)
     #[inline]
-    fn run(&mut self, x: f32, g: f32, k: f32) -> (f32, f32) {
+    pub fn run(&mut self, x: f32, g: f32, k: f32) -> (f32, f32) {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -123,7 +123,7 @@ impl Svf {
     }
 }
 
-fn coef(freq: f32, rate: u32) -> f32 {
+pub(crate) fn coef(freq: f32, rate: u32) -> f32 {
     let f = freq.clamp(10.0, rate as f32 * 0.45);
     (PI * f / rate as f32).tan()
 }

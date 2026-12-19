@@ -6,6 +6,8 @@
 //! terwijl drums er gewoon doorheen blijven klinken.
 
 use super::fx::{BUS_PIANO, BUS_PROJECT, BUSES, Bus, Delay, MasterParams, Reverb, TrackFx};
+use super::perform::Perform;
+use super::rack::{Launch, Rack, Score};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -46,11 +48,15 @@ pub const GROUP_LISTEN: u8 = 62;
 #[allow(dead_code)]
 pub const GROUP_KEYS: u8 = 128;
 
+/// Samples: 128 + pad. Deelt de nummers met de toetsen; die twee klinken nooit tegelijk.
+pub const GROUP_SAMPLES: u8 = 128;
+
 /// Van wie geplande stemmen zijn (zodat de piano de beat niet stopt en andersom).
 pub const OWNER_BEAT: u8 = 0;
 #[allow(dead_code)]
 pub const OWNER_PIANO: u8 = 1;
 pub const OWNER_PROJECT: u8 = 2;
+pub const OWNER_SAMPLES: u8 = 3;
 pub const GROUP_PROJECT_ARRANGEMENT: u8 = 69;
 /// Groepen 70..=127 zijn voor geïmporteerde projecten (choke per pagina, opnieuw starten per pad);
 /// 128 en hoger zijn van de toetsen (128 + noot).
@@ -134,6 +140,55 @@ enum Cmd {
     Midi([u8; 3]),
     /// Alle noten van de live synthesizer los (en het pedaal omhoog).
     LiveOff,
+    /// De sporenspeler (Looper, Samples).
+    RackScore(Arc<Score>),
+    RackPlay(u64),
+    RackStop,
+    RackLaunch(u8, u64, Option<Launch>),
+    RackClear,
+    /// Een live effect: nummer en hoe sterk (0 = uit).
+    Perform(u8, f32),
+    /// Seconden per tel, voor de effecten die in de maat lopen.
+    PerformBeat(f32),
+    PerformOff,
+    /// Alles wat klinkt ook hierheen sturen (`None` = stoppen).
+    Tap(Option<Tap>),
+}
+
+/// Meeluisteren met de uitvoer, voor een opname. De blokken komen gevuld uit `full` en gaan leeg
+/// terug via `empty`, zodat de audiothread zelf geen geheugen hoeft te vragen.
+pub struct Tap {
+    full: Sender<Vec<f32>>,
+    empty: Receiver<Vec<f32>>,
+    block: Vec<f32>,
+}
+
+/// De kant van de opname: gevulde blokken (stereo) en waar ze leeg naar terug gaan.
+pub struct TapEnd {
+    pub full: Receiver<Vec<f32>>,
+    pub empty: Sender<Vec<f32>>,
+}
+
+const TAP_BLOCK: usize = 2048;
+
+impl Tap {
+    fn push(&mut self, l: f32, r: f32) {
+        self.block.push(l);
+        self.block.push(r);
+        if self.block.len() >= TAP_BLOCK {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        // Is er geen leeg blok, dan loopt de opname ver achter; dan liever een gat dan een hapering.
+        let Ok(mut next) = self.empty.try_recv() else {
+            self.block.clear();
+            return;
+        };
+        next.clear();
+        let _ = self.full.send(std::mem::replace(&mut self.block, next));
+    }
 }
 
 /// Gedeelde toestand die de audio-thread bijwerkt (zonder locks).
@@ -143,10 +198,17 @@ pub struct EngineInfo {
     latency_nanos: AtomicU64,
     level: AtomicU32,
     active: AtomicBool,
+    /// Sporenspeler: plek op de tijdlijn aan het begin van de laatste callback (op `stamp_rack`).
+    rack_pos: AtomicU64,
+    rack_stamp: AtomicU64,
+    rack_playing: AtomicBool,
 }
 
 pub struct AudioEngine {
     cmd: Sender<Cmd>,
+    /// Gebruikte `Score`s komen hier terug, zodat ze niet op de audiothread worden opgeruimd.
+    old_scores: Receiver<Arc<Score>>,
+    old_taps: Receiver<Tap>,
     info: Arc<EngineInfo>,
     started: Instant,
     pub sample_rate: u32,
@@ -242,6 +304,10 @@ pub struct MixCore {
     reverb_on: bool,
     live: Option<Live>,
     project_chain: Option<Box<crate::audio::mastering::BusChain>>,
+    rack: Rack,
+    pub perform: Perform,
+    /// Het laatste frame zonder de volumeknop.
+    unscaled: (f32, f32),
 }
 
 const MAX_VOICES: usize = 96;
@@ -267,6 +333,9 @@ impl MixCore {
             reverb_on: false,
             live: None,
             project_chain: None,
+            rack: Rack::new(rate, click_buffer(rate)),
+            perform: Perform::new(rate),
+            unscaled: (0.0, 0.0),
         }
     }
 
@@ -562,6 +631,11 @@ impl MixCore {
                 rr += y * b.fx.reverb;
             }
         }
+        if !self.rack.idle() {
+            let (a, b) = self.rack.next_frame();
+            l += a;
+            r += b;
+        }
         if self.delay_on {
             let (a, b) = self.delay.process(dl, dr);
             l += a;
@@ -575,6 +649,7 @@ impl MixCore {
             l += a;
             r += b;
         }
+        let (l, r) = self.perform.process(l, r);
         if self.volume_now.is_nan() {
             self.volume_now = self.volume;
         } else if self.volume_now != self.volume {
@@ -582,6 +657,7 @@ impl MixCore {
             let d = self.volume - self.volume_now;
             self.volume_now = if d.abs() < 1e-4 { self.volume } else { self.volume_now + d * (100.0 / self.rate as f32).min(1.0) };
         }
+        self.unscaled = (soft_clip(l * 0.9), soft_clip(r * 0.9));
         (soft_clip(l * self.volume_now), soft_clip(r * self.volume_now))
     }
 
@@ -600,6 +676,9 @@ struct Mixer {
     started: Instant,
     core: MixCore,
     level: f32,
+    trash: Sender<Arc<Score>>,
+    tap: Option<Tap>,
+    old_tap: Sender<Tap>,
 }
 
 impl Mixer {
@@ -624,6 +703,23 @@ impl Mixer {
                 Cmd::LiveSynth(s) => self.core.set_live(s),
                 Cmd::Midi(m) => self.core.midi(m),
                 Cmd::LiveOff => self.core.live_off(),
+                Cmd::RackScore(s) => {
+                    let old = self.core.rack.set_score(s);
+                    let _ = self.trash.send(old);
+                }
+                Cmd::RackPlay(from) => self.core.rack.play(from),
+                Cmd::RackStop => self.core.rack.stop(),
+                Cmd::RackLaunch(lane, at, what) => self.core.rack.launch(lane as usize, at, what),
+                Cmd::RackClear => self.core.rack.clear_loops(),
+                Cmd::Perform(i, a) => self.core.perform.set(i as usize, a),
+                Cmd::PerformBeat(s) => self.core.perform.set_beat(s),
+                Cmd::PerformOff => self.core.perform.off(),
+                Cmd::Tap(t) => {
+                    if let Some(mut old) = std::mem::replace(&mut self.tap, t) {
+                        old.flush();
+                        let _ = self.old_tap.send(old);
+                    }
+                }
             }
         }
     }
@@ -639,6 +735,9 @@ impl Mixer {
             }
             None => self.info.active.store(false, Ordering::Relaxed),
         }
+        self.info.rack_pos.store(self.core.rack.pos(), Ordering::Relaxed);
+        self.info.rack_stamp.store(now, Ordering::Relaxed);
+        self.info.rack_playing.store(self.core.rack.playing(), Ordering::Relaxed);
         if let Some(l) = latency {
             self.info.latency_nanos.store(l.as_nanos() as u64, Ordering::Relaxed);
         }
@@ -646,6 +745,11 @@ impl Mixer {
         let frames = data.len() / channels.max(1);
         for f in 0..frames {
             let (l, r) = self.core.next_frame();
+            if let Some(t) = &mut self.tap {
+                // De volumeknop is voor je oren; in de opname staat alles op volle sterkte.
+                let (a, b) = self.core.unscaled;
+                t.push(a, b);
+            }
             sum_sq += 0.5 * (l * l + r * r);
             let base = f * channels;
             if channels == 1 {
@@ -687,7 +791,18 @@ impl AudioEngine {
     /// in `buffer_note`.
     pub fn start_with(device_name: Option<&str>, buffer: Option<u32>) -> anyhow::Result<Self> {
         let (cmd_tx, cmd_rx) = unbounded();
-        let info = Arc::new(EngineInfo { playhead: AtomicU64::new(0), stamp_nanos: AtomicU64::new(0), latency_nanos: AtomicU64::new(0), level: AtomicU32::new(0), active: AtomicBool::new(false) });
+        let (trash, old_scores) = unbounded();
+        let (old_tap, old_taps) = unbounded();
+        let info = Arc::new(EngineInfo {
+            playhead: AtomicU64::new(0),
+            stamp_nanos: AtomicU64::new(0),
+            latency_nanos: AtomicU64::new(0),
+            level: AtomicU32::new(0),
+            active: AtomicBool::new(false),
+            rack_pos: AtomicU64::new(0),
+            rack_stamp: AtomicU64::new(0),
+            rack_playing: AtomicBool::new(false),
+        });
         let started = Instant::now();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<(u32, String, Option<u32>, Option<String>)>>();
         let (stop_tx, stop_rx) = unbounded::<()>();
@@ -714,7 +829,7 @@ impl AudioEngine {
                 let new_mixer = || {
                     let mut core = MixCore::new(rate);
                     core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
-                    Mixer { rx: cmd_rx.clone(), info: info2.clone(), started, core, level: 0.0 }
+                    Mixer { rx: cmd_rx.clone(), info: info2.clone(), started, core, level: 0.0, trash: trash.clone(), tap: None, old_tap: old_tap.clone() }
                 };
                 let mut note = None;
                 let mut used = None;
@@ -756,7 +871,7 @@ impl AudioEngine {
             }
         })?;
         let (sample_rate, device_name, buffer_frames, buffer_note) = ready_rx.recv()??;
-        Ok(Self { cmd: cmd_tx, info, started, sample_rate, device_name, buffer_frames, buffer_note, stop: Some(stop_tx) })
+        Ok(Self { cmd: cmd_tx, old_scores, old_taps, info, started, sample_rate, device_name, buffer_frames, buffer_note, stop: Some(stop_tx) })
     }
 
     pub fn set_song(&self, song: SongBuffer) {
@@ -832,8 +947,63 @@ impl AudioEngine {
         let _ = self.cmd.send(Cmd::Midi(msg));
     }
 
+    /// Alles wat je hoort (zonder de volumeknop) ook in blokken aanleveren, tot `untap`.
+    pub fn tap(&self) -> TapEnd {
+        let (full, full_rx) = unbounded();
+        let (empty_tx, empty) = unbounded();
+        // Genoeg voor een paar tellen als de computer het even druk heeft.
+        for _ in 0..256 {
+            let _ = empty_tx.send(Vec::with_capacity(TAP_BLOCK));
+        }
+        let _ = self.cmd.send(Cmd::Tap(Some(Tap { full, empty, block: Vec::with_capacity(TAP_BLOCK) })));
+        TapEnd { full: full_rx, empty: empty_tx }
+    }
+
+    pub fn untap(&self) {
+        let _ = self.cmd.send(Cmd::Tap(None));
+        while self.old_taps.try_recv().is_ok() {}
+    }
+
+    /// Een live effect aan (0..1) of uit (0); zie [`super::perform::Effect`].
+    pub fn perform(&self, effect: u8, amount: f32) {
+        let _ = self.cmd.send(Cmd::Perform(effect, amount));
+    }
+
+    pub fn perform_beat(&self, secs: f32) {
+        let _ = self.cmd.send(Cmd::PerformBeat(secs));
+    }
+
+    pub fn perform_off(&self) {
+        let _ = self.cmd.send(Cmd::PerformOff);
+    }
+
     pub fn live_off(&self) {
         let _ = self.cmd.send(Cmd::LiveOff);
+    }
+}
+
+/// De sporenspeler (Looper, Samples).
+impl AudioEngine {
+    pub fn rack_score(&self, score: Arc<Score>) {
+        while self.old_scores.try_recv().is_ok() {}
+        let _ = self.cmd.send(Cmd::RackScore(score));
+    }
+
+    /// Afspelen vanaf dit frame.
+    pub fn rack_play(&self, from: u64) {
+        let _ = self.cmd.send(Cmd::RackPlay(from));
+    }
+
+    pub fn rack_stop(&self) {
+        let _ = self.cmd.send(Cmd::RackStop);
+    }
+
+    pub fn rack_launch(&self, lane: usize, at: u64, what: Option<Launch>) {
+        let _ = self.cmd.send(Cmd::RackLaunch(lane.min(255) as u8, at, what));
+    }
+
+    pub fn rack_clear(&self) {
+        let _ = self.cmd.send(Cmd::RackClear);
     }
 }
 
@@ -920,6 +1090,16 @@ impl EngineRemote {
 
     pub fn output_latency(&self) -> f64 {
         self.info.latency_nanos.load(Ordering::Relaxed) as f64 / 1e9
+    }
+
+    /// Plek op de tijdlijn (frames) die je op moment `t` hoort, of `None` als de sporenspeler stilstaat.
+    pub fn rack_at(&self, t: Instant) -> Option<f64> {
+        if !self.info.rack_playing.load(Ordering::Relaxed) {
+            return None;
+        }
+        let stamp = self.started + Duration::from_nanos(self.info.rack_stamp.load(Ordering::Relaxed));
+        let since = if t >= stamp { (t - stamp).as_secs_f64() } else { -(stamp - t).as_secs_f64() };
+        Some(self.info.rack_pos.load(Ordering::Relaxed) as f64 + (since.clamp(-2.0, 0.25) - self.output_latency()) * f64::from(self.sample_rate))
     }
 
     /// De keten na het optellen voor het projectkanaal (leeg = gewoon doorgeven).

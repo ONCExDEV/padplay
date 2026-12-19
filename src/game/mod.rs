@@ -551,6 +551,11 @@ impl Game {
         self.reset();
     }
 
+    /// Vasthouden laat het liedje niet doorspelen (de lichten blijven wel zolang de pad in is).
+    pub fn let_go(&mut self) {
+        self.hold = None;
+    }
+
     /// Melodie/drums/samples opnieuw naar de geluidskaart sturen (na het maken van een kit).
     pub fn refresh_buffers(&self) {
         if let (Some(a), Some(s)) = (&self.audio, &self.song) {

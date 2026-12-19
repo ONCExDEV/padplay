@@ -82,7 +82,7 @@ fn source_after(from: Tab, last: Option<Source>, song: bool, project: bool) -> O
 
 /// Het beeld op het scherm feller of zwakker. Het scherm tilt zwakke kleuren op (`led_vivid`), dus
 /// in het kwadraat: 50% ziet er dan ook half zo fel uit.
-fn dim(frame: &mut Frame, level: f32) {
+pub(super) fn dim(frame: &mut Frame, level: f32) {
     if level != 1.0 {
         for c in frame.0.iter_mut() {
             *c = c.gain(level * level);
@@ -94,6 +94,11 @@ impl App {
     /// Speelt er op het Podium een project (in plaats van een cover)?
     pub(super) fn stage_project(&self) -> bool {
         self.tab == Tab::Stage && self.stage.source == Some(Source::Project) && self.projects.has_player()
+    }
+
+    /// Staan de live effecten op de rechterrij?
+    pub(super) fn stage_fx(&self) -> bool {
+        self.tab == Tab::Stage && self.cfg.stage_fx && !self.stage.picking
     }
 
     /// Elke frame, vóór de knoppen: het Podium in- en uitgaan.
@@ -133,7 +138,7 @@ impl App {
 
     /// Sneltoetsen op het Podium: Esc = terug, F11 = volledig scherm, spatie of R = opnieuw.
     pub(super) fn stage_key(&mut self, key: Key, modifiers: Modifiers, now: f64) {
-        if self.stage.picking {
+        if self.stage.picking || self.video.open() {
             return;
         }
         match key {
@@ -157,11 +162,20 @@ impl App {
     }
 
     /// Titel en ondertitel van wat er klaarstaat.
-    fn stage_title(&self) -> Option<(String, String)> {
+    pub(super) fn stage_title(&self) -> Option<(String, String)> {
         match self.stage.source? {
             Source::Cover => self.game.song.as_ref().map(|s| (s.track.display(), self.current_cover_name())),
             Source::Project => self.projects.title().map(|t| (t, "Project".to_string())),
         }
+    }
+
+    /// Het beeld van het project, met de live effecten erbij.
+    pub(super) fn stage_project_frame(&self) -> Frame {
+        let mut f = self.projects.picture().unwrap_or_default().0;
+        if self.stage_fx() {
+            self.perform_column(&mut f, 8);
+        }
+        f
     }
 
     pub(super) fn stage_view(&mut self, ui: &mut egui::Ui) {
@@ -180,10 +194,27 @@ impl App {
         } else {
             (Frame::default(), self.load_job.is_some().then_some(None))
         };
+        let fx = self.stage_fx();
+        if fx && self.stage.source != Some(Source::Cover) {
+            self.perform_column(&mut frame, 8);
+        }
         dim(&mut frame, self.cfg.stage_brightness);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pad_rect).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("stage_pads"));
         let opts = PadOptions { stage: true, ..Default::default() };
         let r = pad_view::launchpad(&mut child, &frame, size, &mut self.pad_state, &opts);
+        let mut r = r;
+        if fx {
+            self.perform_names(ui, pad_rect, 8);
+            for (list, on) in [(&mut r.pressed, true), (&mut r.released, false)] {
+                list.retain(|p| match p.right_index() {
+                    Some(i) => {
+                        self.perform_button(i as usize, on);
+                        false
+                    }
+                    None => true,
+                });
+            }
+        }
         if project {
             for p in &r.pressed {
                 self.projects.pad(PadEvent { pad: *p, pressed: true, velocity: 110 });
@@ -200,6 +231,12 @@ impl App {
                 None => "Laden…".to_string(),
             };
             ui.painter().text(pos2(full.center().x, full.top() + BAR_H / 2.0), Align2::CENTER_CENTER, text, FontId::proportional(13.0), Color32::from_gray(150));
+        }
+        // Tijdens het opnemen altijd te zien, ook als de balk weg is.
+        if let Some(t) = self.video_rec_time() {
+            let at = pos2(full.right() - 16.0, full.top() + BAR_H / 2.0);
+            let r = ui.painter().text(at, Align2::RIGHT_CENTER, crate::util::fmt_time(t), FontId::monospace(12.5), Color32::from_gray(190));
+            ui.painter().circle_filled(pos2(r.left() - 11.0, at.y), 4.5, theme::REC.gamma_multiply(0.6 + 0.4 * (t * 3.0).sin().abs() as f32));
         }
         self.stage_bar(ui, full, now);
         self.stage_picker(ui.ctx());
@@ -233,11 +270,11 @@ impl App {
         }
         if let Some((name, sub)) = title {
             let font = FontId::new(13.5, theme::semibold());
-            let w = (ui.available_width() - if small { 340.0 } else { 500.0 }).max(60.0);
+            let w = (ui.available_width() - if small { 400.0 } else { 610.0 }).max(60.0);
             let name = super::library::fit(ui, &name, &font, w);
             ui.add_space(4.0);
             ui.label(egui::RichText::new(name).font(font).color(theme::TEXT()));
-            if ui.available_width() > if small { 430.0 } else { 600.0 } {
+            if ui.available_width() > if small { 490.0 } else { 710.0 } {
                 ui.label(theme::small_label(sub));
             }
         }
@@ -248,6 +285,17 @@ impl App {
             }
             if theme::icon_button_sized(ui, icon::RESTART, "Opnieuw beginnen: alles stil en donker (spatie)", 30.0, false).clicked() {
                 self.stage_restart(now);
+            }
+            let rec = self.video_rec_time();
+            let text = rec.map_or("Opnemen".to_string(), crate::util::fmt_time);
+            if theme::record_button(ui, if small && rec.is_none() { "" } else { &text }, rec.is_some(), now)
+                .on_hover_text(if rec.is_some() { "Klaar: de opname als video bewaren" } else { "Neem op wat je speelt, en bewaar het als video" })
+                .clicked()
+            {
+                self.video_record();
+            }
+            if theme::icon_button_sized(ui, icon::SLIDERS, "Live effecten op de rechterrij van je Launchpad: echo, opbouw, stotter en meer. Vasthouden = aan", 30.0, self.cfg.stage_fx).clicked() {
+                self.cfg.stage_fx ^= true;
             }
             super::shell::vsep(ui);
             self.volume_control(ui, small);

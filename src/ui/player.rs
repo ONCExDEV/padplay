@@ -174,7 +174,7 @@ impl App {
         match self.tab {
             Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Projects => !self.project_owns_device(),
-            Tab::Play | Tab::Stage | Tab::Studio => false,
+            Tab::Play | Tab::Stage | Tab::Studio | Tab::Samples | Tab::Looper => false,
         }
     }
 

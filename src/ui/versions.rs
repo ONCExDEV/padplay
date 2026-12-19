@@ -41,6 +41,7 @@ impl App {
             let name = self.versions.next_name();
             let m = s.map.clone();
             self.versions.add(name.clone(), m);
+            self.editor.history.renamed(&s.key, self.versions.active);
             self.toast_good(format!("Bewaard als '{name}' · elke aanpassing wordt vanzelf bewaard"));
         }
         self.save_versions();

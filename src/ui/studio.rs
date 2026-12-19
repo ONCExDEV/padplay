@@ -658,7 +658,10 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
-                ui.label(theme::small_label("Drums uit een liedje halen lukt zonder AI nooit helemaal schoon: de melodie houdt soms een beetje drums over."));
+                // Met de AI (Instellingen › Onderdelen) is dat wel schoon.
+                if !crate::download::Extra::Split.ready() {
+                    ui.label(theme::small_label("Drums uit een liedje halen lukt zonder AI nooit helemaal schoon: de melodie houdt soms een beetje drums over."));
+                }
             });
             return;
         }
@@ -733,6 +736,7 @@ impl App {
         let mut rebuild: Option<Zone> = None;
         let mut remove = false;
         let mut separate: Option<bool> = None;
+        let mut from_song = None;
         let has_stems = self.game.song.as_ref().is_some_and(|s| s.stems.is_some());
         let melody_only;
         {
@@ -765,6 +769,10 @@ impl App {
                         kit.auto_drums = !kit.auto_drums;
                         save = true;
                     }
+                    let on = kit.pads.iter().any(|p| matches!(p.source, KitSource::Stem { .. }));
+                    if theme::pill(ui, "Klanken uit het liedje", on).on_hover_text("Elke drumpad krijgt een klap van dit liedje zelf. Klinkt het mooist als de AI om te splitsen aan staat").clicked() {
+                        from_song = Some(!on);
+                    }
                 });
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
@@ -790,6 +798,9 @@ impl App {
             self.save_map();
             self.game.reset();
         }
+        if let Some(on) = from_song {
+            self.kit_sounds(on);
+        }
         if let Some(melody) = separate {
             self.start_separation(None, melody);
         }
@@ -799,6 +810,28 @@ impl App {
         if remove {
             self.remove_kit();
         }
+    }
+
+    /// De klanken van alle drumpads uit het liedje halen, of weer de ingebouwde nemen.
+    pub(super) fn kit_sounds(&mut self, from_song: bool) {
+        let Some(s) = self.game.song.as_mut() else { return };
+        let hits = s.stems.as_ref().map(|x| x.hits.clone());
+        let Some(kit) = s.map.kit.as_mut() else { return };
+        if !from_song {
+            crate::song::kit::built_in_sounds(kit);
+        } else if let Some(hits) = hits {
+            if crate::song::kit::sounds_from_song(kit, &hits, s.analysis.duration) == 0 {
+                self.toast_info("Geen duidelijke drums gevonden in dit liedje");
+                return;
+            }
+        } else {
+            self.editor.kit_from_song = true;
+            self.start_separation(None, false);
+            return;
+        }
+        s.samples = crate::game::loader::load_kit_samples(&s.map, s.rate);
+        self.save_map();
+        self.game.refresh_buffers();
     }
 
     fn kit_pad_editor(&mut self, ui: &mut egui::Ui, now: f64) {

@@ -86,6 +86,7 @@ enum Act {
     Rename,
     Duplicate,
     Blank,
+    Video,
     Favorite,
     /// Naar een map (None = uit de map).
     Move(Option<u32>),
@@ -551,6 +552,7 @@ impl App {
             item(ui, icon::EDIT, "Naam wijzigen  (F2)", Act::Rename);
             item(ui, icon::COPY, "Dupliceren", Act::Duplicate);
             item(ui, icon::ADD, "Nieuwe cover van dit liedje", Act::Blank);
+            item(ui, icon::EXPORT, "Als video bewaren", Act::Video);
         }
         item(ui, if c.favorite { icon::HEART_FILL } else { icon::HEART }, if c.favorite { "Uit favorieten" } else { "Aan favorieten toevoegen" }, Act::Favorite);
         let mut moved = None;
@@ -576,6 +578,11 @@ impl App {
             Act::Blank => {
                 if let Some(c) = find(self, &first) {
                     self.start_profile(c.path, ProfileAction::NewBlank);
+                }
+            }
+            Act::Video => {
+                if let Some(c) = find(self, &first) {
+                    self.video_of_cover(&c.path, c.version);
                 }
             }
             Act::Mark => {
