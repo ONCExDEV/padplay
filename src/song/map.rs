@@ -1201,6 +1201,12 @@ impl SongMap {
     /// Een opname toepassen: elke druk (songtijd, pagina, pad) wordt een knipmoment, en het stukje
     /// vanaf die druk klinkt voortaan op die pad. Wat vóór de eerste druk en na `end` ligt, blijft.
     pub fn apply_recording(&mut self, presses: &[(f64, u8, Pad)], end: f64, a: &Analysis, style: RecordStyle) -> bool {
+        self.apply_take(presses, &[], end, a, style)
+    }
+
+    /// Als `apply_recording`, met stukjes die op geen pad staan: vanaf elke tijd in `rests` speelt
+    /// het liedje vanzelf, tot de volgende druk.
+    pub fn apply_take(&mut self, presses: &[(f64, u8, Pad)], rests: &[f64], end: f64, a: &Analysis, style: RecordStyle) -> bool {
         // Elke druk op de dichtstbijzijnde tel of aanslag (binnen 40 ms): menselijke timing gaf
         // anders knipmomenten net naast de muziek, en dus hakjes bij het terugspelen.
         let mut presses: Vec<(f64, u8, Pad)> = presses.iter().copied().filter(|p| p.2.is_grid() && p.0 >= 0.0 && p.0 < end).collect();
@@ -1219,22 +1225,38 @@ impl SongMap {
                 _ => chords.push((t, vec![(page, pad)])),
             }
         }
-        for c in chords.iter_mut() {
-            c.0 = a.snap_point(c.0, REC_SNAP).max(0.0);
+        // Wat precies op een bestaande knip valt, blijft daar. Komen twee momenten door het
+        // verleggen te dicht bij elkaar, dan blijven ze waar ze gedrukt zijn.
+        let kept = |t: f64| self.slices.iter().any(|s| (s.start - t).abs() < 1e-6);
+        let played: Vec<f64> = chords.iter().map(|c| c.0).collect();
+        let mut at: Vec<f64> = played.iter().map(|&t| if kept(t) { t } else { a.snap_point(t, REC_SNAP).max(0.0) }).collect();
+        while let Some(k) = (1..at.len()).find(|&k| at[k] - at[k - 1] < CHORD_GAP - 0.01 && (at[k] != played[k] || at[k - 1] != played[k - 1])) {
+            at[k] = played[k];
+            at[k - 1] = played[k - 1];
+        }
+        for (c, t) in chords.iter_mut().zip(at) {
+            c.0 = t;
+        }
+        let Some(&(first, _)) = chords.first() else { return false };
+        for &t in rests {
+            if t > first && t < end && !chords.iter().any(|c| (c.0 - t).abs() < CHORD_GAP - 0.01) {
+                chords.push((t, Vec::new()));
+            }
         }
         chords.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let Some(&(first, _)) = chords.first() else { return false };
         let end = end.min(a.duration);
         self.unfocus_press();
         // Eigen lichten per druk blijven bij opnieuw opnemen: druk 2 op een pad krijgt weer wat
         // druk 2 in dit stuk van het liedje had.
         let mut nth = std::collections::HashMap::<usize, usize>::new();
-        let mut own_of = std::collections::HashMap::<(usize, usize), PressLight>::new();
+        let mut own_of = std::collections::HashMap::<(usize, usize), (f64, PressLight)>::new();
+        let mut played_at: Vec<(usize, f64)> = Vec::new();
         for s in self.slices.iter().filter(|s| s.start >= first - REC_SNAP && s.start < end) {
             for g in s.groups() {
                 let k = nth.entry(g).or_default();
+                played_at.push((g, s.start));
                 if let Some(o) = s.own.iter().find(|o| o.group == g) {
-                    own_of.insert((g, *k), o.clone());
+                    own_of.insert((g, *k), (s.start, o.clone()));
                 }
                 *k += 1;
             }
@@ -1308,12 +1330,27 @@ impl SongMap {
                     groups.push(g);
                 }
             }
+            if groups.is_empty() {
+                // Nog op geen pad: het stukje dat hier al stond, of een nieuw.
+                let old = self.slices.iter().find(|s| s.start <= t + 1e-6 && s.end > t + 1e-6).map(|s| s.group).filter(|&g| !self.groups[g].placed());
+                groups.push(old.unwrap_or_else(|| {
+                    self.groups.push(Group { page: UNPLACED, pad: Pad::grid(0, 0), color: PLAIN, lights: Vec::new(), light_order: LayerOrder::default(), label, glow: PadGlow::default() });
+                    self.groups.len() - 1
+                }));
+            }
             let g = groups[0];
             let with = groups[1..].to_vec();
             let mut own = Vec::new();
             for &g in &groups {
                 let k = nth.entry(g).or_default();
-                own.extend(own_of.remove(&(g, *k)));
+                let same = |s: f64| (s - t).abs() < 1e-6;
+                if played_at.iter().any(|&(h, s)| h == g && same(s)) {
+                    // Deze druk was er al: zijn eigen licht, ook als er drukken bij gekomen zijn.
+                    let key = own_of.iter().find(|((h, _), (s, _))| *h == g && same(*s)).map(|(key, _)| *key);
+                    own.extend(key.and_then(|key| own_of.remove(&key)).map(|o| o.1));
+                } else if own_of.get(&(g, *k)).is_some_and(|(s, _)| !chords.iter().any(|c| (c.0 - s).abs() < 1e-6)) {
+                    own.extend(own_of.remove(&(g, *k)).map(|o| o.1));
+                }
                 *k += 1;
             }
             new_slices.push(Slice { start: t, end: stop, group: g, section, downbeat, strength, with, own });

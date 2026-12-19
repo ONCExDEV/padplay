@@ -45,12 +45,21 @@ pub(super) struct TakeReview {
     drag: Option<(usize, f64)>,
     /// De lijst naar de gekozen druk laten scrollen.
     scroll_to: bool,
+    /// Wat de tijdlijn laat zien: (begin, lengte); None = de hele opname.
+    view: Option<(f64, f64)>,
+    /// De schuif voor "samen" wordt versleept: alles samen is één stap terug.
+    sliding: bool,
 }
+
+/// Zoveel seconden laat de tijdlijn zien als er een andere hand bij is.
+const HANDS_VIEW: f64 = 8.0;
 
 impl TakeReview {
     pub fn new(take: Take, blank: bool) -> Self {
-        let cursor = take.end;
-        Self { take, blank, play: None, lit: None, cursor, confirm_discard: false, pad_mode: PadMode::default(), drag: None, scroll_to: true }
+        let hands = take.hands() > 0;
+        let cursor = if hands { take.selected.and_then(|i| take.presses.get(i)).map_or(take.from, |p| p.0) } else { take.end };
+        let view = hands.then_some((cursor - HANDS_VIEW * 0.2, HANDS_VIEW));
+        Self { take, blank, play: None, lit: None, cursor, confirm_discard: false, pad_mode: PadMode::default(), drag: None, scroll_to: true, view, sliding: false }
     }
 }
 
@@ -118,7 +127,7 @@ const GRAB_PX: f32 = 7.0;
 impl App {
     /// Kleur en lichtlagen die een druk straks krijgt: de bestaande pad als die er al is,
     /// anders zoals nieuwe pads bij het opnemen worden.
-    fn take_look(&self, blank: bool, p: &Press) -> (Rgb, Vec<LightFx>, bool) {
+    pub(super) fn take_look(&self, blank: bool, p: &Press) -> (Rgb, Vec<LightFx>, bool) {
         let Some(s) = &self.game.song else { return (map::PLAIN, Vec::new(), true) };
         if !blank && let Some(g) = s.map.group_at(p.1, p.2) {
             let g = &s.map.groups[g];
@@ -137,9 +146,19 @@ impl App {
     /// Het licht van druk `i` op het scherm (en de Launchpad) laten zien.
     fn take_flash(&mut self, i: usize, now: f64) {
         let Some(rv) = &self.editor.take else { return };
-        let Some(p) = rv.take.presses.get(i).copied() else { return };
-        let (color, layers, _) = self.take_look(rv.blank, &p);
-        self.editor.rec_page = p.1;
+        let blank = rv.blank;
+        // Alles wat samen gedrukt is, licht samen op.
+        let together: Vec<Press> = rv.take.presses[rv.take.chord(i)].to_vec();
+        let Some(page) = rv.take.presses.get(i).map(|p| p.1) else { return };
+        self.editor.rec_page = page;
+        for p in together.iter().filter(|p| p.1 == page) {
+            self.press_light(blank, p, now);
+        }
+    }
+
+    /// Het licht van één druk.
+    pub(super) fn press_light(&mut self, blank: bool, p: &Press, now: f64) {
+        let (color, layers, _) = self.take_look(blank, p);
         if layers.is_empty() {
             let fx = LightFx::new(Shape::Ripple, if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color });
             self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
@@ -381,9 +400,10 @@ impl App {
             rv.confirm_discard = true;
             return;
         }
+        let cover = rv.take.cover;
         self.take_stop_play();
         self.editor.take = None;
-        self.clear_recording_draft();
+        self.clear_recording_draft(cover);
         self.editor.fx_engine.clear();
         self.toast_info("Opname weggegooid · de indeling is niet veranderd");
     }
@@ -432,9 +452,11 @@ impl App {
         for ev in std::mem::take(&mut self.studio_events).into_iter().filter(|e| e.pressed) {
             self.take_pad(ev.pad, now);
         }
+        self.follow_cover();
         self.take_update(now);
         let Some(rv) = &self.editor.take else { return };
         let blank = rv.blank;
+        let hands = rv.take.hands();
         let n = rv.take.presses.len();
         let playing = rv.play.is_some();
         let (can_undo, can_redo) = (rv.take.can_undo(), rv.take.can_redo());
@@ -454,9 +476,12 @@ impl App {
             More,
             FromCursor,
             JoinClose,
+            OtherHand,
+            RemoveHand,
         }
         let mut act = Act::None;
-        let close = self.editor.take.as_ref().map(|rv| rv.take.close_to_prev().len()).unwrap_or(0);
+        // Met een andere hand erbij bepaalt de schuif wat samen hoort.
+        let close = self.editor.take.as_ref().filter(|_| hands == 0).map(|rv| rv.take.close_to_prev().len()).unwrap_or(0);
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -497,6 +522,12 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
+                if theme::button(ui, icon::LAYERS, if hands == 0 { "Andere hand opnemen" } else { "Nog een hand opnemen" })
+                    .on_hover_text("Het liedje begint opnieuw en deze opname licht mee op.\nWat je (bijna) tegelijk drukt, komt vanzelf bij elkaar.")
+                    .clicked()
+                {
+                    act = Act::OtherHand;
+                }
                 if theme::primary_button(ui, icon::RECORD, "Verder opnemen").on_hover_text("Ga verder waar deze opname stopte").clicked() {
                     act = Act::More;
                 }
@@ -510,7 +541,6 @@ impl App {
                 if let Some(i) = theme::segmented(ui, &names, cur, &["Kleine stapjes van 20 ms", "Naar de vorige/volgende halve tel", "Naar de vorige/volgende tel"]) {
                     self.cfg.rec_quantize = RecQuantize::ALL[i];
                 }
-                ui.add_space(12.0);
                 ui.label(theme::overline("Klik op een pad"));
                 let cur = match pad_mode {
                     PadMode::Replace => 0,
@@ -534,6 +564,50 @@ impl App {
                      Ctrl+Z / Ctrl+Y = ongedaan maken / opnieuw",
                 );
             });
+            if hands > 0
+                && let Some(rv) = &mut self.editor.take
+            {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (joined, loose) = rv.take.together();
+                    ui.label(RichText::new(icon::LAYERS).color(theme::ACCENT()));
+                    ui.label(RichText::new(format!("{joined} samen · {loose} los")).family(theme::semibold()).color(theme::TEXT()));
+                    ui.add_space(12.0);
+                    ui.label(theme::overline("Samen binnen"));
+                    let mut w = rv.take.window;
+                    ui.spacing_mut().slider_width = 140.0;
+                    let tip = if self.cfg.rec_quantize == RecQuantize::Off {
+                        "Zoveel mogen je handen verschillen om als samen te tellen.\nWat je zelf samenvoegt of losmaakt, blijft zo."
+                    } else {
+                        "Zoveel mogen je handen verschillen om als samen te tellen.\nWat je zelf samenvoegt of losmaakt, blijft zo.\nDrukken op dezelfde (halve) tel horen altijd samen."
+                    };
+                    let range = record::TOGETHER_MIN..=record::TOGETHER_MAX;
+                    let r = ui.add(egui::Slider::new(&mut w, range).step_by(0.01).fixed_decimals(2).suffix(" s")).on_hover_text(tip);
+                    if r.changed() {
+                        rv.take.set_window(w, !rv.sliding);
+                        rv.sliding = true;
+                    }
+                    if !r.dragged() {
+                        rv.sliding = false;
+                    }
+                    ui.add_space(8.0);
+                    if theme::pill(ui, "Klinkt alleen samen", rv.take.only_together)
+                        .on_hover_text("Aan: wat samen hoort, klinkt pas als je al die pads samen drukt. Eén pad alleen blijft stil.\nUit: het klinkt al bij de eerste pad.")
+                        .clicked()
+                    {
+                        rv.take.only_together = !rv.take.only_together;
+                    }
+                    // Bij een bestaande cover is dit hetzelfde als Weggooien.
+                    let only_hand = rv.take.cover.is_some() && hands == 1;
+                    if !only_hand
+                        && theme::button(ui, icon::DELETE, if hands > 1 { "Laatste hand weg" } else { "Andere hand weg" })
+                            .on_hover_text("Alleen wat je er het laatst overheen speelde gaat weg")
+                            .clicked()
+                    {
+                        act = Act::RemoveHand;
+                    }
+                });
+            }
             if close > 0 {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -571,6 +645,20 @@ impl App {
             Act::FromCursor => {
                 self.take_record_from(None, true, now);
                 return;
+            }
+            Act::OtherHand => {
+                self.take_stop_play();
+                if let Some(rv) = self.editor.take.take() {
+                    self.record_hand(rv.take, rv.blank, now);
+                }
+                return;
+            }
+            Act::RemoveHand => {
+                self.take_stop_play();
+                if let Some(rv) = &mut self.editor.take {
+                    rv.take.remove_hand();
+                }
+                self.toast_info("Andere hand weggehaald · Ctrl+Z maakt het ongedaan");
             }
             Act::JoinClose => {
                 let n = self.editor.take.as_mut().map(|rv| rv.take.join_all_close()).unwrap_or(0);
@@ -651,6 +739,7 @@ impl App {
         let mut clicked: Vec<Pad> = Vec::new();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
+                ui.set_max_width(grid);
                 let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
                 clicked = r.pressed;
                 ui.add_space(6.0);
@@ -663,11 +752,26 @@ impl App {
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                self.take_details(ui, &presses, &looks, now);
-                ui.add_space(12.0);
-                self.take_timeline(ui, &presses, &looks, now);
-                ui.add_space(12.0);
-                self.take_list(ui, &presses, &looks, now);
+                let mut parts = |ui: &mut egui::Ui| {
+                    // Met twee handen gaat het om de tijdlijn: die staat dan bovenaan.
+                    if hands > 0 {
+                        self.take_timeline(ui, &presses, &looks, now);
+                        ui.add_space(12.0);
+                    }
+                    self.take_details(ui, &presses, &looks, now);
+                    ui.add_space(12.0);
+                    if hands == 0 {
+                        self.take_timeline(ui, &presses, &looks, now);
+                        ui.add_space(12.0);
+                    }
+                    self.take_list(ui, &presses, &looks, now);
+                };
+                // Klein venster: deze kolom scrolt.
+                if avail.y < 460.0 {
+                    egui::ScrollArea::vertical().id_salt("take_parts").auto_shrink([false, false]).show(ui, parts);
+                } else {
+                    parts(ui);
+                }
             });
         });
         for p in clicked {
@@ -679,6 +783,7 @@ impl App {
         let Some(rv) = &self.editor.take else { return };
         let sel = rv.take.selected.filter(|i| *i < presses.len());
         let seg = sel.and_then(|i| rv.take.segment(i));
+        let hands = rv.take.hands();
         let step_name = match self.cfg.rec_quantize {
             RecQuantize::Off => "20 ms",
             RecQuantize::Half => "½ tel",
@@ -761,7 +866,7 @@ impl App {
                             }
                         });
                     } else {
-                        if *gap < record::CLOSE {
+                        if hands == 0 && *gap < record::CLOSE {
                             ui.label(RichText::new(format!("{:.2} s na de vorige druk: samen bedoeld?", gap)).size(12.5).color(theme::ACCENT()));
                         } else {
                             ui.label(theme::small_label("Los: speelt een eigen stukje"));
@@ -817,8 +922,21 @@ impl App {
         let Some(rv) = &self.editor.take else { return };
         let (from, end) = (rv.take.from, rv.take.end.max(rv.take.from + 0.1));
         let pad = ((end - from) * 0.01).max(0.05);
-        let (v0, v1) = (from - pad, end + pad);
+        let whole = (from - pad, end + pad);
         let sel = rv.take.selected;
+        let hands = rv.take.hands() as usize + 1;
+        // Ingezoomd loopt het beeld mee met het afspelen en met de gekozen druk.
+        let mut view = rv.view;
+        if let Some((a, len)) = &mut view {
+            let follow = if rv.play.is_some() { Some(rv.cursor) } else { sel.filter(|_| rv.scroll_to).and_then(|i| presses.get(i)).map(|p| p.0) };
+            if let Some(t) = follow
+                && (t < *a + *len * 0.05 || t > *a + *len * 0.85)
+            {
+                *a = t - *len * 0.2;
+            }
+            *a = a.clamp(whole.0, (whole.1 - *len).max(whole.0));
+        }
+        let (v0, v1) = view.map_or(whole, |(a, len)| (a, (a + len).min(whole.1).max(a + 0.1)));
         let drag = rv.drag;
         let cursor = rv.cursor;
         let playing = rv.play.is_some();
@@ -834,8 +952,11 @@ impl App {
             .collect();
         let q = self.cfg.rec_quantize;
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 92.0), Sense::click_and_drag());
-        let inner = rect.shrink2(Vec2::new(12.0, 12.0));
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, if hands > 1 { 62.0 + 34.0 * hands.min(4) as f32 } else { 92.0 }), Sense::click_and_drag());
+        let mut inner = rect.shrink2(Vec2::new(12.0, 12.0));
+        if hands > 1 {
+            inner.min.x += 46.0;
+        }
         let x_of = |t: f64| inner.left() + ((t - v0) / (v1 - v0)) as f32 * inner.width();
         let t_of = |x: f32| v0 + ((x - inner.left()) / inner.width()) as f64 * (v1 - v0);
         let p = ui.painter_at(rect);
@@ -854,8 +975,23 @@ impl App {
                 p.line_segment([Pos2::new(x_of(b), lane.bottom()), Pos2::new(x_of(b), lane.bottom() + 4.0)], Stroke::new(1.0, theme::line(0.25)));
             }
         }
+        // Elke hand heeft zijn eigen rij.
+        let row_h = lane.height() / hands as f32;
+        let row = |nr: u8| Rect::from_min_size(Pos2::new(lane.left(), lane.top() + nr as f32 * row_h), Vec2::new(lane.width(), row_h - if hands > 1 { 4.0 } else { 0.0 }));
+        if hands > 1 {
+            for nr in 0..hands as u8 {
+                let r = row(nr);
+                p.text(Pos2::new(rect.left() + 10.0, r.center().y), Align2::LEFT_CENTER, format!("Hand {}", nr + 1), FontId::proportional(11.0), theme::MUTED());
+                p.rect_filled(r, 3.0, theme::line(0.05));
+            }
+        }
+        let p = ui.painter_at(Rect::from_min_max(Pos2::new(inner.left() - 4.0, rect.top()), Pos2::new(inner.right() + 4.0, rect.bottom())));
         for (k, pr) in presses.iter().enumerate() {
-            let next = presses.get(k + 1).map(|n| n.0).unwrap_or(end);
+            let next = rv.take.segment(k).map_or(end, |s| s.1);
+            if next < v0 || pr.0 > v1 {
+                continue;
+            }
+            let lane = row(pr.3.nr);
             let x0 = x_of(pr.0);
             let x1 = x_of(next).max(x0 + 1.0);
             let c = if looks[k].0 == map::PLAIN { Color32::from_gray(150) } else { theme::led(looks[k].0) };
@@ -865,9 +1001,10 @@ impl App {
             if is_sel {
                 p.rect_stroke(block, 3.0, Stroke::new(1.5, theme::TEXT()), StrokeKind::Inside);
             }
-            p.line_segment([Pos2::new(x0, lane.top() - 4.0), Pos2::new(x0, lane.bottom())], Stroke::new(if is_sel { 2.5 } else { 1.5 }, c));
+            p.line_segment([Pos2::new(x0, lane.top() - if hands > 1 { 0.0 } else { 4.0 }), Pos2::new(x0, lane.bottom())], Stroke::new(if is_sel { 2.5 } else { 1.5 }, c));
             if x1 - x0 > 26.0 {
-                p.text(Pos2::new(x0 + 4.0, lane.top() + 3.0), Align2::LEFT_TOP, format!("{}", k + 1), FontId::proportional(10.0), theme::TEXT().gamma_multiply(if is_sel { 1.0 } else { 0.6 }));
+                let name = if hands > 1 { pad_view::pad_name(pr.2) } else { format!("{}", k + 1) };
+                p.text(Pos2::new(x0 + 4.0, lane.top() + 3.0), Align2::LEFT_TOP, name, FontId::proportional(10.0), theme::TEXT().gamma_multiply(if is_sel { 1.0 } else { 0.6 }));
             }
         }
         // Samen gedrukt: het aantal pads boven de streep; vlak na elkaar: een boogje ertussen.
@@ -875,10 +1012,14 @@ impl App {
         while k < presses.len() {
             let ch = rv.take.chord(k);
             let x0 = x_of(presses[k].0);
+            if hands > 1 && presses[ch.clone()].iter().any(|q| q.3.nr != presses[k].3.nr) {
+                // Beide handen samen: een doorlopende streep.
+                p.line_segment([Pos2::new(x0, lane.top() - 2.0), Pos2::new(x0, lane.bottom())], Stroke::new(2.5, theme::ACCENT()));
+            }
             if ch.len() > 1 {
                 p.text(Pos2::new(x0, inner.top() + 1.0), Align2::CENTER_TOP, format!("{}×", ch.len()), FontId::proportional(10.0), theme::ACCENT());
             }
-            if k > 0 && presses[k].0 - presses[k - 1].0 < record::CLOSE {
+            if hands == 1 && k > 0 && presses[k].0 - presses[k - 1].0 < record::CLOSE {
                 let xp = x_of(presses[k - 1].0);
                 p.line_segment([Pos2::new(xp, inner.top() + 6.0), Pos2::new(x0, inner.top() + 6.0)], Stroke::new(2.0, theme::ACCENT().gamma_multiply(0.7)));
             }
@@ -895,20 +1036,36 @@ impl App {
             [Pos2::new(xc, rect.top() + 4.0), Pos2::new(xc, rect.bottom() - 4.0)],
             Stroke::new(if playing { 2.0 } else { 1.0 }, theme::TEXT().gamma_multiply(if playing { 1.0 } else { 0.5 })),
         );
-        p.text(Pos2::new(inner.left(), rect.top() + 6.0), Align2::LEFT_TOP, fmt_time(from), FontId::proportional(10.5), theme::FAINT());
-        p.text(Pos2::new(inner.right(), rect.top() + 6.0), Align2::RIGHT_TOP, fmt_time(end), FontId::proportional(10.5), theme::FAINT());
+        let zoomed = view.is_some();
+        p.text(Pos2::new(inner.left(), rect.top() + 6.0), Align2::LEFT_TOP, fmt_time(if zoomed { v0 } else { from }), FontId::proportional(10.5), theme::FAINT());
+        p.text(Pos2::new(inner.right(), rect.top() + 6.0), Align2::RIGHT_TOP, fmt_time(if zoomed { v1 } else { end }), FontId::proportional(10.5), theme::FAINT());
 
         // ---- Bediening ----
         let near = |pos: Pos2| -> Option<usize> {
-            presses.iter().enumerate().map(|(k, pr)| (k, (x_of(pr.0) - pos.x).abs())).filter(|(_, d)| *d <= GRAB_PX).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+            // Met meer handen: alleen drukken in de rij onder de muis.
+            let here = |pr: &Press| hands == 1 || row(pr.3.nr).y_range().expand(3.0).contains(pos.y);
+            presses.iter().enumerate().filter(|(_, pr)| here(pr)).map(|(k, pr)| (k, (x_of(pr.0) - pos.x).abs())).filter(|(_, d)| *d <= GRAB_PX).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
         };
+        // Scrollen = verschuiven, Ctrl+scrollen = in- en uitzoomen rond de muis.
+        if let Some(pos) = resp.hover_pos() {
+            let (zoom, scroll) = ui.input(|i| (i.zoom_delta() as f64, (i.smooth_scroll_delta().x + i.smooth_scroll_delta().y) as f64));
+            let len = v1 - v0;
+            if (zoom - 1.0).abs() > 1e-3 {
+                let wide = (len / zoom).max(2.0);
+                view = (wide < whole.1 - whole.0).then(|| (t_of(pos.x) - (t_of(pos.x) - v0) * wide / len, wide));
+            } else if scroll != 0.0
+                && let Some((a, len)) = &mut view
+            {
+                *a -= scroll / inner.width() as f64 * *len;
+            }
+        }
         let hover = resp.hover_pos();
         if let Some(h) = hover
             && (near(h).is_some() || drag.is_some())
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        resp.clone().on_hover_text("Klik = druk kiezen en horen · sleep een streep = druk verplaatsen (volgt 'Schuiven per')");
+        resp.clone().on_hover_text("Klik = druk kiezen en horen · sleep een streep = druk verplaatsen (volgt 'Schuiven per')\nScrollen = verschuiven · Ctrl+scrollen = inzoomen");
         let mut select: Option<usize> = None;
         let mut set_cursor: Option<f64> = None;
         let mut new_drag = drag;
@@ -938,13 +1095,16 @@ impl App {
                 Some(k) => select = Some(k),
                 None => {
                     set_cursor = Some(t);
-                    select = rv.take.at_time(t);
+                    // In de rij van een hand: de druk van die hand die daar klinkt.
+                    let nr = (0..hands as u8).find(|nr| hands > 1 && row(*nr).y_range().contains(pos.y));
+                    select = rv.take.at_time(t).map(|i| rv.take.chord(i).find(|&k| Some(presses[k].3.nr) == nr).unwrap_or(i));
                 }
             }
         }
         let drop = drop.map(|(k, t)| (k, record::quantize_time(&s.analysis, t, q)));
         if let Some(rv) = &mut self.editor.take {
             rv.drag = new_drag;
+            rv.view = view;
             if let Some(t) = set_cursor {
                 rv.cursor = t;
             }
@@ -970,6 +1130,8 @@ impl App {
         let sel = rv.take.selected;
         let scroll_to = std::mem::take(&mut rv.scroll_to);
         let end = rv.take.end;
+        let ends: Vec<f64> = (0..presses.len()).map(|k| rv.take.segment(k).map_or(end, |s| s.1)).collect();
+        let hands = rv.take.hands() > 0;
         let mut pick: Option<usize> = None;
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -978,43 +1140,47 @@ impl App {
                 ui.label(theme::small_label("Voeg er een toe (klik op een pad met 'Voegt toe'), speel opnieuw in of maak ongedaan."));
                 return;
             }
-            egui::ScrollArea::vertical().id_salt("take_list").auto_shrink([false, true]).max_height(ui.available_height().max(140.0)).show(ui, |ui| {
-                for (k, p) in presses.iter().enumerate() {
-                    let next = presses.get(k + 1).map(|n| n.0).unwrap_or(end);
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-                    let is_sel = sel == Some(k);
-                    let painter = ui.painter();
-                    if is_sel {
-                        painter.rect_filled(r, 6.0, theme::ACCENT_DIM());
-                    } else if resp.hovered() {
-                        painter.rect_filled(r, 6.0, theme::HOVER());
+            egui::ScrollArea::vertical().id_salt("take_list").auto_shrink([false, true]).max_height(if ui.available_height().is_finite() { ui.available_height().max(140.0) } else { 220.0 }).show(
+                ui,
+                |ui| {
+                    for (k, p) in presses.iter().enumerate() {
+                        let next = ends.get(k).copied().unwrap_or(end);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                        let is_sel = sel == Some(k);
+                        let painter = ui.painter();
+                        if is_sel {
+                            painter.rect_filled(r, 6.0, theme::ACCENT_DIM());
+                        } else if resp.hovered() {
+                            painter.rect_filled(r, 6.0, theme::HOVER());
+                        }
+                        let c = if looks[k].0 == map::PLAIN { Color32::from_gray(150) } else { theme::led(looks[k].0) };
+                        let y = r.center().y;
+                        let txt = if is_sel { theme::TEXT() } else { theme::MUTED() };
+                        painter.text(Pos2::new(r.left() + 10.0, y), Align2::LEFT_CENTER, format!("{}", k + 1), FontId::monospace(11.0), theme::FAINT());
+                        painter.text(Pos2::new(r.left() + 42.0, y), Align2::LEFT_CENTER, fmt_precise(p.0), FontId::monospace(12.0), txt);
+                        painter.circle_filled(Pos2::new(r.left() + 124.0, y), 5.0, c);
+                        painter.text(Pos2::new(r.left() + 136.0, y), Align2::LEFT_CENTER, format!("{} · p{}", pad_view::pad_name(p.2), p.1 + 1), FontId::proportional(12.5), txt);
+                        let same = k > 0 && (p.0 - presses[k - 1].0).abs() < 1e-9;
+                        let close = !hands && k > 0 && !same && p.0 - presses[k - 1].0 < record::CLOSE;
+                        let (tag, tag_col) = if same {
+                            ("samen met vorige".to_string(), theme::ACCENT())
+                        } else if close {
+                            (format!("{:.2} s na vorige", p.0 - presses[k - 1].0), theme::ACCENT())
+                        } else {
+                            (sections[k].clone(), theme::FAINT())
+                        };
+                        let tag = if hands { format!("hand {} · {tag}", p.3.nr + 1) } else { tag };
+                        painter.text(Pos2::new(r.left() + 250.0, y), Align2::LEFT_CENTER, tag, FontId::proportional(12.0), tag_col);
+                        painter.text(Pos2::new(r.right() - 10.0, y), Align2::RIGHT_CENTER, format!("{:.2} s", next - p.0), FontId::monospace(11.0), theme::FAINT());
+                        if resp.clicked() {
+                            pick = Some(k);
+                        }
+                        if is_sel && scroll_to {
+                            resp.scroll_to_me(Some(egui::Align::Center));
+                        }
                     }
-                    let c = if looks[k].0 == map::PLAIN { Color32::from_gray(150) } else { theme::led(looks[k].0) };
-                    let y = r.center().y;
-                    let txt = if is_sel { theme::TEXT() } else { theme::MUTED() };
-                    painter.text(Pos2::new(r.left() + 10.0, y), Align2::LEFT_CENTER, format!("{}", k + 1), FontId::monospace(11.0), theme::FAINT());
-                    painter.text(Pos2::new(r.left() + 42.0, y), Align2::LEFT_CENTER, fmt_precise(p.0), FontId::monospace(12.0), txt);
-                    painter.circle_filled(Pos2::new(r.left() + 124.0, y), 5.0, c);
-                    painter.text(Pos2::new(r.left() + 136.0, y), Align2::LEFT_CENTER, format!("{} · p{}", pad_view::pad_name(p.2), p.1 + 1), FontId::proportional(12.5), txt);
-                    let same = k > 0 && (p.0 - presses[k - 1].0).abs() < 1e-9;
-                    let close = k > 0 && !same && p.0 - presses[k - 1].0 < record::CLOSE;
-                    let (tag, tag_col) = if same {
-                        ("samen met vorige".to_string(), theme::ACCENT())
-                    } else if close {
-                        (format!("{:.2} s na vorige", p.0 - presses[k - 1].0), theme::ACCENT())
-                    } else {
-                        (sections[k].clone(), theme::FAINT())
-                    };
-                    painter.text(Pos2::new(r.left() + 250.0, y), Align2::LEFT_CENTER, tag, FontId::proportional(12.0), tag_col);
-                    painter.text(Pos2::new(r.right() - 10.0, y), Align2::RIGHT_CENTER, format!("{:.2} s", next - p.0), FontId::monospace(11.0), theme::FAINT());
-                    if resp.clicked() {
-                        pick = Some(k);
-                    }
-                    if is_sel && scroll_to {
-                        resp.scroll_to_me(Some(egui::Align::Center));
-                    }
-                }
-            });
+                },
+            );
         });
         if let Some(k) = pick {
             self.take_select(k, true, now);

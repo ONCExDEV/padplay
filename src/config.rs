@@ -250,6 +250,8 @@ pub struct Config {
     pub edge_presets: Vec<(String, crate::lights::edge::EdgeLook)>,
     /// Opnemen: het liedje begint pas bij de eerste druk op een pad (geen aftellen).
     pub rec_start_on_pad: bool,
+    /// Andere hand opnemen: zoveel seconden verschil telt nog als samen gedrukt.
+    pub rec_together: f64,
     /// Kleur en lichten van nieuwe pads bij het inspelen.
     pub rec_style: crate::song::map::RecordStyle,
     /// Waar een nieuwe drumkit komt.
@@ -362,6 +364,7 @@ impl Default for Config {
             rec_quantize: RecQuantize::default(),
             rec_count_in: true,
             rec_start_on_pad: false,
+            rec_together: crate::game::record::TOGETHER,
             nav_compact: false,
             studio_inspector_w: 300.0,
             folds: Default::default(),

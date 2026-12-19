@@ -57,8 +57,16 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
   - Oude namen ("Versie 3", "Profiel 2") worden als "Cover 3" / "Cover 2" getoond; de data blijft gelijk.
 - **Stukje**: een deel van het liedje dat bij een druk speelt.
 - **Akkoord**: een stukje met meer pads (samen ingedrukt bij het opnemen). Jij beslist welke pads samen horen: bij *Opname nakijken* staat bij drukken die vlak na de vorige komen (binnen 0,13 s) een melding; met **Samen met vorige** (S) of **Allemaal samen maken** worden ze één moment, met **Los maken** (L) weer een eigen druk. In de lijst staat 'samen met vorige', in de tijdlijn het aantal pads (2×). Bij het opnemen zelf telt hoe dicht je ze echt na elkaar drukte (0,08 s).
-- **Klinkt** (Indeling, bij een stukje met meer pads): *Meteen* = het geluid komt bij de eerste pad, de andere pads geven alleen hun licht (er valt nooit iets stil); *Als alle pads gedrukt zijn* = pas als je ze allemaal binnen 0,6 s gedrukt hebt. Geldt voor de hele cover; standaard Meteen.
+- **Klinkt** (Indeling, bij een stukje met meer pads): *Meteen* = het geluid komt bij de eerste pad, de andere pads geven alleen hun licht (er valt nooit iets stil); *Als alle pads gedrukt zijn* = pas als je ze allemaal binnen 0,3 s gedrukt hebt. Geldt voor de hele cover; standaard Meteen.
 - **Laag**: één lichteffect van een pad; een pad kan meerdere lagen hebben.
+
+## Andere hand opnemen (Studio › Opnemen)
+- Knop **Andere hand opnemen**: bij een bestaande cover, en bij het nakijken van een opname. Het liedje begint opnieuw; de pads van de eerste hand lichten op en de pagina's wisselen vanzelf mee.
+- Wat dichter dan **Samen binnen** (0,05–0,30 s, standaard 0,15) bij een moment van de eerste hand komt, hoort daarbij en krijgt de tijd van de eerste hand. De rest wordt een eigen moment. Elk moment krijgt hooguit één druk van die hand: de dichtstbijzijnde. Er wordt met de echte tijden vergeleken, niet met de afgeronde.
+- Nakijken: elke hand heeft een eigen rij in de tijdlijn, een groene streep = samen. Scrollen verschuift, Ctrl+scrollen zoomt. Zelf samengevoegd of losgemaakt blijft zo als je de schuif verzet.
+- **Klinkt alleen samen** zet bij Toepassen `SongMap::chord_play` op Alle pads (hele cover).
+- Bij een bestaande cover blijft al het andere gelijk, ook stukjes die nog op geen pad staan (`Take::from_cover`, `SongMap::apply_take`). Verandert de cover intussen, dan komt de hand op de nieuwe cover (`Take::onto`).
+- Het concept wordt per cover bewaard.
 
 ## Lichttijdlijn (Studio › Licht)
 Onder de Launchpad staan de lagen van de gekozen pad als balken op een secondeliniaal.

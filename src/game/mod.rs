@@ -468,7 +468,13 @@ const CHORD_LATE: f64 = 0.35;
 
 /// Zo lang mag de laatste pad van een akkoord na de eerste komen als het pas klinkt als ze
 /// allemaal gedrukt zijn (`ChordPlay::All`).
-const GATHER_LATE: f64 = 0.6;
+const GATHER_LATE: f64 = 0.3;
+
+/// Kan pad `g` het stukje `i` dat net speelde herhalen? Bij 'alle pads samen' telt elke pad ervan
+/// mee, anders alleen de hoofdpad.
+fn repeats(map: &crate::song::SongMap, i: usize, g: usize) -> bool {
+    map.slices.get(i).is_some_and(|s| if map.chord_play == crate::song::map::ChordPlay::All { s.has_group(g) } else { s.group == g })
+}
 
 /// Wat een druk op een pad van een akkoord doet (zie `chord_wait`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1266,9 +1272,9 @@ impl Game {
             let prev = self.cursor.checked_sub(1);
             if self.settings.retrigger
                 && let (Some(pg), Some(prev)) = (pressed_group, prev)
-                && song.map.slices[prev].group == pg
+                && repeats(&song.map, prev, pg)
             {
-                self.retrigger(prev, now, vel);
+                self.repeat(prev, pg, now, vel);
                 self.hold = Some((pad, now));
                 return;
             }
@@ -1290,8 +1296,8 @@ impl Game {
     }
 
     /// Groep `g` speelt stukje `i`. Is dat een akkoord en wil de cover dat het pas klinkt als alle
-    /// pads gedrukt zijn, dan wacht het tot ze allemaal binnen `GATHER_LATE` gedrukt zijn. Een pad van een akkoord dat al aan het verzamelen is, telt mee
-    /// voor dat akkoord (ook als `i` een ander stukje is).
+    /// pads gedrukt zijn, dan wacht het tot ze allemaal binnen `GATHER_LATE` gedrukt zijn. Een pad
+    /// van een akkoord dat al aan het verzamelen is, telt mee voor dat akkoord (ook als `i` een ander stukje is).
     fn chord_wait(&mut self, g: usize, i: usize, now: f64) -> ChordStep {
         let Some(song) = &self.song else { return ChordStep::Single };
         if song.map.chord_play == crate::song::map::ChordPlay::First {
@@ -1344,7 +1350,7 @@ impl Game {
         let slices = &song.map.slices;
         let cur = self.cursor;
         let here = slices.get(cur).is_some_and(|s| s.has_group(g));
-        let prev = cur.checked_sub(1).filter(|&p| slices[p].group == g);
+        let prev = cur.checked_sub(1).filter(|&p| repeats(&song.map, p, g));
         // Gelijke afstand: liever vooruit dan terug.
         let near = slices.iter().enumerate().filter(|(_, s)| s.has_group(g)).map(|(i, _)| i).min_by_key(|&i| (i.abs_diff(cur), i < cur));
         self.paused = false;
@@ -1353,7 +1359,7 @@ impl Game {
         }
         if !here && let Some(p) = prev {
             self.running = true;
-            self.retrigger(p, now, vel);
+            self.repeat(p, g, now, vel);
             return;
         }
         let Some(i) = near else { return };
@@ -1365,6 +1371,21 @@ impl Game {
         self.running = true;
         self.cursor = i;
         self.advance_song(now, vel, false, who);
+    }
+
+    /// Pad `g` herhaalt stukje `i`. Klinkt dat stukje alleen als alle pads samen gedrukt worden, dan
+    /// geldt dat ook bij het herhalen.
+    fn repeat(&mut self, i: usize, g: usize, now: f64, vel: f32) {
+        match self.chord_wait(g, i, now) {
+            ChordStep::Waiting => {}
+            ChordStep::Single => self.retrigger(i, now, vel),
+            ChordStep::Complete(t) => {
+                self.retrigger(t, now, vel);
+                if let Some(main) = self.song.as_ref().map(|s| s.map.slices[t].group) {
+                    self.light_chord(t, main, now, vel);
+                }
+            }
+        }
     }
 
     /// Stukje `i` nog een keer spelen vanaf het begin (stotteren / snel herhalen).
@@ -2778,6 +2799,32 @@ mod tests {
         assert_eq!(g2.cursor, 0, "pads te ver uit elkaar zijn geen akkoord");
         press(&mut g2, main, 21.1);
         assert_eq!((g2.cursor, g2.stats.wrong), (1, 0));
+        // Net te laat (meer dan 0,3 s na de eerste) is ook niet samen.
+        let mut late = game(Mode::Song, Difficulty::Normal);
+        late.song = g.song.clone();
+        late.reset();
+        late.page = 0;
+        for (p, t) in [(main, 20.0), (mates[0], 20.1), (mates[1], 20.35)] {
+            press(&mut late, p, t);
+        }
+        assert_eq!((late.cursor, late.last_slice), (0, None));
+        // Snel herhalen: ook dan klinkt één pad alleen niet, samen wel.
+        for stage in [false, true] {
+            let mut again = game(if stage { Mode::Free } else { Mode::Song }, Difficulty::Normal);
+            again.song = g.song.clone();
+            again.reset();
+            again.page = 0;
+            again.set_stage(stage);
+            for (p, t) in [(main, 20.0), (mates[0], 20.1), (mates[1], 20.2)] {
+                press(&mut again, p, t);
+            }
+            assert_eq!((again.cursor, again.anchor.map(|a| a.0)), (1, Some(20.2)), "podium {stage}");
+            press(&mut again, main, 20.6);
+            assert_eq!(again.anchor.map(|a| a.0), Some(20.2), "één pad alleen herhaalt niets (podium {stage})");
+            press(&mut again, mates[0], 20.65);
+            press(&mut again, mates[1], 20.7);
+            assert_eq!((again.cursor, again.anchor.map(|a| a.0), again.stats.wrong), (1, Some(20.7), 0), "podium {stage}");
+        }
         // Spatie (tik) drukt alle pads van het akkoord.
         let mut g3 = game(Mode::Song, Difficulty::Normal);
         g3.song = g.song.clone();

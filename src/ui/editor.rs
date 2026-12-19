@@ -1897,6 +1897,7 @@ impl App {
         }
         // Alles wat in dit beeldje aan de indeling verandert, wordt één stap om ongedaan te maken.
         let before = self.game.song.as_ref().map(|s| s.map.clone());
+        self.load_recording_draft();
         match self.editor.sub {
             StudioTab::Light => {
                 self.focus_press();
@@ -4624,7 +4625,7 @@ impl App {
                     let cur = if m.chord_play == map::ChordPlay::All { 1 } else { 0 };
                     let tips = [
                         "Het geluid komt meteen bij de eerste pad; de andere pads geven alleen hun licht. Er valt nooit iets stil.",
-                        "Het geluid komt pas als je alle pads van dit stukje gedrukt hebt (binnen 0,6 s). Eén pad alleen doet niets.",
+                        "Het geluid komt pas als je alle pads van dit stukje gedrukt hebt (binnen 0,3 s). Eén pad alleen doet niets.",
                     ];
                     if let Some(k) = theme::segmented(ui, &["Meteen", "Als alle pads gedrukt zijn"], cur, &tips) {
                         m.chord_play = if k == 1 { map::ChordPlay::All } else { map::ChordPlay::First };

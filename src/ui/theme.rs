@@ -173,6 +173,7 @@ pub mod icon {
     pub const FOLDER: &str = "\u{E8B7}";
     pub const SEARCH: &str = "\u{E721}";
     pub const LINK: &str = "\u{E71B}";
+    pub const LAYERS: &str = "\u{E81E}";
     pub const CUT: &str = "\u{E8C6}";
     pub const VOLUME: &str = "\u{E767}";
     pub const BRIGHTNESS: &str = "\u{E706}";

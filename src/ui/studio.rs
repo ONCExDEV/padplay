@@ -6,7 +6,7 @@ use super::take::{TakeReview, fmt_precise, recording_overview};
 use super::theme::{self, icon};
 use crate::analysis::stems::DrumKind;
 use crate::device::{Frame, Pad, Rgb};
-use crate::game::record::{Draft, RecQuantize, Recording};
+use crate::game::record::{self, Draft, Press, RecQuantize, Recording, Take};
 use crate::lights::presets::{self, Category};
 use crate::song::kit::{KitSource, Zone};
 use crate::song::map::{self, RecColor, RecordStyle};
@@ -55,23 +55,34 @@ impl App {
     // Opnemen
     // =====================================================================
 
-    fn draft_path(&self) -> Option<std::path::PathBuf> {
+    /// Waar het concept staat. Een andere hand over een bestaande cover hoort bij die cover.
+    fn draft_path(&self, cover: Option<u64>) -> Option<std::path::PathBuf> {
         let s = self.game.song.as_ref()?;
-        Some(crate::util::sub_dir("recordings").join(format!("{}.json", s.key)))
+        let name = match cover {
+            Some(c) => format!("{}-hand-{c:016x}.json", s.key),
+            None => format!("{}.json", s.key),
+        };
+        Some(crate::util::sub_dir("recordings").join(name))
     }
 
-    fn load_recording_draft(&mut self) {
+    /// De huidige cover als opname, om er een andere hand overheen te spelen.
+    fn cover_take(&self) -> Option<Take> {
+        let s = self.game.song.as_ref()?;
+        Take::from_cover(&s.map, s.analysis.duration)
+    }
+
+    pub(super) fn load_recording_draft(&mut self) {
         if self.editor.draft_checked {
             return;
         }
         self.editor.draft_checked = true;
-        let Some(path) = self.draft_path() else { return };
-        let Some(draft) = crate::util::load_json::<Draft>(&path) else { return };
+        let load = |a: &Self, cover| a.draft_path(cover).and_then(|p| crate::util::load_json::<Draft>(&p));
+        let Some(draft) = load(self, None).or_else(|| load(self, Some(self.cover_take()?.cover?))) else { return };
         let Some(song) = &self.game.song else { return };
         let blank = draft.blank;
         if let Some(take) = draft.clone().into_take(song.analysis.duration) {
             self.editor.saved_take = Some(draft);
-            self.editor.rec_page = take.presses.last().map_or(0, |p| p.1);
+            self.editor.rec_page = if take.hands() > 0 { take.page_at(take.from) } else { take.presses.last().map_or(0, |p| p.1) };
             self.editor.take = Some(TakeReview::new(take, blank));
         }
     }
@@ -81,7 +92,7 @@ impl App {
         if self.editor.saved_take.as_ref().is_some_and(|d| d.matches(&review.take, review.blank)) {
             return;
         }
-        let Some(path) = self.draft_path() else { return };
+        let Some(path) = self.draft_path(review.take.cover) else { return };
         let draft = Draft::from_take(&review.take, review.blank);
         match crate::util::save_json(&path, &draft) {
             Ok(()) => self.editor.saved_take = Some(draft),
@@ -89,8 +100,28 @@ impl App {
         }
     }
 
-    pub(super) fn clear_recording_draft(&mut self) {
-        if let Some(path) = self.draft_path()
+    /// Is de cover onder een andere hand intussen veranderd (bij Indeling), dan komt die hand op
+    /// de cover zoals hij nu is.
+    pub(super) fn follow_cover(&mut self) {
+        let Some(old) = self.editor.take.as_ref().and_then(|rv| rv.take.cover) else { return };
+        let now = self.cover_take();
+        if now.as_ref().and_then(|t| t.cover) == Some(old) {
+            return;
+        }
+        self.take_stop_play();
+        self.clear_recording_draft(Some(old));
+        let Some(rv) = self.editor.take.take() else { return };
+        match now {
+            Some(base) if rv.take.hands() > 0 => {
+                self.editor.take = Some(TakeReview::new(rv.take.onto(base), rv.blank));
+                self.toast_info("De cover is intussen veranderd · je andere hand ligt er opnieuw overheen");
+            }
+            _ => self.toast_info("De cover is intussen veranderd"),
+        }
+    }
+
+    pub(super) fn clear_recording_draft(&mut self, cover: Option<u64>) {
+        if let Some(path) = self.draft_path(cover)
             && let Err(e) = std::fs::remove_file(path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -131,6 +162,42 @@ impl App {
         self.editor.fx_engine.clear();
     }
 
+    /// Een andere hand over `take` heen opnemen. Het liedje begint opnieuw, de opname licht mee op.
+    pub(super) fn record_hand(&mut self, mut take: Take, blank: bool, now: f64) {
+        let Some(s) = &self.game.song else { return };
+        // "Start bij eerste pad" kan hier niet: de eerste hand speelt al vanaf het begin.
+        let count_in = if self.cfg.rec_count_in || self.cfg.rec_start_on_pad { s.analysis.beat_period() * 4.0 } else { 0.0 };
+        self.game.stop();
+        if let Some(a) = &self.game.audio {
+            a.stop_all();
+        }
+        take.window = self.cfg.rec_together.clamp(record::TOGETHER_MIN, record::TOGETHER_MAX);
+        self.editor.rec_blank = blank;
+        self.editor.rec_page = take.page_at(take.from);
+        self.editor.rec_last_beat = None;
+        self.editor.fx_engine.clear();
+        self.editor.rec = Some(Recording::over(take, now, count_in));
+    }
+
+    /// De opname onder de andere hand: pagina's wisselen mee en zijn drukken lichten op.
+    fn follow_first_hand(&mut self, now: f64) {
+        let Some(t) = self.rec_time(now) else { return };
+        let blank = self.editor.rec_blank;
+        let Some(rec) = &mut self.editor.rec else { return };
+        let Some(under) = rec.over.as_ref().filter(|_| rec.started) else { return };
+        let from = rec.shown;
+        rec.shown = under.presses.partition_point(|p| p.0 <= t).max(from);
+        let due: Vec<Press> = under.presses[from..rec.shown].iter().filter(|p| t - p.0 < 0.5).copied().collect();
+        self.editor.rec_page = under.page_at(t);
+        // Alleen de pad zelf, zonder zijn effect: zo blijven je eigen drukken goed te zien.
+        for p in due {
+            let color = self.take_look(blank, &p).0;
+            let color = if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color };
+            let fx = crate::lights::LightFx::new(crate::lights::Shape::Glow, color);
+            self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
+        }
+    }
+
     /// Songtijd van de opname (negatief tijdens het aftellen).
     fn rec_time(&self, now: f64) -> Option<f64> {
         let r = self.editor.rec.as_ref()?;
@@ -148,6 +215,14 @@ impl App {
         self.editor.fx_engine.clear();
         let blank = self.editor.rec_blank;
         let dur = self.game.song.as_ref().map(|s| s.analysis.duration).unwrap_or(0.0);
+        if rec.over.is_some() && (!rec.started || rec.presses.is_empty()) {
+            // Niets gespeeld: de opname eronder blijft zoals hij was.
+            self.toast_info("Geen drukken opgenomen");
+            if let Some(take) = rec.over.filter(|t| t.cover.is_none() || t.hands() > 0) {
+                self.editor.take = Some(TakeReview::new(take, blank));
+            }
+            return;
+        }
         if !rec.started {
             // Gestopt tijdens het aftellen: bij opnieuw inspelen blijft de opname zoals hij was.
             match rec.punch {
@@ -162,8 +237,10 @@ impl App {
             return;
         }
         let stop = t.unwrap_or(dur).clamp(rec.from, dur.max(rec.from));
+        let hand = rec.over.is_some();
         let take = rec.finish(stop);
         let n = take.presses.len();
+        let (joined, loose) = take.together();
         let mut review = TakeReview::new(take, blank);
         if review.take.selected.is_none() && n > 0 {
             review.take.selected = Some(n - 1);
@@ -173,7 +250,11 @@ impl App {
         }
         self.editor.take = Some(review);
         self.save_recording_draft();
-        self.toast_info(format!("{n} drukken · kijk de opname na en klik Toepassen"));
+        if hand {
+            self.toast_info(format!("{joined} samen · {loose} los · kijk het na en klik Toepassen"));
+        } else {
+            self.toast_info(format!("{n} drukken · kijk de opname na en klik Toepassen"));
+        }
     }
 
     /// Bewaar voor wisselen van liedje of versie het concept, zodat het later kan worden hervat.
@@ -181,37 +262,50 @@ impl App {
         if self.editor.rec.is_some() {
             self.stop_recording(now);
         }
+        self.follow_cover();
         self.save_recording_draft();
         self.take_stop_play();
     }
 
     /// De nagekeken opname in de indeling zetten (of als nieuwe versie bij een lege Launchpad).
     pub(super) fn apply_take(&mut self) {
+        self.follow_cover();
         let Some(rv) = self.editor.take.take() else { return };
         if let Some(a) = &self.game.audio {
             a.stop_all();
         }
         self.editor.fx_engine.clear();
         let take = &rv.take;
-        let n = take.presses.len();
-        if n == 0 {
-            self.clear_recording_draft();
+        if take.hands() > 0 {
+            self.cfg.rec_together = take.window;
+        }
+        let cover = take.cover;
+        // Met een andere hand erbij: klinkt wat samen is alleen als je alles samen drukt?
+        let chord_play = (take.hands() > 0).then_some(if take.only_together { map::ChordPlay::All } else { map::ChordPlay::First });
+        let done = match take.hands() {
+            0 => format!("{} drukken", take.presses.len()),
+            _ => format!("{} samen · {} los", take.together().0, take.together().1),
+        };
+        let presses: Vec<(f64, u8, Pad)> = take.presses.iter().map(Press::plain).collect();
+        if presses.is_empty() {
+            self.clear_recording_draft(cover);
             self.toast_info("Geen drukken over · er is niets veranderd");
             return;
         }
         if rv.blank {
             // Lege Launchpad: de opname wordt een nieuwe versie.
-            let built = self.game.song.as_ref().and_then(|s| crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &take.presses, take.end, self.cfg.rec_style));
+            let built = self.game.song.as_ref().and_then(|s| crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &presses, take.end, self.cfg.rec_style));
             match built {
-                Some(m) => {
-                    self.clear_recording_draft();
+                Some(mut m) => {
+                    m.chord_play = chord_play.unwrap_or(m.chord_play);
+                    self.clear_recording_draft(cover);
                     self.editor.rec_blank = false;
                     let name = self.versions.add_recording(m.clone());
                     self.apply_map(m);
                     self.save_versions();
                     self.profiles = None;
                     self.game.reset();
-                    self.toast_good(format!("'{name}' opgenomen · {n} drukken"));
+                    self.toast_good(format!("'{name}' opgenomen · {done}"));
                 }
                 None => {
                     self.editor.take = Some(rv);
@@ -220,7 +314,7 @@ impl App {
             }
             return;
         }
-        let presses = take.presses.clone();
+        let rests = take.rests.clone();
         let end = take.end;
         let style = self.cfg.rec_style;
         let mut ok = false;
@@ -228,11 +322,14 @@ impl App {
         self.studio_undoable(|a| {
             if let Some(s) = &mut a.game.song {
                 let end = end.min(s.analysis.duration);
-                ok = s.map.apply_recording(&presses, end, &s.analysis, style);
+                ok = s.map.apply_take(&presses, &rests, end, &s.analysis, style);
+                if ok && let Some(c) = chord_play {
+                    s.map.chord_play = c;
+                }
             }
         });
         if ok {
-            self.clear_recording_draft();
+            self.clear_recording_draft(cover);
             self.save_map();
             if let Some(s) = &self.game.song
                 && self.versions.sync_active(&s.map)
@@ -240,7 +337,7 @@ impl App {
                 self.versions_dirty = true;
             }
             self.game.reset();
-            self.toast_good(format!("Opname toegepast · {n} drukken"));
+            self.toast_good(format!("Opname toegepast · {done}"));
         } else {
             self.editor.take = Some(rv);
             self.toast_bad("Opname kon niet worden toegepast");
@@ -271,7 +368,9 @@ impl App {
         }
         if rec.started && rec.from + (now - rec.play_at) >= dur - 0.05 {
             self.stop_recording(now);
+            return;
         }
+        self.follow_first_hand(now);
     }
 
     /// Verkeerde pad gedrukt: de laatste druk weghalen en het liedje een paar tellen terugzetten,
@@ -284,12 +383,15 @@ impl App {
         if !rec.started {
             return;
         }
-        let Some((target, (_, page, pad))) = rec.undo_last(lead) else {
+        let Some((target, Press(_, page, pad, _))) = rec.undo_last(lead) else {
             self.toast_info("Nog geen druk om weg te halen");
             return;
         };
         // De opnameklok en het geluid samen terugzetten.
         rec.play_at = now - (target - rec.from);
+        if let Some(under) = &rec.over {
+            rec.shown = under.presses.partition_point(|p| p.0 < target);
+        }
         if let Some(a) = &self.game.audio {
             a.play_seconds(target, dur, true);
         }
@@ -307,6 +409,10 @@ impl App {
             return;
         }
         if let Some(i) = pad.right_index() {
+            if self.editor.rec.as_ref().is_some_and(|r| r.over.is_some()) {
+                self.toast_info("De pagina's wisselen vanzelf mee met je eerste hand");
+                return;
+            }
             self.editor.rec_page = i.min(map::MAX_PAGES - 1);
             return;
         }
@@ -351,7 +457,6 @@ impl App {
     }
 
     pub(super) fn record_view(&mut self, ui: &mut egui::Ui, now: f64) {
-        self.load_recording_draft();
         self.update_recording(now);
         if self.editor.rec.is_none() && self.editor.take.is_some() {
             self.take_view(ui, now);
@@ -370,6 +475,7 @@ impl App {
         // ---- Kop: instellingen en knop ----
         let mut toggle = false;
         let mut resume = None;
+        let mut other_hand = None;
         let mut back = false;
         let mut cancel_blank = false;
         let blank = self.editor.rec_blank;
@@ -387,6 +493,15 @@ impl App {
                 {
                     resume = Some(from);
                 }
+                if !rec
+                    && !blank
+                    && self.game.song.as_ref().is_some_and(|s| s.map.groups.iter().any(|g| g.placed()))
+                    && theme::button(ui, icon::LAYERS, "Andere hand opnemen")
+                        .on_hover_text("Speel je andere hand over deze cover heen. Het liedje begint opnieuw en de pads van de cover lichten mee op.\nWat je (bijna) tegelijk drukt, komt vanzelf bij elkaar.")
+                        .clicked()
+                {
+                    other_hand = self.cover_take();
+                }
                 let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
                 if rec {
                     ui.add_enabled_ui(can_back, |ui| {
@@ -399,14 +514,21 @@ impl App {
                     });
                 }
                 ui.add_space(12.0);
-                if self.editor.rec.as_ref().is_some_and(|r| r.punch.is_some()) {
+                if self.editor.rec.as_ref().is_some_and(|r| r.over.is_some()) {
+                    theme::chip(ui, theme::REC, "Andere hand · de eerste licht mee op");
+                    ui.add_space(8.0);
+                } else if self.editor.rec.as_ref().is_some_and(|r| r.punch.is_some()) {
                     theme::chip(ui, theme::REC, "Opnieuw inspelen · wat na je stop komt blijft staan");
                     ui.add_space(8.0);
                 } else if blank {
                     theme::chip(ui, theme::ACCENT(), "Nieuwe cover · lege Launchpad");
                     ui.add_space(8.0);
                 }
-                ui.add_enabled_ui(!rec, |ui| {
+                // Tijdens het opnemen alleen wat je dan nodig hebt.
+                if rec {
+                    return;
+                }
+                ui.scope(|ui| {
                     if !blank {
                     ui.label(theme::overline("Vanaf"));
                     let secs: Vec<(Option<usize>, String)> = match &self.game.song {
@@ -497,12 +619,16 @@ impl App {
             self.editor.rec_cursor = Some(from);
             self.start_recording(now);
         }
+        if let Some(take) = other_hand {
+            self.record_hand(take, false, now);
+        }
         ui.add_space(12.0);
         // ---- Raster ----
         let Some(s) = &self.game.song else { return };
         let page = self.editor.rec_page;
         let mut frame = Frame::default();
         let rec_pads: Vec<(u8, Pad)> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| (p.1, p.2)).collect()).unwrap_or_default();
+        let under = self.editor.rec.as_ref().and_then(|r| r.over.as_ref());
         // Bestaande indeling zwak (niet bij een lege Launchpad), opgenomen pads helderder.
         if !blank {
             for (_, g) in s.map.groups_on_page(page) {
@@ -511,6 +637,12 @@ impl App {
         }
         // Op de echte Launchpad alleen wat een eigen kleur heeft (zie `studio_device`).
         let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
+        // Andere hand: waar de eerste hand speelt, zie je zwak.
+        for p in under.iter().flat_map(|t| &t.presses).filter(|p| p.1 == page) {
+            let c = self.take_look(blank, p).0;
+            let c = if c == map::PLAIN { Rgb::new(150, 150, 160) } else { c };
+            frame.set(p.2, c.scale(0.2));
+        }
         for (pg, pad) in &rec_pads {
             if *pg == page {
                 let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
@@ -528,7 +660,8 @@ impl App {
             }
         }
         self.editor.fx_engine.render(&mut frame, now, None);
-        let used_pages = if blank { rec_pads.iter().map(|p| p.0 + 1).max().unwrap_or(1) } else { s.map.pages };
+        let under_pages = under.iter().flat_map(|t| &t.presses).map(|p| p.1 + 1);
+        let used_pages = if blank { rec_pads.iter().map(|p| p.0 + 1).chain(under_pages).max().unwrap_or(1) } else { s.map.pages };
         for p in 0..8u8 {
             frame.set(
                 Pad::right(p),
@@ -550,13 +683,13 @@ impl App {
         let t = self.rec_time(now);
         let dur = s.analysis.duration;
         let rec = self.editor.rec.as_ref();
-        let presses = rec.map_or(&[][..], |r| r.presses.as_slice());
-        let press_count = presses.len();
+        let press_count = rec.map_or(0, |r| r.presses.len());
+        let presses: Vec<Press> = rec.map(|r| r.presses.iter().chain(r.over.iter().flat_map(|t| &t.presses)).copied().collect()).unwrap_or_default();
         let start = self.recording_start(&s.analysis);
         let cursor = rec.map_or(start, |r| if r.started { t.unwrap_or(r.from) } else { r.from });
         let range = rec.map(|r| (r.from, cursor.max(r.from)));
         ui.label(theme::dim(format!("{} / {}", fmt_precise(cursor), fmt_precise(dur))));
-        if let Some(time) = recording_overview(ui, &s.analysis, cursor, range, presses, rec.is_some()) {
+        if let Some(time) = recording_overview(ui, &s.analysis, cursor, range, &presses, rec.is_some()) {
             self.editor.rec_cursor = Some(time);
         }
         ui.add_space(12.0);
@@ -587,7 +720,7 @@ impl App {
                         (Some(tt), false) => {
                             let left = ((-(tt - self.editor.rec.as_ref().map(|r| r.from).unwrap_or(0.0))) / beat).ceil().max(1.0);
                             ui.label(RichText::new(format!("{left:.0}")).size(64.0).family(theme::semibold()).color(theme::REC));
-                            ui.label(theme::dim("Aftellen…"));
+                            ui.label(theme::dim(if self.editor.rec.as_ref().is_some_and(|r| r.over.is_some()) { "Aftellen… speel alleen je andere hand" } else { "Aftellen…" }));
                         }
                         (Some(tt), true) => {
                             ui.horizontal(|ui| {

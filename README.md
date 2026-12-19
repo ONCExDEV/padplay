@@ -405,6 +405,15 @@ straight away and keep recording. Press it again to go back one more press. The 
 there is something to remove.
 Started from **+ → Leeg inspelen**, the recording starts on an empty Launchpad from the beginning and becomes a new version.
 
+**Andere hand opnemen** (*record your other hand*): play one hand first, then the other one over it.
+The song starts again and the pads of your first hand light up as they play; pages change by themselves.
+- What you press at (almost) the same time is joined. The rest becomes a press of its own.
+- The slider **Samen binnen** (*together within*, 0.05–0.30 s) sets how far apart the two hands may be. You see the result
+  right away, for example "38 samen · 5 los", with both hands below each other on the timeline.
+- **Klinkt alleen samen** (*only sounds together*, on by default): joined pads only play when you press them all within
+  0.3 s. One pad alone stays silent.
+- It also works on a cover you already have, and you can add a third layer. Remove the last hand without losing the first.
+
 **Nieuwe pads** (*new pads*) decides what newly pressed pads look like:
 - **Rustig** (*plain*, default): one calm colour and no light effects, so you colour them yourself.
 - **Eigen kleur** (*own colour*): every new pad gets the colour you pick.

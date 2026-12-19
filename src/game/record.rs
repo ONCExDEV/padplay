@@ -2,6 +2,7 @@
 
 use crate::analysis::Analysis;
 use crate::device::Pad;
+use crate::song::SongMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -42,8 +43,39 @@ pub fn quantize_time(a: &Analysis, t: f64, q: RecQuantize) -> f64 {
     grid.into_iter().min_by(|x, y| (x - t).abs().total_cmp(&(y - t).abs())).unwrap_or(t)
 }
 
-/// Eén opgenomen druk: (songtijd, pagina, pad).
-pub type Press = (f64, u8, Pad);
+/// Eén opgenomen druk: (songtijd, pagina, pad, met welke hand).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Press(pub f64, pub u8, pub Pad, #[serde(default)] pub Hand);
+
+/// Bij welke laag een druk hoort: de eerste opname is laag 0, elke hand die je er later overheen
+/// speelt is er een meer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hand {
+    pub nr: u8,
+    /// Wanneer er echt gedrukt is. Zolang dit bekend is, bepaalt de app of de druk bij een moment
+    /// van de andere hand hoort; zelf verplaatst, samengevoegd of losgemaakt = None.
+    pub raw: Option<f64>,
+    /// Waar de druk komt als hij los blijft (op de maat gelegd als dat aan staat).
+    pub grid: f64,
+}
+
+impl Press {
+    pub fn plain(&self) -> (f64, u8, Pad) {
+        (self.0, self.1, self.2)
+    }
+}
+
+impl From<(f64, u8, Pad)> for Press {
+    fn from(p: (f64, u8, Pad)) -> Self {
+        Press(p.0, p.1, p.2, Hand::default())
+    }
+}
+
+impl PartialEq<(f64, u8, Pad)> for Press {
+    fn eq(&self, o: &(f64, u8, Pad)) -> bool {
+        self.plain() == *o
+    }
+}
 
 /// Twee drukken die dichter dan dit bij elkaar liggen tellen als één moment: op dezelfde pad
 /// één druk, op verschillende pads een akkoord (samen gedrukt).
@@ -55,6 +87,11 @@ pub const CHORD_WINDOW: f64 = 0.08;
 
 /// Een druk die zo kort na de vorige komt, was waarschijnlijk samen bedoeld (bij het nakijken).
 pub const CLOSE: f64 = 0.13;
+
+/// Zoveel mogen twee handen verschillen om als samen te tellen: kleinste, grootste en gewone waarde.
+pub const TOGETHER_MIN: f64 = 0.05;
+pub const TOGETHER_MAX: f64 = 0.30;
+pub const TOGETHER: f64 = 0.15;
 
 /// Stap voor fijn verschuiven zonder raster.
 pub const FINE_STEP: f64 = 0.02;
@@ -95,8 +132,25 @@ pub struct Take {
     pub presses: Vec<Press>,
     /// Gekozen druk (index in `presses`).
     pub selected: Option<usize>,
-    undo: Vec<(Vec<Press>, f64, Option<usize>)>,
-    redo: Vec<(Vec<Press>, f64, Option<usize>)>,
+    /// Begin van stukjes die op geen pad staan (uit een bestaande cover): die blijven zo.
+    pub rests: Vec<f64>,
+    /// Zoveel mogen de handen verschillen om als samen te tellen.
+    pub window: f64,
+    /// Wat samen gedrukt is, klinkt straks alleen als je alle pads samen drukt.
+    pub only_together: bool,
+    /// Gemaakt van een bestaande cover: de vingerafdruk daarvan.
+    pub cover: Option<u64>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+}
+
+/// Eén stap in de geschiedenis van een opname.
+#[derive(Clone, Debug)]
+struct Step {
+    presses: Vec<Press>,
+    end: f64,
+    selected: Option<usize>,
+    window: f64,
 }
 
 /// Opnameconcept op schijf. De tijdelijke selectie en wijzigingsgeschiedenis horen bij de sessie.
@@ -106,15 +160,37 @@ pub struct Draft {
     pub end: f64,
     pub presses: Vec<Press>,
     pub blank: bool,
+    #[serde(default)]
+    pub rests: Vec<f64>,
+    #[serde(default = "default_window")]
+    pub window: f64,
+    #[serde(default = "default_true")]
+    pub only_together: bool,
+    #[serde(default)]
+    pub cover: Option<u64>,
+}
+
+fn default_window() -> f64 {
+    TOGETHER
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Draft {
     pub fn from_take(take: &Take, blank: bool) -> Self {
-        Self { from: take.from, end: take.end, presses: take.presses.clone(), blank }
+        Self { from: take.from, end: take.end, presses: take.presses.clone(), blank, rests: take.rests.clone(), window: take.window, only_together: take.only_together, cover: take.cover }
     }
 
     pub fn matches(&self, take: &Take, blank: bool) -> bool {
-        self.from == take.from && self.end == take.end && self.blank == blank && self.presses == take.presses
+        self.from == take.from
+            && self.end == take.end
+            && self.blank == blank
+            && self.window == take.window
+            && self.only_together == take.only_together
+            && self.cover == take.cover
+            && self.presses == take.presses
     }
 
     pub fn into_take(self, duration: f64) -> Option<Take> {
@@ -123,17 +199,209 @@ impl Draft {
         }
         let end = self.end.min(duration);
         let presses: Vec<_> = self.presses.into_iter().filter(|p| p.0 >= self.from && p.0 <= end && p.1 < crate::song::map::MAX_PAGES).collect();
-        Some(Take::new(self.from, end, &presses))
+        let mut take = Take::new(self.from, end, &presses);
+        take.rests = self.rests.into_iter().filter(|t| t.is_finite()).collect();
+        take.window = if self.window.is_finite() { self.window.clamp(TOGETHER_MIN, TOGETHER_MAX) } else { TOGETHER };
+        take.only_together = self.only_together;
+        take.cover = self.cover;
+        Some(take)
     }
 }
 
 const TAKE_HISTORY: usize = 200;
 
 impl Take {
-    pub fn new(from: f64, end: f64, presses: &[Press]) -> Self {
-        let mut t = Take { from, end: end.max(from), presses: Vec::new(), selected: None, undo: Vec::new(), redo: Vec::new() };
-        t.presses = t.clean(presses.to_vec());
+    pub fn new<P: Copy + Into<Press>>(from: f64, end: f64, presses: &[P]) -> Self {
+        let mut t = Take { from, end: end.max(from), window: TOGETHER, only_together: true, ..Take::default() };
+        t.presses = t.clean(presses.iter().map(|p| (*p).into()).collect());
         t
+    }
+
+    /// Een bestaande cover als opname, om er een andere hand overheen te spelen. None als er nog
+    /// niets op een pad staat.
+    pub fn from_cover(map: &SongMap, duration: f64) -> Option<Self> {
+        let mut presses: Vec<Press> = Vec::new();
+        let mut rests = Vec::new();
+        let mut end = 0.0f64;
+        for s in &map.slices {
+            let pads: Vec<_> = s.groups().filter_map(|g| map.groups.get(g)).filter(|g| g.placed()).collect();
+            if pads.is_empty() {
+                rests.push(s.start);
+            } else {
+                end = s.end;
+            }
+            presses.extend(pads.iter().map(|g| Press::from((s.start, g.page, g.pad))));
+        }
+        if presses.is_empty() {
+            return None;
+        }
+        // Vingerafdruk (FNV-1a) van wat er waar op een pad staat.
+        let mut print = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |v: u64| print = (print ^ v).wrapping_mul(0x0100_0000_01b3);
+        for p in &presses {
+            add((p.0 * 10_000.0).round() as u64);
+            add(p.1 as u64 * 256 + p.2.index() as u64);
+        }
+        for t in &rests {
+            add((t * 10_000.0).round() as u64 + 1);
+        }
+        let mut t = Take::new(0.0, end.min(duration), &presses);
+        t.rests = rests;
+        t.cover = Some(print);
+        Some(t)
+    }
+
+    /// Hoeveel handen er over de eerste opname heen gespeeld zijn.
+    pub fn hands(&self) -> u8 {
+        self.presses.iter().map(|p| p.3.nr).max().unwrap_or(0)
+    }
+
+    /// Een nieuwe hand over de opname heen, gespeeld tot `stop`. Wat dichter dan `window` bij een
+    /// moment van de andere hand komt, hoort daarbij; de rest wordt een eigen moment.
+    pub fn add_hand(&mut self, played: &[Press], window: f64, stop: f64) {
+        self.snapshot();
+        let nr = self.hands().saturating_add(1);
+        let last = played.iter().map(|p| p.0).fold(0.0f64, f64::max);
+        if last >= self.end {
+            self.end = stop.max(last);
+        }
+        self.window = window;
+        let mut over: Vec<Press> = played.to_vec();
+        for p in &mut over {
+            p.3.nr = nr;
+        }
+        self.lay_over(over);
+        self.selected = self.presses.iter().position(|p| p.3.nr == nr);
+    }
+
+    /// Een ander verschil dat nog als samen telt. Wat je zelf hebt samengevoegd of losgemaakt
+    /// blijft zo. `fresh` = een nieuwe stap in de geschiedenis (niet bij elk stapje van de schuif).
+    pub fn set_window(&mut self, window: f64, fresh: bool) {
+        if window == self.window {
+            return;
+        }
+        if fresh {
+            self.snapshot();
+        }
+        self.window = window;
+        let chosen = self.selected.and_then(|i| self.presses.get(i)).copied();
+        let (over, base): (Vec<Press>, Vec<Press>) = self.presses.iter().partition(|p| p.3.nr > 0 && p.3.raw.is_some());
+        self.presses = base;
+        for nr in 1..=over.iter().map(|p| p.3.nr).max().unwrap_or(0) {
+            self.lay_over(over.iter().copied().filter(|p| p.3.nr == nr).collect());
+        }
+        self.selected = chosen.and_then(|c| {
+            let same = self.presses.iter().enumerate().filter(|(_, p)| p.2 == c.2 && p.3.nr == c.3.nr);
+            same.min_by(|a, b| (a.1.0 - c.0).abs().total_cmp(&(b.1.0 - c.0).abs())).map(|(i, _)| i)
+        });
+    }
+
+    /// De laatst gespeelde hand weer weg; de opname eronder blijft zoals hij was.
+    pub fn remove_hand(&mut self) -> bool {
+        let nr = self.hands();
+        if nr == 0 {
+            return false;
+        }
+        self.snapshot();
+        self.presses.retain(|p| p.3.nr != nr);
+        self.selected = None;
+        true
+    }
+
+    /// De cover eronder is intussen veranderd: de handen eroverheen op de nieuwe cover leggen.
+    pub fn onto(&self, mut base: Take) -> Take {
+        base.window = self.window;
+        base.only_together = self.only_together;
+        base.end = base.end.max(self.presses.iter().filter(|p| p.3.nr > 0).map(|p| p.0).fold(0.0, f64::max));
+        for nr in 1..=self.hands() {
+            let (auto, fixed): (Vec<Press>, Vec<Press>) = self.presses.iter().filter(|p| p.3.nr == nr).partition(|p| p.3.raw.is_some());
+            let mut all = std::mem::take(&mut base.presses);
+            all.extend(fixed);
+            base.presses = base.clean(all);
+            base.lay_over(auto);
+        }
+        base
+    }
+
+    /// Momenten waarop een andere hand meespeelt: (samen, los).
+    pub fn together(&self) -> (usize, usize) {
+        let (mut joined, mut loose) = (0, 0);
+        let mut i = 0;
+        while i < self.presses.len() {
+            let chord = self.chord(i);
+            let hands: Vec<u8> = self.presses[chord.clone()].iter().map(|p| p.3.nr).collect();
+            if hands.iter().any(|h| *h > 0) {
+                if hands.iter().any(|h| *h != hands[0]) {
+                    joined += 1;
+                } else {
+                    loose += 1;
+                }
+            }
+            i = chord.end;
+        }
+        (joined, loose)
+    }
+
+    /// De pagina waar je op songtijd `t` speelt. Halverwege twee momenten wisselt hij al, zodat je
+    /// de volgende pads op tijd ziet en een iets te vroege druk op de goede pagina komt.
+    pub fn page_at(&self, t: f64) -> u8 {
+        let Some(i) = self.at_time(t) else { return self.presses.first().map_or(0, |p| p.1) };
+        match self.presses.get(self.chord(i).end) {
+            Some(n) if t - self.presses[i].0 >= n.0 - t => n.1,
+            _ => self.presses[i].1,
+        }
+    }
+
+    /// Drukken van één hand (met hun echte tijd) bij de momenten leggen die er al zijn. Elk moment
+    /// krijgt hooguit één druk(groep) van deze hand: de dichtstbijzijnde.
+    fn lay_over(&mut self, mut over: Vec<Press>) {
+        let raw = |p: &Press| p.3.raw.unwrap_or(p.0);
+        over.sort_by(|a, b| raw(a).total_cmp(&raw(b)));
+        let mut moments: Vec<f64> = self.presses.iter().map(|p| p.0).chain(self.rests.iter().copied()).filter(|t| (self.from..=self.end).contains(t)).collect();
+        moments.sort_by(f64::total_cmp);
+        moments.dedup();
+        // Wat deze hand zelf tegelijk drukte, blijft bij elkaar.
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        for i in 0..over.len() {
+            match groups.last_mut() {
+                Some(g) if raw(&over[g.start]) == raw(&over[i]) => g.end = i + 1,
+                _ => groups.push(i..i + 1),
+            }
+        }
+        let on_pad = |t: f64, pad: Pad| self.presses.iter().any(|p| p.0 == t && p.2 == pad);
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for (gi, g) in groups.iter().enumerate() {
+            let at = raw(&over[g.start]);
+            let near = moments.partition_point(|m| *m < at - self.window - 1e-9);
+            for (k, &m) in moments.iter().enumerate().skip(near).take_while(|(_, m)| **m <= at + self.window + 1e-9) {
+                // Dezelfde pad vlak erna is een nieuwe druk, niet samen.
+                if !over[g.clone()].iter().any(|q| on_pad(m, q.2)) {
+                    pairs.push(((at - m).abs(), gi, k));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut place: Vec<Option<f64>> = vec![None; groups.len()];
+        let mut taken = vec![false; moments.len()];
+        for (_, gi, k) in pairs {
+            if place[gi].is_none() && !taken[k] {
+                place[gi] = Some(moments[k]);
+                taken[k] = true;
+            }
+        }
+        for (gi, g) in groups.into_iter().enumerate() {
+            // Los, maar (op de maat gelegd) zo dicht bij een moment dat er geen stukje tussen past.
+            let grid = over[g.start].3.grid;
+            let t = place[gi].or_else(|| moments.iter().copied().find(|m| (m - grid).abs() < MIN_GAP)).unwrap_or(grid);
+            let page = self.presses.iter().find(|p| p.0 == t).map(|p| p.1);
+            for p in &mut over[g] {
+                p.0 = t;
+                p.1 = page.unwrap_or(p.1);
+            }
+        }
+        let mut all = std::mem::take(&mut self.presses);
+        all.extend(over);
+        self.presses = self.clean(all);
     }
 
     /// Sorteren en binnen de opname houden. Drukken op hetzelfde moment worden een akkoord (met
@@ -152,7 +420,7 @@ impl Take {
                 if out[chord_from..].iter().any(|o| o.1 == x.1 && o.2 == x.2) {
                     continue;
                 }
-                out.push((chord_at, x.1, x.2));
+                out.push(Press(chord_at, x.1, x.2, x.3));
             } else {
                 chord_at = x.0;
                 chord_from = out.len();
@@ -177,8 +445,19 @@ impl Take {
         a..b
     }
 
+    fn step(&self) -> Step {
+        Step { presses: self.presses.clone(), end: self.end, selected: self.selected, window: self.window }
+    }
+
+    fn go_to(&mut self, s: Step) {
+        self.presses = s.presses;
+        self.end = s.end;
+        self.window = s.window;
+        self.selected = s.selected.filter(|i| *i < self.presses.len());
+    }
+
     fn snapshot(&mut self) {
-        self.undo.push((self.presses.clone(), self.end, self.selected));
+        self.undo.push(self.step());
         if self.undo.len() > TAKE_HISTORY {
             self.undo.remove(0);
         }
@@ -194,18 +473,16 @@ impl Take {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some((p, e, s)) = self.undo.pop() else { return false };
-        self.redo.push((std::mem::replace(&mut self.presses, p), self.end, self.selected));
-        self.end = e;
-        self.selected = s.filter(|i| *i < self.presses.len());
+        let Some(s) = self.undo.pop() else { return false };
+        self.redo.push(self.step());
+        self.go_to(s);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some((p, e, s)) = self.redo.pop() else { return false };
-        self.undo.push((std::mem::replace(&mut self.presses, p), self.end, self.selected));
-        self.end = e;
-        self.selected = s.filter(|i| *i < self.presses.len());
+        let Some(s) = self.redo.pop() else { return false };
+        self.undo.push(self.step());
+        self.go_to(s);
         true
     }
 
@@ -213,7 +490,8 @@ impl Take {
     pub fn segment(&self, i: usize) -> Option<(f64, f64)> {
         let p = self.presses.get(i)?;
         let next = self.presses.get(self.chord(i).end).map(|n| n.0).unwrap_or(self.end);
-        Some((p.0, next.max(p.0)))
+        let rest = self.rests.iter().copied().filter(|r| *r > p.0 + 1e-9).fold(f64::INFINITY, f64::min);
+        Some((p.0, next.min(rest).max(p.0)))
     }
 
     /// Druk die op songtijd `t` klinkt (de laatste druk op of vóór `t`).
@@ -272,6 +550,7 @@ impl Take {
         self.snapshot();
         for p in &mut self.presses[chord] {
             p.0 = t;
+            p.3.raw = None;
         }
         self.selected = Some(i);
         Some(t)
@@ -291,13 +570,13 @@ impl Take {
             }
             t = self.presses[i].0;
             self.snapshot();
-            self.presses.insert(chord.end, (t, page, pad));
+            self.presses.insert(chord.end, (t, page, pad).into());
             self.selected = Some(chord.end);
             return Some(chord.end);
         }
         self.snapshot();
         let i = self.presses.partition_point(|p| p.0 < t);
-        self.presses.insert(i, (t, page, pad));
+        self.presses.insert(i, (t, page, pad).into());
         self.selected = Some(i);
         Some(i)
     }
@@ -320,6 +599,7 @@ impl Take {
         let moved: Vec<Press> = self.presses[which.clone()].to_vec();
         for p in &mut self.presses[which] {
             p.0 = t;
+            p.3.raw = None;
         }
         let all = self.presses.clone();
         self.presses = self.clean(all);
@@ -340,9 +620,12 @@ impl Take {
         }
         let nt = t + (room / 2.0).min(0.15);
         self.snapshot();
+        for p in &mut self.presses[chord] {
+            p.3.raw = None;
+        }
         let p = self.presses.remove(i);
         let pos = self.presses.partition_point(|q| q.0 <= nt);
-        self.presses.insert(pos, (nt, p.1, p.2));
+        self.presses.insert(pos, Press(nt, p.1, p.2, p.3));
         self.selected = Some(pos);
         true
     }
@@ -420,12 +703,15 @@ pub struct Recording {
     /// Klok-tijd waarop het liedje begint te spelen (na het aftellen).
     pub play_at: f64,
     pub started: bool,
-    /// (songtijd, pagina, pad)
-    pub presses: Vec<(f64, u8, Pad)>,
+    pub presses: Vec<Press>,
     /// Songtijd waar gestopt is.
     pub end: Option<f64>,
     /// Opnieuw inspelen in een bestaande opname: die opname (de rest erna blijft staan).
     pub punch: Option<Take>,
+    /// Een andere hand over deze opname heen: `presses` bevat dan alleen de nieuwe hand.
+    pub over: Option<Take>,
+    /// Hoeveel drukken van de opname eronder al opgelicht zijn.
+    pub shown: usize,
     /// Wacht op de eerste druk op een pad: dan pas begint het liedje (op `from`).
     pub wait_pad: bool,
     /// Echte tijd van de vorige druk in deze opname (vóór het afronden op de maat).
@@ -434,7 +720,7 @@ pub struct Recording {
 
 impl Recording {
     pub fn new(from: f64, now: f64, count_in: f64) -> Self {
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None, wait_pad: false, last_raw: None }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: Vec::new(), end: None, punch: None, over: None, shown: 0, wait_pad: false, last_raw: None }
     }
 
     /// Een opname die pas begint bij de eerste druk op een pad.
@@ -457,11 +743,22 @@ impl Recording {
     /// ervoor blijven staan en zijn meteen zichtbaar.
     pub fn punch_in(take: Take, from: f64, now: f64, count_in: f64) -> Self {
         let kept = if from >= take.end { take.presses.clone() } else { take.kept_before(from) };
-        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), wait_pad: false, last_raw: None }
+        Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), over: None, shown: 0, wait_pad: false, last_raw: None }
+    }
+
+    /// Een andere hand over `take` heen opnemen: het liedje begint opnieuw en de opname speelt mee.
+    pub fn over(take: Take, now: f64, count_in: f64) -> Self {
+        let from = take.from;
+        Self { over: Some(take), ..Self::new(from, now, count_in) }
     }
 
     /// Opname klaar: een opname om na te kijken. `stop` = songtijd waar gestopt is.
     pub fn finish(self, stop: f64) -> Take {
+        if let Some(mut take) = self.over {
+            let window = take.window;
+            take.add_hand(&self.presses, window, stop);
+            return take;
+        }
         match self.punch {
             Some(mut take) => {
                 take.punch(self.from, &self.presses, stop);
@@ -485,6 +782,7 @@ impl Recording {
         // Telt hoe dicht je ze echt na elkaar drukte, niet waar ze na het afronden uitkomen: rond
         // een tel zouden ze anders op twee verschillende tellen belanden.
         let raw = self.last_raw.replace(t);
+        let mut real = t;
         if let Some(last) = self.presses.last()
             && match raw {
                 Some(r) => (t - r).abs() < CHORD_WINDOW,
@@ -497,28 +795,30 @@ impl Recording {
                 return;
             }
             tq = last.0;
+            real = last.3.raw.unwrap_or(tq);
             if self.presses.iter().rev().take_while(|p| (p.0 - tq).abs() < 1e-9).any(|p| p.1 == page && p.2 == pad) {
                 return;
             }
         }
-        self.presses.push((tq, page, pad));
+        let hand = if self.over.is_some() { Hand { nr: 1, raw: Some(real), grid: tq } } else { Hand::default() };
+        self.presses.push(Press(tq, page, pad, hand));
     }
 
     /// Een pad bij het vorige moment zetten (samen gedrukt), bijvoorbeeld met Shift+klik op het
     /// scherm. Geeft false als er nog geen druk is of die pad er al bij staat.
     pub fn join_last(&mut self, page: u8, pad: Pad) -> bool {
-        let Some(&(t, _, _)) = self.presses.last() else { return false };
+        let Some(&Press(t, _, _, hand)) = self.presses.last() else { return false };
         if self.end.is_some() || self.presses.iter().rev().take_while(|p| (p.0 - t).abs() < 1e-9).any(|p| p.1 == page && p.2 == pad) {
             return false;
         }
-        self.presses.push((t, page, pad));
+        self.presses.push(Press(t, page, pad, hand));
         true
     }
 
     /// Verkeerde pad gedrukt: de laatste druk weghalen. Geeft de songtijd terug waar het liedje
     /// opnieuw moet beginnen: `lead` seconden vóór die druk, maar nooit vóór de druk daarvoor
     /// (die blijft staan) of vóór het begin van de opname.
-    pub fn undo_last(&mut self, lead: f64) -> Option<(f64, (f64, u8, Pad))> {
+    pub fn undo_last(&mut self, lead: f64) -> Option<(f64, Press)> {
         let last = self.presses.pop()?;
         self.last_raw = None;
         // Een pad die op hetzelfde moment gedrukt was, blijft staan maar is geen ondergrens.
@@ -779,5 +1079,150 @@ mod tests {
         let resumed = r.finish(4.0);
         assert_eq!(resumed.presses, [early, at_stop, new]);
         assert_eq!(resumed.end, 4.0);
+    }
+
+    /// Een andere hand: (echte tijd, pad), zonder op de maat te leggen.
+    fn hand(list: &[(f64, Pad)]) -> Vec<Press> {
+        list.iter().map(|&(t, p)| Press(t, 0, p, Hand { nr: 1, raw: Some(t), grid: t })).collect()
+    }
+
+    #[test]
+    fn another_hand_joins_what_was_pressed_at_nearly_the_same_time() {
+        let g = Pad::grid;
+        // Het voorbeeld: 0,06 s verschil = samen, 0,40 s = allebei los, en een druk ertussen is los.
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, g(0, 0)), (2.0, 0, g(1, 1)), (3.0, 0, g(2, 0))]);
+        t.add_hand(&hand(&[(1.06, g(5, 2)), (2.5, g(6, 3)), (3.4, g(7, 4))]), 0.15, 9.0);
+        assert_eq!(t.presses, [(1.0, 0, g(0, 0)), (1.0, 0, g(5, 2)), (2.0, 0, g(1, 1)), (2.5, 0, g(6, 3)), (3.0, 0, g(2, 0)), (3.4, 0, g(7, 4))]);
+        assert_eq!((t.together(), t.hands(), t.end), ((1, 2), 1, 10.0));
+        // De schuif: strenger = los, ruimer = weer samen; de eerste hand verandert nooit.
+        t.set_window(0.05, true);
+        assert_eq!((t.together(), t.presses[1].0), ((0, 3), 1.06));
+        t.set_window(0.2, false);
+        assert_eq!(t.together(), (1, 2));
+        assert!(t.undo(), "de hele beweging van de schuif is één stap");
+        assert_eq!((t.window, t.together()), (0.15, (1, 2)));
+        // Alleen die hand weer weg.
+        assert!(t.remove_hand());
+        assert_eq!(t.presses, [(1.0, 0, g(0, 0)), (2.0, 0, g(1, 1)), (3.0, 0, g(2, 0))]);
+        assert!(!t.remove_hand());
+    }
+
+    #[test]
+    fn your_own_choice_survives_the_slider() {
+        let g = Pad::grid;
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, g(0, 0)), (2.0, 0, g(1, 1))]);
+        t.add_hand(&hand(&[(1.06, g(5, 2)), (2.25, g(6, 3))]), 0.15, 9.0);
+        assert!(t.split(1), "zelf losgemaakt");
+        let k = t.presses.iter().position(|p| p.2 == g(6, 3)).unwrap();
+        assert!(t.join_prev(k), "zelf samengevoegd");
+        assert_eq!(t.together(), (1, 1));
+        t.set_window(0.3, true);
+        t.set_window(0.05, true);
+        assert_eq!(t.together(), (1, 1));
+        assert!(t.presses.iter().any(|p| *p == (2.0, 0, g(6, 3))));
+    }
+
+    #[test]
+    fn each_moment_takes_one_press_and_a_chord_stays_whole() {
+        let g = Pad::grid;
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, g(0, 0)), (4.0, 0, g(0, 1))]);
+        // Twee snelle drukken bij één moment: de dichtstbijzijnde hoort erbij, de ander is los.
+        // Daarna drukt deze hand twee pads tegelijk: die gaan samen mee.
+        let mut over = hand(&[(1.02, g(5, 0)), (1.13, g(6, 0)), (4.1, g(5, 1)), (4.1, g(6, 1))]);
+        over.reverse();
+        t.add_hand(&over, 0.15, 9.0);
+        assert_eq!(t.chord(0).len(), 2);
+        assert_eq!(t.presses[2], (1.13, 0, g(6, 0)));
+        assert_eq!(t.presses[3..].iter().map(|p| p.0).collect::<Vec<_>>(), [4.0, 4.0, 4.0]);
+        // Dezelfde pad nog een keer is een nieuwe druk, niet samen met zichzelf.
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, g(0, 0))]);
+        t.add_hand(&hand(&[(1.1, g(0, 0))]), 0.15, 9.0);
+        assert_eq!((t.presses.len(), t.together()), (2, (0, 1)));
+        // Een derde laag kan ook, en telt bij het moment van de eerste twee.
+        let mut t = Take::new(0.0, 10.0, &[(1.0, 0, g(0, 0))]);
+        t.add_hand(&hand(&[(1.1, g(1, 0))]), 0.15, 9.0);
+        t.add_hand(&hand(&[(0.95, g(2, 0))]), 0.15, 9.0);
+        assert_eq!((t.hands(), t.chord(0).len(), t.together()), (2, 3, (1, 0)));
+    }
+
+    #[test]
+    fn the_page_follows_the_first_hand() {
+        let g = Pad::grid;
+        let t = Take::new(0.0, 10.0, &[(1.0, 2, g(0, 0)), (3.0, 1, g(0, 0))]);
+        assert_eq!([t.page_at(0.1), t.page_at(1.9), t.page_at(2.1), t.page_at(9.0)], [2, 2, 1, 1]);
+    }
+
+    #[test]
+    fn recording_another_hand_keeps_the_first_and_compares_real_times() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let g = Pad::grid;
+        let half = a.beats[4] + (a.beats[5] - a.beats[4]) / 2.0;
+        let base = Take::new(0.0, 6.0, &[(a.beats[4], 0, g(0, 0)), (half, 0, g(1, 0))]);
+        let mut r = Recording::over(base, 0.0, 0.0);
+        r.started = true;
+        // Bijna gelijk met de eerste hand, en een losse druk vlak voor een tel.
+        r.press(&a, a.beats[4] + 0.05, 0, g(5, 0), RecQuantize::Half);
+        r.press(&a, a.beats[6] - 0.02, 0, g(6, 0), RecQuantize::Half);
+        let t = r.finish(5.0);
+        assert_eq!((t.together(), t.end), ((1, 1), 6.0));
+        assert_eq!(t.presses[1], (a.beats[4], 0, g(5, 0)));
+        assert!((t.presses[3].0 - a.beats[6]).abs() < 1e-9, "los = op de maat");
+        assert_eq!(t.presses[3].3.nr, 1);
+    }
+
+    #[test]
+    fn old_and_new_drafts_load() {
+        let g = serde_json::to_string(&Pad::grid(1, 2)).unwrap();
+        let old = format!(r#"{{"from":0.0,"end":5.0,"presses":[[1.5,0,{g}]],"blank":true}}"#);
+        let mut t = serde_json::from_str::<Draft>(&old).unwrap().into_take(8.0).unwrap();
+        assert_eq!(t.presses, [(1.5, 0, Pad::grid(1, 2))]);
+        assert_eq!((t.window, t.hands()), (TOGETHER, 0));
+        t.add_hand(&hand(&[(1.6, Pad::grid(4, 4))]), 0.2, 5.0);
+        t.only_together = false;
+        let d = Draft::from_take(&t, false);
+        let mut back = serde_json::from_slice::<Draft>(&serde_json::to_vec(&d).unwrap()).unwrap().into_take(8.0).unwrap();
+        assert!(d.matches(&back, false));
+        back.set_window(0.05, true);
+        assert_eq!(back.together(), (0, 1), "de schuif werkt ook na opnieuw openen");
+    }
+
+    #[test]
+    fn another_hand_over_an_existing_cover_changes_nothing_else() {
+        let a = crate::analysis::analyze(&crate::analysis::tests::synth_song(120.0, 8, 22050));
+        let mut m = crate::song::map::generate(&a, crate::song::map::Difficulty::Normal);
+        // Een stukje midden in het liedje staat op geen pad.
+        let k = 3;
+        let alone = m.groups.len();
+        let mut g = m.groups[m.slices[k].group].clone();
+        g.page = crate::song::map::UNPLACED;
+        m.groups.push(g);
+        m.slices[k].group = alone;
+        m.remove_unused_groups();
+        let shape = |m: &SongMap| -> Vec<(i64, Vec<(u8, Pad)>)> {
+            m.slices.iter().map(|s| ((s.start * 1e4).round() as i64, s.groups().map(|g| &m.groups[g]).filter(|g| g.placed()).map(|g| (g.page, g.pad)).collect())).collect()
+        };
+        let before = shape(&m);
+        let free = (0..64).map(|i| Pad::grid(i % 8, i / 8)).find(|p| (0..8).all(|pg| m.group_at(pg, *p).is_none())).unwrap();
+        let mut t = Take::from_cover(&m, a.duration).unwrap();
+        assert_eq!(t.cover, Take::from_cover(&m, a.duration).unwrap().cover);
+        // Zonder nieuwe drukken komt precies dezelfde cover terug.
+        let plain = |t: &Take| t.presses.iter().map(Press::plain).collect::<Vec<_>>();
+        let mut same = m.clone();
+        assert!(same.apply_take(&plain(&t), &t.rests, t.end, &a, Default::default()));
+        assert_eq!(shape(&same), before);
+        // Eén druk samen met stukje 1, en één op het stukje dat nog nergens stond.
+        t.add_hand(&hand(&[(m.slices[1].start + 0.05, free), (m.slices[k].start + 0.05, free)]), 0.15, a.duration);
+        let mut new = m.clone();
+        assert!(new.apply_take(&plain(&t), &t.rests, t.end, &a, Default::default()));
+        let after = shape(&new);
+        assert_eq!(after.len(), before.len());
+        for (i, (b, n)) in before.iter().zip(&after).enumerate() {
+            let mut want = b.1.clone();
+            if i == 1 || i == k {
+                want.push((n.1.last().unwrap().0, free));
+            }
+            assert_eq!((b.0, &want), (n.0, &n.1), "stukje {i}");
+        }
+        assert_ne!(Take::from_cover(&new, a.duration).unwrap().cover, t.cover);
     }
 }
