@@ -2,6 +2,7 @@
 //! shape (what moves) × colour mode × direction × speed × size × brightness.
 //! Every pad in the grid can get its own effect (or several stacked as layers).
 
+use super::pattern::{self, Code};
 use crate::device::Rgb;
 use crate::util::Rng;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,9 @@ pub enum Shape {
     /// Armen met een witte kop en een staart lopen vanaf de randen over de rij en kolom van de
     /// pad naar de pad toe; daarna dooft het kruis uit (zoals xenogenesis, opname 6 december).
     ArmsIn,
+    /// Een van de vele patronen uit `pattern` (zie `LightFx::pattern`). Niet in `ALL`: je kiest ze bij
+    /// de presets.
+    Pattern,
     /// Zelf getekend (zie `LightFx::drawing`). Staat niet in `ALL`: je kiest hem via de teken-editor.
     Drawing,
     /// Randlicht als lichtlaag: een randlook (`LightFx::edge_anim`) op de bovenrij, de
@@ -349,6 +353,7 @@ impl Shape {
             Shape::Curtain => "Gordijn",
             Shape::Stack => "Stapelen",
             Shape::Stripes => "Strepen",
+            Shape::Pattern => "Patroon",
             Shape::Drawing => "Tekening",
             Shape::Edge => "Randlicht",
         }
@@ -365,7 +370,7 @@ impl Shape {
             Rain | Sparkle | Confetti | Fireworks | Meteors | Fountain | Matrix | Starfield | Snow | Bubbles | Noise => ShapeGroup::Particles,
             Radar | Spiral | Snake | Border | Pinwheel | Bounce | Orbit | Clock | Spinner | Propeller | Spotlight | Typewriter | Heartbeat | Ricochet => ShapeGroup::Motion,
             Flash | Strobe | Checker | Fill | Tunnel | Equalizer | Scanner | Plasma | Heart | Glitch | Fire | Dissolve | Stack => ShapeGroup::Full,
-            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Drawing | Edge => ShapeGroup::Figures,
+            Smiley | MusicNote | Check | Crown | Sun | Moon | Flower | Arrow | Pattern | Drawing | Edge => ShapeGroup::Figures,
             Countdown | Counter | Letter => ShapeGroup::Text,
         }
     }
@@ -472,7 +477,8 @@ impl Shape {
             ArmsIn => 0.75,
             CornerSweep | CornerReturn | Accordion | Zipper | Hourglass | TileCascade => 1.0,
             Ricochet => 1.4,
-            // De echte duur komt uit de tekening (`LightFx::cycle`).
+            // De echte duur komt uit het patroon of de tekening (`LightFx::cycle`).
+            Pattern => 1.2,
             Drawing => 1.0,
             // Randlicht loopt door; één keer = twee seconden.
             Edge => 2.0,
@@ -702,21 +708,6 @@ pub enum Direction {
 }
 
 impl Direction {
-    pub const ALL: [Direction; 12] = [
-        Direction::Auto,
-        Direction::Up,
-        Direction::Down,
-        Direction::Left,
-        Direction::Right,
-        Direction::UpLeft,
-        Direction::UpRight,
-        Direction::DownLeft,
-        Direction::DownRight,
-        Direction::Horizontal,
-        Direction::Vertical,
-        Direction::Outward,
-    ];
-
     pub fn name(self) -> &'static str {
         match self {
             Direction::Auto => "Vanaf de pad",
@@ -821,6 +812,9 @@ pub struct LightFx {
     /// Blijven tot de volgende: 0 = uit, 1..=8 = groep. Het licht blijft doorgaan tot een pad met
     /// een effect in dezelfde groep wordt ingedrukt; die neemt het dan over.
     pub latch: u8,
+    /// Welk patroon (`pattern::Code`, alleen voor de vorm Patroon).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub pattern: u32,
     /// Nummer van de eigen tekening (alleen voor de vorm Tekening; 0 = geen).
     pub drawing: u32,
     /// Overschrijf de kleuren van brandende cellen in het 8×8-beeld van deze laag.
@@ -880,6 +874,7 @@ impl Default for LightFx {
             saturation: 1.0,
             hue_drift: 0.0,
             latch: 0,
+            pattern: 0,
             drawing: 0,
             drawing_grid_color: None,
             drawing_edge_color: None,
@@ -903,6 +898,10 @@ fn is_zero_f32(v: &f32) -> bool {
     *v == 0.0
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
@@ -923,9 +922,20 @@ impl LightFx {
     pub fn cycle(&self) -> f64 {
         let base = match self.shape {
             Shape::Drawing => super::drawing::get(self.drawing).map(|d| d.length()).unwrap_or(0.5),
+            Shape::Pattern => Code::unpack(self.pattern).seconds(),
             s => s.base_duration(),
         };
         base / self.speed.clamp(0.2, 5.0) as f64
+    }
+
+    /// Hoe deze laag doorgaat in een lang effect.
+    pub fn sustain(&self) -> Sustain {
+        if self.shape == Shape::Pattern && Code::unpack(self.pattern).loops() { Sustain::Hold(0.5) } else { self.shape.sustain() }
+    }
+
+    /// De naam van de vorm; bij een patroon welk patroon het is.
+    pub fn shape_name(&self) -> &'static str {
+        if self.shape == Shape::Pattern { pattern::kind_name(self.pattern as u8) } else { self.shape.name() }
     }
 
     /// Een effect met een eigen tekening.
@@ -1090,7 +1100,7 @@ impl LightFx {
     fn playback_cycle(&self) -> f64 {
         let cycle = self.cycle();
         let duration = self.duration();
-        if self.latched() || self.length <= 0.0 || duration <= cycle || self.shape.sustain() != Sustain::Repeat {
+        if self.latched() || self.length <= 0.0 || duration <= cycle || self.sustain() != Sustain::Repeat {
             return cycle;
         }
         // Verdeel de herhalingen over de gekozen duur zodat ook de laatste animatie afloopt.
@@ -1115,7 +1125,7 @@ impl LightFx {
         } else if self.shape == Shape::Edge {
             format!("Randlicht · {}", self.edge_anim.name())
         } else {
-            format!("{} · {}", self.shape.name(), self.palette.name())
+            format!("{} · {}", self.shape_name(), self.palette.name())
         };
         if self.shape.uses_direction() && self.direction != Direction::Auto {
             s.push_str(" · ");
@@ -1264,6 +1274,8 @@ pub struct Instance {
     pub random_hue: f32,
     /// De eigen tekening (vorm Tekening), opgezocht bij het starten.
     drawn: Option<std::sync::Arc<super::drawing::Drawing>>,
+    /// Het patroon (vorm Patroon), uitgerekend bij het starten.
+    movie: Option<std::sync::Arc<pattern::Movie>>,
     /// Spiegeling van de tekening voor deze druk (naar de vrije kant, zie `Drawing::flip_for`).
     drawn_flip: (bool, bool),
     corner: (f32, f32),
@@ -1305,6 +1317,7 @@ impl Instance {
             seed,
             n,
             random_hue: Rng::new(seed ^ 0xC0FFEE).float(),
+            movie: Self::film(&fx, origin),
             drawn,
             drawn_flip,
             corner,
@@ -1312,6 +1325,10 @@ impl Instance {
             released_at: None,
             pressed,
         }
+    }
+
+    fn film(fx: &LightFx, origin: (f32, f32)) -> Option<std::sync::Arc<pattern::Movie>> {
+        (fx.shape == Shape::Pattern).then(|| pattern::movie(fx.pattern, origin))
     }
 
     fn lookup(fx: &LightFx) -> Option<std::sync::Arc<super::drawing::Drawing>> {
@@ -1367,6 +1384,7 @@ impl Instance {
     pub fn retune(&mut self, fx: LightFx) {
         self.fx = fx;
         self.drawn = Self::lookup(&fx);
+        self.movie = Self::film(&fx, self.origin);
         self.drawn_flip = self.drawn.as_ref().map_or((false, false), |d| d.flip_for(self.origin));
         self.duration = fx.duration();
         self.cycle = fx.playback_cycle();
@@ -1428,7 +1446,7 @@ impl Instance {
             let a = (e / self.duration) as f32;
             return Some(Phase { a, t: a, fa: a, seed: self.seed, n: self.n, tail: 1.0 });
         }
-        Some(match self.fx.shape.sustain() {
+        Some(match self.fx.sustain() {
             Sustain::Repeat => {
                 let k = (e / c).floor();
                 let a = ((e - k * c) / c) as f32;
@@ -2200,6 +2218,14 @@ impl Instance {
                 (v, hash(seed, ci + 3, ri + 3))
             }
             // Wordt in `sample` zelf getekend.
+            Pattern => {
+                let Some(m) = &self.movie else { return (0.0, 0.0) };
+                let looped = Code::unpack(self.fx.pattern).loops();
+                let (v, u) = m.at(col, row, if looped { t } else { a });
+                // Groter = een dikkere, langere gloed; kleiner = strakker.
+                let v = if s == 1.0 { v } else { v.powf(1.0 / s) };
+                (if looped { v * envelope(fa, 0.08, 0.2) } else { v }, u)
+            }
             Drawing | Edge => (0.0, 0.0),
             // ---- Eén knop ----
             Dot => {

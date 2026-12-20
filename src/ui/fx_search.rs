@@ -96,6 +96,11 @@ struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    fn fits(&self, query: &str) -> bool {
+        // Van de vele ingebouwde presets staat de zoektekst al klaar.
+        if let Source::Preset(p) = self.source { p.matches(query) } else { matches(query, self.name, self.group) }
+    }
+
     fn choice(&self) -> FxChoice {
         match self.source {
             Source::Preset(p) => FxChoice::Preset(p),
@@ -147,7 +152,7 @@ fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)], edge_projects
     for shape in Shape::ALL {
         out.push(Entry { group: "Basisvormen", name: shape.name(), source: Source::Shape(shape) });
     }
-    for cat in presets::Category::ALL {
+    for cat in presets::Category::PATTERNS.into_iter().chain(presets::Category::CLASSIC) {
         for p in presets::all().iter().filter(|p| p.category == cat) {
             out.push(Entry { group: cat.name(), name: &p.name, source: Source::Preset(p) });
         }
@@ -183,7 +188,8 @@ pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_p
         ui.separator();
         let (lights, edges) = projects.unwrap_or_default();
         let all = entries(src, &lights, &edges);
-        let hits: Vec<&Entry<'_>> = all.iter().filter(|e| matches(&query, e.name, e.group)).collect();
+        let lower = query.to_lowercase();
+        let hits: Vec<&Entry<'_>> = all.iter().filter(|e| e.fits(&lower)).collect();
         if hits.is_empty() {
             ui.label(theme::small_label("Niets gevonden"));
             return;

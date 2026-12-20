@@ -229,6 +229,9 @@ pub struct EditorState {
     /// Gekozen lagen in de lagenlijst (Ctrl/Shift+klik); bevat altijd `layer`.
     layer_sel: Vec<usize>,
     filter: PresetFilter,
+    /// Volgorde van de presets na "Andere volgorde" (leeg = de gewone), en of de lijst weer bovenaan begint.
+    shuffled: Vec<u16>,
+    presets_to_top: bool,
     /// Eigen licht dat nu een andere naam krijgt: welk, de tekst en of het veld net open is.
     light_naming: Option<(LightRef, String, bool)>,
     preset_search: String,
@@ -316,6 +319,8 @@ impl Default for EditorState {
             layer: 0,
             layer_sel: Vec::new(),
             filter: PresetFilter::All,
+            shuffled: Vec::new(),
+            presets_to_top: false,
             light_naming: None,
             preset_search: String::new(),
             project_lights: None,
@@ -621,6 +626,7 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         stops,
         hard,
         color_speed,
+        pattern,
         delay,
         fade_in,
         fade_out,
@@ -658,6 +664,7 @@ fn apply_diff(before: &LightFx, after: &LightFx, target: &mut LightFx) {
         stops: _,
         hard: _,
         color_speed: _,
+        pattern: _,
         delay: _,
         fade_in: _,
         fade_out: _,
@@ -1325,6 +1332,12 @@ pub(super) fn paint_full(painter: &egui::Painter, rect: Rect, color: impl Fn(i32
 /// Voorbeeld van een of meer lagen op de hele Launchpad. De rand doet mee bij tekeningen met
 /// randlicht, en bij andere effecten alleen als ze over de rand doorlopen (`spill`).
 fn paint_preview_full(painter: &egui::Painter, rect: Rect, (layers, order): (&[LightFx], LayerOrder), (origin, spill): ((f32, f32), bool), now: f64, seed: u64) {
+    // Patronen die nog nooit in beeld waren, worden op de achtergrond klaargezet: tot dan even donker.
+    if layers.iter().filter(|f| f.shape == Shape::Pattern).any(|f| !lights::pattern::ready(f.pattern, f.anchor_pos().unwrap_or(origin))) {
+        paint_full(painter, rect, |_, _| Rgb::BLACK);
+        painter.ctx().request_repaint();
+        return;
+    }
     let layers: Vec<LightFx> = layers.iter().map(|f| LightFx { latch: 0, ..*f }).collect();
     let period = order.schedule(&layers).map(|(offset, fx)| offset + fx.wait() + fx.duration()).fold(0.0, f64::max) + 0.35;
     let loop_n = (now / period).floor() as u32;
@@ -1387,6 +1400,7 @@ fn paint_color_strip(p: &egui::Painter, rect: Rect, colors: &[Rgb]) {
 }
 
 /// Een kaartje in de presetlijst.
+#[derive(Clone)]
 struct Card {
     name: String,
     layers: Vec<LightFx>,
@@ -1397,6 +1411,38 @@ struct Card {
     order: LayerOrder,
     /// Een eigen tekening (te verwijderen naar Onlangs verwijderd).
     drawing: Option<u32>,
+}
+
+impl Card {
+    fn new(name: &str, layers: Vec<LightFx>) -> Self {
+        Card { name: name.to_string(), layers, mine: false, favorite: false, order: LayerOrder::Together, drawing: None }
+    }
+}
+
+/// Een plek in de presetlijst. Van de ingebouwde presets zijn er duizenden: daarvan wordt pas een
+/// kaartje gemaakt als hij in beeld is.
+enum Item {
+    Own(Card),
+    Built(&'static presets::Preset),
+}
+
+impl Item {
+    /// Het kaartje, met de ingebouwde presets in de kleur van de pad. `own_color` = de zelf gekozen
+    /// effectkleur geldt ook voor patronen met een eigen kleurenset.
+    fn card(&self, pad: Rgb, own_color: bool) -> std::borrow::Cow<'_, Card> {
+        match self {
+            Item::Own(c) => std::borrow::Cow::Borrowed(c),
+            Item::Built(p) => {
+                let mut layers = p.apply_all(pad);
+                if own_color {
+                    layers.iter_mut().for_each(|fx| *fx = lights::library::in_color(*fx, pad));
+                }
+                // De naam van de kleurenset klopt dan niet meer.
+                let name = if own_color && p.fx.shape == Shape::Pattern { p.fx.shape_name() } else { &p.name };
+                std::borrow::Cow::Owned(Card::new(name, layers))
+            }
+        }
+    }
 }
 
 /// Een eigen licht dat een andere naam kan krijgen.
@@ -3148,7 +3194,7 @@ impl App {
                 let mut replace_layer = None;
                 let extra = self.editor.layer_sel.iter().filter(|&&k| k != layer).count();
                 let title = if extra > 0 { format!("Laag {} + {extra} andere", layer + 1) } else { format!("Laag {}", layer + 1) };
-                theme::fold(ui, "insp_fx", &title, fx.shape.name(), true, |ui| {
+                theme::fold(ui, "insp_fx", &title, fx.shape_name(), true, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     // Vorm.
                     ui.horizontal(|ui| {
@@ -3160,7 +3206,7 @@ impl App {
                             }
                         });
                     });
-                    egui::ComboBox::from_id_salt("fx_shape").width(ui.available_width()).height(420.0).selected_text(fx.shape.name()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("fx_shape").width(ui.available_width()).height(420.0).selected_text(fx.shape_name()).show_ui(ui, |ui| {
                         for group in ShapeGroup::ALL {
                             ui.label(theme::overline(group.name()));
                             for sh in Shape::ALL.iter().filter(|s| s.group() == group) {
@@ -3170,6 +3216,9 @@ impl App {
                         ui.label(theme::overline("Randknoppen"));
                         ui.selectable_value(&mut fx.shape, Shape::Edge, Shape::Edge.name()).on_hover_text("Licht op de pijlknoppen boven en rechts, gestart door deze pad");
                     });
+                    if fx.shape != Shape::Pattern {
+                        fx.pattern = 0;
+                    }
                     if fx.shape == Shape::Edge {
                         if edge_layer_editor(ui, &mut fx, &recent) {
                             preview = true;
@@ -3369,20 +3418,18 @@ impl App {
                     if theme::button(ui, icon::PLAY, "Alleen deze laag").clicked() {
                         preview_solo = true;
                     }
-                    if theme::button(ui, icon::DICE, "Verras me").on_hover_text("Willekeurige vorm, kleur en richting").clicked() {
-                        let rng = &mut self.editor.rng;
-                        fx.shape = Shape::ALL[rng.below(Shape::ALL.len())];
-                        fx.palette = [Palette::Solid, Palette::Gradient, Palette::Rainbow, Palette::RainbowFlow][rng.below(4)];
-                        fx.direction = Direction::ALL[rng.below(Direction::ALL.len())];
-                        fx.color2 = QUICK_COLORS[rng.below(QUICK_COLORS.len())];
-                        fx.speed = 0.7 + rng.float() * 0.8;
-                        fx.size = 0.8 + rng.float() * 1.5;
+                    if theme::button(ui, icon::DICE, "Verras me").on_hover_text("Een willekeurige preset uit de hele lijst").clicked() {
+                        let list = presets::patterns();
+                        let pick = &list[self.editor.rng.below(list.len())];
+                        // Wanneer de laag begint en waar hij vastzit, blijft zoals het was.
+                        fx = LightFx { delay: fx.delay, latch: fx.latch, held: fx.held, anchor: fx.anchor, spill: fx.spill, ..pick.apply(m.groups[primary].color) };
+                        preview = true;
                     }
                     let mut layers = m.groups[primary].lights.clone();
                     layers[layer] = fx;
                     let order = m.groups[primary].light_order;
                     if light_favorite_button(ui, self.cfg.is_light_favorite(&layers, order)) {
-                        let label = if layers.len() > 1 { format!("{} · {} lagen", layers[0].shape.name(), layers.len()) } else { format!("{} · {}×", fx.shape.name(), fmt_num(fx.speed)) };
+                        let label = if layers.len() > 1 { format!("{} · {} lagen", layers[0].shape_name(), layers.len()) } else { format!("{} · {}×", fx.shape_name(), fmt_num(fx.speed)) };
                         favorite = Some((label, layers, order));
                     }
                 });
@@ -3734,17 +3781,35 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            theme::dropdown(ui, "preset_filter", filter.name(), ui.available_width(), |ui| {
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    for f in [PresetFilter::All, PresetFilter::Edge, PresetFilter::Projects] {
-                        ui.selectable_value(&mut filter, f, f.name());
-                    }
-                    ui.separator();
-                    for c in Category::ALL {
-                        ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
-                    }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                theme::dropdown(ui, "preset_filter", filter.name(), ui.available_width() - theme::CONTROL_H - 6.0, |ui| {
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        ui.selectable_value(&mut filter, PresetFilter::All, PresetFilter::All.name());
+                        for c in Category::PATTERNS {
+                            ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
+                        }
+                        ui.separator();
+                        for f in [PresetFilter::Edge, PresetFilter::Projects] {
+                            ui.selectable_value(&mut filter, f, f.name());
+                        }
+                        ui.separator();
+                        ui.label(theme::overline("Klassiek"));
+                        for c in Category::CLASSIC {
+                            ui.selectable_value(&mut filter, PresetFilter::Cat(c), c.name());
+                        }
+                    });
                 });
+                if theme::icon_button_sized(ui, icon::DICE, "Andere volgorde: laat steeds andere presets bovenaan zien", theme::CONTROL_H, false).clicked() {
+                    let mut order: Vec<u16> = (0..presets::patterns().len() as u16).collect();
+                    for i in (1..order.len()).rev() {
+                        order.swap(i, self.editor.rng.below(i + 1));
+                    }
+                    self.editor.shuffled = order;
+                    self.editor.presets_to_top = true;
+                }
             });
+            self.editor.presets_to_top |= filter != self.editor.filter;
         }
         self.editor.filter = filter;
         if open_designer {
@@ -3793,25 +3858,30 @@ impl App {
         }
         let spill = self.game.song.as_ref().is_some_and(|s| s.map.edge.spill);
         // Kaartjes per groep, elk met een kop.
-        let mut sections: Vec<(String, Vec<Card>, bool)> = Vec::new();
-        let card = |name: &str, layers: Vec<LightFx>| Card { name: name.to_string(), layers, mine: false, favorite: false, order: LayerOrder::Together, drawing: None };
+        let mut sections: Vec<(String, Vec<Item>, bool)> = Vec::new();
         if own {
-            let list: Vec<Card> = self
+            let list: Vec<Item> = self
                 .cfg
                 .drawings
                 .iter()
                 .filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || "tekening".contains(&q))
-                .map(|d| Card { drawing: Some(d.id), ..card(&d.name, vec![LightFx::drawn(d.id)]) })
+                .map(|d| Item::Own(Card { drawing: Some(d.id), ..Card::new(&d.name, vec![LightFx::drawn(d.id)]) }))
                 .collect();
             if !list.is_empty() || q.is_empty() {
                 sections.push(("Tekeningen".into(), list, q.is_empty()));
             }
-            let list: Vec<Card> = self.cfg.user_presets.iter().filter(|u| q.is_empty() || u.name.to_lowercase().contains(&q)).map(|u| Card { mine: true, ..card(&u.name, vec![u.fx]) }).collect();
+            let list: Vec<Item> =
+                self.cfg.user_presets.iter().filter(|u| q.is_empty() || u.name.to_lowercase().contains(&q)).map(|u| Item::Own(Card { mine: true, ..Card::new(&u.name, vec![u.fx]) })).collect();
             if !list.is_empty() {
                 sections.push(("Presets".into(), list, false));
             }
-            let list: Vec<Card> =
-                self.cfg.light_favorites.iter().filter(|f| f.name.to_lowercase().contains(&q)).map(|f| Card { order: f.order, favorite: true, ..card(&f.name, f.layers.clone()) }).collect();
+            let list: Vec<Item> = self
+                .cfg
+                .light_favorites
+                .iter()
+                .filter(|f| f.name.to_lowercase().contains(&q))
+                .map(|f| Item::Own(Card { order: f.order, favorite: true, ..Card::new(&f.name, f.layers.clone()) }))
+                .collect();
             if !list.is_empty() {
                 sections.push(("Favorieten".into(), list, false));
             }
@@ -3820,7 +3890,7 @@ impl App {
         if filter == PresetFilter::Projects && !own {
             match project_light_names(&mut self.editor.project_lights) {
                 Some(list) => {
-                    let list = list.into_iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(name, id)| card(&name, vec![LightFx::drawn(id)])).collect();
+                    let list = list.into_iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(name, id)| Item::Own(Card::new(&name, vec![LightFx::drawn(id)]))).collect();
                     sections.push(("Uit projecten".into(), list, false));
                 }
                 None => {
@@ -3830,23 +3900,22 @@ impl App {
             }
         }
         if !own && matches!(filter, PresetFilter::All | PresetFilter::Cat(_)) {
-            for c in Category::ALL {
-                if let PresetFilter::Cat(only) = filter
-                    && only != c
-                {
-                    continue;
-                }
-                let list: Vec<Card> = presets::all()
-                    .iter()
-                    .filter(|p| p.category == c)
-                    .filter(|p| {
-                        let corner_search = matches!(p.fx.shape, Shape::CornerSweep | Shape::CornerReturn) && "hoeksweep".contains(&q);
-                        q.is_empty() || corner_search || p.name.to_lowercase().contains(&q) || p.fx.shape.name().to_lowercase().contains(&q) || p.category.name().to_lowercase().contains(&q)
-                    })
-                    .map(|p| card(&p.name, p.apply_all(pad_color)))
-                    .collect();
+            let fits = |p: &&'static presets::Preset| !matches!(filter, PresetFilter::Cat(only) if only != p.category) && p.matches(&q);
+            // Alle patronen door elkaar: zo staat er naast elk kaartje iets heel anders.
+            let (patterns, order) = (presets::patterns(), &self.editor.shuffled);
+            let list: Vec<Item> = if order.len() == patterns.len() {
+                order.iter().map(|i| &patterns[usize::from(*i)]).filter(fits).map(Item::Built).collect()
+            } else {
+                patterns.iter().filter(fits).map(Item::Built).collect()
+            };
+            if !list.is_empty() {
+                let title = if let PresetFilter::Cat(c) = filter { c.name() } else { "Presets" };
+                sections.push((title.into(), list, false));
+            }
+            for c in Category::CLASSIC {
+                let list: Vec<Item> = presets::all()[patterns.len()..].iter().filter(|p| p.category == c).filter(fits).map(Item::Built).collect();
                 if !list.is_empty() {
-                    sections.push((c.name().to_string(), list, false));
+                    sections.push((format!("Klassiek · {}", c.name()), list, false));
                 }
             }
         }
@@ -3880,14 +3949,14 @@ impl App {
         // Rijen: koppen en rijen kaartjes (None = het kaartje "Nieuwe tekening").
         enum Row<'a> {
             Head(&'a str, usize),
-            Cards(Vec<Option<&'a Card>>),
+            Cards(Vec<Option<&'a Item>>),
         }
         let mut rows: Vec<Row> = Vec::new();
         for (title, list, new) in &sections {
             if headers {
                 rows.push(Row::Head(title, list.len()));
             }
-            let items: Vec<Option<&Card>> = new.then_some(None).into_iter().chain(list.iter().map(Some)).collect();
+            let items: Vec<Option<&Item>> = new.then_some(None).into_iter().chain(list.iter().map(Some)).collect();
             for chunk in items.chunks(per_row) {
                 rows.push(Row::Cards(chunk.to_vec()));
             }
@@ -3896,7 +3965,11 @@ impl App {
         let row_h = card_w + 18.0 + 8.0;
         let heights: Vec<f32> = rows.iter().map(|r| if matches!(r, Row::Head(..)) { HEAD_H } else { row_h }).collect();
         let total: f32 = heights.iter().sum();
-        egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt("preset_scroll").auto_shrink([false, false]);
+        if std::mem::take(&mut self.editor.presets_to_top) {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show_viewport(ui, |ui, view| {
             ui.set_height(total);
             let origin_pt = ui.min_rect().min;
             let mut y = 0.0;
@@ -3915,7 +3988,7 @@ impl App {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.label(theme::overline(title));
-                                ui.label(theme::small_label(n.to_string()));
+                                ui.label(theme::small_label(if *n < 1000 { n.to_string() } else { format!("{}.{:03}", n / 1000, n % 1000) }));
                             });
                         });
                     }
@@ -3933,6 +4006,7 @@ impl App {
                                 }
                                 continue;
                             };
+                            let c = &*c.card(pad_color, paints);
                             let (name, layers, mine, order) = (&c.name, &c.layers, c.mine, c.order);
                             let selected = if c.favorite { current == layers.as_slice() && current_order == order } else { current.get(self.editor.layer).is_some_and(|x| layers.first() == Some(x)) };
                             // Naam wijzigen: het veld komt op de plek van de naam.

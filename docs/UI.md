@@ -10,7 +10,7 @@
   - Bibliotheek: alle liedjes, favorieten, onlangs gespeeld en eigen afspeellijsten.
   - Covers en Projecten: alles, favorieten en eigen mappen (slepen, hernoemen, verwijderen); bij Covers ook Onlangs verwijderd.
   - Spelen: modus, niveau en oefenen per deel.
-  - Studio Licht: Presets | Van mij (eigen tekeningen, presets en favorieten).
+  - Studio Licht: Presets | Van mij (eigen tekeningen, presets en favorieten). De keuzelijst heeft de nieuwe soorten bovenaan en de klassieke onderaan; de dobbelsteen zet de lijst in een andere volgorde.
   - Instellingen: categorieën.
   - Bij een venster smaller dan 1000 px gaat de browser vanzelf dicht.
 - **Werkvlak** (midden), met een **inspector** rechts waar dat nodig is:

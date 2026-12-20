@@ -4,6 +4,12 @@
 
 - `fx.rs`: lichteffecten per pad (golven, uitdijen, regen, enz.), gesynchroniseerd met de tellen uit
   de analyse. `presets.rs`: benoemde presets.
+- `pattern.rs` en `sprites.rs`: de patronen (vorm Patroon). Eén getal (`Code`) beschrijft soort,
+  beweging, spiegeling en kleurverdeling; daaruit wordt per startpad één keer een filmpje van 48
+  beeldjes gerekend. Dat getal staat in covers: de betekenis van bestaande nummers mag niet veranderen.
+- `library.rs`: geeft de 10.000 gekozen patronen (`presets.bin`) een naam, kleuren, tempo en groep.
+  `tools/presets` kiest ze: ongeveer 94.000 pogingen, en een patroon komt er alleen in als het
+  lichtverloop genoeg verschilt van alles wat al gekozen is.
 - `edge.rs`: randlicht voor de knoppen boven (8), rechts (8) en het logo – 17 lampjes met 14
   animaties (Vast, Ademen, Tel, Maat, Knipper, Kleurwissel, Stroom, Regenboog, Golf, Achtervolging,
   Fonkel, Volume, Sectie, Druk) en 18 presets. Per knop in te stellen in de Studio.

@@ -276,7 +276,7 @@ impl App {
             self.toast_info(format!("Preset '{n}' verwijderd"));
         }
         if favorite && let Some(d) = &self.designer {
-            let label = if d.name.trim().is_empty() { format!("{} · {}×", d.fx.shape.name(), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
+            let label = if d.name.trim().is_empty() { format!("{} · {}×", d.fx.shape_name(), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
             self.toggle_light_favorite(&label, vec![d.fx], Default::default());
         }
         if save && let Some(d) = &self.designer {
@@ -344,7 +344,7 @@ fn preview_grid(ui: &mut egui::Ui, d: &mut Designer, w: f32, now: f64) {
 /// Alle instellingen van een effect, in uitklapbare categorieën.
 fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     // ---- Vorm ----
-    theme::fold(ui, "dz_shape", "Vorm", fx.shape.name(), true, |ui| {
+    theme::fold(ui, "dz_shape", "Vorm", fx.shape_name(), true, |ui| {
         for group in ShapeGroup::ALL {
             ui.label(theme::overline(group.name()));
             ui.horizontal_wrapped(|ui| {
@@ -352,6 +352,7 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
                 for sh in Shape::ALL.iter().filter(|s| s.group() == group) {
                     if theme::pill(ui, sh.name(), fx.shape == *sh).clicked() {
                         fx.shape = *sh;
+                        fx.pattern = 0;
                     }
                 }
             });

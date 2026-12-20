@@ -8,6 +8,20 @@ use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
+    // De grote lijst (`library`)
+    Waves,
+    Turning,
+    Strokes,
+    Paths,
+    Mosaic,
+    Orbits,
+    Falling,
+    Beams,
+    Flow,
+    Rhythm,
+    Pictures,
+    Games,
+    // Klassiek
     Patterns,
     Basic,
     Rings,
@@ -30,7 +44,24 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 19] = [
+    /// De soorten van de grote lijst.
+    pub const PATTERNS: [Category; 12] = [
+        Category::Waves,
+        Category::Turning,
+        Category::Strokes,
+        Category::Paths,
+        Category::Mosaic,
+        Category::Orbits,
+        Category::Falling,
+        Category::Beams,
+        Category::Flow,
+        Category::Rhythm,
+        Category::Pictures,
+        Category::Games,
+    ];
+
+    /// De klassieke soorten: vaste vormen in veel kleuren.
+    pub const CLASSIC: [Category; 19] = [
         Category::Patterns,
         Category::Basic,
         Category::OneButton,
@@ -54,6 +85,18 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
+            Category::Waves => "Golven",
+            Category::Turning => "Draaien",
+            Category::Strokes => "Vegen",
+            Category::Paths => "Paden",
+            Category::Mosaic => "Mozaïek",
+            Category::Orbits => "Banen",
+            Category::Falling => "Vuurwerk en vallen",
+            Category::Beams => "Laserlijnen",
+            Category::Flow => "Stroming",
+            Category::Rhythm => "Ritme",
+            Category::Pictures => "Plaatjes",
+            Category::Games => "Spelletjes",
             Category::Patterns => "Vormen & beweging",
             Category::Basic => "Basis",
             Category::Rings => "Ringen",
@@ -88,9 +131,22 @@ pub struct Preset {
     pub pad_color2: bool,
     /// Extra lagen die tegelijk (of met een wachttijd: na elkaar) meespelen.
     pub extra: Vec<Preset>,
+    /// Waar je op kunt zoeken, in kleine letters.
+    search: String,
 }
 
 impl Preset {
+    /// Een patroon uit de grote lijst.
+    pub(super) fn pattern(name: String, category: Category, fx: LightFx, pad_color: bool, words: &str) -> Self {
+        let search = format!("{name} {} {words}", category.name()).to_lowercase();
+        Self { name, category, fx, pad_color, pad_color2: false, extra: Vec::new(), search }
+    }
+
+    /// Komt elk woord van de (al klein geschreven) zoekvraag voor?
+    pub fn matches(&self, query: &str) -> bool {
+        query.split_whitespace().all(|w| self.search.contains(w))
+    }
+
     /// The effect for a pad with colour `pad`.
     pub fn apply(&self, pad: Rgb) -> LightFx {
         let mut fx = self.fx;
@@ -128,7 +184,7 @@ pub struct LightFavorite {
 struct B(Preset);
 
 fn p(name: impl Into<String>, category: Category, shape: Shape) -> B {
-    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false, extra: Vec::new() })
+    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false, extra: Vec::new(), search: String::new() })
 }
 
 /// Een laag voor een combinatie (naam en categorie komen van de combinatie).
@@ -730,10 +786,25 @@ fn build() -> Vec<Preset> {
     out
 }
 
-/// All built-in presets.
+/// Alle ingebouwde presets: eerst de grote lijst, dan de klassieke.
 pub fn all() -> &'static [Preset] {
     static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
-    PRESETS.get_or_init(build)
+    PRESETS.get_or_init(|| {
+        let mut list = super::library::build();
+        let mut classic = build();
+        for p in &mut classic {
+            let corner = if matches!(p.fx.shape, Shape::CornerSweep | Shape::CornerReturn) { "hoeksweep" } else { "" };
+            p.search = format!("{} {} {} {corner} klassiek", p.name, p.fx.shape.name(), p.category.name()).to_lowercase();
+        }
+        list.extend(classic);
+        list
+    })
+}
+
+/// De grote lijst, zonder de klassieke.
+pub fn patterns() -> &'static [Preset] {
+    let list = all();
+    &list[..list.partition_point(|p| p.fx.shape == Shape::Pattern)]
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -743,7 +814,7 @@ pub fn find(name: &str) -> Option<&'static Preset> {
 
 /// Which preset matches this effect exactly (for showing the name).
 pub fn matching(fx: &LightFx) -> Option<&'static Preset> {
-    all().iter().find(|p| {
+    all().iter().filter(|p| p.fx.shape == fx.shape && p.fx.pattern == fx.pattern).find(|p| {
         let mut a = p.fx;
         let mut b = *fx;
         if p.pad_color {
@@ -767,8 +838,13 @@ mod tests {
     fn many_unique_presets_that_all_light_up() {
         let list = all();
         assert!(list.len() >= 600, "{} presets", list.len());
-        for (i, a) in list.iter().enumerate() {
-            assert!(list[i + 1..].iter().all(|b| b.name != a.name), "dubbele naam {}", a.name);
+        let mut names = std::collections::HashSet::new();
+        for a in list {
+            assert!(names.insert(&a.name), "dubbele naam {}", a.name);
+            // De patronen hebben een eigen test in `library`.
+            if a.fx.shape == Shape::Pattern {
+                continue;
+            }
             for fx in a.apply_all(Rgb::new(255, 0, 140)) {
                 let inst = Instance::new(fx, (7.0, 0.0), 0.0, 1.0, 9, 0);
                 // Een blijvend licht duurt een uur: kijk naar de eerste twee animaties.
@@ -780,7 +856,7 @@ mod tests {
                 assert!(lit, "preset {} geeft geen licht", a.name);
             }
         }
-        for c in Category::ALL {
+        for c in Category::PATTERNS.into_iter().chain(Category::CLASSIC) {
             assert!(list.iter().filter(|p| p.category == c).count() >= 6, "{c:?} te klein");
         }
     }
@@ -788,7 +864,7 @@ mod tests {
     #[test]
     fn far_more_presets_with_latches_and_combinations() {
         let list = all();
-        assert!(list.len() >= 1500, "{} presets", list.len());
+        assert!(list.len() >= 12_000, "{} presets", list.len());
         eprintln!("{} presets, {} vormen", list.len(), Shape::ALL.len());
         let latch = find("Stip · blijft").unwrap();
         assert!(latch.fx.latched());
@@ -805,9 +881,23 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_shape_color_and_movement() {
+        let n = |q: &str| all().iter().filter(|p| p.matches(q)).count();
+        assert_eq!(n(""), all().len());
+        assert!(n("spiraal blauw") > 10 && n("spiraal blauw") < n("spiraal"));
+        assert!(n("plaatje kat") > 0 && n("snel") > 500 && n("hoeksweep") > 4);
+        assert_eq!(n("bestaatniet"), 0);
+    }
+
+    #[test]
     fn presets_are_recognised() {
         let p = find("Regenboog-sweep").unwrap();
         let fx = p.apply(Rgb::RED);
         assert_eq!(matching(&fx).map(|m| m.name.as_str()), Some("Regenboog-sweep"));
+        // Ook elk patroon, met zijn eigen kleuren en met de kleur van de pad.
+        assert_eq!(patterns().len(), 10_000);
+        for p in patterns().iter().step_by(37) {
+            assert_eq!(matching(&p.apply(Rgb::RED)).map(|m| &m.name), Some(&p.name));
+        }
     }
 }

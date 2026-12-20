@@ -137,6 +137,22 @@ pub fn from_project(p: &Project, seen: &mut HashSet<u64>) -> Vec<ProjectLight> {
     out
 }
 
+/// Hoeveel er te zien is in een licht: hoeveel pads meedoen, hoeveel kleuren en hoeveel beeldjes.
+fn liveliness(d: &Drawing) -> u32 {
+    let mut pads = [false; 64];
+    let mut colors = HashSet::new();
+    for f in &d.frames {
+        for (pad, c) in pads.iter_mut().zip(&f.cells) {
+            if !c.is_off() {
+                *pad = true;
+                colors.insert((c.r, c.g, c.b));
+            }
+        }
+    }
+    let changes = d.frames.windows(2).filter(|w| w[0].cells != w[1].cells).count() as u32;
+    pads.iter().filter(|p| **p).count() as u32 + colors.len().min(16) as u32 * 4 + changes.min(32) * 2
+}
+
 fn frames_key(frames: &[DrawFrame]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -159,6 +175,8 @@ pub fn collect_library() -> Vec<ProjectLight> {
         let Ok(p) = super::store::load(&s.id) else { continue };
         out.extend(from_project(&p, &mut seen));
     }
+    // De levendigste lichten bovenaan, de bijna-stilstaande onderaan.
+    out.sort_by_cached_key(|l| std::cmp::Reverse(liveliness(&l.drawing)));
     for l in &out {
         crate::lights::drawing::register_library(&l.drawing);
         if let Some(e) = &l.edge {

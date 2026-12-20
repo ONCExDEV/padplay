@@ -5,7 +5,12 @@ pub mod autoshow;
 pub mod drawing;
 pub mod edge;
 pub mod fx;
+pub mod library;
+// In de patronen is `i` steeds een lampje op het raster, in meer lijsten tegelijk.
+#[allow(clippy::needless_range_loop)]
+pub mod pattern;
 pub mod presets;
+mod sprites;
 
 pub use fx::{Direction, Instance, LightFx, Palette, Shape};
 

@@ -174,7 +174,7 @@ impl App {
             if lane_h >= 16.0 {
                 let name = format!(
                     "{}{}",
-                    fx.shape.name(),
+                    fx.shape_name(),
                     if fx.held {
                         " · zolang je vasthoudt"
                     } else if latched {
@@ -311,7 +311,7 @@ impl App {
             let mut menu_fx: Option<LightFx> = None;
             resp.on_hover_text(format!(
                 "{}\nbegint na {:.2} s · duurt {} · opkomen {:.2} s · uitdoven {:.2} s",
-                fx.shape.name(),
+                fx.shape_name(),
                 start,
                 if fx.held {
                     "zolang ingedrukt".to_string()

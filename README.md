@@ -341,11 +341,11 @@ Undo/redo, and **export/import** a whole cover as a `.padplay` file to share it.
     - When many effects run at once, the one closest to ending makes room first, so long effects are not
       cut off.
   - **Neon**: a bright, fully saturated colour with a slightly white core and a wider glow.
-- **Presets**: **more than 700** ready-made effects with a moving preview, in 12 categories
-  (basic, rings, lines, sweeps, both sides, rainbow, particles, motion, shapes, full grid, drums, themes).
-  Themes put every shape in fire, ice, neon, sunset, ocean, forest, lava, gold, candy, mint, purple, cyber, cherry, white and rainbow colours.
-  Search by name (e.g. *vuur*, *regenboog*, *hart*). Click a preset to put it on the selected pads, or
-  **drag it onto any pad**.
+- **Presets**: **10,000 patterns** that each move differently, with a moving preview, in 12 categories
+  (waves, turning, strokes, paths, mosaic, orbits, fireworks, laser lines, flow, rhythm, pictures, games).
+  The more than 2,000 classic presets are still there under *Klassiek* (*classic*).
+  Search by shape, colour or movement (e.g. *spiraal blauw*, *hart*, *snel*). The dice button shows the list in
+  another order. Click a preset to put it on the selected pads, or **drag it onto any pad**.
 - **Right-click a pad** for a quick menu. If the pad is part of the selection, the menu works on all selected
   pads. The menu has categories you can fold open and closed.
   - **Kleur** (*colour*): 16 colours plus 8 neon colours. A neon colour also switches neon on. Pad and light
