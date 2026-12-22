@@ -52,7 +52,9 @@ pub fn session(q: &str) -> anyhow::Result<Session> {
 }
 
 pub fn board(q: &str) -> anyhow::Result<Board> {
-    one_of("board", q, samples::list(), |s| s.id.clone(), |s| s.name.clone())
+    let b = one_of("board", q, samples::list(), |s| s.id.clone(), |s| s.name.clone())?;
+    // Zoals de app hem opent.
+    Ok(samples::load(&b.id).unwrap_or(b))
 }
 
 pub fn project(q: &str) -> anyhow::Result<store::Summary> {

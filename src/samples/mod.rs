@@ -11,9 +11,10 @@ use crate::audio::SongBuffer;
 use crate::audio::warp::{self, ClipRender, WarpPiece};
 use crate::device::{Pad, Rgb};
 use crate::mix::{Source, SourceCache, new_id, now_secs};
-use crate::song::parts::{Part, WAVE_RATE};
+use crate::song::parts::{Info, Part, WAVE_RATE};
 use crate::util;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Hoe een pad speelt.
@@ -129,14 +130,19 @@ pub struct Board {
     pub song: Option<(String, PathBuf, String)>,
     pub pads: Vec<SamplePad>,
     pub modified: u64,
+    /// Hoe de klanken gekozen zijn; oudere borden krijgen bij het openen de betere keuze.
+    pub version: u32,
 }
+
+/// 1: een drumpad speelt de klap die het meest op alle andere van zijn groep lijkt.
+const VERSION: u32 = 1;
 
 /// Langste stukje op een pad (seconden).
 pub const MAX_SECS: f64 = 60.0;
 
 impl Board {
     pub fn fresh(name: impl Into<String>) -> Self {
-        Self { id: new_id(), name: name.into(), modified: now_secs(), ..Default::default() }
+        Self { id: new_id(), name: name.into(), modified: now_secs(), version: VERSION, ..Default::default() }
     }
 
     pub fn at(&self, pad: Pad) -> Option<usize> {
@@ -296,6 +302,15 @@ pub fn save(b: &Board) -> anyhow::Result<()> {
 }
 
 pub fn load(id: &str) -> Option<Board> {
+    let mut b = read(id)?;
+    if b.version < VERSION {
+        b.version = VERSION;
+        upgrade(&mut b);
+    }
+    Some(b)
+}
+
+fn read(id: &str) -> Option<Board> {
     let mut b: Board = util::load_kept(&file(id), "Samples")?;
     b.id = id.to_string();
     b.pads.retain(|p| p.pad.is_grid() && p.start.is_finite() && p.end.is_finite() && p.start >= 0.0 && p.end > p.start && p.gain.is_finite() && p.pitch.is_finite());
@@ -317,10 +332,23 @@ pub fn load(id: &str) -> Option<Board> {
     Some(b)
 }
 
+fn upgrade(b: &mut Board) {
+    let mut infos: HashMap<String, Option<Info>> = HashMap::new();
+    for p in &mut b.pads {
+        let Source::Song { key, parts, .. } = &p.source else { continue };
+        if parts.as_slice() != [Part::Drums] {
+            continue;
+        }
+        if let Some(info) = infos.entry(key.clone()).or_insert_with(|| crate::song::parts::info(key)) {
+            lay::retune(p, info);
+        }
+    }
+}
+
 /// Alle borden, nieuwste eerst.
 pub fn list() -> Vec<Board> {
     let Ok(rd) = std::fs::read_dir(dir()) else { return Vec::new() };
-    let mut v: Vec<Board> = rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| load(e.path().file_stem()?.to_str()?)).collect();
+    let mut v: Vec<Board> = rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| read(e.path().file_stem()?.to_str()?)).collect();
     v.sort_by_key(|b| std::cmp::Reverse(b.modified));
     v
 }
