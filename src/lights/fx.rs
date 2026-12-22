@@ -708,6 +708,21 @@ pub enum Direction {
 }
 
 impl Direction {
+    pub const ALL: [Direction; 12] = [
+        Direction::Auto,
+        Direction::Up,
+        Direction::Down,
+        Direction::Left,
+        Direction::Right,
+        Direction::UpLeft,
+        Direction::UpRight,
+        Direction::DownLeft,
+        Direction::DownRight,
+        Direction::Horizontal,
+        Direction::Vertical,
+        Direction::Outward,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Direction::Auto => "Vanaf de pad",

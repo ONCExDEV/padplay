@@ -446,7 +446,9 @@ impl App {
             self.looper_settle(true);
         } else if let Some(mut s) = mix::load(id) {
             s.name = name.to_string();
-            let _ = mix::save(&s);
+            if let Err(e) = mix::save(&s) {
+                self.toast_bad(format!("Naam bewaren mislukt: {e:#}"));
+            }
         }
         self.looper_refresh();
     }
@@ -580,7 +582,7 @@ impl App {
 
     fn looper_bank_tick(&mut self) {
         if let Some(rx) = &self.looper.bank_job
-            && let Ok(r) = rx.try_recv()
+            && let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into()))
         {
             self.looper.bank_job = None;
             match r {
@@ -1366,7 +1368,7 @@ impl App {
             return;
         }
         let name = format!("{}.wav", super::safe_file_name(&self.looper.session.name));
-        let Some(path) = super::ask_save("Bewaren als geluid", &name, &[("WAV", "wav"), ("FLAC", "flac")]) else { return };
+        let Some(path) = super::dialog::save("Bewaren als geluid", &name, &[("WAV", "wav"), ("FLAC", "flac")]) else { return };
         self.looper_export_to(path);
     }
 
@@ -1382,7 +1384,7 @@ impl App {
         let s = &mut self.looper;
         let Some(e) = &mut s.export else { return };
         if let Some(rx) = &e.rx {
-            if let Ok(r) = rx.try_recv() {
+            if let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into())) {
                 s.export = None;
                 match r {
                     Ok(p) => self.toast_good(format!("Bewaard: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())),

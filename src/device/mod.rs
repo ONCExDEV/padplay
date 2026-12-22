@@ -9,7 +9,7 @@ pub mod palette;
 pub mod ports;
 pub mod protocol;
 
-pub use color::Rgb;
+pub use color::{LedColor, Rgb};
 pub use grid::{Frame, Pad, PadEvent, PadKind, PaletteLayer};
 pub use keys::{KeyEvent, MidiKeys};
 pub use manager::{DeviceLink, DeviceManager, DeviceStatus, LinkState, ManualPorts, TimedPadEvent};

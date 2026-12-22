@@ -211,6 +211,7 @@ pub mod icon {
     pub const METRONOME: &str = "\u{E916}";
     pub const PALETTE: &str = "\u{E790}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
+    pub const CHEVRON_LEFT: &str = "\u{E76B}";
     pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const UP: &str = "\u{E74A}";
     pub const DOWN: &str = "\u{E74B}";
@@ -222,6 +223,11 @@ pub mod icon {
 
 /// Lettertypen: Segoe UI (+ semibold) en Segoe Fluent Icons uit Windows zelf.
 fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
+}
+
+/// Ook voor video's die zonder venster gemaakt worden.
+pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let dir = std::path::Path::new("C:\\Windows\\Fonts");
     let load = |file: &str| std::fs::read(dir.join(file)).ok();
@@ -263,7 +269,7 @@ fn install_fonts(ctx: &egui::Context) {
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.extend(icons);
     }
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 pub fn semibold() -> FontFamily {

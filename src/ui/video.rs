@@ -112,17 +112,6 @@ fn part(song: &LoadedSong, len: f64) -> (f64, f64) {
     (from, from + len)
 }
 
-/// Bestand in de verkenner tonen.
-fn reveal(path: &Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
-    }
-    #[cfg(not(windows))]
-    let _ = path;
-}
-
 impl App {
     /// De opnameknop op het Podium.
     pub(super) fn video_record(&mut self) {
@@ -245,7 +234,7 @@ impl App {
         }
         let Some(d) = &mut self.video.dialog else { return };
         if let Source::Loading(rx) = &d.source
-            && let Ok(r) = rx.try_recv()
+            && let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into()))
         {
             match r {
                 Ok(s) => d.source = Source::Cover(Box::new(s)),
@@ -335,11 +324,11 @@ impl App {
                         ui.label(theme::small_label(p.parent().map(|f| f.display().to_string()).unwrap_or_default()));
                         ui.add_space(14.0);
                         if theme::primary_button(ui, icon::PLAY, "Bekijken").clicked() {
-                            let _ = std::process::Command::new("explorer").arg(p).spawn();
+                            super::dialog::show_folder(p);
                         }
                         ui.add_space(4.0);
                         if theme::button(ui, icon::FOLDER, "In map tonen").clicked() {
-                            reveal(p);
+                            super::dialog::reveal(p);
                         }
                         return;
                     }
@@ -421,7 +410,7 @@ impl App {
             };
             let name = if d.title.trim().is_empty() { "PadPlay" } else { d.title.trim() };
             if let Some(what) = what
-                && let Some(path) = super::ask_save("Video bewaren", &format!("{}.mp4", super::safe_file_name(name)), &[("Video", "mp4")])
+                && let Some(path) = super::dialog::save("Video bewaren", &format!("{}.mp4", super::safe_file_name(name)), &[("Video", "mp4")])
             {
                 let title = d.titled.then(|| (d.title.trim().to_string(), d.sub.trim().to_string()));
                 let wake = self.ctx.clone();

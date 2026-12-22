@@ -47,6 +47,7 @@ impl Track {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Library {
     pub folders: Vec<PathBuf>,
     /// Losse bestanden die erin gesleept zijn.
@@ -128,11 +129,11 @@ impl OwnNames {
     }
 
     pub fn load() -> Self {
-        util::load_json(&Self::path()).unwrap_or_default()
+        util::load_kept(&Self::path(), "Namen").unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let _ = util::save_json(&Self::path(), self);
+        util::save_kept(&Self::path(), self, "Namen");
     }
 
     fn key(p: &Path) -> Option<String> {
@@ -228,6 +229,8 @@ fn fingerprint(folders: &[PathBuf]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for folder in folders {
         folder.hash(&mut h);
+        // Weg en leeg zijn twee verschillende dingen.
+        std::fs::read_dir(folder).is_ok().hash(&mut h);
         let mut n = 0usize;
         for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
             if entry.file_type().is_file() && is_audio_file(entry.path()) {
@@ -263,13 +266,13 @@ impl Library {
     }
 
     pub fn load() -> Self {
-        let mut lib: Self = util::load_json(&Self::path()).unwrap_or_default();
+        let mut lib: Self = util::load_kept(&Self::path(), "Bibliotheek").unwrap_or_default();
         lib.keep_one_folder();
         lib
     }
 
     pub fn save(&self) {
-        let _ = util::save_json(&Self::path(), self);
+        util::save_kept(&Self::path(), self, "Bibliotheek");
     }
 
     /// De bibliotheek is precies je muziekmap: wat er niet in staat, hoort er niet bij.
@@ -306,7 +309,13 @@ impl Library {
     /// Alle audiobestanden in de mappen + losse bestanden, hergebruikt wat al bekend is.
     pub fn scan(folders: &[PathBuf], extra: &[PathBuf], old: &[Track], progress: &ScanProgress) -> Vec<Track> {
         let mut files: Vec<PathBuf> = Vec::new();
+        // Een schijf die er even niet is (netwerk, usb) haalt je bibliotheek niet leeg.
+        let mut away: Vec<Track> = Vec::new();
         for folder in folders {
+            if std::fs::read_dir(folder).is_err() {
+                away.extend(old.iter().filter(|t| t.path.starts_with(folder)).cloned());
+                continue;
+            }
             for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
                 if progress.cancel.load(Ordering::Relaxed) {
                     return old.to_vec();
@@ -327,7 +336,7 @@ impl Library {
         let mut out = Vec::with_capacity(files.len());
         for f in files {
             if progress.cancel.load(Ordering::Relaxed) {
-                break;
+                return old.to_vec();
             }
             let (size, mtime) = file_stamp(&f);
             match known.get(f.as_path()) {
@@ -337,6 +346,7 @@ impl Library {
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
         apply_names(&mut out, folders);
+        out.append(&mut away);
         let own = OwnNames::load();
         for t in out.iter_mut() {
             own.apply(t);
@@ -399,6 +409,22 @@ mod tests {
 
     fn track(path: &str, title: &str, artist: &str) -> Track {
         Track { path: PathBuf::from(path), title: title.into(), artist: artist.into(), duration: 0.0, size: 0, mtime: 0, bpm: None, art: None }
+    }
+
+    #[test]
+    fn an_unplugged_drive_or_a_stopped_scan_keeps_the_songs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, away) = (dir.path().join("hier"), dir.path().join("usb"));
+        std::fs::create_dir_all(&here).unwrap();
+        let old = [track(away.join("a.mp3").to_str().unwrap(), "A", "X"), track(here.join("weg.mp3").to_str().unwrap(), "Weg", "Y")];
+        // De usb-stick is er niet: die liedjes blijven. Wat echt weg is uit een map die er wel is, gaat weg.
+        let got = Library::scan(&[here.clone(), away.clone()], &[], &old, &ScanProgress::default());
+        assert_eq!(got.iter().map(|t| t.path.clone()).collect::<Vec<_>>(), [away.join("a.mp3")]);
+        // Halverwege gestopt: de lijst van daarvoor.
+        std::fs::write(here.join("nieuw.mp3"), "x").unwrap();
+        let stop = ScanProgress::default();
+        stop.cancel.store(true, Ordering::Relaxed);
+        assert_eq!(Library::scan(&[here], &[], &old, &stop).len(), 2);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 pub mod kit;
 pub mod library;
+pub mod m3u;
 pub mod map;
 pub mod moved;
 pub mod names;

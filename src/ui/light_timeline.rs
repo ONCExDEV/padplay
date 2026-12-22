@@ -203,7 +203,7 @@ impl App {
             let hover = resp.hover_pos();
             let roomy = bar.width() > 2.0 * edge + 4.0 * dot_r;
             // Stilstaan: een ruitje op het punt waar de animatie blijft staan.
-            let freeze_at = fx.freezes().then(|| Pos2::new(to_x(start + f64::from(fx.freeze) * fx.cycle()).clamp(bar.left() + 4.0, bar.right() - 4.0), bar.center().y));
+            let freeze_at = fx.freezes().then(|| Pos2::new(to_x(start + f64::from(fx.freeze) * fx.cycle()).min(bar.right() - 4.0).max(bar.left() + 4.0), bar.center().y));
             let grip_at = |pos: Pos2| -> Grip {
                 if let Some(f) = freeze_at
                     && (pos.x - f.x).abs() <= 6.0

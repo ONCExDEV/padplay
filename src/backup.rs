@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Blijft altijd staan: opnieuw te downloaden of te berekenen, of van dit programma zelf.
-const KEEP: [&str; 6] = ["onderdelen", "soundfonts", "sporen", "padplay.lock", STAGE, PREVIOUS];
+const KEEP: [&str; 8] = ["onderdelen", "soundfonts", "sporen", "padplay.lock", STAGE, PREVIOUS, AUTO, "fouten"];
+/// Hier komen de automatische back-ups als je zelf geen map koos.
+pub const AUTO: &str = "back-ups";
+const AUTO_NAME: &str = "PadPlay automatisch ";
 const STAGE: &str = "herstel";
 const PREVIOUS: &str = "vorige";
 const PROJECTS: &str = "projects";
@@ -65,6 +68,39 @@ impl Moment {
     }
 }
 
+/// Zoveel automatische back-ups blijven er staan; samen niet groter dan `AUTO_BYTES`.
+const AUTO_KEEP: usize = 7;
+const AUTO_BYTES: u64 = 1_000_000_000;
+
+/// De back-up van vandaag maken (zonder projecten) en de oudste opruimen. Alleen bestanden die hier
+/// zelf gemaakt zijn worden ooit weggehaald.
+pub fn save_auto(root: &Path, dir: &Path) -> anyhow::Result<()> {
+    let m = Moment::now();
+    let to = free_name(dir, &format!("{AUTO_NAME}{}-{:02}-{:02}.zip", m.year, m.month, m.day));
+    save(root, &to, false, &mut |_| true)?;
+    tidy_auto(dir, AUTO_KEEP, AUTO_BYTES);
+    Ok(())
+}
+
+fn tidy_auto(dir: &Path, keep: usize, bytes: u64) {
+    let mut own: Vec<(std::time::SystemTime, PathBuf, u64)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(AUTO_NAME) && n.ends_with(".zip")))
+        .filter_map(|e| e.metadata().ok().and_then(|m| Some((m.modified().ok()?, e.path(), m.len()))))
+        .collect();
+    own.sort_by(|a, b| b.cmp(a));
+    let mut total = 0;
+    for (i, (_, p, size)) in own.into_iter().enumerate() {
+        total += size;
+        // De twee nieuwste altijd, hoe groot ook.
+        if i >= 2 && (i >= keep || total > bytes) {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
 /// Een bestandsnaam die nog niet bestaat.
 pub fn free_name(dir: &Path, name: &str) -> PathBuf {
     let stem = name.strip_suffix(".zip").unwrap_or(name);
@@ -102,6 +138,7 @@ fn count(root: &Path) -> (usize, usize) {
 
 /// Alles uit `root` in `to` bewaren. `tell` krijgt de voortgang (0..1); `false` = stoppen.
 pub fn save(root: &Path, to: &Path, projects: bool, tell: &mut dyn FnMut(f32) -> bool) -> anyhow::Result<Manifest> {
+    ensure!(util::may_write(to), "de AI bewaart alleen in zijn eigen map");
     let part = to.with_extension("zip.part");
     let r = write(root, &part, projects, tell).and_then(|m| {
         // Pas een echte back-up als hij ook weer te lezen is.
@@ -443,6 +480,31 @@ mod tests {
         assert!(prepare(&root, &zip, &mut |_| true).is_err());
         assert!(finish(&root).is_none());
         assert_eq!(get(&root, "config.json").as_deref(), Some("oud"));
+    }
+
+    #[test]
+    fn automatic_backups_only_clean_up_after_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, to) = (dir.path().join("data"), dir.path().join("data").join(AUTO));
+        filled(&root);
+        put(&to, "PadPlay back-up 2026-01-01 10.00.zip", "zelf gemaakt");
+        for i in 0..9 {
+            put(&to, &format!("PadPlay automatisch 2026-01-0{i}.zip"), "oud");
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        save_auto(&root, &to).unwrap();
+        let mut names: Vec<String> = fs::read_dir(&to).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        assert_eq!(names.iter().filter(|n| n.starts_with(AUTO_NAME)).count(), AUTO_KEEP);
+        assert!(names.contains(&"PadPlay back-up 2026-01-01 10.00.zip".to_string()));
+        assert!(names.contains(&"PadPlay automatisch 2026-01-08.zip".to_string()) && !names.contains(&"PadPlay automatisch 2026-01-00.zip".to_string()));
+        // De nieuwe is echt te lezen, en bevat de andere back-ups niet.
+        let new = names.iter().filter(|n| n.starts_with(AUTO_NAME)).map(|n| to.join(n)).find(|p| read_manifest(p).is_ok()).unwrap();
+        let z = open(&new).unwrap();
+        assert!(z.file_names().filter_map(Result::ok).all(|n| !n.starts_with(AUTO)));
+        // Te groot samen: de twee nieuwste blijven.
+        tidy_auto(&to, AUTO_KEEP, 1);
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 3);
     }
 
     #[test]

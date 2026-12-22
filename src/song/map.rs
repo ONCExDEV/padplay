@@ -1245,6 +1245,11 @@ impl SongMap {
         m
     }
 
+    /// Staat er nog helemaal niets op: geen pads, lichten of drums?
+    pub fn is_blank(&self) -> bool {
+        !self.groups.is_empty() && self.kit.is_none() && self.edge == Default::default() && self.groups.iter().all(|g| !g.placed() && g.lights.is_empty())
+    }
+
     /// Hoeveel stukjes (groepen) nog niet op een pad staan.
     pub fn unplaced_count(&self) -> usize {
         self.groups.iter().filter(|g| !g.placed()).count()
@@ -1847,7 +1852,7 @@ pub fn load_or_generate(key: &str, a: &Analysis, difficulty: Difficulty, style: 
 }
 
 pub fn save(key: &str, map: &SongMap) {
-    let _ = util::save_json(&map_path(key, map.difficulty), map);
+    util::save_kept(&map_path(key, map.difficulty), map, "Cover");
 }
 
 pub fn delete_saved(key: &str, difficulty: Difficulty) {

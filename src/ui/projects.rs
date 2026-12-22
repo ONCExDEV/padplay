@@ -347,11 +347,7 @@ impl App {
 
     fn refresh_projects(&mut self, list: Vec<Summary>) {
         let search = if list.iter().any(|s| !s.meta.source_path.as_ref().is_some_and(|p| p.exists())) {
-            let mut dialog = rfd::FileDialog::new().set_title("Kies de map met je oorspronkelijke Launchpad-projecten");
-            if let Some(dir) = &self.projects.search_folder {
-                dialog = dialog.set_directory(dir);
-            }
-            let Some(folder) = dialog.pick_folder() else { return };
+            let Some(folder) = super::dialog::folder("Kies de map met je oorspronkelijke Launchpad-projecten", self.projects.search_folder.as_deref()) else { return };
             self.projects.search_folder = Some(folder.clone());
             Some(folder)
         } else {
@@ -663,10 +659,10 @@ impl App {
             self.refresh_projects(list);
             return;
         }
-        if pick_file && let Some(files) = rfd::FileDialog::new().set_title("Launchpad-projecten importeren").add_filter("Project", &["zip", "uni", "als", "approj", "aptrk"]).pick_files() {
+        if pick_file && let Some(files) = super::dialog::open_many("Launchpad-projecten importeren", &[("Project", &["zip", "uni", "als", "approj", "aptrk"])]) {
             self.import_projects(files);
         }
-        if pick_dir && let Some(p) = rfd::FileDialog::new().set_title("Projectmap kiezen").pick_folder() {
+        if pick_dir && let Some(p) = super::dialog::folder("Projectmap kiezen", None) {
             self.import_project(p);
         }
         if hw {

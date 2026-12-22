@@ -300,6 +300,7 @@ impl Session {
             if c.start < from {
                 c.len = from - c.start;
                 c.fade_out = 0.0;
+                c.fade_in = c.fade_in.min(c.len);
                 out.push(c);
             }
             if let Some(mut a) = after {
@@ -364,6 +365,9 @@ impl Session {
                 }
                 !m
             });
+        }
+        if moving.is_empty() {
+            return;
         }
         let by = by.max(-moving.iter().map(|(_, c)| c.start).fold(f64::MAX, f64::min));
         let last = self.lanes.len() as i32 - 1;
@@ -510,7 +514,7 @@ pub fn save(s: &Session) -> anyhow::Result<()> {
 }
 
 pub fn load(id: &str) -> Option<Session> {
-    let mut s: Session = util::load_json(&file(id))?;
+    let mut s: Session = util::load_kept(&file(id), "Looper")?;
     s.id = id.to_string();
     s.sanitize();
     Some(s)

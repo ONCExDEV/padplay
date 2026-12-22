@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand bij 0.7.0: 566 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
+Stand bij 0.8.0: 631 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
 map voor de uitvoer nodig). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
@@ -57,9 +57,14 @@ map voor de uitvoer nodig). Onder meer:
 
 ## Schermen
 
-`cargo run --features tour` met `PADPLAY_TOUR_DIR=<map>` leest opdrachten uit `cmd.txt` (klikken, toetsen, pads,
-schermafdrukken). Gebruik daarbij `PADPLAY_DATA_DIR` (eigen gegevens), `PADPLAY_NO_MIDI=1` (laat de echte Launchpad
-met rust) en `PADPLAY_SAVE_DIR` (geen vensters van Windows).
+Met `PADPLAY_REMOTE=1` leest een debug-versie opdrachten van stdin, één JSON-regel per keer (`Ask` in
+`src/ui/remote.rs`: klikken, toetsen, pads, schermafdruk), en antwoordt op stdout met de tekst op het scherm. Gebruik
+daarbij `PADPLAY_DATA_DIR` (eigen gegevens) en `PADPLAY_NO_DEVICE=1` (laat de echte Launchpad met rust).
+
+## MCP-server
+
+`cargo test --test mcp` start het echte programma met `--mcp` op tijdelijke gegevens en controleert ook dat de map van
+de gebruiker byte voor byte gelijk blijft. Met `-- --include-ignored` ook het venster van de AI (beeldscherm nodig).
 
 ## Video
 

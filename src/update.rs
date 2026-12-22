@@ -177,6 +177,9 @@ pub fn download(release: &Release, exe: &Path) -> anyhow::Result<PathBuf> {
 /// hernoemd wordt: de huidige wordt `<exe>.old` (opgeruimd bij de volgende start). Lukt de tweede
 /// stap niet, dan komt de oude terug.
 pub fn swap(exe: &Path, new: &Path) -> anyhow::Result<()> {
+    if crate::util::ai_home().is_some() {
+        bail!("de AI werkt PadPlay niet bij");
+    }
     let old = exe.with_extension("exe.old");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).context("kan de huidige versie niet opzij zetten (geen schrijfrechten in de map?)")?;
@@ -189,6 +192,9 @@ pub fn swap(exe: &Path, new: &Path) -> anyhow::Result<()> {
 
 /// De (nieuwe) exe starten; die wacht tot deze afgesloten is.
 pub fn relaunch(exe: &Path) -> anyhow::Result<()> {
+    if crate::util::ai_home().is_some() {
+        bail!("het venster van de AI start niet zelf opnieuw");
+    }
     Command::new(exe).arg(AFTER_UPDATE).spawn().context("kan de nieuwe versie niet starten")?;
     Ok(())
 }

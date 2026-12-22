@@ -164,7 +164,11 @@ impl Job {
 
     /// Klaar? `Err` met een lege tekst = zelf gestopt.
     pub fn poll(&self) -> Option<anyhow::Result<()>> {
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(crossbeam_channel::TryRecvError::Empty) => None,
+            Err(_) => Some(Err(anyhow::anyhow!("het downloaden stopte onverwacht"))),
+        }
     }
 }
 

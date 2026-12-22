@@ -386,7 +386,9 @@ impl App {
             }
             let t = run.time(now);
             run.ahead = self.sound_hits(t, run.ahead, run.to, run.recording, &|k| run.plays(k));
-            self.light_cover(t, now);
+            if !run.recording {
+                self.light_cover(t, now);
+            }
         }
         self.editor.drums.run = Some(run);
     }
@@ -432,7 +434,10 @@ impl App {
         let vel = f32::from(velocity.max(1)) / 127.0;
         // Eerst het geluid, dan de rest.
         self.game.play_kit_sound(k, vel);
-        self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
+        // Opnemen blijft donker.
+        if self.editor.drums.run.as_ref().is_none_or(|r| !r.recording) {
+            self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
+        }
         let mut begins = None;
         if let Some(run) = &mut self.editor.drums.run {
             if run.press(now, k, vel) {
@@ -765,6 +770,10 @@ impl App {
         self.editor.fx_engine.render(&mut frame, now, None);
         for p in 0..s.map.pages {
             frame.set(Pad::right(p), if p == page { Rgb::new(90, 90, 100) } else { Rgb::new(30, 30, 36) });
+        }
+        if self.editor.drums.run.as_ref().is_some_and(|r| r.recording) {
+            self.studio_frame = Some(Frame::default());
+            return Frame::default();
         }
         self.studio_frame = Some(self.studio_device(&frame, page, false, &extra, now));
         frame

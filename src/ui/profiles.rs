@@ -16,6 +16,8 @@ use std::path::PathBuf;
 pub enum ProfileAction {
     /// Lege Launchpad voor dit liedje.
     NewBlank,
+    /// Ook leeg, maar een cover waar nog niets op staat wordt opnieuw gebruikt.
+    Empty,
     /// Een bestaande versie openen.
     Open { version: usize, tab: Tab },
 }
@@ -166,6 +168,20 @@ impl App {
     pub(super) fn run_profile_action(&mut self, action: ProfileAction) {
         match action {
             ProfileAction::NewBlank => self.new_blank_profile(),
+            ProfileAction::Empty => match self.versions.list.iter().position(|v| v.map.is_blank()) {
+                Some(i) => {
+                    let now = self.now();
+                    self.settle_recording(now);
+                    if self.versions.active != Some(i) {
+                        self.protect_unsaved();
+                        self.activate_version(Some(i));
+                    }
+                    self.game.stop();
+                    self.tab = Tab::Studio;
+                    self.editor.sub = StudioTab::Arrange;
+                }
+                None => self.new_blank_profile(),
+            },
             ProfileAction::Open { version, tab } => {
                 if self.versions.active != Some(version) && version < self.versions.list.len() {
                     self.activate_version(Some(version));

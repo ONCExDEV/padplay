@@ -1,12 +1,14 @@
 //! De app: zwevende panelen (zijbalk, hoofdvlak, spelerbalk), achtergrondtaken en de koppeling
 //! tussen Launchpad, spel en scherm.
 
+mod ai;
 mod autoshow;
 mod backup;
 mod blend;
 mod covers;
 mod deck;
 mod designer;
+pub mod dialog;
 mod drawing;
 mod drums;
 mod edge_panel;
@@ -25,7 +27,10 @@ mod play;
 mod player;
 mod profiles;
 mod projects;
+mod quick;
+pub mod remote;
 mod samples;
+mod samples_view;
 mod settings;
 mod shell;
 mod stage;
@@ -35,8 +40,6 @@ mod take;
 pub mod theme;
 mod timeline;
 mod timing;
-#[cfg(feature = "tour")]
-mod tour;
 mod updater;
 mod versions;
 mod video;
@@ -142,6 +145,9 @@ pub struct App {
     status: DeviceStatus,
     status_time: f64,
     audio_error: Option<String>,
+    /// Een nieuwe geluidsuitgang openen op de achtergrond (`None` = de gewenste is er nog niet).
+    audio_job: Option<Receiver<Option<Result<AudioEngine, String>>>>,
+    audio_retry: f64,
     result_handled: bool,
     new_record: bool,
     finished_at: Option<f64>,
@@ -199,6 +205,7 @@ pub struct App {
     /// Optionele downloads en het splitsen van liedjes.
     extras: extras::Extras,
     storage: storage::Storage,
+    ai_page: ai::AiPage,
     deck: deck::Deck,
     samples: samples::SamplesState,
     looper: looper::LooperState,
@@ -206,13 +213,16 @@ pub struct App {
     autoshow: autoshow::AutoShow,
     video: video::VideoState,
     backup: backup::BackupState,
+    /// Snel zoeken (Ctrl+K), als het open is.
+    quick: Option<quick::Quick>,
     /// Volume dat het laatst naar de geluidskaart ging (NaN = opnieuw sturen).
     volume_sent: f32,
     brightness_sent: f32,
+    led_color_sent: Option<crate::device::LedColor>,
     /// Nieuwere versie op GitHub (controle bij het opstarten).
     update: updater::UpdateState,
-    #[cfg(feature = "tour")]
-    tour: tour::Tour,
+    /// Alleen in het venster van de AI: de bediening van buitenaf.
+    remote: Option<remote::Remote>,
 }
 
 impl App {
@@ -275,6 +285,8 @@ impl App {
             status: DeviceStatus::default(),
             status_time: -10.0,
             audio_error,
+            audio_job: None,
+            audio_retry: 0.0,
             result_handled: false,
             new_record: false,
             finished_at: None,
@@ -307,6 +319,7 @@ impl App {
             stage: Default::default(),
             extras: Default::default(),
             storage: Default::default(),
+            ai_page: Default::default(),
             deck: Default::default(),
             samples: Default::default(),
             looper: Default::default(),
@@ -314,11 +327,12 @@ impl App {
             autoshow: Default::default(),
             video: Default::default(),
             backup: Default::default(),
+            quick: None,
             volume_sent: f32::NAN,
             brightness_sent: f32::NAN,
+            led_color_sent: None,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
-            #[cfg(feature = "tour")]
-            tour: tour::Tour::new(),
+            remote: remote::Remote::start(&cc.egui_ctx),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
         // Eerste keer: standaard muziekmap voorstellen en direct scannen.
@@ -452,7 +466,8 @@ impl App {
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(t) = todo.get(i) else { break };
-                    let bpm = game::loader::analyze_only(t).ok();
+                    // Eén bestand waar de analyse op vastloopt houdt de rest niet tegen.
+                    let bpm = std::panic::catch_unwind(|| game::loader::analyze_only(t).ok()).unwrap_or(None);
                     done.fetch_add(1, Ordering::Relaxed);
                     let _ = tx.send((t.path.clone(), bpm));
                     ctx.request_repaint();
@@ -586,7 +601,7 @@ impl App {
         let buffers = self.game.session_buffers();
         let rate = self.game.audio_rate();
         let name = self.game.song.as_ref().map(|s| format!("{} - PadPlay.wav", safe_file_name(&s.track.display()))).unwrap_or_else(|| "PadPlay.wav".into());
-        let Some(path) = rfd::FileDialog::new().set_title("Sessie bewaren als WAV").set_file_name(name).add_filter("WAV", &["wav"]).save_file() else {
+        let Some(path) = dialog::save("Sessie bewaren als WAV", &name, &[("WAV", "wav")]) else {
             self.toast_info("Sessie niet bewaard");
             return;
         };
@@ -603,8 +618,14 @@ impl App {
     }
 
     fn poll_jobs(&mut self) {
+        // Iets niet kunnen lezen of bewaren mag nooit stil gebeuren.
+        if self.toast.as_ref().is_none_or(|t| self.now() - t.2 > 4.0)
+            && let Some(p) = crate::util::next_problem()
+        {
+            self.toast_bad(p);
+        }
         if let Some(rx) = &self.wav_job
-            && let Ok(r) = rx.try_recv()
+            && let Some(r) = answer(rx, || Err("onverwacht gestopt".into()))
         {
             self.wav_job = None;
             match r {
@@ -613,7 +634,7 @@ impl App {
             }
         }
         if let Some(job) = &self.load_job
-            && let Ok(res) = job.rx.try_recv()
+            && let Some(res) = answer(&job.rx, || Err("het bestand kon niet verwerkt worden".into()))
         {
             let job = self.load_job.take().unwrap();
             match res {
@@ -680,9 +701,12 @@ impl App {
                 }
             }
         }
-        if let Some(job) = &self.kit_job
-            && let Ok(stems) = job.rx.try_recv()
-        {
+        let kit = self.kit_job.as_ref().map(|j| j.rx.try_recv());
+        if let Some(Err(crossbeam_channel::TryRecvError::Disconnected)) = kit {
+            self.kit_job = None;
+            self.toast_bad("De drums van dit liedje konden niet klaargezet worden");
+        }
+        if let Some(Ok(stems)) = kit {
             let job = self.kit_job.take().unwrap();
             let hits = stems.hits.clone();
             let mine = self.game.song.as_ref().is_some_and(|s| s.key == job.key);
@@ -725,12 +749,13 @@ impl App {
             self.start_scan();
         }
         if let Some(job) = &self.scan_job
-            && let Ok(mut tracks) = job.rx.try_recv()
+            && let Some(mut tracks) = answer(&job.rx, || self.library.tracks.clone())
         {
             let old_paths: std::collections::HashSet<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
             // Tempo's die tijdens het scannen bekend werden niet kwijtraken.
+            let known: std::collections::HashMap<&PathBuf, &Track> = self.library.tracks.iter().filter(|o| o.bpm.is_some()).map(|o| (&o.path, o)).collect();
             for t in tracks.iter_mut().filter(|t| t.bpm.is_none()) {
-                if let Some(old) = self.library.tracks.iter().find(|o| o.path == t.path && o.bpm.is_some()) {
+                if let Some(old) = known.get(&t.path) {
                     t.bpm = old.bpm;
                     t.duration = old.duration;
                 }
@@ -775,9 +800,13 @@ impl App {
             }
             if finished {
                 self.library.save();
-                let total = job.total;
+                let (total, n, stopped) = (job.total, job.done.load(Ordering::Relaxed), job.cancel.load(Ordering::Relaxed));
                 self.analyze_job = None;
-                self.toast_good(format!("Analyse klaar · {total} liedjes"));
+                if stopped {
+                    self.toast_info(format!("Analyse gestopt · {n} van {total} liedjes gedaan"));
+                } else {
+                    self.toast_good(format!("Analyse klaar · {total} liedjes"));
+                }
             }
         }
     }
@@ -795,6 +824,40 @@ impl App {
         matches!(self.tab, Tab::Play | Tab::Stage)
     }
 
+    /// Staat dit onderdeel aan? Spelen en de Looper zijn standaard verborgen.
+    pub(super) fn tab_on(&self, tab: Tab) -> bool {
+        match tab {
+            Tab::Play => self.cfg.play_tab,
+            Tab::Looper => self.cfg.looper_tab,
+            _ => true,
+        }
+    }
+
+    /// Geluid hoort bij het scherm waar je het startte: naar een ander scherm gaan maakt alles stil.
+    /// Alleen de afspeelbalk loopt door op de schermen waar hij te zien is.
+    fn silence_left_screen(&mut self, now: f64) {
+        if self.tab == self.prev_tab {
+            return;
+        }
+        match self.prev_tab {
+            Tab::Studio => {
+                self.studio_stop(now);
+                self.autoshow_stop();
+                self.take_stop_play();
+                self.editor.audio_preview = None;
+            }
+            Tab::Samples => self.samples_silence(),
+            Tab::Projects | Tab::Stage => self.projects.silence(),
+            _ => {}
+        }
+        // Van Spelen naar het Podium loopt het spel gewoon door.
+        if !(self.game_owns_device() && self.game.running && !self.game.paused)
+            && let Some(a) = &self.game.audio
+        {
+            a.stop_all();
+        }
+    }
+
     /// Wie Spelen verlaat, pauzeert het spel: drukken, geluid en lichten horen dan bij het nieuwe
     /// scherm.
     fn pause_game_outside_play(&mut self, now: f64) {
@@ -809,12 +872,14 @@ impl App {
 
     fn tick(&mut self) {
         let now = self.now();
-        self.stage_tick(now);
         // Een onderdeel dat uit staat kan niet open blijven.
-        if self.tab == Tab::Play && !self.cfg.play_tab {
+        if !self.tab_on(self.tab) {
             self.tab = Tab::Library;
         }
+        self.silence_left_screen(now);
+        self.stage_tick(now);
         self.pause_game_outside_play(now);
+        self.audio_tick(now);
         self.player_tick();
         // Volume geldt voor alles: spelen, projecten, Studio en beluisteren.
         let loud = self.cfg.loudness();
@@ -829,6 +894,10 @@ impl App {
         if bright != self.brightness_sent {
             self.brightness_sent = bright;
             self.device.set_brightness(bright);
+        }
+        if self.led_color_sent != Some(self.cfg.led_color) {
+            self.led_color_sent = Some(self.cfg.led_color);
+            self.device.set_colors(self.cfg.led_color);
         }
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
@@ -846,10 +915,10 @@ impl App {
         let studio = self.studio_owns_device();
         let game = self.game_owns_device();
         self.projects_tick();
-        #[allow(unused_mut)]
         let mut events = self.device.poll_events();
-        #[cfg(feature = "tour")]
-        events.extend(std::mem::take(&mut self.tour.pads).into_iter().map(|event| crate::device::TimedPadEvent { event, at: Instant::now() }));
+        if let Some(r) = &mut self.remote {
+            events.extend(std::mem::take(&mut r.pads).into_iter().map(|event| crate::device::TimedPadEvent { event, at: Instant::now() }));
+        }
         for timed in events {
             let ev = timed.event;
             // Teken-editor open: pads op de Launchpad tekenen mee.
@@ -1050,6 +1119,10 @@ impl App {
             self.import_projects(projects);
             return;
         }
+        if let Some(list) = dropped.iter().find(|p| crate::song::m3u::is_playlist(p)) {
+            self.import_playlist(&list.clone());
+            return;
+        }
         let mut first: Option<usize> = None;
         let mut outside = 0usize;
         for p in dropped {
@@ -1094,7 +1167,8 @@ impl App {
     }
 
     fn import_cover_zip(&mut self, path: &std::path::Path) {
-        let dest = self.library.folder().map(std::path::Path::to_path_buf).unwrap_or_else(|| crate::util::data_dir().join("liedjes"));
+        // De AI zet nooit iets in de muziekmap van de gebruiker.
+        let dest = self.library.folder().filter(|_| crate::util::ai_home().is_none()).map(std::path::Path::to_path_buf).unwrap_or_else(|| crate::util::data_dir().join("liedjes"));
         let (cf, song) = match map::open_cover_zip(path, &dest) {
             Ok(x) => x,
             Err(e) => {
@@ -1169,7 +1243,7 @@ impl App {
         let cf = map::CoverFile { app: "PadPlay".into(), title: s.track.title.clone(), artist: s.track.artist.clone(), duration: s.analysis.duration, map: s.map.clone() };
         let name = safe_file_name(&s.track.display());
         let (title, filter, ext) = if with_audio { ("Cover met liedje bewaren", "ZIP-archief", "zip") } else { ("Cover bewaren", "PadPlay-cover", "padplay") };
-        let Some(p) = rfd::FileDialog::new().set_title(title).set_file_name(format!("{name}.{ext}")).add_filter(filter, &[ext]).save_file() else { return };
+        let Some(p) = dialog::save(title, &format!("{name}.{ext}"), &[(filter, ext)]) else { return };
         let result = if with_audio {
             if !p.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
                 self.toast_bad("Gebruik .zip als bestandsextensie voor de cover met liedje");
@@ -1186,7 +1260,17 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if theme::typing(ctx) || self.designer.is_some() || self.drawer.is_some() {
+        // Zoeken kan overal, ook terwijl je in een veld staat. Op het Podium is dat de kiezer daar.
+        let busy = self.designer.is_some() || self.drawer.is_some() || self.studio_recording() || self.looper.recording();
+        if !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            match self.tab {
+                Tab::Stage => self.open_stage_picker(),
+                _ if self.quick.is_some() => self.quick = None,
+                _ => self.quick_open(),
+            }
+            return;
+        }
+        if self.quick.is_some() || theme::typing(ctx) || self.designer.is_some() || self.drawer.is_some() {
             return;
         }
         let now = self.now();
@@ -1211,6 +1295,10 @@ impl App {
                 Key::ArrowUp if modifiers.command => self.cfg.nudge_volume(0.05),
                 Key::ArrowDown if modifiers.command => self.cfg.nudge_volume(-0.05),
                 Key::M if modifiers.command => self.cfg.muted = !self.cfg.muted,
+                Key::F1 if !matches!(self.tab, Tab::Play | Tab::Stage) && !busy => {
+                    self.tab = Tab::Settings;
+                    self.settings_page = settings::SettingsPage::Keys;
+                }
                 _ if self.tab == Tab::Stage => self.stage_key(key, modifiers, now),
                 _ if self.tab == Tab::Samples && self.samples_key(key, modifiers) => {}
                 _ if self.tab == Tab::Looper && self.looper_key(key, modifiers) => {}
@@ -1348,16 +1436,6 @@ impl App {
     }
 }
 
-/// Vragen waar een bestand heen moet.
-fn ask_save(title: &str, name: &str, kinds: &[(&str, &str)]) -> Option<PathBuf> {
-    // De testversie klikt niet in vensters van Windows.
-    #[cfg(feature = "tour")]
-    if let Ok(dir) = std::env::var("PADPLAY_SAVE_DIR") {
-        return Some(PathBuf::from(dir).join(name));
-    }
-    kinds.iter().fold(rfd::FileDialog::new().set_title(title).set_file_name(name), |d, (label, ext)| d.add_filter(*label, &[ext])).save_file()
-}
-
 /// Bestandsnaam zonder tekens die Windows niet toestaat.
 pub fn safe_file_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
@@ -1365,20 +1443,31 @@ pub fn safe_file_name(s: &str) -> String {
     if t.is_empty() { "padplay".into() } else { t }
 }
 
+/// Het antwoord van een taak op de achtergrond. Is de taak zelf onderuit gegaan, dan `lost`, zodat er
+/// nooit eeuwig gewacht wordt.
+fn answer<T>(rx: &Receiver<T>, lost: impl FnOnce() -> T) -> Option<T> {
+    match rx.try_recv() {
+        Ok(v) => Some(v),
+        Err(crossbeam_channel::TryRecvError::Empty) => None,
+        Err(crossbeam_channel::TryRecvError::Disconnected) => Some(lost()),
+    }
+}
+
 /// Testpatroon voor "Test lampjes": regenboog die rondloopt, ook over de randknoppen.
 fn test_pattern(f: &mut Frame, now: f64) {
     for i in 0..100 {
         let Some(p) = Pad::from_index(i) else { continue };
         let h = ((p.x as f64 + p.y as f64) / 18.0 - now * 0.5).rem_euclid(1.0) as f32;
-        f.set(p, Rgb::hsv(h, 1.0, 1.0));
+        // Van boven naar beneden zwakker, zodat je ook ziet hoe zwak licht overkomt.
+        f.set(p, Rgb::hsv(h, 1.0, (f32::from(p.y) / 8.0).min(1.0).powi(2)));
     }
 }
 
 impl eframe::App for App {
-    #[cfg(feature = "tour")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.tour.hook(ctx, raw);
-        self.tour_frame();
+        if let Some(r) = &mut self.remote {
+            r.hook(ctx, raw, &self.device_frame);
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1492,7 +1581,7 @@ impl eframe::App for App {
                 Tab::Stage => {}
                 Tab::Studio => self.editor_view(ui),
                 Tab::Projects => self.projects_view(ui),
-                Tab::Samples => self.samples_view(ui),
+                Tab::Samples => self.samples_screen(ui),
                 Tab::Looper => self.looper_view(ui),
                 Tab::Settings => self.settings_view(ui),
             }
@@ -1500,6 +1589,7 @@ impl eframe::App for App {
         self.designer_window(&ctx);
         self.drawer_window(&ctx);
         self.video_window(&ctx);
+        self.quick_window(&ctx);
         self.toast_overlay(&ctx);
         self.drag_overlay(&ctx);
         self.drop_overlay(&ctx);

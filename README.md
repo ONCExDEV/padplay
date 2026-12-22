@@ -36,9 +36,17 @@ bar you can drag (time played on the left, time left on the right). It goes on w
 
 - Shuffle and repeat are in the **…** menu; the heart makes it a favourite; click the title to find the song in the library.
 - **Space** = play/pause, **← / →** = 5 seconds back/forward, **Ctrl + ← / →** = previous/next song.
+- **Queue**: right-click a song → **Hierna spelen** (*play next*) or **In de wachtrij** (*add to queue*). The list button in the
+  player bar shows what comes next.
+- **Sleep timer** in the **…** menu: stop after this song, or after 15 to 90 minutes.
 - On the Launchpad: ▲▼ volume, ◀▶ previous/next, the fifth top button play/pause. While a song plays the pads show
   **music bars** in the colour of the album cover (Settings → Licht).
 - It pauses by itself as soon as you play in the Studio, on the Podium or in a project.
+
+## Quick search
+
+**Ctrl + K** (or the magnifier at the top right) finds songs, covers, projects, playlists, screens and settings from anywhere.
+Enter plays or opens it, **Ctrl + Enter** opens a song in the Studio. On the Podium it opens the list of what you can play.
 
 ## Library
 
@@ -67,26 +75,33 @@ bar you can drag (time played on the left, time left on the right). It goes on w
 - Album covers (from the file tags, or `cover.jpg` / `folder.jpg` next to the song).
 - **Favourites** (heart), **recently played** and your own **playlists**: make one with the plus on the left, drag songs
   onto it, rename or delete it with a right-click. Ctrl or Shift + click picks several songs at once.
+- **M3U playlists**: open one from the **…** menu or drop it on the window; right-click a playlist → **Bewaren als M3U** to use it
+  in another player. Songs that moved are found by their file name.
 - Moved or re-tagged a music file? Its covers, heart and place in playlists move along.
-- Sort by title, artist, BPM, length or date added; search across title and artist.
+- Sort by title, artist, BPM, length, date added or most played; search across title and artist.
 - Built for big libraries (thousands of songs): only the visible rows are drawn.
 
 ## Samples
 
-Cut songs up and play the pieces.
+Cut a song into sounds and play them. Every kind has its own colour and its own row on the Launchpad, from the bottom up:
+**kick, snare, hi-hat, percussion, whole bars of the beat, bass, melody and vocals**.
 
-- Pick a song and press **Nieuw bord vullen** (*fill a new board*): PadPlay puts its best drum hits, beats, bass, vocals
-  and melody on the pads, sorted and coloured.
-- With the optional AI (see *Optional downloads*) the song is first split into **drums, bass, vocals and the rest**.
-  You see each part as its own wave, with mute and solo. Without the AI everything still works on the whole song.
-- Drag over a wave to cut your own piece, click a pad to change it (start, end, volume, pitch, how it plays), or add a
-  sound file of your own.
-- The top row mutes parts while the song plays on, so you can drum over it yourself.
-- **Naar de Looper** takes the whole board to the Looper.
+- With the optional AI (see *Optional downloads*) the song is first split into its parts; needed for the separate kinds.
+- Next to the Launchpad you see, on the same rows, **where every sound is in the song**. Click a name to see and hear only
+  that kind. **Drums** (orange), **Bas**, **Melodie** and **Zang** do the same for a group; the first four buttons on top of the
+  Launchpad too.
+- **Meekijken** (*watch*): the pads light up while the song plays. **Meespelen** (*play along*): the pads warn you just before
+  each hit, and the kinds you chose drop out of the song so that you play them yourself.
+- **Choose a piece**: click a part of the song, drag over the bars, or take 1, 2, 4 or 8 bars. The button at the bottom then puts
+  only that piece, and only the kinds you chose, on the pads. **Losse klanken** gives every different sound once;
+  **Op volgorde** cuts the piece into equal blocks that you play from top-left to bottom-right. Use the whole Launchpad or
+  one half, so two songs fit on one board.
+- Click a pad to change it: volume, pitch, how it plays, backwards. Drag a pad to move it.
 
 ## Looper
 
-Make your own tracks, live or on a timeline.
+Make your own tracks, live or on a timeline. The Looper is hidden at first: switch it on under **Instellingen** >
+**Weergave** > **Onderdelen**. **Naar de Looper** in Samples then takes the whole board along.
 
 - **Loopen**: a grid of loops. Click an empty slot and play; click again and it keeps going, in time.
   On the Launchpad the pads are the loops, and the top row switches between *Loops*, *Spelen* (play notes or drums) and
@@ -103,6 +118,11 @@ Make your own tracks, live or on a timeline.
 In the Looper choose **Twee liedjes mixen**, pick two songs and which part of each you want (for example the music of one
 and the vocals of the other). PadPlay matches tempo and key and lines up the choruses. It warns you when the tempos are
 far apart.
+
+## Podium
+
+Full screen, just your Launchpad. **Kiezen** picks a cover, song or project. **PageDown / PageUp** (or the arrows in the bar) go
+to the next or previous cover in the same folder, so a folder works as a set list: sorted by name, with *2* before *10*.
 
 ## Live effects
 
@@ -122,6 +142,40 @@ in Samples and the Looper they are always there.
 
 Settings → **Back-up** → **Back-up maken**: all your covers, drawings, samples, sessions, projects, playlists and settings in one
 file. Restoring replaces what is there now, and can be undone. Your music files are not in it.
+
+**Elke dag vanzelf** (*every day by itself*, on by default) also makes one a day, without the projects, and keeps the last seven.
+They go to the folder you picked, or else to `back-ups` in PadPlay's data folder.
+
+If PadPlay ever crashes, it tells you at the next start and keeps a report on your own computer (Settings → **Back-up** → **Rapporten**).
+Nothing is sent anywhere.
+
+## Let an AI use PadPlay (MCP)
+
+PadPlay has a built-in MCP server, so an AI model, also one that runs on your own computer, can use it: make and change
+covers, design and check lights, build beats and mixes, split songs, read your imported projects and even operate its
+own PadPlay window.
+
+The AI works in its **own copy** of your data (`data-ai`, next to your own data folder). Your songs are only read, and
+nothing in your own PadPlay changes until you click *Overnemen* (*Take over*). The first start copies everything, so it
+needs as much free disk space as your PadPlay data.
+
+1. In PadPlay: **Instellingen** (*Settings*) > **AI** > **Kopiëren** (*Copy*).
+2. In [LM Studio](https://lmstudio.ai) (0.3.17 or newer): **Program** > **Install** > **Edit mcp.json**, paste and save.
+   Other programs with MCP support use the same text. Already have servers there? Add only the `padplay` part.
+3. Load a model that can use tools, turn on `padplay` in the chat and ask for something, for example: *make a cover of
+   Night Drive with blue lights for the verse and a fire effect for the drop, and share it with me*.
+4. What the AI shares appears under **Instellingen** > **AI**. Take it over, or throw it away.
+
+Good to know:
+
+- The guide for the AI is built in; it explains the app, the lights, drums, the Looper and more. It also
+  explains how a song works (beats, bars, sections), with example beats.
+- The AI can read the beat of a song step by step. Ask for example: *put only the drums of the chorus on my pads*; it is told
+  to ask you first which drums you want and where.
+- Pictures are sent for models that can see. Add `"--no-pictures"` after `"--mcp"` for a model that cannot.
+- Give the model a context length of at least 32,000 tokens; the list of tools takes about 7,000 of them.
+- Downloads and playing sound are left to you: the AI is told to ask first, and LM Studio asks before each tool.
+- The window of the AI never uses your Launchpad, your microphone or your clipboard.
 
 ## Optional downloads
 
@@ -521,13 +575,16 @@ Details, test results and what is not (yet) supported: [docs/projecten-speler.md
 
 One category at a time, short rows with a switch or a choice; hover a label for its explanation.
 
+- **Launchpad → Kleuren** (*colours*): how bright and pure the pads are on an RGB Launchpad. **Fel** (*vivid*, the default) lifts weak
+  light and removes the pale mix that LEDs add, **Extra fel** goes further, **Precies** (*exact*) sends the colours as they were made.
+  The screen does not change.
 - **Launchpad**: connection, test lights/text, brightness, model, MIDI ports if auto-detection fails.
 - **Licht** (*Light*): music bars and the idle animation.
 - **Indeling** (*Layout*): piece length, automatic layout style and what the Launchpad shows.
 - **Spelen** and **Knoppen** (*Play*, *Buttons*): only when the Play tab is on.
 - **Geluid** (*Sound*): output device, volume and test sound.
 - **Weergave** (*Appearance*): theme — **Systeem** (follows Windows), **Licht** (light) or **Donker** (dark) —, album covers, and the switch for the Play tab.
-- **Sneltoetsen** (*Shortcuts*): every keyboard shortcut at a glance.
+- **Sneltoetsen** (*Shortcuts*): every keyboard shortcut at a glance (also with **F1**).
 - **Opslag** (*Storage*): every split song and project by name, with its size and a button to remove it. Songs and covers
   stay; splitting again is always possible. Also the data folder and clearing the analysis.
 

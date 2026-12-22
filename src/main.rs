@@ -6,12 +6,14 @@ mod analysis;
 mod audio;
 mod backup;
 mod config;
+mod crash;
 mod device;
 mod download;
 mod game;
 mod lights;
 #[allow(dead_code)] // `ico` gebruikt alleen build.rs
 mod logo;
+mod mcp;
 mod mix;
 mod project;
 mod samples;
@@ -43,6 +45,15 @@ fn main() {
         attach_console();
         std::process::exit(project::capture::cli(&args[2..]));
     }
+    if args.get(1).is_some_and(|arg| arg == "--mcp") {
+        std::process::exit(mcp::serve(&args[2..]));
+    }
+    // Het venster dat de AI bedient: zelfde app, eigen map, los van de Launchpad.
+    let ai = args.get(1).is_some_and(|arg| arg == ui::remote::ARG);
+    if ai {
+        util::enter_ai_home(mcp::env::beside(&util::data_dir()));
+        ui::remote::set_sound(args.iter().any(|a| a == ui::remote::SOUND));
+    }
     // Maar één PadPlay tegelijk: twee vensters zouden elkaars bibliotheek en instellingen overschrijven.
     let lock_path = util::data_dir().join("padplay.lock");
     let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {
@@ -60,15 +71,22 @@ fn main() {
             }
         }
     }
+    if !locked && ai {
+        std::process::exit(ui::remote::BUSY);
+    }
     if !locked {
         focus_existing(TITLE);
         return;
     }
-    update::cleanup();
+    crash::watch();
+    if !ai {
+        update::cleanup();
+    }
     backup::finish_at_start();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
+            .with_title(if ai { "PadPlay van de AI" } else { TITLE })
+            .with_active(!ai)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 620.0])
             .with_drag_and_drop(true)

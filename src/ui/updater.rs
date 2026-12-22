@@ -25,7 +25,7 @@ pub struct UpdateState {
 impl UpdateState {
     /// Bij het opstarten op de achtergrond kijken of er een nieuwere versie is.
     pub fn start_check(ctx: &egui::Context) -> Self {
-        if std::env::var_os("PADPLAY_NO_UPDATE").is_some() {
+        if std::env::var_os("PADPLAY_NO_UPDATE").is_some() || crate::util::ai_home().is_some() {
             return Self::default();
         }
         let (tx, rx) = bounded(1);
@@ -69,7 +69,7 @@ impl App {
     }
 
     fn poll_update(&mut self) {
-        let Some(msg) = self.update.job.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        let Some(msg) = self.update.job.as_ref().and_then(|rx| super::answer(rx, || Msg::Failed("onverwacht gestopt".into()))) else { return };
         self.update.job = None;
         match msg {
             // Een mislukte controle (geen internet) stoort niet; alleen een gevonden update telt.

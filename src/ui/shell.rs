@@ -81,8 +81,10 @@ impl App {
     pub(super) fn topbar(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
         // In een smaller venster eerst de bijzaken weg, zodat niets over elkaar valt.
-        let compact = ui.available_width() < 1200.0;
-        let narrow = ui.available_width() < 1000.0;
+        // In de Studio staan ook de cover en de bediening erbij: daar is het eerder vol.
+        let extra = if matches!(self.tab, Tab::Studio | Tab::Play) { 140.0 } else { 0.0 };
+        let compact = ui.available_width() < 1200.0 + extra;
+        let narrow = ui.available_width() < 1000.0 + extra * 0.5;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // Browser in- en uitklappen.
@@ -108,7 +110,7 @@ impl App {
                 ui.label(RichText::new("PadPlay").size(14.0).family(theme::semibold()).color(theme::TEXT()));
             }
             ui.add_space(if narrow { 6.0 } else { 14.0 });
-            let tabs: Vec<(Tab, &str)> = MAIN_TABS.into_iter().filter(|t| t.0 != Tab::Play || self.cfg.play_tab).collect();
+            let tabs: Vec<(Tab, &str)> = MAIN_TABS.into_iter().filter(|t| self.tab_on(t.0)).collect();
             let names: Vec<&str> = tabs.iter().map(|t| t.1).collect();
             let cur = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(usize::MAX);
             if let Some(i) = theme::tab_strip(ui, &names, cur, 13.0) {
@@ -118,6 +120,9 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if theme::icon_button_sized(ui, icon::SETTINGS, "Instellingen", 30.0, self.tab == Tab::Settings).clicked() {
                     self.tab = if self.tab == Tab::Settings { Tab::Library } else { Tab::Settings };
+                }
+                if theme::icon_button_sized(ui, icon::SEARCH, "Snel zoeken (Ctrl+K)", 30.0, false).clicked() {
+                    self.quick_open();
                 }
                 self.device_badge(ui, !compact);
                 self.video_badge(ui);
@@ -359,7 +364,7 @@ impl App {
                 ui.add(egui::Label::new(theme::small_label(empty)).wrap());
             });
         }
-        let mut delete = None;
+        let (mut delete, mut export) = (None, None);
         for (id, name, n) in items {
             if self.naming.as_ref().is_some_and(|x| x.of == of && x.id == *id) {
                 self.naming_row(ui, ic);
@@ -378,10 +383,16 @@ impl App {
                 if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
                     self.start_naming(of, *id);
                 }
+                if of == NameOf::Playlist && ui.button(theme::icon_text(icon::EXPORT, "Bewaren als M3U")).on_hover_text("Voor een ander muziekprogramma").clicked() {
+                    export = Some(*id);
+                }
                 if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
                     delete = Some(*id);
                 }
             });
+        }
+        if let Some(id) = export {
+            self.export_playlist(id);
         }
         if let Some(id) = delete {
             self.delete_group(of, id);

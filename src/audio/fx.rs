@@ -164,6 +164,11 @@ impl Bus {
         self.gr = (1.0 + pan).min(1.0);
     }
 
+    pub fn clear(&mut self) {
+        self.lp = Default::default();
+        self.hp = Default::default();
+    }
+
     /// Heeft dit kanaal iets te doen (anders gewoon doorgeven)?
     pub fn active(&self) -> bool {
         self.g_lp.is_some() || self.g_hp.is_some() || self.drive.is_some() || self.gl < 1.0 || self.gr < 1.0

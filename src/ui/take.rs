@@ -167,7 +167,8 @@ impl App {
     pub(super) fn press_light(&mut self, blank: bool, p: &Press, now: f64) {
         let (color, layers, _) = self.take_look(blank, p);
         if layers.is_empty() {
-            let fx = LightFx::new(Shape::Ripple, if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color });
+            // Alleen de pad zelf: je ziet waar de druk zit, zonder effect dat er niet op staat.
+            let fx = LightFx::new(Shape::Glow, if color == map::PLAIN { Rgb::new(200, 200, 210) } else { color });
             self.editor.fx_engine.trigger(&fx, p.2, now, 1.0);
         } else {
             let order = self.game.song.as_ref().and_then(|s| s.map.group_at(p.1, p.2).map(|g| s.map.groups[g].light_order)).unwrap_or(LayerOrder::Together);

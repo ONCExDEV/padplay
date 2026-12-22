@@ -37,7 +37,12 @@ impl AudioData {
     }
 }
 
+/// Een kapot bestand mag de lezer laten struikelen, maar nooit de thread die erop wacht.
 pub fn decode_file(path: &Path) -> Result<AudioData> {
+    std::panic::catch_unwind(|| read_file(path)).unwrap_or_else(|_| Err(anyhow!("het bestand is beschadigd")))
+}
+
+fn read_file(path: &Path) -> Result<AudioData> {
     let file = std::fs::File::open(path).with_context(|| format!("kan {} niet openen", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();

@@ -1,7 +1,7 @@
 # PadPlay-interface (vanaf 0.5)
 
 ## Indeling
-- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Samples · Looper · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
+- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Samples · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
 - **Spelen** staat uit. Aanzetten: Instellingen › Weergave › Onderdelen (`Config::play_tab`). De code is er nog helemaal.
 - **Afspeelbalk** onderaan (`src/ui/player.rs`) bij Bibliotheek, Covers, Projecten en Instellingen: vorige, speel/pauze, volgende, doorspoelen, en welk liedje het is. Hij staat los van het spel en pauzeert vanzelf in de Studio, op het Podium en in een project.
 - **Launchpad buiten het spelen om**: de rustige animatie, of muziekbalken zolang er een liedje speelt. Nooit de lichten van Spelen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
@@ -29,11 +29,13 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - **Live effecten** (schuifjes in de balk, `Config::stage_fx`): de rechterrij is dan echo, galm, opbouw, dof, stotter, hakken, achteruit en platenstop. Vasthouden = aan.
 
 ## Samples
-- Links: borden en liedjes. Boven: de golven per deel (drums, bas, zang, rest) met M en S. Onder: de Launchpad met het bord; rechts de gekozen pad.
-- Slepen over een golf = een nieuw stuk. Pad op pad slepen = verplaatsen.
-- Bovenrij van de Launchpad: delen dempen, speel/pauze. Rechterrij: live effecten.
+- Links: borden en liedjes. Code: `src/ui/samples.rs` (geluid, lampjes, bediening) en `src/ui/samples_view.rs` (scherm); het verdelen over de pads staat in `src/samples/lay.rs`, het ritme lezen in `src/samples/rhythm.rs`.
+- Boven: afspelen, soorten (Alles, Drums, Bas, Melodie, Zang) en Meekijken/Meespelen. Daaronder het hele liedje; een deel aanklikken of slepen kiest een stuk.
+- Midden: de Launchpad met per rij één soort, en rechts op dezelfde hoogte waar die soort in het liedje zit. Een naam aanklikken = alleen die soort.
+- Onder: het gekozen stuk (aantal maten, wat de beat doet, losse klanken of op volgorde, waar op de Launchpad), of de gekozen pad.
+- Bovenrij van de Launchpad: Drums, Bas, Melodie, Zang, dan 7 = Meespelen en 8 = afspelen. Rechterrij: live effecten.
 
-## Looper
+## Looper (staat uit, `Config::looper_tab`)
 - **Loopen**: kolommen zijn sporen, vakjes zijn loops. **Tijdlijn**: sporen onder elkaar met blokken.
 - Links: sessies, geluid (opnames en borden) en liedjes, te slepen naar de tijdlijn.
 - Launchpad: de bovenrij kiest Loops, Spelen of Effecten.

@@ -55,6 +55,9 @@ enum Act {
     AddTo(Option<u32>),
     /// Uit de lijst halen die nu openstaat.
     RemoveFromList,
+    /// Meteen hierna spelen, of achteraan in de wachtrij.
+    Next,
+    Queue,
 }
 
 impl App {
@@ -92,6 +95,7 @@ impl App {
             LibrarySort::Bpm => v.sort_by(|&a, &b| tracks[a].bpm.unwrap_or(f32::MAX).total_cmp(&tracks[b].bpm.unwrap_or(f32::MAX))),
             LibrarySort::Duration => v.sort_by(|&a, &b| tracks[a].duration.total_cmp(&tracks[b].duration)),
             LibrarySort::Added => v.sort_by_key(|&i| std::cmp::Reverse(tracks[i].mtime)),
+            LibrarySort::Played => v.sort_by_cached_key(|&i| (std::cmp::Reverse(self.cfg.plays.get(&tracks[i].path).copied().unwrap_or(0)), lower(&tracks[i].title))),
         }
         self.filtered = v;
     }
@@ -174,7 +178,7 @@ impl App {
 
     /// Het menu "…": alles over je muziekmap.
     fn library_menu(&mut self, ui: &mut egui::Ui) {
-        let (mut folder, mut files) = (false, false);
+        let (mut folder, mut files, mut lists) = (false, false, false);
         let b = theme::icon_button_sized(ui, icon::MORE, "Muziekmap en meer", theme::CONTROL_H, false);
         egui::Popup::menu(&b).show(|ui| {
             ui.set_min_width(230.0);
@@ -202,6 +206,7 @@ impl App {
             }
             ui.separator();
             files = ui.button(theme::icon_text(icon::ADD, "Losse liedjes toevoegen")).clicked();
+            lists = ui.button(theme::icon_text(icon::IMPORT, "Afspeellijst openen (M3U)")).clicked();
             match &self.analyze_job {
                 Some(job) => {
                     if ui.button(theme::icon_text(icon::STOP, "Analyse stoppen")).clicked() {
@@ -215,14 +220,14 @@ impl App {
                 }
             }
         });
-        if folder && let Some(dir) = rfd::FileDialog::new().set_title("Kies je muziekmap").pick_folder() {
+        if folder && let Some(dir) = super::dialog::folder("Kies je muziekmap", None) {
             self.link_folder(dir);
         }
-        if files {
-            let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
-            if let Some(files) = rfd::FileDialog::new().add_filter("Muziek", &exts).pick_files() {
-                self.add_loose_files(files);
-            }
+        if lists && let Some(f) = super::dialog::open("Afspeellijst openen", &[("Afspeellijst", &["m3u", "m3u8"])]) {
+            self.import_playlist(&f);
+        }
+        if files && let Some(files) = super::dialog::open_many("Liedjes kiezen", &[("Muziek", &crate::audio::decode::AUDIO_EXTENSIONS)]) {
+            self.add_loose_files(files);
         }
     }
 
@@ -236,6 +241,7 @@ impl App {
                 let list = self.shown_paths();
                 self.player_toggle_track(&path, list);
             }
+            Act::Open(Tab::Studio) => self.open_empty(&path),
             Act::Open(tab) => self.open_track(idx, tab),
             Act::Favorite => {
                 let on = !self.cfg.favorites.contains(&path);
@@ -249,6 +255,8 @@ impl App {
                 }
             }
             Act::Rename => self.open_rename(idx),
+            Act::Next => self.player_later(all, true),
+            Act::Queue => self.player_later(all, false),
             Act::AddTo(Some(id)) => self.add_to_list(id, &all),
             Act::AddTo(None) => {
                 let id = self.cfg.add_playlist("Nieuwe lijst", all);
@@ -260,6 +268,43 @@ impl App {
                     self.filter_dirty = true;
                 }
             }
+        }
+    }
+
+    /// Een M3U-lijst uit een ander programma: de liedjes die in de bibliotheek staan komen in een
+    /// nieuwe afspeellijst.
+    pub(super) fn import_playlist(&mut self, file: &std::path::Path) {
+        let bytes = match std::fs::read(file) {
+            Ok(b) => b,
+            Err(e) => return self.toast_bad(format!("De lijst kon niet gelezen worden: {e}")),
+        };
+        let files = crate::song::m3u::read(&bytes, file.parent().unwrap_or(std::path::Path::new("")));
+        let (tracks, missing) = crate::song::m3u::find(&files, &self.library.tracks);
+        if tracks.is_empty() {
+            return self.toast_bad("Geen van deze liedjes staat in je bibliotheek");
+        }
+        let n = tracks.len();
+        let name = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Nieuwe lijst".into());
+        let id = self.cfg.add_playlist(&name, tracks);
+        self.tab = Tab::Library;
+        self.playlist = Some(id);
+        self.filter_dirty = true;
+        let rest = if missing > 0 { format!(" · {missing} niet gevonden") } else { String::new() };
+        self.toast_good(format!("'{name}' toegevoegd · {n} {}{rest}", if n == 1 { "liedje" } else { "liedjes" }));
+    }
+
+    /// Een afspeellijst bewaren voor een ander programma.
+    pub(super) fn export_playlist(&mut self, id: u32) {
+        let Some(p) = self.cfg.playlist(id) else { return };
+        let tracks: Vec<&crate::song::Track> = p.tracks.iter().filter_map(|t| self.library.find(t)).map(|i| &self.library.tracks[i]).collect();
+        if tracks.is_empty() {
+            return self.toast_info("Deze lijst is nog leeg");
+        }
+        let Some(to) = super::dialog::save("Afspeellijst bewaren", &format!("{}.m3u8", super::safe_file_name(&p.name)), &[("M3U", "m3u8")]) else { return };
+        let text = crate::song::m3u::write(&tracks, to.parent().unwrap_or(std::path::Path::new("")));
+        match std::fs::write(&to, text) {
+            Ok(()) => self.toast_good("Afspeellijst bewaard"),
+            Err(e) => self.toast_bad(format!("Bewaren mislukt: {e}")),
         }
     }
 
@@ -324,6 +369,8 @@ impl App {
             }
             ui.separator();
         }
+        item(ui, icon::NEXT, "Hierna spelen", Act::Next);
+        item(ui, icon::LIST, "In de wachtrij", Act::Queue);
         let fav = self.cfg.favorites.contains(path);
         item(ui, if fav { icon::HEART_FILL } else { icon::HEART }, if fav { "Uit favorieten" } else { "Aan favorieten toevoegen" }, Act::Favorite);
         ui.menu_button(theme::icon_text(icon::LIST, "Aan lijst toevoegen"), |ui| {
@@ -549,8 +596,8 @@ impl App {
         }
         self.library.save();
         self.filter_dirty = true;
-        if let Some(i) = first {
-            self.open_track(i, Tab::Studio);
+        if let Some(p) = first.and_then(|i| self.library.tracks.get(i)).map(|t| t.path.clone()) {
+            self.open_empty(&p);
         } else if outside {
             self.toast_info("Zet het liedje in je muziekmap, dan verschijnt het vanzelf");
         }
@@ -596,7 +643,7 @@ impl App {
         let (mut save, mut next, mut cancel, mut listen) = (false, false, false, false);
         // Fragment klaar: meteen spelen.
         if let Some(rx) = &r.loading
-            && let Ok(clip) = rx.try_recv()
+            && let Some(clip) = super::answer(rx, || None)
         {
             r.loading = None;
             if let (Some(buf), Some(a)) = (clip, &self.game.audio) {
@@ -721,7 +768,7 @@ impl App {
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             if theme::primary_button(ui, icon::FOLDER, "Muziekmap kiezen").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_title("Kies een map om te volgen").pick_folder()
+                && let Some(dir) = super::dialog::folder("Kies een map om te volgen", None)
             {
                 self.link_folder(dir);
             }

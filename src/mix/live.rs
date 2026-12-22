@@ -362,6 +362,9 @@ impl Looper {
     pub fn overdub(&mut self, s: &mut Session, lane: usize, from: f64, len: f64, key: u8, vel: u8, ch: u8) -> bool {
         let Some((slot, origin)) = self.lanes.get(lane).and_then(|l| l.playing) else { return false };
         let Some(Some(Clip { content: Content::Notes(p), .. })) = s.lanes.get_mut(lane).and_then(|l| l.slots.get_mut(slot)) else { return false };
+        if p.period < 0.05 {
+            return false;
+        }
         let at = (from - origin).rem_euclid(p.period);
         p.notes.push(Note { at, len: len.clamp(0.05, p.period), key, vel, ch });
         p.notes.sort_by(|a, b| a.at.total_cmp(&b.at));

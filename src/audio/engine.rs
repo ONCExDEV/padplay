@@ -204,6 +204,8 @@ pub struct EngineInfo {
     rack_pos: AtomicU64,
     rack_stamp: AtomicU64,
     rack_playing: AtomicBool,
+    /// De geluidskaart is weg, of Windows is van uitgang gewisseld: er klinkt niets meer.
+    lost: AtomicBool,
 }
 
 pub struct AudioEngine {
@@ -211,6 +213,8 @@ pub struct AudioEngine {
     /// Gebruikte `Score`s komen hier terug, zodat ze niet op de audiothread worden opgeruimd.
     old_scores: Receiver<Arc<Score>>,
     old_taps: Receiver<Tap>,
+    /// Geluid waar niemand meer naar luistert; hier opruimen kost de audiothread geen tijd.
+    old_sounds: Receiver<SongBuffer>,
     info: Arc<EngineInfo>,
     started: Instant,
     pub sample_rate: u32,
@@ -298,7 +302,11 @@ pub struct MixCore {
     frame: u64,
     /// Wat er nog gepland staat.
     pending: Vec<Pending>,
+    /// Frame waarop het eerstvolgende geplande moment valt.
+    next_due: u64,
     due: Vec<Pending>,
+    /// Geluid van gestopte stemmen, om buiten de audiothread op te ruimen.
+    done: Vec<SongBuffer>,
     buses: [Bus; BUSES],
     delay: Delay,
     reverb: Reverb,
@@ -327,7 +335,9 @@ impl MixCore {
             rate,
             frame: 0,
             pending: Vec::new(),
+            next_due: u64::MAX,
             due: Vec::new(),
+            done: Vec::with_capacity(MAX_VOICES),
             buses: [Bus::default(); BUSES],
             delay: Delay::new(rate),
             reverb: Reverb::new(rate),
@@ -353,7 +363,9 @@ impl MixCore {
 
     /// Plan iets over `delay` frames.
     pub fn schedule_due(&mut self, delay: u64, owner: u8, what: Due) {
-        self.pending.push(Pending { at: self.frame + delay, owner, what });
+        let at = self.frame + delay;
+        self.next_due = self.next_due.min(at);
+        self.pending.push(Pending { at, owner, what });
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -422,7 +434,7 @@ impl MixCore {
 
     fn fire_pending(&mut self) {
         let now = self.frame;
-        if !self.pending.iter().any(|p| p.at <= now) {
+        if now < self.next_due {
             return;
         }
         // In volgorde afhandelen (noot uit vóór noot aan op hetzelfde frame).
@@ -436,6 +448,7 @@ impl MixCore {
                 i += 1;
             }
         }
+        self.next_due = self.pending.iter().map(|p| p.at).min().unwrap_or(u64::MAX);
         for p in due.drain(..) {
             match p.what {
                 Due::Play(o, Some(b)) => self.play_buffer(b, o),
@@ -449,8 +462,16 @@ impl MixCore {
 
     pub fn set_buffer(&mut self, slot: u8, buf: Option<SongBuffer>) {
         if (slot as usize) < MAX_SLOTS {
-            self.voices.retain(|v| v.slot != slot);
-            self.buffers[slot as usize] = buf;
+            // Wat nog uit het oude geluid klinkt, sterft kort weg in plaats van af te breken.
+            if let Some(old) = std::mem::replace(&mut self.buffers[slot as usize], buf) {
+                let len = self.fade_out_len;
+                for v in self.voices.iter_mut().filter(|v| v.slot == slot && v.own.is_none()) {
+                    v.own = Some(old.clone());
+                    v.slot = SLOT_NONE;
+                    v.fade_out.get_or_insert((len, len));
+                }
+                self.retire(old);
+            }
         }
     }
 
@@ -510,9 +531,12 @@ impl MixCore {
             return;
         }
         if self.voices.len() >= MAX_VOICES {
-            // De oudste niet-hoofdstem eruit (het liedje zelf blijft spelen).
-            let k = self.voices.iter().position(|v| !v.main).unwrap_or(0);
-            self.voices.remove(k);
+            // Liefst een stem die toch al wegsterft, anders de oudste losse klank. Het liedje zelf en
+            // de afspeelbalk blijven spelen.
+            let k = self.voices.iter().position(|v| v.fade_out.is_some()).or_else(|| self.voices.iter().position(|v| !v.main && v.group != GROUP_PLAYER)).unwrap_or(0);
+            if let Some(b) = self.voices.remove(k).own {
+                self.retire(b);
+            }
         }
         self.voices.push(Voice {
             own,
@@ -593,7 +617,8 @@ impl MixCore {
                 a.1 += buf[i + 1] * g;
             }
             v.pos += 1;
-            if v.looped && v.pos >= v.end && v.fade_out.is_none() {
+            // Ook tijdens het wegsterven rond, anders breekt de lus midden in de fade af.
+            if v.looped && v.pos >= v.end {
                 v.pos = v.start;
                 v.fade_in = fi;
             }
@@ -651,6 +676,11 @@ impl MixCore {
             l += a;
             r += b;
         }
+        if !(l.is_finite() && r.is_finite()) {
+            // Eén kapotte waarde zou in de echo en galm voor altijd blijven rondgaan.
+            self.flush_effects();
+            return (0.0, 0.0);
+        }
         let (l, r) = self.perform.process(l, r);
         if self.volume_now.is_nan() {
             self.volume_now = self.volume;
@@ -664,7 +694,31 @@ impl MixCore {
     }
 
     fn cleanup(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| v.pos >= v.end) {
+            if let Some(b) = v.own.take()
+                && Arc::strong_count(&b) == 1
+            {
+                self.done.push(b);
+            }
+        }
         self.voices.retain(|v| v.pos < v.end);
+    }
+
+    /// Een groot stuk geluid dat niemand meer gebruikt niet hier opruimen (dat kan haperen).
+    fn retire(&mut self, b: SongBuffer) {
+        if Arc::strong_count(&b) == 1 {
+            self.done.push(b);
+        }
+    }
+
+    fn flush_effects(&mut self) {
+        self.delay.clear();
+        self.reverb.clear();
+        for b in &mut self.buses {
+            b.set(b.fx, self.rate);
+            b.clear();
+        }
+        self.rack.flush_effects();
     }
 
     pub fn is_silent(&self) -> bool {
@@ -681,6 +735,7 @@ struct Mixer {
     trash: Sender<Arc<Score>>,
     tap: Option<Tap>,
     old_tap: Sender<Tap>,
+    old_sound: Sender<SongBuffer>,
 }
 
 impl Mixer {
@@ -765,6 +820,9 @@ impl Mixer {
             }
         }
         self.core.cleanup();
+        for b in self.core.done.drain(..) {
+            let _ = self.old_sound.send(b);
+        }
         let rms = if frames > 0 { (sum_sq / frames as f32).sqrt() } else { 0.0 };
         self.level = if rms > self.level { rms } else { self.level * 0.85 + rms * 0.15 };
         self.info.level.store(self.level.to_bits(), Ordering::Relaxed);
@@ -795,6 +853,7 @@ impl AudioEngine {
         let (cmd_tx, cmd_rx) = unbounded();
         let (trash, old_scores) = unbounded();
         let (old_tap, old_taps) = unbounded();
+        let (old_sound, old_sounds) = unbounded();
         let info = Arc::new(EngineInfo {
             playhead: AtomicU64::new(0),
             stamp_nanos: AtomicU64::new(0),
@@ -804,6 +863,7 @@ impl AudioEngine {
             rack_pos: AtomicU64::new(0),
             rack_stamp: AtomicU64::new(0),
             rack_playing: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
         });
         let started = Instant::now();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<(u32, String, Option<u32>, Option<String>)>>();
@@ -831,7 +891,7 @@ impl AudioEngine {
                 let new_mixer = || {
                     let mut core = MixCore::new(rate);
                     core.set_buffer(SLOT_CLICK, Some(click_buffer(rate)));
-                    Mixer { rx: cmd_rx.clone(), info: info2.clone(), started, core, level: 0.0, trash: trash.clone(), tap: None, old_tap: old_tap.clone() }
+                    Mixer { rx: cmd_rx.clone(), info: info2.clone(), started, core, level: 0.0, trash: trash.clone(), tap: None, old_tap: old_tap.clone(), old_sound: old_sound.clone() }
                 };
                 let mut note = None;
                 let mut used = None;
@@ -873,11 +933,21 @@ impl AudioEngine {
             }
         })?;
         let (sample_rate, device_name, buffer_frames, buffer_note) = ready_rx.recv()??;
-        Ok(Self { cmd: cmd_tx, old_scores, old_taps, info, started, sample_rate, device_name, buffer_frames, buffer_note, stop: Some(stop_tx) })
+        Ok(Self { cmd: cmd_tx, old_scores, old_taps, old_sounds, info, started, sample_rate, device_name, buffer_frames, buffer_note, stop: Some(stop_tx) })
     }
 
     pub fn set_song(&self, song: SongBuffer) {
         self.set_buffer(SLOT_SONG, Some(song));
+    }
+
+    /// Is de geluidskaart weggevallen (losgetrokken, of Windows koos een andere uitgang)?
+    pub fn lost(&self) -> bool {
+        self.info.lost.load(Ordering::Relaxed)
+    }
+
+    /// Geluid opruimen dat klaar is met klinken.
+    pub fn tidy(&self) {
+        while self.old_sounds.try_recv().is_ok() {}
     }
 
     pub fn set_buffer(&self, slot: u8, buf: Option<SongBuffer>) {
@@ -1228,6 +1298,7 @@ where
     T: SizedSample + FromSample<f32> + 'static,
 {
     let channels = config.channels as usize;
+    let info = mixer.info.clone();
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -1235,7 +1306,13 @@ where
             let latency = ts.playback.duration_since(ts.callback);
             mixer.render(data, channels, Some(latency));
         },
-        |err| eprintln!("audiofout: {err}"),
+        move |err| {
+            eprintln!("audiofout: {err}");
+            // Een hapering lost zichzelf op, al het andere betekent dat deze stroom niet meer speelt.
+            if !matches!(err.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged) {
+                info.lost.store(true, Ordering::Relaxed);
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -1247,6 +1324,71 @@ mod tests {
 
     fn tone(frames: usize, v: f32) -> SongBuffer {
         Arc::new(vec![v; frames * 2])
+    }
+
+    #[test]
+    fn a_loop_fades_out_over_its_seam() {
+        let mut c = MixCore::new(48_000);
+        c.volume = 1.0;
+        c.set_buffer(SLOT_SONG, Some(tone(1000, 0.5)));
+        c.play(PlayOpts { looped: true, ..PlayOpts::song(0, 1000, false) });
+        for _ in 0..950 {
+            c.next_frame();
+        }
+        // Loslaten vlak voor het eind van de lus: het wegsterven duurt langer dan wat er nog over is.
+        c.release(GROUP_MELODY, 0.05);
+        let tail: Vec<f32> = (0..2400).map(|_| c.next_frame().0).collect();
+        assert!(tail[600] > 0.2, "nog aan het wegsterven: {}", tail[600]);
+        assert!(tail[2399] < 0.01);
+    }
+
+    #[test]
+    fn replacing_a_song_fades_instead_of_cutting() {
+        let mut c = MixCore::new(48_000);
+        c.volume = 1.0;
+        c.set_buffer(SLOT_SONG, Some(tone(20_000, 0.5)));
+        c.play(PlayOpts::song(0, 20_000, false));
+        for _ in 0..500 {
+            c.next_frame();
+        }
+        c.set_buffer(SLOT_SONG, Some(tone(20_000, -0.5)));
+        assert_eq!(c.head(), None, "telt niet meer als het liedje");
+        let mut last = c.next_frame().0;
+        assert!(last > 0.4);
+        for _ in 0..400 {
+            let x = c.next_frame().0;
+            assert!((x - last).abs() < 0.01, "sprong van {last} naar {x}");
+            last = x;
+        }
+        assert_eq!(last, 0.0);
+        c.cleanup();
+        assert_eq!((c.voices.len(), c.done.len()), (0, 1), "het oude geluid wordt buiten de audiothread opgeruimd");
+    }
+
+    #[test]
+    fn many_sounds_never_silence_the_player() {
+        let mut c = MixCore::new(48_000);
+        let b = tone(48_000, 0.001);
+        c.play_buffer(b.clone(), PlayOpts::one_shot(SLOT_NONE, 0, 48_000, GROUP_PLAYER));
+        for _ in 0..MAX_VOICES * 2 {
+            c.play_buffer(b.clone(), PlayOpts::one_shot(SLOT_NONE, 0, 48_000, GROUP_DRUM));
+        }
+        assert_eq!(c.voices.len(), MAX_VOICES);
+        assert!(c.voices.iter().any(|v| v.group == GROUP_PLAYER));
+    }
+
+    #[test]
+    fn a_broken_value_does_not_stay_in_the_effects() {
+        let mut c = MixCore::new(48_000);
+        c.set_fx(1, TrackFx { delay: 0.5, reverb: 0.5, tone: 0.5, ..TrackFx::default() });
+        c.play_buffer(Arc::new(vec![f32::NAN; 20]), PlayOpts { bus: 1, ..PlayOpts::one_shot(SLOT_NONE, 0, 10, GROUP_DRUM) });
+        for _ in 0..50 {
+            let (l, r) = c.next_frame();
+            assert!(l.is_finite() && r.is_finite());
+        }
+        c.play_buffer(tone(48_000, 0.5), PlayOpts { bus: 1, ..PlayOpts::one_shot(SLOT_NONE, 0, 48_000, GROUP_DRUM) });
+        let loud = (0..48_000).map(|_| c.next_frame().0).fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(loud > 0.1 && loud.is_finite());
     }
 
     #[test]

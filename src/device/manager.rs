@@ -1,7 +1,7 @@
 //! Achtergrond-thread die de Launchpad zoekt, verbindt, lampjes ververst en knoppen doorgeeft.
 //! Plug and play: insteken is genoeg, uittrekken en terugsteken ook.
 
-use super::color::Rgb;
+use super::color::{LedColor, Rgb};
 use super::grid::{Frame, Led, NO_PALETTE, Pad, PadEvent, PaletteLayer};
 use super::model::Model;
 use super::ports::{self, PortChoice};
@@ -83,6 +83,7 @@ enum Cmd {
     Text { text: String, color: Rgb, looping: bool, speed: u8 },
     StopText,
     Brightness(f32),
+    Colors(LedColor),
     Manual(Option<ManualPorts>),
     PreferModel(Option<Model>),
     Rescan,
@@ -197,6 +198,11 @@ impl DeviceManager {
         let _ = self.cmd.send(Cmd::Brightness(level));
     }
 
+    /// Hoe kleuren naar de lampjes vertaald worden (alleen modellen met RGB).
+    pub fn set_colors(&self, colors: LedColor) {
+        let _ = self.cmd.send(Cmd::Colors(colors));
+    }
+
     pub fn set_manual(&self, manual: Option<ManualPorts>) {
         let _ = self.cmd.send(Cmd::Manual(manual));
     }
@@ -273,8 +279,10 @@ struct Worker {
     prefer: Option<Model>,
     conn: Option<Connection>,
     brightness: f32,
+    colors: LedColor,
     last_scan: Option<Instant>,
     budget: f32,
+    last_push: Instant,
     /// Lopende tekst bezig: geen lampjes sturen tot dit moment.
     text_until: Option<Instant>,
     /// Er is een knop ingedrukt (onderbreekt lopende tekst).
@@ -285,6 +293,19 @@ struct Worker {
 }
 
 const TICK: Duration = Duration::from_millis(8);
+
+/// Hoeveel van de `wanted` lampjes er nu verstuurd mogen worden op een model dat er maar `rate` per
+/// seconde aankan. Telt de echte tijd: een nieuw beeld maakt de thread vaker wakker dan elke tik.
+fn allowance(budget: &mut f32, elapsed: Duration, rate: f32, wanted: usize) -> usize {
+    let burst = (rate * TICK.as_secs_f32() * 4.0).max(1.0);
+    *budget = (*budget + rate * elapsed.as_secs_f32()).min(burst);
+    let n = (*budget as usize).min(wanted);
+    *budget -= n as f32;
+    n
+}
+
+/// Wat een lampje toont is onbekend: gelijk aan geen enkele kleur, dus het wordt opnieuw gestuurd.
+const UNKNOWN: Led = Led::Palette(0xFF);
 
 impl Worker {
     #[allow(clippy::too_many_arguments)]
@@ -298,8 +319,10 @@ impl Worker {
             prefer,
             conn: None,
             brightness: 1.0,
+            colors: LedColor::Exact,
             last_scan: None,
             budget: 0.0,
+            last_push: Instant::now(),
             text_until: None,
             input_seen: Arc::new(AtomicBool::new(false)),
             last_state_check: Instant::now(),
@@ -338,6 +361,7 @@ impl Worker {
                             }
                         }
                     }
+                    Cmd::Colors(l) => self.colors = l,
                     Cmd::Manual(m) => {
                         self.manual = m;
                         self.disconnect(true);
@@ -412,8 +436,8 @@ impl Worker {
             return;
         }
         let choice = match &self.manual {
-            // Testkopie naast een gewone PadPlay: de Launchpad met rust laten.
-            _ if std::env::var_os("PADPLAY_NO_DEVICE").is_some() => None,
+            // Testkopie of venster van de AI naast een gewone PadPlay: de Launchpad met rust laten.
+            _ if std::env::var_os("PADPLAY_NO_DEVICE").is_some() || crate::util::ai_home().is_some() => None,
             Some(m) if outs.contains(&m.out_name) => {
                 let model = m.model.or_else(|| Model::detect(&m.out_name)).unwrap_or(Model::MiniMk3);
                 Some(PortChoice { model, out_name: m.out_name.clone(), in_names: m.in_names.clone() })
@@ -648,24 +672,27 @@ impl Worker {
             Err(_) => return,
         };
         let gain = c.gain;
+        let colors = if c.choice.model.has_rgb() { self.colors } else { LedColor::Exact };
         let want = |p: Pad| {
             let i = p.index();
             let led = if palette[i] != NO_PALETTE { Led::Palette(palette[i] & 0x7F) } else { Led::Rgb(frame.0[i]) };
-            // Normaal blijven paletkleuren exact; alleen bij bijstellen worden ze omgerekend.
-            if gain == 1.0 { led } else { Led::Rgb(led.rgb().gain(gain)) }
+            // Bij Precies blijven paletkleuren exact; anders worden ze omgerekend.
+            if gain == 1.0 && colors == LedColor::Exact { led } else { Led::Rgb(colors.apply(led.rgb().gain(gain))) }
         };
         let leds = c.proto.leds();
-        let mut changes: Vec<(Pad, Led)> = leds.iter().filter(|p| c.force_full || c.sent[p.index()] != want(**p)).map(|p| (*p, want(*p))).collect();
+        if std::mem::take(&mut c.force_full) {
+            c.sent = [UNKNOWN; 100];
+        }
+        let elapsed = self.last_push.elapsed();
+        self.last_push = Instant::now();
+        let mut changes: Vec<(Pad, Led)> = leds.iter().filter(|p| c.sent[p.index()] != want(**p)).map(|p| (*p, want(*p))).collect();
+        // Oudere modellen sturen één bericht per lampje: houd het binnen hun snelheid.
+        if !c.choice.model.has_rgb() {
+            let n = allowance(&mut self.budget, elapsed, c.choice.model.max_messages_per_second() as f32, changes.len());
+            changes.truncate(n);
+        }
         if changes.is_empty() {
             return;
-        }
-        // Oudere modellen sturen één bericht per lampje: houd het binnen hun snelheid.
-        let per_tick = c.choice.model.max_messages_per_second() as f32 * TICK.as_secs_f32();
-        if !c.choice.model.has_rgb() {
-            self.budget = (self.budget + per_tick).min(per_tick * 4.0);
-            let n = (self.budget as usize).max(1).min(changes.len());
-            changes.truncate(n);
-            self.budget -= n as f32;
         }
         let mut failed = false;
         for m in c.proto.encode(&changes) {
@@ -686,13 +713,26 @@ impl Worker {
         for (p, led) in changes {
             c.sent[p.index()] = led;
         }
-        c.force_full = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_models_never_get_more_than_they_can_handle() {
+        // Een seconde lang elke 2 ms wakker gemaakt, met altijd genoeg te doen.
+        let (mut budget, mut sent) = (0.0, 0);
+        for _ in 0..500 {
+            sent += allowance(&mut budget, Duration::from_millis(2), 400.0, 80);
+        }
+        assert!((380..=413).contains(&sent), "{sent}");
+        // Na een pauze geen grote stoot, en niets te doen kost niets.
+        assert!(allowance(&mut budget, Duration::from_secs(10), 400.0, 80) <= 13);
+        assert_eq!(allowance(&mut budget, Duration::from_millis(8), 400.0, 0), 0);
+        assert_ne!(UNKNOWN, Led::Palette(0x7F));
+    }
 
     #[test]
     fn brightness_uses_the_device_when_it_can_and_colours_otherwise() {

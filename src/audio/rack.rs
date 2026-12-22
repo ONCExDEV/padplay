@@ -215,6 +215,15 @@ impl Rack {
         }
     }
 
+    /// Echo, galm en filters leeg (na een onbruikbare waarde).
+    pub fn flush_effects(&mut self) {
+        self.delay.clear();
+        self.reverb.clear();
+        for l in &mut self.lanes {
+            l.bus.clear();
+        }
+    }
+
     /// Alle loops vergeten (andere sessie).
     pub fn clear_loops(&mut self) {
         for l in &mut self.lanes {

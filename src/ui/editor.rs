@@ -256,7 +256,7 @@ pub struct EditorState {
     arrange_pad_state: PadState,
     context_t: f64,
     /// (begin, eind, starttijd) van het voorbeeld dat nu speelt.
-    audio_preview: Option<(f64, f64, f64)>,
+    pub(super) audio_preview: Option<(f64, f64, f64)>,
     // ---- Ongedaan maken ----
     pub history: History,
     // ---- Opnemen ----
@@ -1952,7 +1952,7 @@ impl App {
         if let Some(with_audio) = export_with_audio {
             self.export_cover(with_audio);
         }
-        if import && let Some(p) = rfd::FileDialog::new().add_filter("PadPlay-cover", &["padplay", "zip"]).pick_file() {
+        if import && let Some(p) = super::dialog::open("Cover openen", &[("PadPlay-cover", &["padplay", "zip"])]) {
             self.import_cover(&p);
         }
         // Alles wat in dit beeldje aan de indeling verandert, wordt één stap om ongedaan te maken.
@@ -1991,6 +1991,9 @@ impl App {
         }
         let now = self.now();
         self.studio_stop(now);
+        if let Some(a) = &self.game.audio {
+            a.stop_all();
+        }
         self.editor.rec_blank = false;
         self.editor.sub = sub;
     }
@@ -4270,7 +4273,7 @@ impl App {
             let (scroll, zoom_delta, ptr) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
             if zoom_delta != 1.0 {
                 let anchor_t = ptr.map(|p| ed.scroll + ((p.x - rect.left()) / ed.zoom) as f64).unwrap_or(ed.scroll);
-                ed.zoom = (ed.zoom * zoom_delta).clamp(min_zoom, 2000.0);
+                ed.zoom = (ed.zoom * zoom_delta).min(2000.0).max(min_zoom);
                 if let Some(p) = ptr {
                     ed.scroll = anchor_t - ((p.x - rect.left()) / ed.zoom) as f64;
                 }
@@ -4511,7 +4514,8 @@ impl App {
         for (_, g) in m.groups_on_page(page) {
             frame.set(g.pad, g.color.scale(0.85));
         }
-        for p in 0..m.pages.min(8) {
+        // Bij één pagina valt er niets te kiezen: dan blijft het hele bord donker.
+        for p in (0..m.pages.min(8)).filter(|_| m.pages > 1) {
             frame.set(Pad::right(p), if p == page { Rgb::WHITE.scale(0.7) } else { Rgb::new(40, 40, 48) });
         }
         let mut sel_pad: Vec<Pad> = self.editor.selected_group.and_then(|g| m.groups.get(g)).filter(|g| g.page == page).map(|g| g.pad).into_iter().collect();

@@ -124,7 +124,7 @@ impl App {
             }
         }
         if let Some(j) = &self.extras.split
-            && let Ok(r) = j.rx.try_recv()
+            && let Some(r) = super::answer(&j.rx, || Err("onverwacht gestopt".into()))
         {
             let j = self.extras.split.take().unwrap();
             match r {

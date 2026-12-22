@@ -59,8 +59,13 @@ impl Take {
 
 /// Een paar seconden van een cover, voor het voorbeeld.
 pub fn glimpse(song: &LoadedSong, from: f64) -> Vec<Frame> {
+    watch(song, from, 8.0, 30.0)
+}
+
+/// Alle beeldjes van een stuk van een cover, foutloos gespeeld.
+pub fn watch(song: &LoadedSong, from: f64, secs: f64, fps: f64) -> Vec<Frame> {
     let mut p = Performed::new(song.clone(), from);
-    (0..240).map(|k| p.at(f64::from(k) / 30.0)).collect()
+    (0..(secs * fps) as u32).map(|k| p.at(f64::from(k) / fps)).collect()
 }
 
 pub enum What {

@@ -66,8 +66,30 @@ pub struct Player {
     scrub: Option<f32>,
     /// Zoveel liedjes op rij konden niet ingelezen worden.
     failed: usize,
+    /// Zelf gekozen om hierna te spelen; gaat voor op de lijst.
+    later: Vec<PathBuf>,
+    /// Waar de lijst verdergaat nadat `later` op is.
+    anchor: Option<PathBuf>,
+    /// Vanzelf stoppen.
+    sleep: Option<Sleep>,
+    /// Dit liedje telt al mee bij "meest gespeeld".
+    counted: bool,
     meter: Meter,
 }
+
+/// De slaaptimer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sleep {
+    /// Op dit moment, met dit gekozen aantal minuten.
+    At(Instant, u64),
+    /// Als het liedje afgelopen is.
+    AfterSong,
+}
+
+/// Zo lang (s) sterft de muziek weg als de slaaptimer afloopt.
+const SLEEP_FADE: f32 = 5.0;
+/// Na zoveel seconden (of het halve liedje) telt het als gespeeld.
+const COUNT_AFTER: f64 = 30.0;
 
 impl Player {
     pub fn new(track: Option<PathBuf>) -> Self {
@@ -84,6 +106,10 @@ impl Player {
             list: Vec::new(),
             scrub: None,
             failed: 0,
+            later: Vec::new(),
+            anchor: None,
+            sleep: None,
+            counted: false,
             meter: Meter::default(),
         }
     }
@@ -95,7 +121,7 @@ impl Player {
     /// Het bestand staat nu ergens anders.
     pub fn moved(&mut self, from: &Path, to: &Path) {
         let clips = [&mut self.clip, &mut self.next].into_iter().flatten().map(|c| &mut c.path);
-        for p in self.path.iter_mut().chain(&mut self.queue).chain(&mut self.list).chain(clips) {
+        for p in self.path.iter_mut().chain(&mut self.queue).chain(&mut self.list).chain(&mut self.later).chain(&mut self.anchor).chain(clips) {
             if p == from {
                 *p = to.to_path_buf();
             }
@@ -105,6 +131,52 @@ impl Player {
     /// Klinkt er nu iets, of zo meteen (nog aan het inlezen)?
     pub fn playing(&self) -> bool {
         self.since.is_some() || self.play_when_ready
+    }
+
+    /// Wat er hierna komt, en of dat uit de zelf gekozen rij is.
+    fn upcoming(&self, dir: i32, auto: bool, repeat: Repeat) -> Option<(PathBuf, bool)> {
+        let now = self.path.as_deref();
+        if auto && repeat == Repeat::One {
+            return now.map(|p| (p.to_path_buf(), false));
+        }
+        if dir > 0
+            && let Some(p) = self.later.first()
+        {
+            return Some((p.clone(), true));
+        }
+        // Terug vanuit de zelf gekozen rij: naar waar de lijst gebleven was.
+        if dir < 0
+            && let Some(p) = &self.anchor
+        {
+            return Some((p.clone(), false));
+        }
+        neighbour(&self.queue, self.anchor.as_deref().or(now), dir, auto, repeat).map(|p| (p, false))
+    }
+
+    /// Echt naar het volgende gaan: de rij en de plek in de lijst schuiven mee.
+    fn advance(&mut self, dir: i32, auto: bool, repeat: Repeat) -> Option<PathBuf> {
+        let (p, chosen) = self.upcoming(dir, auto, repeat)?;
+        if chosen {
+            self.later.remove(0);
+            if self.anchor.is_none() {
+                self.anchor.clone_from(&self.path);
+            }
+        } else if self.path.as_ref() != Some(&p) || !auto {
+            self.anchor = None;
+        }
+        Some(p)
+    }
+
+    /// Wat er straks klinkt, eerst de zelf gekozen liedjes (hooguit `n`).
+    fn coming(&self, n: usize, repeat: Repeat) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.later.iter().take(n).cloned().collect();
+        let mut at = self.anchor.clone().or_else(|| self.path.clone());
+        while out.len() < n.min(self.later.len() + self.queue.len()) {
+            let Some(p) = neighbour(&self.queue, at.as_deref(), 1, true, if repeat == Repeat::One { Repeat::Off } else { repeat }) else { break };
+            out.push(p.clone());
+            at = Some(p);
+        }
+        out
     }
 
     fn time(&self) -> f64 {
@@ -170,7 +242,7 @@ impl App {
         self.player.path.is_some() && self.player_allowed()
     }
 
-    fn player_allowed(&self) -> bool {
+    pub(super) fn player_allowed(&self) -> bool {
         match self.tab {
             Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Projects => !self.project_owns_device(),
@@ -189,7 +261,7 @@ impl App {
             self.player_audio_changed();
         }
         if let Some(l) = &self.player.loading
-            && let Ok(clip) = l.rx.try_recv()
+            && let Some(clip) = super::answer(&l.rx, || None)
         {
             let path = l.path.clone();
             self.player.loading = None;
@@ -215,7 +287,7 @@ impl App {
                     // Eén kapot bestand houdt de lijst niet op; een hele rij wel.
                     if was
                         && self.player.failed < 4
-                        && let Some(p) = neighbour(&self.player.queue, Some(&path), 1, true, Repeat::Off)
+                        && let Some(p) = self.player.advance(1, true, Repeat::Off)
                         && p != path
                     {
                         self.player_play(&p);
@@ -225,7 +297,7 @@ impl App {
             }
         }
         if let Some(l) = &self.player.next_loading
-            && let Ok(clip) = l.rx.try_recv()
+            && let Some(clip) = super::answer(&l.rx, || None)
         {
             self.player.next_loading = None;
             self.player.next = clip.filter(|c| c.rate == rate);
@@ -235,9 +307,30 @@ impl App {
             return;
         }
         let t = self.player.time();
-        let after = neighbour(&self.player.queue, self.player.path.as_deref(), 1, true, self.cfg.player_repeat);
+        if !self.player.counted
+            && t >= COUNT_AFTER.min(total / 2.0)
+            && let Some(p) = self.player.path.clone()
+        {
+            self.player.counted = true;
+            *self.cfg.plays.entry(p).or_default() += 1;
+        }
+        if let Some(Sleep::At(when, _)) = self.player.sleep
+            && Instant::now() >= when
+        {
+            self.player.sleep = None;
+            self.player_stop_in(SLEEP_FADE);
+            return;
+        }
+        let repeat = self.cfg.player_repeat;
+        let after = self.player.upcoming(1, true, repeat).map(|a| a.0);
         if t >= total {
-            match after {
+            let stop = self.player.sleep == Some(Sleep::AfterSong);
+            if stop {
+                self.player.sleep = None;
+            }
+            match self.player.advance(1, true, repeat) {
+                // Slapen: het volgende staat klaar, maar stil.
+                Some(p) if stop => self.player_select(&p),
                 Some(p) => self.player_play(&p),
                 None => {
                     self.player.since = None;
@@ -282,6 +375,7 @@ impl App {
     pub(super) fn player_play_from(&mut self, path: &Path, list: Vec<PathBuf>) {
         self.player.queue = if self.cfg.player_shuffle { shuffled(&list, Some(path), seed()) } else { list.clone() };
         self.player.list = list;
+        self.player.anchor = None;
         self.player.failed = 0;
         self.player_play(path);
     }
@@ -310,6 +404,7 @@ impl App {
     fn player_select(&mut self, path: &Path) {
         self.player_pause();
         self.player.pos = 0.0;
+        self.player.counted = false;
         if !self.player.is_current(path) {
             self.player.path = Some(path.to_path_buf());
             self.player.clip = None;
@@ -360,12 +455,34 @@ impl App {
     }
 
     pub(super) fn player_pause(&mut self) {
+        self.player_stop_in(0.06);
+    }
+
+    /// Liedjes meteen hierna spelen, of achteraan in de rij.
+    pub(super) fn player_later(&mut self, paths: Vec<PathBuf>, first: bool) {
+        let n = paths.len();
+        let title = paths.first().and_then(|p| self.library.find(p)).map(|i| self.library.tracks[i].title.clone()).unwrap_or_default();
+        if self.player.path.is_none() {
+            // Er staat nog niets klaar: dan begint het gewoon hiermee.
+            if let Some(p) = paths.first().cloned() {
+                self.player_play_from(&p, paths);
+            }
+            return;
+        }
+        let at = if first { 0 } else { self.player.later.len() };
+        self.player.later.splice(at..at, paths);
+        self.player.next = None;
+        let what = if n == 1 { format!("'{title}'") } else { format!("{n} liedjes") };
+        self.toast_good(if first { format!("Hierna: {what}") } else { format!("{what} in de wachtrij") });
+    }
+
+    fn player_stop_in(&mut self, secs: f32) {
         self.player.play_when_ready = false;
         if self.player.since.is_some() {
             self.player.pos = self.player.time();
             self.player.since = None;
             if let Some(a) = &self.game.audio {
-                a.release(GROUP_PLAYER, 0.06);
+                a.release(GROUP_PLAYER, secs);
             }
         }
     }
@@ -386,7 +503,7 @@ impl App {
         }
         self.fill_queue();
         let was = self.player.playing();
-        if let Some(p) = neighbour(&self.player.queue, self.player.path.as_deref(), dir, false, self.cfg.player_repeat) {
+        if let Some(p) = self.player.advance(dir, false, self.cfg.player_repeat) {
             if was {
                 self.player_play(&p);
             } else {
@@ -418,7 +535,7 @@ impl App {
         self.player.path.as_ref().and_then(|p| self.library.find(p)).map(|i| self.library.tracks[i].duration).unwrap_or(0.0)
     }
 
-    fn set_shuffle(&mut self, on: bool) {
+    pub(super) fn set_shuffle(&mut self, on: bool) {
         self.cfg.player_shuffle = on;
         self.player.next = None;
         self.player.queue = if on { shuffled(&self.player.list, self.player.path.as_deref(), seed()) } else { self.player.list.clone() };
@@ -563,20 +680,79 @@ impl App {
         let mut r = area(ui, right, egui::Layout::right_to_left(egui::Align::Center), "player_right");
         r.spacing_mut().item_spacing.x = 4.0;
         self.player_menu(&mut r);
+        self.player_coming(&mut r);
         if let Some(i) = self.library.find(&path) {
             if theme::icon_button_sized(&mut r, icon::GRID, "Op het Podium spelen", 32.0, false).clicked() {
                 self.open_track(i, Tab::Stage);
             }
             if theme::icon_button_sized(&mut r, icon::EDIT, "Openen in de Studio", 32.0, false).clicked() {
-                self.open_track(i, Tab::Studio);
+                self.open_empty(&path);
             }
+        }
+    }
+
+    /// Wat er straks komt. Klik = meteen naar dat liedje; zelf gekozen liedjes kun je er weer uithalen.
+    fn player_coming(&mut self, ui: &mut egui::Ui) {
+        let b = theme::icon_button_sized(ui, icon::LIST, "Wat er hierna komt", 32.0, !self.player.later.is_empty());
+        let (mut go, mut drop, mut clear) = (None, None, false);
+        egui::Popup::menu(&b).show(|ui| {
+            ui.set_width(300.0);
+            let own = self.player.later.len();
+            let list = self.player.coming(own.min(20) + 8, self.cfg.player_repeat);
+            if list.is_empty() {
+                ui.label(theme::dim("Hierna stopt de muziek."));
+            }
+            for (i, p) in list.iter().enumerate() {
+                if i == 0 && own > 0 {
+                    ui.label(theme::overline("Zelf gekozen"));
+                } else if i == own {
+                    if own > 0 {
+                        ui.add_space(6.0);
+                    }
+                    ui.label(theme::overline("Uit de lijst"));
+                }
+                let name = self.library.find(p).map(|i| self.library.tracks[i].display()).unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(26.0);
+                    let w = ui.available_width() - if i < own { 34.0 } else { 0.0 };
+                    if ui.allocate_ui(Vec2::new(w, 28.0), |ui| theme::browser_row(ui, "", &name, None, false)).inner.clicked() {
+                        go = Some((i, p.clone()));
+                    }
+                    if i < own && theme::icon_button_sized(ui, icon::CLOSE, "Uit de wachtrij", 24.0, false).clicked() {
+                        drop = Some(i);
+                    }
+                });
+            }
+            if own > 1 {
+                ui.add_space(4.0);
+                clear = ui.button(theme::icon_text(icon::DELETE, "Wachtrij leegmaken")).clicked();
+            }
+        });
+        if let Some(i) = drop {
+            self.player.later.remove(i);
+            self.player.next = None;
+        }
+        if clear {
+            self.player.later.clear();
+            self.player.next = None;
+        }
+        if let Some((i, p)) = go {
+            if i < self.player.later.len() {
+                self.player.later.drain(..=i);
+                if self.player.anchor.is_none() {
+                    self.player.anchor.clone_from(&self.player.path);
+                }
+            } else {
+                self.player.anchor = None;
+            }
+            self.player_play(&p);
         }
     }
 
     /// Het menu "…": volgorde en herhalen.
     fn player_menu(&mut self, ui: &mut egui::Ui) {
-        let special = self.cfg.player_shuffle || self.cfg.player_repeat != Repeat::Off;
-        let b = theme::icon_button_sized(ui, icon::MORE, "Volgorde en herhalen", 32.0, special);
+        let special = self.cfg.player_shuffle || self.cfg.player_repeat != Repeat::Off || self.player.sleep.is_some();
+        let b = theme::icon_button_sized(ui, icon::MORE, "Volgorde, herhalen en slaaptimer", 32.0, special);
         egui::Popup::menu(&b).show(|ui| {
             ui.set_min_width(200.0);
             let mut shuffle = self.cfg.player_shuffle;
@@ -589,6 +765,25 @@ impl App {
                     self.player.next = None;
                 }
             }
+            ui.separator();
+            let left = match self.player.sleep {
+                Some(Sleep::At(t, _)) => format!("Slaaptimer · nog {} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+                Some(Sleep::AfterSong) => "Slaaptimer · na dit liedje".into(),
+                None => "Slaaptimer".into(),
+            };
+            ui.menu_button(left, |ui| {
+                if ui.radio(self.player.sleep.is_none(), "Uit").clicked() {
+                    self.player.sleep = None;
+                }
+                if ui.radio(self.player.sleep == Some(Sleep::AfterSong), "Na dit liedje").clicked() {
+                    self.player.sleep = Some(Sleep::AfterSong);
+                }
+                for m in [15u64, 30, 60, 90] {
+                    if ui.radio(matches!(self.player.sleep, Some(Sleep::At(_, x)) if x == m), format!("Over {m} minuten")).clicked() {
+                        self.player.sleep = Some(Sleep::At(Instant::now() + std::time::Duration::from_secs(m * 60), m));
+                    }
+                }
+            });
         });
     }
 
@@ -653,6 +848,12 @@ impl App {
         }
         self.stage.direct = tab == Tab::Stage;
         self.tab = tab;
+    }
+
+    /// Een liedje openen in de Studio op een lege Launchpad: geen pads, geen lichten. Wat je er eerder
+    /// van maakte blijft bewaard bij Covers.
+    pub(super) fn open_empty(&mut self, path: &Path) {
+        self.start_profile(path.to_path_buf(), super::profiles::ProfileAction::Empty);
     }
 
     /// Naar de bibliotheek, met dit liedje in beeld.
@@ -756,6 +957,36 @@ mod tests {
 
     fn paths(n: usize) -> Vec<PathBuf> {
         (0..n).map(|i| PathBuf::from(format!("{i}.mp3"))).collect()
+    }
+
+    #[test]
+    fn chosen_songs_go_first_and_the_list_continues_where_it_was() {
+        let q = paths(4);
+        let (a, b) = (PathBuf::from("a.mp3"), PathBuf::from("b.mp3"));
+        let mut p = Player::new(Some(q[1].clone()));
+        p.queue = q.clone();
+        p.later = vec![a.clone(), b.clone()];
+        assert_eq!(p.coming(4, Repeat::Off), [a.clone(), b.clone(), q[2].clone(), q[3].clone()]);
+        let mut heard = Vec::new();
+        while let Some(x) = p.advance(1, true, Repeat::Off) {
+            heard.push(x.clone());
+            p.path = Some(x);
+        }
+        assert_eq!(heard, [a.clone(), b.clone(), q[2].clone(), q[3].clone()]);
+        // Terug vanuit een gekozen liedje: naar waar de lijst was.
+        p.path = Some(q[1].clone());
+        p.later = vec![a.clone()];
+        p.path = p.advance(1, false, Repeat::Off);
+        assert_eq!(p.path, Some(a.clone()));
+        assert_eq!(p.advance(-1, false, Repeat::Off), Some(q[1].clone()));
+        // Eén liedje herhalen gaat vanzelf niet naar de rij; zelf op volgende drukken wel.
+        p.later = vec![b.clone()];
+        p.path = Some(q[0].clone());
+        assert_eq!(p.upcoming(1, true, Repeat::One), Some((q[0].clone(), false)));
+        assert_eq!(p.upcoming(1, false, Repeat::One), Some((b, true)));
+        // Een korte lijst die rondgaat blijft niet eindeloos doorlopen.
+        p.later.clear();
+        assert_eq!(p.coming(20, Repeat::All).len(), 4);
     }
 
     #[test]

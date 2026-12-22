@@ -7,10 +7,10 @@
 
 use super::model::Model;
 
-/// Alleen voor de ontwikkelaar: een proefrit laat de aangesloten apparaten met rust, zodat iemand
-/// anders er ondertussen gewoon op kan spelen.
+/// Het venster van de AI laat de aangesloten apparaten met rust, zodat de gebruiker er gewoon op kan
+/// blijven spelen.
 pub fn midi_off() -> bool {
-    cfg!(feature = "tour") && std::env::var_os("PADPLAY_NO_MIDI").is_some()
+    crate::util::ai_home().is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

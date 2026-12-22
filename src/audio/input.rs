@@ -66,6 +66,9 @@ impl AudioInput {
 }
 
 fn open(wanted: Option<&str>, tx: Sender<Chunk>, level: Arc<AtomicU32>) -> anyhow::Result<(cpal::Stream, u32, String)> {
+    if crate::util::ai_home().is_some() {
+        anyhow::bail!("de AI mag niet meeluisteren");
+    }
     let host = cpal::default_host();
     let device = wanted
         .and_then(|w| host.input_devices().ok()?.find(|d| d.description().is_ok_and(|x| x.name() == w)))

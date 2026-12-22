@@ -5,7 +5,7 @@ use super::App;
 use super::theme::{self, ThemeMode, icon};
 use crate::audio::engine::{BUFFER_CHOICES, GROUP_LISTEN, PlayOpts, SLOT_NONE, buffer_label};
 use crate::audio::{AudioEngine, engine::output_device_names};
-use crate::device::{LinkState, ManualPorts, Model, Rgb};
+use crate::device::{LedColor, LinkState, ManualPorts, Model, Rgb};
 use crate::game::{ButtonAction, ButtonMap, GuideColors, HintStyle, IdleStyle};
 use crate::song::LayoutStyle;
 use eframe::egui::{self, RichText};
@@ -24,10 +24,11 @@ pub enum SettingsPage {
     Extras,
     Backup,
     Data,
+    Ai,
 }
 
 impl SettingsPage {
-    pub(super) const ALL: [SettingsPage; 11] = [
+    pub(super) const ALL: [SettingsPage; 12] = [
         SettingsPage::Launchpad,
         SettingsPage::Light,
         SettingsPage::Layout,
@@ -39,6 +40,7 @@ impl SettingsPage {
         SettingsPage::Extras,
         SettingsPage::Backup,
         SettingsPage::Data,
+        SettingsPage::Ai,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -54,6 +56,7 @@ impl SettingsPage {
             SettingsPage::Extras => "Onderdelen",
             SettingsPage::Backup => "Back-up",
             SettingsPage::Data => "Opslag",
+            SettingsPage::Ai => "AI",
         }
     }
 
@@ -75,6 +78,7 @@ impl SettingsPage {
             SettingsPage::Extras => icon::IMPORT,
             SettingsPage::Backup => icon::SAVE,
             SettingsPage::Data => icon::FOLDER,
+            SettingsPage::Ai => icon::BOLT,
         }
     }
 }
@@ -175,7 +179,16 @@ fn shortcuts(ui: &mut egui::Ui, play: bool) {
             key_row(ui, "Letters", "Pad tikken (zonder Launchpad)");
         });
     }
+    group(ui, "Podium", |ui| {
+        key_row(ui, "Page Up / Down", "Vorige / volgende cover uit dezelfde map");
+        key_row(ui, "Spatie", "Opnieuw beginnen");
+        key_row(ui, "Shift + ↑ / ↓", "Lichten feller / zwakker");
+        key_row(ui, "F11", "Volledig scherm");
+        key_row(ui, "Esc", "Terug");
+    });
     group(ui, "Venster", |ui| {
+        key_row(ui, "Ctrl + K", "Snel zoeken, vanaf elk scherm");
+        key_row(ui, "F1", "Dit overzicht");
         key_row(ui, "Ctrl + M", "Geluid uit of aan");
         key_row(ui, "Ctrl + ↑ / ↓", "Harder / zachter");
         key_row(ui, "Ctrl + B", "Browserkolom links in- of uitklappen");
@@ -230,6 +243,7 @@ impl App {
                 SettingsPage::Extras => self.extras_settings(ui),
                 SettingsPage::Backup => self.backup_settings(ui),
                 SettingsPage::Data => self.storage_settings(ui),
+                SettingsPage::Ai => self.ai_settings(ui),
             }
         });
     }
@@ -275,6 +289,14 @@ impl App {
         group(ui, "Apparaat", |ui| {
             row(ui, "Helderheid", "Voor de hele app; op het Podium kun je het apart bijstellen", |ui| {
                 ui.add(egui::Slider::new(&mut self.cfg.brightness, 0.1..=1.0).show_value(false));
+            });
+            row(ui, "Kleuren", "Hoe fel de lampjes zijn. Precies: de kleuren zoals ze gemaakt zijn. Bij een keuze zie je ze even op je Launchpad", |ui| {
+                let names: Vec<&str> = LedColor::ALL.iter().map(|c| c.name()).collect();
+                let cur = LedColor::ALL.iter().position(|c| *c == self.cfg.led_color).unwrap_or(0);
+                if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
+                    self.cfg.led_color = LedColor::ALL[i];
+                    self.test_lights_until = now + 5.0;
+                }
             });
             let mut pref = self.cfg.preferred_model;
             row(ui, "Model", "Normaal automatisch herkend", |ui| {
@@ -438,9 +460,61 @@ impl App {
     }
 
     fn restart_audio(&mut self) {
+        self.audio_job = None;
         let old_rate = self.game.audio_rate();
         self.game.set_audio(None);
-        match AudioEngine::start_with(self.cfg.audio_device.as_deref(), self.cfg.audio_buffer) {
+        let r = AudioEngine::start_with(self.cfg.audio_device.as_deref(), self.cfg.audio_buffer).map_err(|e| e.to_string());
+        self.install_audio(r, old_rate, "Geluidsuitgang gewisseld");
+    }
+
+    /// Koptelefoon ingestoken, geluidskaart eruit, of Windows koos een andere uitgang: het geluid gaat
+    /// vanzelf verder op wat er wel is. Het zoeken gebeurt op de achtergrond.
+    pub(super) fn audio_tick(&mut self, now: f64) {
+        if let Some(a) = &self.game.audio {
+            a.tidy();
+        }
+        if let Some(rx) = &self.audio_job {
+            match rx.try_recv() {
+                Ok(Some(r)) => {
+                    self.audio_job = None;
+                    if let Ok(a) = &r {
+                        let text = format!("Geluid gaat verder via {}", a.device_name);
+                        let old_rate = self.game.audio_rate();
+                        self.game.set_audio(None);
+                        self.install_audio(r, old_rate, &text);
+                        self.audio_devices = output_device_names();
+                    } else if self.game.audio.as_ref().is_some_and(|a| a.lost()) {
+                        self.game.set_audio(None);
+                        self.audio_error = r.err().map(|e| format!("Geen geluid: {e}"));
+                        self.toast_bad("De geluidsuitgang is weg. PadPlay blijft zoeken");
+                    }
+                }
+                Ok(None) => self.audio_job = None,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.audio_job = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        let gone = self.game.audio.as_ref().is_none_or(|a| a.lost());
+        // De gekozen uitgang was er niet: zodra hij er weer is, daarnaartoe.
+        let wanted = self.cfg.audio_device.clone();
+        let elsewhere = wanted.as_ref().is_some_and(|w| self.game.audio.as_ref().is_some_and(|a| a.device_name != *w));
+        if !(gone || elsewhere) || now < self.audio_retry {
+            return;
+        }
+        self.audio_retry = now + 4.0;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (buffer, ctx) = (self.cfg.audio_buffer, self.ctx.clone());
+        std::thread::spawn(move || {
+            let here = gone || wanted.as_ref().is_some_and(|w| output_device_names().contains(w));
+            let _ = tx.send(here.then(|| AudioEngine::start_with(wanted.as_deref(), buffer).map_err(|e| e.to_string())));
+            ctx.request_repaint();
+        });
+        self.audio_job = Some(rx);
+    }
+
+    fn install_audio(&mut self, engine: Result<AudioEngine, String>, old_rate: u32, done: &str) {
+        match engine {
             Ok(a) => {
                 a.set_volume(self.cfg.loudness());
                 self.volume_sent = f32::NAN;
@@ -458,7 +532,7 @@ impl App {
                 }
                 match note {
                     Some(n) => self.toast_info(n),
-                    None => self.toast_good("Geluidsuitgang gewisseld"),
+                    None => self.toast_good(done),
                 }
             }
             Err(e) => {
@@ -671,6 +745,7 @@ impl App {
         });
         group(ui, "Onderdelen", |ui| {
             switch(ui, "Spelen", "Het onderdeel met speelmodi, scores en aanwijzingen in de bovenbalk tonen", &mut self.cfg.play_tab);
+            switch(ui, "Looper", "Het onderdeel om zelf beats, melodieën en mixen te maken in de bovenbalk tonen", &mut self.cfg.looper_tab);
         });
     }
 }

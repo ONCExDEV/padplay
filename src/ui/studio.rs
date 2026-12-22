@@ -328,7 +328,8 @@ impl App {
         }
         if rv.blank {
             // Lege Launchpad: de opname wordt een nieuwe versie.
-            let built = self.game.song.as_ref().and_then(|s| crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &presses, take.end, self.cfg.rec_style));
+            let built =
+                self.game.song.as_ref().and_then(|s| crate::song::SongMap::from_recording(&s.analysis, self.cfg.difficulty, &presses, take.end, RecordStyle { lights: false, ..self.cfg.rec_style }));
             match built {
                 Some(mut m) => {
                     m.chord_play = chord_play.unwrap_or(m.chord_play);
@@ -350,7 +351,7 @@ impl App {
         }
         let rests = take.rests.clone();
         let end = take.end;
-        let style = self.cfg.rec_style;
+        let style = RecordStyle { lights: false, ..self.cfg.rec_style };
         let mut ok = false;
         // Toepassen is zelf ook ongedaan te maken (Ctrl+Z in de Studio).
         self.studio_undoable(|a| {
@@ -422,7 +423,7 @@ impl App {
         if !rec.started {
             return;
         }
-        let Some((target, Press(_, page, pad, _))) = rec.undo_last(lead) else {
+        let Some((target, Press(_, _, pad, _))) = rec.undo_last(lead) else {
             self.toast_info("Nog geen druk om weg te halen");
             return;
         };
@@ -433,10 +434,6 @@ impl App {
         }
         self.editor.rec_drums.retain(|h| h.0 < target);
         self.play_for_recording(target);
-        if page == self.editor.rec_page {
-            let fx = crate::lights::LightFx::new(crate::lights::Shape::Glow, Rgb::new(255, 40, 70));
-            self.editor.fx_engine.trigger(&fx, pad, now, 1.0);
-        }
         self.toast_info(format!("Druk op {} weggehaald · verder vanaf {}", pad_view::pad_name(pad), fmt_time(target)));
     }
 
@@ -465,14 +462,10 @@ impl App {
             return;
         }
         let blank = self.editor.rec_blank;
-        let kit_hit = self.game.song.as_ref().filter(|_| !blank).and_then(|s| {
-            let k = s.map.kit_pad_at(pad)?;
-            Some((k, s.map.kit.as_ref()?.pads.get(k)?.lights.clone()))
-        });
-        if let Some((k, layers)) = kit_hit {
+        let kit_hit = self.game.song.as_ref().filter(|_| !blank).and_then(|s| s.map.kit_pad_at(pad));
+        if let Some(k) = kit_hit {
             // Een drum klinkt meteen en wacht nergens op; hij knipt het liedje ook niet.
             self.game.play_kit_sound(k, 0.9);
-            self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
             self.rec_begin(now);
             if let Some(rec) = self.editor.rec.as_ref().filter(|r| r.started) {
                 self.editor.rec_drums.push((rec.from + (now - rec.play_at), k, 0.9));
@@ -487,10 +480,6 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let Some(t) = self.rec_time(now) else { return };
         let page = self.editor.rec_page;
-        let existing = if blank { None } else { s.map.group_at(page, pad).map(|g| s.map.groups[g].color) };
-        let label = s.analysis.section_at_bar(s.analysis.bar_at(t.max(0.0))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.label);
-        let label_color = label.and_then(|l| s.map.label_colors.get(l).copied());
-        let color = existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, label_color));
         let q = self.cfg.rec_quantize;
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         if started
@@ -499,8 +488,6 @@ impl App {
         {
             rec.press(&s.analysis, t, page, pad, q);
         }
-        let fx = crate::lights::LightFx::new(crate::lights::Shape::Ripple, color);
-        self.editor.fx_engine.trigger(&fx, pad, now, 1.0);
     }
 
     pub(super) fn record_view(&mut self, ui: &mut egui::Ui, now: f64) {
@@ -613,7 +600,7 @@ impl App {
                         self.cfg.rec_start_on_pad = !self.cfg.rec_start_on_pad;
                     }
                     ui.add_space(8.0);
-                    // Kleur en lichten van nieuwe pads: standaard niets automatisch.
+                    // Kleur van nieuwe pads in de indeling; tijdens het opnemen blijft alles donker.
                     theme::room_for(ui, 350.0);
                     ui.label(theme::overline("Nieuwe pads"));
                     let st = &mut self.cfg.rec_style;
@@ -636,9 +623,6 @@ impl App {
                         && let Some(n) = super::editor::custom_color_button(ui, *c, true)
                     {
                         *c = n;
-                    }
-                    if theme::pill(ui, "Lichteffecten", st.lights).on_hover_text("Elke nieuwe pad meteen een lichteffect geven (anders kies je ze zelf)").clicked() {
-                        st.lights = !st.lights;
                     }
                     theme::info(ui, "Druk op de pad waar het liedje vanaf dat moment moet klinken: elke druk is een knip.\nRechterknoppen = pagina · Esc = stoppen\nVerkeerde pad? Backspace, Ctrl+Z of ← op de Launchpad = vorige druk weg en even terugspoelen");
                 if blank && !rec {
@@ -675,65 +659,26 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let page = self.editor.rec_page;
         let mut frame = Frame::default();
-        let rec_pads: Vec<(u8, Pad)> = self.editor.rec.as_ref().map(|r| r.presses.iter().map(|p| (p.1, p.2)).collect()).unwrap_or_default();
         let under = self.editor.rec.as_ref().and_then(|r| r.over.as_ref());
-        // Bestaande indeling zwak (niet bij een lege Launchpad), opgenomen pads helderder.
-        if !blank {
-            for (_, g) in s.map.groups_on_page(page) {
-                frame.set(g.pad, g.color.scale(if self.editor.rec.is_some() { 0.08 } else { 0.25 }));
-            }
-        }
-        // Op de echte Launchpad alleen wat een eigen kleur heeft (zie `studio_device`).
+        let hand = under.is_some();
+        // Opnemen doe je op een donkere Launchpad: geen indeling, geen lichten, ook niet bij je drukken.
+        // Alleen bij "Andere hand" zie je waar je eerste hand speelt; daar speel je immers overheen.
         let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
-        // Andere hand: waar de eerste hand speelt, zie je zwak.
-        for p in under.iter().flat_map(|t| &t.presses).filter(|p| p.1 == page) {
-            let c = self.take_look(blank, p).0;
-            let c = if c == map::PLAIN { Rgb::new(150, 150, 160) } else { c };
-            frame.set(p.2, c.scale(0.2));
-        }
-        // Wacht het liedje op je eerste druk, dan knippert wat de eerste hand daar speelt.
-        if let (Some(r), Some(under)) = (self.editor.rec.as_ref().filter(|r| r.wait_pad), under) {
-            let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (now * 5.0).sin() as f32);
-            for p in under.presses.iter().filter(|p| (p.0 - r.from).abs() < 1e-6 && p.1 == page) {
-                frame.set(p.2, REC_LIGHT.scale(pulse));
-                dev_extra.push((p.2, REC_LIGHT.scale(pulse)));
+        if let Some(under) = under {
+            for p in under.presses.iter().filter(|p| p.1 == page) {
+                let c = self.take_look(blank, p).0;
+                let c = if c == map::PLAIN { Rgb::new(150, 150, 160) } else { c };
+                frame.set(p.2, c.scale(0.2));
             }
-        }
-        for (pg, pad) in &rec_pads {
-            if *pg == page {
-                let existing = if blank { None } else { s.map.group_at(page, *pad).map(|g| s.map.groups[g].color) };
-                let c = existing.unwrap_or_else(|| rec_color(self.cfg.rec_style, None));
-                frame.set(*pad, c.scale(0.45));
-                if c != map::PLAIN {
-                    dev_extra.push((*pad, c.scale(0.45)));
+            // Wacht het liedje op je eerste druk, dan knippert wat de eerste hand daar speelt.
+            if let Some(r) = self.editor.rec.as_ref().filter(|r| r.wait_pad) {
+                let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (now * 5.0).sin() as f32);
+                for p in under.presses.iter().filter(|p| (p.0 - r.from).abs() < 1e-6 && p.1 == page) {
+                    frame.set(p.2, REC_LIGHT.scale(pulse));
+                    dev_extra.push((p.2, REC_LIGHT.scale(pulse)));
                 }
             }
-        }
-        if !blank && let Some(kit) = &s.map.kit {
-            for kp in &kit.pads {
-                frame.set(kp.pad, kp.color.scale(0.3));
-                dev_extra.push((kp.pad, kp.color.scale(0.3)));
-            }
-        }
-        self.editor.fx_engine.render(&mut frame, now, None);
-        let under_pages = under.iter().flat_map(|t| &t.presses).map(|p| p.1 + 1);
-        let used_pages = if blank { rec_pads.iter().map(|p| p.0 + 1).chain(under_pages).max().unwrap_or(1) } else { s.map.pages };
-        for p in 0..8u8 {
-            frame.set(
-                Pad::right(p),
-                if p == page {
-                    Rgb::new(255, 40, 70).scale(0.8)
-                } else if p < used_pages {
-                    Rgb::new(40, 40, 48)
-                } else {
-                    Rgb::new(14, 14, 18)
-                },
-            );
-        }
-        // Tijdens het opnemen: de ←-knop haalt de vorige druk weg (oranje als er iets weg kan).
-        let can_back = self.editor.rec.as_ref().is_some_and(|r| r.started && !r.presses.is_empty());
-        if self.editor.rec.is_some() {
-            frame.set(Pad::top(REC_BACK_BUTTON), if can_back { Rgb::new(255, 140, 0).scale(0.8) } else { Rgb::new(40, 40, 48) });
+            self.editor.fx_engine.render(&mut frame, now, None);
         }
         let opts = PadOptions::default();
         let t = self.rec_time(now);
@@ -762,7 +707,7 @@ impl App {
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         let section_name = t.and_then(|tt| s.analysis.section_at_bar(s.analysis.bar_at(tt.max(0.0)))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.name.clone()).unwrap_or_default();
         let beat = s.analysis.beat_period();
-        self.studio_frame = Some(self.studio_device(&frame, page, !blank, &dev_extra, now));
+        self.studio_frame = Some(if hand { self.studio_device(&frame, page, false, &dev_extra, now) } else { Frame::default() });
         ui.horizontal_top(|ui| {
             let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
             if self.editor.rec.is_some() {
@@ -1031,8 +976,7 @@ impl App {
                         }
                     }
                     if theme::pill(ui, "Eigen bestand", src == 2).on_hover_text("wav, mp3, flac… (max. 12 s)").clicked() {
-                        let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
-                        new_file = rfd::FileDialog::new().add_filter("Geluid", &exts).pick_file();
+                        new_file = super::dialog::open("Geluid kiezen", &[("Geluid", &crate::audio::decode::AUDIO_EXTENSIONS)]);
                     }
                 });
                 ui.add_space(4.0);
@@ -1110,8 +1054,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(theme::small_label(format!("Eigen geluid · {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())));
                             if ui.small_button("Ander bestand…").clicked() {
-                                let exts: Vec<&str> = crate::audio::decode::AUDIO_EXTENSIONS.to_vec();
-                                new_file = rfd::FileDialog::new().add_filter("Geluid", &exts).pick_file();
+                                new_file = super::dialog::open("Geluid kiezen", &[("Geluid", &crate::audio::decode::AUDIO_EXTENSIONS)]);
                             }
                         });
                     }

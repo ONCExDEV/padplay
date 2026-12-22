@@ -59,7 +59,7 @@ impl Versions {
     }
 
     pub fn load(key: &str) -> Self {
-        let mut v: Versions = util::load_json(&Self::path(key)).unwrap_or_default();
+        let mut v: Versions = util::load_kept(&Self::path(key), "Covers").unwrap_or_default();
         if v.active.is_some_and(|i| i >= v.list.len()) {
             v.active = None;
         }
@@ -69,9 +69,9 @@ impl Versions {
     pub fn save(&self, key: &str) {
         let p = Self::path(key);
         if self.list.is_empty() && self.trash.is_empty() {
-            let _ = std::fs::remove_file(p);
+            util::remove_kept(&p);
         } else {
-            let _ = util::save_json(&p, self);
+            util::save_kept(&p, self, "Covers");
         }
     }
 

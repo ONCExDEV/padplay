@@ -1,6 +1,6 @@
 //! Instellingen die bewaard blijven tussen sessies (%APPDATA%\PadPlay\config.json).
 
-use crate::device::{ManualPorts, Model};
+use crate::device::{LedColor, ManualPorts, Model};
 use crate::game::record::RecQuantize;
 use crate::game::{ButtonMap, GameSettings, IdleStyle, Mode, Quantize};
 use crate::lights::fx::LightFx;
@@ -21,10 +21,11 @@ pub enum LibrarySort {
     Bpm,
     Duration,
     Added,
+    Played,
 }
 
 impl LibrarySort {
-    pub const ALL: [LibrarySort; 5] = [LibrarySort::Title, LibrarySort::Artist, LibrarySort::Bpm, LibrarySort::Duration, LibrarySort::Added];
+    pub const ALL: [LibrarySort; 6] = [LibrarySort::Title, LibrarySort::Artist, LibrarySort::Bpm, LibrarySort::Duration, LibrarySort::Added, LibrarySort::Played];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl LibrarySort {
             LibrarySort::Bpm => "Tempo",
             LibrarySort::Duration => "Duur",
             LibrarySort::Added => "Nieuwste",
+            LibrarySort::Played => "Meest gespeeld",
         }
     }
 }
@@ -195,6 +197,8 @@ pub struct Config {
     pub muted: bool,
     /// Helderheid van de Launchpad (0..1, alleen X / Mini MK3).
     pub brightness: f32,
+    /// Hoe fel en zuiver kleuren op de Launchpad zijn (het scherm verandert niet).
+    pub led_color: LedColor,
     /// Hoe fel de lichten op het Podium zijn, op het scherm en de Launchpad (1 = normaal).
     pub stage_brightness: f32,
     pub last_track: Option<PathBuf>,
@@ -295,6 +299,8 @@ pub struct Config {
     pub own_lights: bool,
     /// Het onderdeel Spelen tonen (speelmodi, scores). Standaard uit; de code blijft werken.
     pub play_tab: bool,
+    /// Het onderdeel Looper tonen. Standaard uit; de code blijft werken.
+    pub looper_tab: bool,
     /// Muziekbalken op de Launchpad terwijl er een liedje speelt in de afspeelbalk.
     pub music_lights: bool,
     /// Laatste liedje in de afspeelbalk.
@@ -312,6 +318,11 @@ pub struct Config {
     pub project_folder: std::collections::BTreeMap<String, u32>,
     /// Eigen namen voor projecten (id → naam).
     pub project_names: std::collections::BTreeMap<String, String>,
+    /// Elke dag vanzelf een back-up, en wanneer de laatste was (Unix-tijd).
+    pub backup_auto: bool,
+    pub backup_auto_at: u64,
+    /// Hoe vaak je een liedje geluisterd hebt.
+    pub plays: std::collections::BTreeMap<PathBuf, u32>,
 }
 
 /// Stand van een zijpaneel: eigen breedte (`None` = standaardbreedte) en open of ingeklapt.
@@ -342,6 +353,7 @@ impl Default for Config {
             volume: 0.9,
             muted: false,
             brightness: 1.0,
+            led_color: LedColor::default(),
             stage_brightness: 1.0,
             last_track: None,
             scroll_title: false,
@@ -395,6 +407,7 @@ impl Default for Config {
             timeline_hidden: false,
             own_lights: false,
             play_tab: false,
+            looper_tab: false,
             music_lights: true,
             player_track: None,
             player_shuffle: false,
@@ -406,6 +419,9 @@ impl Default for Config {
             project_folders: Vec::new(),
             project_folder: Default::default(),
             project_names: Default::default(),
+            backup_auto: true,
+            backup_auto_at: 0,
+            plays: Default::default(),
         }
     }
 }
@@ -419,7 +435,7 @@ pub const STAGE_BRIGHTNESS: std::ops::RangeInclusive<f32> = 0.05..=1.5;
 impl Config {
     /// Wat er echt naar de geluidskaart gaat: het ingestelde volume, of stil.
     pub fn loudness(&self) -> f32 {
-        if self.muted || !self.volume.is_finite() { 0.0 } else { self.volume.clamp(0.0, VOLUME_MAX) }
+        if self.muted || crate::ui::remote::silent() || !self.volume.is_finite() { 0.0 } else { self.volume.clamp(0.0, VOLUME_MAX) }
     }
 
     /// Volume een stapje harder of zachter (in stappen van hele procenten); dan gaat dempen eraf.
@@ -439,11 +455,11 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        util::load_json(&Self::path()).unwrap_or_default()
+        util::load_kept(&Self::path(), "Instellingen").unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let _ = util::save_json(&Self::path(), self);
+        util::save_kept(&Self::path(), self, "Instellingen");
     }
 
     pub fn is_favorite(&self, p: &PathBuf) -> bool {
@@ -536,6 +552,9 @@ impl Config {
                 *p = to.to_path_buf();
             }
         }
+        if let Some(n) = self.plays.remove(from) {
+            *self.plays.entry(to.to_path_buf()).or_default() += n;
+        }
     }
 
     pub fn push_recent(&mut self, p: &PathBuf) {
@@ -619,7 +638,7 @@ mod tests {
     #[test]
     fn folders_and_playlists_get_free_names_and_numbers() {
         let mut c: Config = serde_json::from_str("{}").unwrap();
-        assert!(!c.play_tab && c.music_lights, "Spelen staat standaard uit");
+        assert!(!c.play_tab && !c.looper_tab && c.music_lights, "Spelen en de Looper staan standaard uit");
         let a = add_folder(&mut c.cover_folders, "Nieuwe map");
         let b = add_folder(&mut c.cover_folders, "nieuwe map");
         assert!(b > a);

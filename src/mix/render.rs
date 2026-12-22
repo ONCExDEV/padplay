@@ -70,7 +70,9 @@ impl Renderer {
             let (rx, tx, sources, wake) = (rx.clone(), tx.clone(), sources.clone(), wake.clone());
             let _ = std::thread::Builder::new().name(format!("looper-{i}")).spawn(move || {
                 for j in rx {
-                    let r = render(&j, &sources).map_err(|e| format!("{e:#}"));
+                    // Loopt het rekenen vast op één clip, dan zegt die clip dat; de rest gaat door.
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(&j, &sources)));
+                    let r = r.unwrap_or_else(|_| Err(anyhow::anyhow!("dit stuk kon niet uitgerekend worden"))).map_err(|e| format!("{e:#}"));
                     if tx.send((j.key, r)).is_err() {
                         return;
                     }

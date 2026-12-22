@@ -148,7 +148,36 @@ impl App {
             Key::ArrowUp if modifiers.shift_only() => self.cfg.set_stage_brightness(self.cfg.stage_brightness + 0.05),
             Key::ArrowDown if modifiers.shift_only() => self.cfg.set_stage_brightness(self.cfg.stage_brightness - 0.05),
             Key::Space | Key::R if modifiers.is_none() => self.stage_restart(now),
+            // Een pedaal om bladmuziek om te slaan stuurt ook deze toetsen.
+            Key::PageDown => self.stage_step(1),
+            Key::PageUp => self.stage_step(-1),
+            Key::ArrowRight if modifiers.command => self.stage_step(1),
+            Key::ArrowLeft if modifiers.command => self.stage_step(-1),
             _ => {}
+        }
+    }
+
+    /// De covers die bij elkaar horen: dezelfde map als de cover die nu op het Podium staat, op naam.
+    /// Een map is zo ook je setlist. Geeft de covers en de plek van deze.
+    fn stage_set(&mut self) -> Option<(Vec<SetItem>, usize)> {
+        if self.stage.source != Some(Source::Cover) || self.load_job.is_some() {
+            return None;
+        }
+        self.load_profiles();
+        let (path, version) = (self.current_path.clone()?, self.versions.active?);
+        let cards = self.profiles.as_deref()?;
+        let here = cards.iter().find(|c| c.path == path && c.version == version)?;
+        let mut set: Vec<&ProfileCard> = cards.iter().filter(|c| c.folder == here.folder).collect();
+        set.sort_by_cached_key(|c| (natural(&c.head), natural(&c.sub), c.version));
+        let at = set.iter().position(|c| c.path == path && c.version == version)?;
+        Some((set.into_iter().map(|c| (c.path.clone(), c.version, c.head.clone())).collect(), at))
+    }
+
+    /// Naar de volgende (of vorige) cover van de setlist.
+    fn stage_step(&mut self, dir: i32) {
+        let Some((set, at)) = self.stage_set() else { return };
+        if let Some((path, version, _)) = usize::try_from(at as i32 + dir).ok().and_then(|i| set.get(i)).cloned() {
+            self.stage_open(Pick::Cover(path, version));
         }
     }
 
@@ -268,6 +297,15 @@ impl App {
         if theme::button(ui, icon::LIST, "Kiezen").on_hover_text("Een andere cover, een ander liedje of een project").clicked() {
             self.open_stage_picker();
         }
+        if let Some((set, at)) = self.stage_set().filter(|s| s.0.len() > 1) {
+            let near = |i: Option<usize>| i.and_then(|i| set.get(i)).map(|c| c.2.clone());
+            for (dir, ic, key, name) in [(-1, icon::PREV, "Page Up", near(at.checked_sub(1))), (1, icon::NEXT, "Page Down", near(Some(at + 1)))] {
+                let tip = name.as_ref().map_or(String::new(), |n| format!("{n} ({key})\nCovers uit dezelfde map, op naam"));
+                if ui.add_enabled_ui(name.is_some(), |ui| theme::icon_button_sized(ui, ic, &tip, 30.0, false)).inner.clicked() {
+                    self.stage_step(dir);
+                }
+            }
+        }
         if let Some((name, sub)) = title {
             let font = FontId::new(13.5, theme::semibold());
             let w = (ui.available_width() - if small { 400.0 } else { 610.0 }).max(60.0);
@@ -333,7 +371,7 @@ impl App {
         }
     }
 
-    fn open_stage_picker(&mut self) {
+    pub(super) fn open_stage_picker(&mut self) {
         self.stage.picking = true;
         self.stage.query.clear();
         // Nieuwe covers en projecten meteen laten zien.
@@ -458,6 +496,24 @@ impl App {
     }
 }
 
+/// Een cover in de setlist: liedje, cover en naam.
+type SetItem = (PathBuf, usize, String);
+
+/// Sorteersleutel waarin getallen als getal tellen: "2 Intro" komt voor "10 Slot".
+fn natural(s: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        let (num, tail) = rest.split_at(digits);
+        let text = tail.find(|c: char| c.is_ascii_digit()).unwrap_or(tail.len());
+        // Zonder getal vooraan: na alles wat wel een nummer heeft.
+        out.push((num.parse().unwrap_or(u64::MAX), tail[..text].to_lowercase()));
+        rest = &tail[text..];
+    }
+    out
+}
+
 const ROW_H: f32 = 50.0;
 
 enum Thumb<'a> {
@@ -524,6 +580,13 @@ impl super::projects::ProjectsState {
         }
     }
 
+    /// Het project stil en donker maken (het blijft open).
+    pub(super) fn silence(&self) {
+        if let Some(p) = &self.player {
+            p.stop();
+        }
+    }
+
     /// Vanaf het begin met een lege Launchpad: geen tutorial, niets brandt.
     fn play_empty(&self) {
         if let Some(p) = &self.player {
@@ -541,6 +604,13 @@ impl super::projects::ProjectsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_set_plays_in_order() {
+        let mut v = ["10 Slot", "Zonder nummer", "2 Midden", "1 Begin", "2 Begin", "Deel 12", "Deel 3"];
+        v.sort_by_cached_key(|s| natural(s));
+        assert_eq!(v, ["1 Begin", "2 Begin", "2 Midden", "10 Slot", "Deel 3", "Deel 12", "Zonder nummer"]);
+    }
 
     #[test]
     fn the_stage_opens_with_what_you_were_just_using() {

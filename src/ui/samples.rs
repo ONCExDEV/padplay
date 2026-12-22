@@ -1,41 +1,35 @@
-//! Samples: stukjes uit je liedjes knippen en op de pads zetten. Boven het liedje in sporen, onder de
-//! Launchpad met het bord. Alles bewaart zichzelf.
+//! Samples: stukjes uit je liedjes op de pads. Hier staan het geluid, de pads, de lichten en de borden;
+//! het scherm zelf staat in `samples_view`. Alles bewaart zichzelf.
 
-use super::deck::{self, Facts, ShelfAct};
-use super::pad_view::{self, PadOptions, PadState};
+use super::deck::{Facts, ShelfAct};
+use super::pad_view::PadState;
 use super::shell::Undo;
 use super::theme::{self, icon};
 use super::{App, Tab};
+use crate::analysis::stems::{self, DrumKind};
 use crate::audio::engine::{Due, GROUP_SAMPLES, OWNER_SAMPLES, PlayOpts, SLOT_NONE, SongBuffer};
 use crate::audio::rack::{LaneScore, Piece, Score};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
-use crate::mix::{Grid, Source, SourceCache};
-use crate::samples::{self, Board, PadMode, SamplePad};
+use crate::mix::{Source, SourceCache};
+use crate::samples::lay::{self, Area, Cat, Cats, Cut, EVERYTHING, Wish};
+use crate::samples::rhythm::Patterns;
+use crate::samples::{self, Board, PadMode, SamplePad, from_bottom};
 use crate::song::parts::Part;
-use crate::util::fmt_time;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, Align2, CornerRadius, CursorIcon, FontId, Key, Modifiers, Rect, Sense, Stroke, Vec2, pos2};
+use eframe::egui::{self, Key, Modifiers};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Een gekozen stuk van het liedje.
+/// Wat er met de muis versleept wordt.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Range {
-    /// Rij in beeld (spoor), of 0 bij een liedje dat niet gesplitst is.
-    lane: usize,
-    from: f64,
-    to: f64,
-    /// Hoort bij deze pad: aan de randen trekken past de pad aan.
-    pad: Option<Pad>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Grab {
-    New { lane: usize, at: f64 },
+pub(super) enum Grab {
+    New(f64),
     From,
     To,
+    PadFrom(Pad),
+    PadTo(Pad),
     Playhead,
 }
 
@@ -56,39 +50,54 @@ struct Row {
 enum Made {
     Pad(u64, Result<SongBuffer, String>),
     Song(String, u32, Result<Vec<SongBuffer>, String>),
+    /// Het drumspoor zonder deze soorten.
+    Drums(String, u32, [bool; 4], SongBuffer),
 }
 
 pub struct SamplesState {
     list: Option<Vec<Row>>,
-    board: Board,
+    pub(super) board: Board,
     /// Zoals het bord was na de vorige handeling.
     settled: Board,
-    back: Vec<Board>,
-    forward: Vec<Board>,
+    pub(super) back: Vec<Board>,
+    pub(super) forward: Vec<Board>,
     page: usize,
     naming: Option<(String, String, bool)>,
-    sel: Option<Pad>,
-    range: Option<Range>,
-    grab: Option<Grab>,
-    mute: [bool; 4],
-    solo: [bool; 4],
-    /// Begin en breedte van wat je van het liedje ziet (seconden).
-    view: (f64, f64),
-    cursor: f64,
+    pub(super) sel: Option<Pad>,
+    /// Het gekozen stuk van het liedje (seconden); speelt steeds opnieuw.
+    pub(super) piece: Option<(f64, f64)>,
+    /// Eén aangeklikte klank, klaar om op een pad te zetten.
+    pub(super) one: Option<(Cat, f64, f64)>,
+    pub(super) grab: Option<Grab>,
+    /// Welke soorten je hoort en ziet.
+    pub(super) focus: Cats,
+    /// Meespelen: de pads kondigen aan wat er komt en wat jij speelt klinkt niet uit het liedje.
+    pub(super) join: bool,
+    pub(super) cut: Cut,
+    pub(super) area: Area,
+    /// Begin en breedte van wat je van het liedje ziet (seconden), en waar dat naartoe schuift.
+    pub(super) view: (f64, f64),
+    pub(super) goal: Option<(f64, f64)>,
+    /// Beeld loopt mee met de muziek (tot je zelf schuift).
+    pub(super) follow: bool,
+    pub(super) cursor: f64,
+    /// Welke maten dezelfde beat hebben, van het open liedje.
+    pub(super) patterns: Option<(String, Arc<Patterns>)>,
     /// Liedje dat het bord mag vullen zodra het gesplitst is.
     fill: Option<PathBuf>,
     /// Geluid van de pads, op inhoud.
     sounds: HashMap<u64, Option<SongBuffer>>,
     /// Sporen van het open liedje: (sleutel, samplefrequentie, buffers).
-    song: Option<(String, u32, Vec<SongBuffer>)>,
+    pub(super) song: Option<(String, u32, Vec<SongBuffer>)>,
     song_busy: Option<String>,
+    /// Drumspoor zonder bepaalde soorten: (sleutel, samplefrequentie, welke, geluid).
+    drums: Option<(String, u32, [bool; 4], SongBuffer)>,
+    drums_busy: Option<[bool; 4]>,
     score: Option<u64>,
-    playing: bool,
+    pub(super) playing: bool,
     started: Instant,
-    /// Alleen het gekozen stuk, steeds opnieuw.
-    audition: bool,
     ringing: HashMap<Pad, Ringing>,
-    pads: PadState,
+    pub(super) pads: PadState,
     tx: Sender<Made>,
     rx: Receiver<Made>,
 }
@@ -105,25 +114,52 @@ impl Default for SamplesState {
             page: 0,
             naming: None,
             sel: None,
-            range: None,
+            piece: None,
+            one: None,
             grab: None,
-            mute: [false; 4],
-            solo: [false; 4],
-            view: (0.0, 30.0),
+            focus: EVERYTHING,
+            join: false,
+            cut: Cut::default(),
+            area: Area::default(),
+            view: FIRST_VIEW,
+            goal: None,
+            follow: true,
             cursor: 0.0,
+            patterns: None,
             fill: None,
             sounds: HashMap::new(),
             song: None,
             song_busy: None,
+            drums: None,
+            drums_busy: None,
             score: None,
             playing: false,
             started: Instant::now(),
-            audition: false,
             ringing: HashMap::new(),
             pads: PadState::default(),
             tx,
             rx,
         }
+    }
+}
+
+/// Ongeveer vier maten: dan zie je elke klap apart.
+const FIRST_VIEW: (f64, f64) = (0.0, 8.0);
+
+/// Welke sporen klinken en welke soorten drums eruit gaan. Meekijken: alleen wat je koos.
+/// Meespelen: juist alles behalve dat, want dat speel jij.
+fn mix_for(focus: Cats, join: bool) -> ([bool; 4], [bool; 4]) {
+    if focus == EVERYTHING || focus == 0 {
+        return ([true; 4], [false; 4]);
+    }
+    let kinds: [bool; 4] = std::array::from_fn(|k| Cat::ALL[k].within(focus));
+    let all_drums = Cat::Beat.within(focus) || kinds == [true; 4];
+    let some_drums = all_drums || kinds.contains(&true);
+    let others: [bool; 4] = std::array::from_fn(|i| Cat::ALL.into_iter().any(|c| c.part() == Part::ALL[i] && c.within(focus)));
+    if join {
+        ([!all_drums, !others[1], !others[2], !others[3]], if all_drums { [false; 4] } else { kinds })
+    } else {
+        ([some_drums, others[1], others[2], others[3]], if all_drums || !some_drums { [false; 4] } else { kinds.map(|k| !k) })
     }
 }
 
@@ -136,20 +172,7 @@ fn group(p: Pad) -> u8 {
     GROUP_SAMPLES + (p.x - 1) + (p.y - 1) * 8
 }
 
-/// Welke stapgrootte (tellen) past bij deze zoom.
-fn snap_step(px_per_beat: f64) -> f64 {
-    [0.25, 0.5, 1.0, 4.0].into_iter().find(|s| s * px_per_beat >= 14.0).unwrap_or(4.0)
-}
-
-fn snapped(grid: Option<&Grid>, t: f64, step: f64) -> f64 {
-    grid.map_or(t, |g| g.time((g.beat(t) / step).round() * step))
-}
-
 impl SamplesState {
-    fn audible(&self, lane: usize) -> bool {
-        !self.mute[lane] && (self.solo[lane] || !self.solo.iter().any(|s| *s))
-    }
-
     /// Het geluid van een pad, als het al uitgeknipt is; begint er anders aan.
     fn sound(&mut self, p: &SamplePad, rate: u32, cache: &SourceCache, ctx: &egui::Context) -> Option<SongBuffer> {
         let id = sound_id(p, rate);
@@ -171,15 +194,41 @@ impl SamplesState {
         self.back.clear();
         self.forward.clear();
         self.sel = None;
-        self.range = None;
+        (self.piece, self.one) = (None, None);
         self.fill = None;
-        self.cursor = 0.0;
-        self.view = (0.0, 30.0);
+        self.fresh_view();
         self.score = None;
     }
 }
 
 impl SamplesState {
+    fn fresh_view(&mut self) {
+        self.cursor = 0.0;
+        self.view = FIRST_VIEW;
+        self.goal = None;
+        self.follow = true;
+    }
+
+    /// Een stuk kiezen en in beeld brengen.
+    pub(super) fn choose(&mut self, piece: Option<(f64, f64)>) {
+        self.piece = piece;
+        (self.sel, self.one) = (None, None);
+        if let Some((a, b)) = piece {
+            let margin = (b - a) * 0.04;
+            self.goal = Some((a - margin, (b - a + margin * 2.0).min(40.0)));
+            self.follow = true;
+        }
+    }
+
+    /// Hoort deze pad bij het open liedje?
+    pub(super) fn is_from_song(&self, p: &SamplePad) -> bool {
+        matches!((&p.source, &self.board.song), (Source::Song { key, .. }, Some(s)) if *key == s.0)
+    }
+
+    pub(super) fn focused(&self, p: &SamplePad) -> bool {
+        self.focus == EVERYTHING || Cat::of(p).is_some_and(|c| c.within(self.focus))
+    }
+
     pub fn board_id(&self) -> String {
         self.board.id.clone()
     }
@@ -190,7 +239,7 @@ impl SamplesState {
 }
 
 impl App {
-    fn samples_facts(&mut self) -> Option<Arc<Facts>> {
+    pub(super) fn samples_facts(&mut self) -> Option<Arc<Facts>> {
         let (_, path, title) = self.samples.board.song.clone()?;
         let ctx = self.ctx.clone();
         self.deck.facts(&ctx, &path, &title)
@@ -235,6 +284,10 @@ impl App {
                     self.samples.sounds.insert(id, Some(Arc::default()));
                     self.toast_bad(format!("Een pad blijft stil: {e}"));
                 }
+                Made::Drums(key, rate, gone, b) => {
+                    self.samples.drums_busy = None;
+                    self.samples.drums = Some((key, rate, gone, b));
+                }
                 Made::Song(key, rate, r) => {
                     self.samples.song_busy = None;
                     match r {
@@ -273,7 +326,7 @@ impl App {
         {
             self.samples.fill = None;
             if self.samples.board.pads.is_empty() {
-                self.samples_fill(&f);
+                self.samples_lay(&f, Wish::default());
             }
         }
         // Na elke handeling: een stap terug bewaren en opslaan.
@@ -324,6 +377,7 @@ impl App {
         self.samples.sounds.clear();
         self.samples.song = None;
         self.samples.song_busy = None;
+        self.samples.drums = None;
         self.samples.score = None;
         self.samples.playing = false;
         self.samples.ringing.clear();
@@ -357,85 +411,105 @@ impl App {
             }
             return;
         }
-        let Some(a) = &self.game.audio else { return };
         let s = &mut self.samples;
+        let (heard, gone) = mix_for(s.focus, s.join);
+        // Losse soorten drums: het drumspoor zonder de rest, op de achtergrond gemaakt.
+        let part_drums = gone.contains(&true) && f.info.is_some();
+        let ready = s.drums.as_ref().is_some_and(|d| d.0 == f.key && d.1 == rate && d.2 == gone);
+        if let (true, false, None, Some(info), Some((_, _, bufs))) = (part_drums, ready, s.drums_busy, &f.info, &s.song) {
+            s.drums_busy = Some(gone);
+            let (tx, ctx, info, buf, key) = (s.tx.clone(), self.ctx.clone(), info.clone(), bufs[0].clone(), f.key.clone());
+            std::thread::spawn(move || {
+                let mine: Vec<DrumKind> = DrumKind::ALL.into_iter().filter(|k| gone[k.index()]).collect();
+                let _ = tx.send(Made::Drums(key, rate, gone, SongBuffer::new(stems::without_kinds(&buf, &info.hits, &mine, rate))));
+                ctx.request_repaint();
+            });
+        }
+        let Some(a) = &self.game.audio else { return };
         let Some((_, _, bufs)) = &s.song else { return };
         // De partituur alleen opnieuw sturen als er iets aan veranderd is.
-        let region = s.range.filter(|_| s.audition).map(|r| ((r.from * f64::from(rate)) as u64, (r.to * f64::from(rate)) as u64));
-        let gains: Vec<f32> = (0..bufs.len())
-            .map(|i| match (s.audition, s.range) {
-                (true, Some(r)) if bufs.len() > 1 => f32::from(u8::from(r.lane == i)),
-                _ if bufs.len() > 1 => f32::from(u8::from(s.audible(i))),
-                _ => 1.0,
-            })
-            .collect();
-        let stamp = crate::util::fnv1a(format!("{region:?}{gains:?}{}", f.key).as_bytes());
+        let frame = |t: f64| (t * f64::from(rate)) as u64;
+        let region = s.piece.map(|(x, y)| (frame(x), frame(y)));
+        let gains: Vec<f32> = (0..bufs.len()).map(|i| if bufs.len() > 1 { f32::from(u8::from(heard[i])) } else { 1.0 }).collect();
+        let swap = part_drums && ready;
+        let stamp = crate::util::fnv1a(format!("{region:?}{gains:?}{swap}{gone:?}{}", f.key).as_bytes());
         if s.score != Some(stamp) {
             s.score = Some(stamp);
             let end = bufs.iter().map(|b| b.len() as u64 / 2).max().unwrap_or(0);
             let lanes = bufs
                 .iter()
+                .enumerate()
                 .zip(&gains)
-                .map(|(b, g)| LaneScore { gain: *g, pieces: vec![Piece { buf: b.clone(), start: 0, len: end, from: 0, period: 0, fade_in: 0, fade_out: 0, gain: 1.0 }], ..Default::default() })
+                .map(|((i, b), g)| {
+                    let buf = s.drums.as_ref().filter(|_| swap && i == 0).map_or(b, |d| &d.3).clone();
+                    LaneScore { gain: *g, pieces: vec![Piece { buf, start: 0, len: end, from: 0, period: 0, fade_in: 0, fade_out: 0, gain: 1.0 }], ..Default::default() }
+                })
                 .collect();
             a.rack_score(Arc::new(Score { lanes, region, arrangement: true, end, ..Default::default() }));
+            // Een ander stuk gekozen terwijl het speelt: daar verder.
+            if let Some((x, y)) = s.piece.filter(|(x, y)| s.playing && !(*x - 0.05..*y + 0.05).contains(&s.cursor)) {
+                s.cursor = x.min(y);
+                s.started = Instant::now();
+                a.rack_play(frame(x));
+            }
         }
         if s.playing {
             if let Some(p) = a.remote().rack_at(Instant::now()) {
-                s.cursor = (p.max(0.0) / f64::from(rate)).min(f.duration);
-                // Meeschuiven met de muziek.
-                if s.grab.is_none() && (s.cursor < s.view.0 || s.cursor > s.view.0 + s.view.1 * 0.92) && !s.audition {
-                    s.view.0 = s.cursor - s.view.1 * 0.08;
+                if s.started.elapsed() > Duration::from_millis(120) {
+                    s.cursor = (p.max(0.0) / f64::from(rate)).min(f.duration);
                 }
             } else if s.started.elapsed() > Duration::from_millis(400) {
                 // Uit zichzelf gestopt (einde van het liedje).
                 s.playing = false;
-                s.audition = false;
             }
         }
     }
 
-    fn samples_play(&mut self, on: bool, audition: bool) {
-        let rate = f64::from(self.game.audio_rate());
+    /// Het liedje (of het gekozen stuk, steeds opnieuw) starten of stoppen.
+    pub(super) fn samples_play(&mut self, on: bool) {
+        let rate = self.game.audio_rate();
         let s = &mut self.samples;
-        if on && (s.song.is_none() || audition && s.range.is_none()) {
+        if on && s.song.is_none() {
             return;
         }
         s.playing = on;
+        s.follow = true;
         s.started = Instant::now();
-        s.audition = on && audition;
         s.score = None;
-        self.samples_song_tick(rate as u32);
-        let s = &mut self.samples;
+        if on && let Some((x, y)) = s.piece.filter(|(x, y)| !(*x..*y - 0.05).contains(&s.cursor)) {
+            s.cursor = x.min(y);
+        }
+        self.samples_song_tick(rate);
+        let from = (self.samples.cursor * f64::from(rate)) as u64;
         if let Some(a) = &self.game.audio {
             if on {
-                let from = match s.range {
-                    Some(r) if audition => r.from,
-                    _ => s.cursor,
-                };
                 a.rack_clear();
-                a.rack_play((from * rate) as u64);
+                a.rack_play(from);
             } else {
                 a.rack_stop();
             }
         }
     }
 
-    /// Alles stil: het liedje en de pads.
     /// Tempo van het open liedje.
     pub(super) fn samples_bpm(&self) -> Option<f64> {
         let path = &self.samples.board.song.as_ref()?.1;
         self.deck.known(path)?.grid.as_ref().map(|g| g.bpm)
     }
 
+    /// Alles stil: het liedje en de pads.
     pub(super) fn samples_silence(&mut self) {
         if self.samples.playing {
             self.samples.playing = false;
-            self.samples.audition = false;
             if let Some(a) = &self.game.audio {
                 a.rack_stop();
             }
         }
+        self.samples_silence_pads();
+        self.samples.score = None;
+    }
+
+    fn samples_silence_pads(&mut self) {
         if let Some(a) = &self.game.audio {
             a.cancel_owner(OWNER_SAMPLES);
             for p in self.samples.ringing.keys() {
@@ -443,50 +517,55 @@ impl App {
             }
         }
         self.samples.ringing.clear();
-        self.samples.score = None;
     }
 
-    fn samples_open_song(&mut self, path: &Path, title: &str) {
+    /// Alleen deze soorten; nog een keer = weer alles.
+    pub(super) fn samples_focus(&mut self, c: Cats) {
+        self.samples.focus = if self.samples.focus == c { EVERYTHING } else { c };
+    }
+
+    pub(super) fn samples_open_song(&mut self, path: &Path, title: &str) {
         let key = crate::util::file_key(path);
-        self.samples_play(false, false);
+        self.samples_play(false);
         let s = &mut self.samples;
         if s.board.pads.is_empty() && (s.board.song.is_none() || s.board.name == s.board.song.as_ref().map(|x| x.2.clone()).unwrap_or_default()) {
             s.board.name = title.to_string();
         }
         s.board.song = Some((key, path.to_path_buf(), title.to_string()));
-        s.range = None;
-        s.cursor = 0.0;
-        s.view = (0.0, 30.0);
+        (s.piece, s.one, s.sel) = (None, None, None);
+        s.fresh_view();
         s.song = None;
+        s.drums = None;
         s.score = None;
-        (s.mute, s.solo) = ([false; 4], [false; 4]);
+        s.focus = EVERYTHING;
         s.fill = Some(path.to_path_buf());
     }
 
-    /// Het bord vullen met alles wat PadPlay in het liedje vindt. Staat er al iets op, dan komt het op
-    /// een nieuw bord.
-    fn samples_fill(&mut self, f: &Facts) {
+    /// Klanken uit het liedje (of een stuk ervan) op de pads leggen, in het gekozen vlak.
+    pub(super) fn samples_lay(&mut self, f: &Facts, w: Wish) {
         let Some(info) = &f.info else { return };
-        let pads = samples::auto_pads(&f.key, &f.path, info, &f.analysis);
+        let pads = lay::lay(&lay::Song { key: &f.key, path: &f.path, info, analysis: &f.analysis }, &w);
         if pads.is_empty() {
-            self.toast_info("Geen duidelijke stukken gevonden. Kies zelf een stuk in de golfvorm.");
+            self.toast_info("In dit stuk is hiervan niets te horen. Kies een ander stuk of een andere soort.");
             return;
         }
+        self.samples_silence_pads();
         let n = pads.len();
-        if self.samples.board.pads.is_empty() {
-            self.samples.board.pads = pads;
-        } else {
-            self.samples_save();
-            let mut b = Board::fresh(f.title.clone());
-            b.song = Some((f.key.clone(), f.path.clone(), f.title.clone()));
-            b.pads = pads;
-            self.samples.open(b);
-            self.samples_save();
-        }
-        self.toast_good(format!("{n} pads gevuld uit '{}'", f.title));
+        self.samples.board.lay(w.area, pads);
+        (self.samples.sel, self.samples.one) = (None, None);
+        self.toast_good(if n == 1 { "1 pad gevuld".to_string() } else { format!("{n} pads gevuld") });
     }
 
     // ---------- pads ----------
+
+    /// Een stukje van één spoor even laten horen.
+    pub(super) fn samples_listen(&self, f: &Facts, part: Part, (from, to): (f64, f64)) {
+        let (Some(a), Some((_, rate, bufs))) = (&self.game.audio, &self.samples.song) else { return };
+        let Some(buf) = Part::ALL.iter().position(|p| *p == part).and_then(|i| bufs.get(i)).filter(|_| f.info.is_some()) else { return };
+        let at = |t: f64| ((t * f64::from(*rate)) as usize).min(buf.len() / 2);
+        let g = group(from_bottom(0, 0));
+        a.play_buffer(buf.clone(), PlayOpts { slot: SLOT_NONE, start: at(from), end: at(to), gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0 });
+    }
 
     /// Een pad van de Launchpad of het scherm.
     pub(super) fn samples_event(&mut self, ev: PadEvent) {
@@ -500,9 +579,10 @@ impl App {
             return;
         }
         match (ev.pad.top_index(), ev.pad.right_index()) {
-            // De eerste vier knoppen: sporen van het liedje aan en uit.
-            (Some(i @ 0..=3), _) if self.samples.song.as_ref().is_some_and(|s| s.2.len() > 1) => self.samples.mute[i as usize] ^= true,
-            (Some(7), _) => self.samples_play(!self.samples.playing, false),
+            // De eerste vier knoppen: alleen drums, bas, melodie of zang.
+            (Some(i @ 0..=3), _) if self.samples.song.as_ref().is_some_and(|s| s.2.len() > 1) => self.samples_focus(TOP[i as usize].0),
+            (Some(6), _) => self.samples.join ^= true,
+            (Some(7), _) => self.samples_play(!self.samples.playing),
             (_, Some(7)) => self.samples_silence(),
             _ => {}
         }
@@ -510,8 +590,8 @@ impl App {
 
     fn samples_press(&mut self, pad: Pad, velocity: u8) {
         let Some(i) = self.samples.board.at(pad) else {
-            // Een stuk gekozen en dan een lege pad: daar komt het.
-            if self.samples.range.is_some_and(|r| r.pad.is_none()) {
+            // Een klank of stuk gekozen en dan een lege pad: daar komt het.
+            if self.samples.one.is_some() || self.samples.piece.is_some() {
                 self.samples_place(pad);
             }
             return;
@@ -578,72 +658,76 @@ impl App {
         }
     }
 
-    /// Het gekozen stuk op een pad zetten.
-    fn samples_place(&mut self, pad: Pad) {
-        let (Some(r), Some(f)) = (self.samples.range, self.samples_facts()) else { return };
-        let part = f.info.as_ref().map(|_| Part::ALL[r.lane.min(3)]);
-        let bars = f.grid.as_ref().map_or(0.0, |g| (g.beat(r.to) - g.beat(r.from)) / 4.0);
+    /// De aangeklikte klank, of anders het hele gekozen stuk, op een pad zetten.
+    pub(super) fn samples_place(&mut self, pad: Pad) {
+        let Some(f) = self.samples_facts() else { return };
+        let s = &self.samples;
+        let split = f.info.is_some();
+        let (cat, from, to) = match (s.one, s.piece) {
+            (Some((c, a, b)), _) => (Some(c), a, b),
+            // Eén soort gekozen: alleen dat spoor; anders alles wat je nu hoort.
+            (_, Some((a, b))) => (Cat::ALL.into_iter().rev().find(|c| split && s.focus != EVERYTHING && c.within(s.focus)), a, b),
+            _ => return,
+        };
+        let cat = cat.map(|c| if s.one.is_none() && c.part() == Part::Drums { Cat::Beat } else { c });
+        let mut parts: Vec<Part> = match cat {
+            Some(c) if s.one.is_some() => vec![c.part()],
+            Some(_) => Cat::ALL.into_iter().filter(|c| c.within(s.focus)).map(Cat::part).collect(),
+            None => Vec::new(),
+        };
+        parts.dedup();
+        let bars = f.grid.as_ref().map_or(0.0, |g| (g.beat(to) - g.beat(from)) / 4.0);
         // Hele maten herhaal je meestal, losse klappen niet.
         let whole = bars >= 0.99 && (bars - bars.round()).abs() < 0.02;
-        let mode = if whole && matches!(part, Some(Part::Drums | Part::Bass)) {
+        let mode = if whole {
             PadMode::Loop
-        } else if r.to - r.from < 0.6 {
+        } else if to - from < 0.6 {
             PadMode::Once
         } else {
             PadMode::Hold
         };
-        let name = part.map_or("Stuk", Part::name);
-        let n = self.samples.board.pads.iter().filter(|p| p.name.starts_with(name)).count() + 1;
-        let p = SamplePad {
+        let name = cat.map_or("Stuk", Cat::name);
+        let n = s.board.pads.iter().filter(|p| p.name.starts_with(name)).count() + 1;
+        self.samples.board.put(SamplePad {
             pad,
             name: format!("{name} {n}"),
-            color: part.map_or(Rgb::new(90, 130, 255), samples::part_color),
-            source: Source::song(&f.key, &f.path, part.as_slice()),
-            start: r.from,
-            end: r.to.min(r.from + samples::MAX_SECS),
-            gain: 1.0,
-            pitch: 0.0,
+            color: cat.map_or(Rgb::new(90, 130, 255), Cat::color),
+            source: Source::song(&f.key, &f.path, &parts),
+            start: from,
+            end: to.min(from + samples::MAX_SECS),
             mode,
-            choke: 0,
-            reverse: false,
-        };
-        self.samples.board.put(p);
+            cat,
+            ..SamplePad::blank()
+        });
+        self.samples.one = None;
         self.samples.sel = Some(pad);
-        self.samples.range = Some(Range { pad: Some(pad), ..r });
     }
 
-    fn samples_select(&mut self, pad: Option<Pad>) {
-        self.samples.sel = pad;
-        let p = pad.and_then(|p| self.samples.board.at(p)).map(|i| self.samples.board.pads[i].clone());
-        let open = self.samples.board.song.as_ref().map(|s| s.0.clone());
+    /// Een pad kiezen en laten zien waar hij in het liedje zit.
+    pub(super) fn samples_select(&mut self, pad: Option<Pad>) {
         let s = &mut self.samples;
-        // Laat in het liedje zien waar deze pad vandaan komt.
-        s.range = match (&p, open) {
-            (Some(SamplePad { source: Source::Song { key, parts, .. }, start, end, pad, .. }), Some(o)) if *key == o => {
-                let lane = parts.first().and_then(|x| Part::ALL.iter().position(|y| x == y)).unwrap_or(0);
-                if *start < s.view.0 || *end > s.view.0 + s.view.1 {
-                    s.view.1 = s.view.1.max((end - start) * 1.5);
-                    s.view.0 = (start + end) / 2.0 - s.view.1 / 2.0;
-                }
-                Some(Range { lane, from: *start, to: *end, pad: Some(*pad) })
-            }
-            _ => s.range.filter(|r| r.pad.is_none() && p.is_none()),
-        };
+        s.sel = pad;
+        s.one = None;
+        let Some(p) = pad.and_then(|p| s.board.at(p)).map(|i| &s.board.pads[i]).filter(|p| s.is_from_song(p)) else { return };
+        // Speelt er niets, dan springt het beeld naar de plek waar hij vandaan komt.
+        if !s.playing && !p.moments().iter().any(|t| (s.view.0..s.view.0 + s.view.1).contains(t)) {
+            let w = s.view.1.max((p.end - p.start) * 1.3);
+            s.goal = Some((p.start - w * 0.2, w));
+        }
     }
 
-    fn samples_remove(&mut self, pad: Pad) {
+    pub(super) fn samples_remove(&mut self, pad: Pad) {
         if let Some(a) = &self.game.audio {
             a.release(group(pad), 0.02);
         }
         self.samples.ringing.remove(&pad);
         self.samples.board.pads.retain(|p| p.pad != pad);
         if self.samples.sel == Some(pad) {
-            self.samples_select(None);
-            self.samples.range = None;
+            self.samples.sel = None;
         }
     }
 
-    fn samples_undo(&mut self, redo: bool) {
+    pub(super) fn samples_undo(&mut self, redo: bool) {
         let s = &mut self.samples;
         let (from, to) = if redo { (&mut s.forward, &mut s.back) } else { (&mut s.back, &mut s.forward) };
         let Some(b) = from.pop() else { return };
@@ -652,7 +736,6 @@ impl App {
         s.board.pads = b.pads;
         s.settled = s.board.clone();
         to.push(now);
-        s.range = None;
         if s.sel.is_some_and(|p| s.board.at(p).is_none()) {
             s.sel = None;
         }
@@ -677,19 +760,7 @@ impl App {
                 break;
             };
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            self.samples.board.put(SamplePad {
-                pad,
-                name,
-                color: Rgb::new(255, 185, 30),
-                source,
-                start: 0.0,
-                end: secs.min(samples::MAX_SECS),
-                gain: 1.0,
-                pitch: 0.0,
-                mode: PadMode::Once,
-                choke: 0,
-                reverse: false,
-            });
+            self.samples.board.put(SamplePad { pad, name, color: Rgb::new(255, 185, 30), source, end: secs.min(samples::MAX_SECS), ..SamplePad::blank() });
             self.samples.sel = Some(pad);
             n += 1;
         }
@@ -704,7 +775,9 @@ impl App {
         let mut f = Frame::default();
         let s = &self.samples;
         let at = Instant::now();
+        let beat = self.samples_beat();
         for p in &s.board.pads {
+            let mine = s.focused(p);
             let k = match s.ringing.get(&p.pad) {
                 // Wacht op de maat: knipperen.
                 Some(r) if r.from > at => 0.25 + 0.75 * f32::from(u8::from((now * 5.0).fract() < 0.5)),
@@ -713,16 +786,19 @@ impl App {
                     0.65 + 0.35 * (1.0 - (t * 4.0).fract() as f32)
                 }
                 Some(_) => 1.0,
-                None => 0.16,
+                None if !mine => 0.0,
+                None if s.playing && s.is_from_song(p) => 0.1 + 0.9 * glow(p, s.cursor, s.join.then_some(beat)),
+                None => 0.22,
             };
             f.set(p.pad, p.color.scale(k));
         }
         if s.song.as_ref().is_some_and(|x| x.2.len() > 1) {
-            for (i, part) in Part::ALL.into_iter().enumerate() {
-                f.set(Pad::top(i as u8), samples::part_color(part).scale(if s.audible(i) { 0.9 } else { 0.12 }));
+            for (i, (cats, cat)) in TOP.into_iter().enumerate() {
+                f.set(Pad::top(i as u8), cat.color().scale(if s.focus & cats != 0 { 0.9 } else { 0.1 }));
             }
         }
         if s.song.is_some() {
+            f.set(Pad::top(6), Rgb::new(255, 255, 255).scale(if s.join { 0.7 } else { 0.08 }));
             f.set(Pad::top(7), Rgb::new(40, 220, 110).scale(if s.playing { 1.0 } else { 0.2 }));
         }
         self.perform_column(&mut f, 7);
@@ -732,12 +808,21 @@ impl App {
         f
     }
 
+    /// Hoe lang een tel duurt (s).
+    pub(super) fn samples_beat(&self) -> f64 {
+        60.0 / self.samples_bpm().unwrap_or(120.0).clamp(40.0, 240.0)
+    }
+
     // ---------- toetsen ----------
 
     pub(super) fn samples_key(&mut self, key: Key, m: Modifiers) -> bool {
         match key {
-            Key::Space => self.samples_play(!self.samples.playing, false),
-            Key::Enter => self.samples_play(!self.samples.audition, true),
+            Key::Space => self.samples_play(!self.samples.playing),
+            // Terug naar het begin (van het stuk).
+            Key::Enter | Key::Home => {
+                self.samples.cursor = self.samples.piece.map_or(0.0, |p| p.0);
+                self.samples_play(true);
+            }
             Key::Z if m.command && !m.shift => self.samples_undo(false),
             Key::Z | Key::Y if m.command => self.samples_undo(true),
             Key::Delete | Key::Backspace => {
@@ -747,8 +832,7 @@ impl App {
             }
             Key::Escape => {
                 self.samples_silence();
-                self.samples.range = None;
-                self.samples.sel = None;
+                self.samples.choose(None);
             }
             _ => return false,
         }
@@ -861,378 +945,15 @@ impl App {
             self.samples_save();
         } else if let Some(mut b) = samples::load(id) {
             b.name = name.to_string();
-            let _ = samples::save(&b);
+            if let Err(e) = samples::save(&b) {
+                self.toast_bad(format!("Naam bewaren mislukt: {e:#}"));
+            }
             self.samples_refresh();
         }
     }
 
-    pub(super) fn samples_view(&mut self, ui: &mut egui::Ui) {
-        let facts = self.samples_facts();
-        let title = self.samples.board.name.clone();
-        let sub = match self.samples.board.pads.len() {
-            0 => String::new(),
-            1 => "1 pad".to_string(),
-            n => format!("{n} pads"),
-        };
-        let mut fill = false;
-        theme::toolbar(ui, &title, &sub, |ui| {
-            let (undo, redo) = (!self.samples.back.is_empty(), !self.samples.forward.is_empty());
-            if ui.add_enabled_ui(redo, |ui| theme::icon_button_sized(ui, icon::REDO, "Opnieuw (Ctrl+Y)", theme::CONTROL_H, false)).inner.clicked() {
-                self.samples_undo(true);
-            }
-            if ui.add_enabled_ui(undo, |ui| theme::icon_button_sized(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)", theme::CONTROL_H, false)).inner.clicked() {
-                self.samples_undo(false);
-            }
-            if !self.samples.board.pads.is_empty() && theme::button(ui, icon::LOOP, "Naar de Looper").on_hover_text("Dit bord als spoor in de Looper gebruiken").clicked() {
-                self.samples_to_looper();
-            }
-            if facts.as_ref().is_some_and(|f| f.info.is_some()) {
-                let again = !self.samples.board.pads.is_empty();
-                let tip = if again { "Een nieuw bord met alle drums, loops, zang en melodie uit dit liedje" } else { "Alle drums, loops, zang en melodie uit dit liedje op de pads zetten" };
-                fill = theme::button(ui, icon::BOLT, if again { "Nieuw bord vullen" } else { "Bord vullen" }).on_hover_text(tip).clicked();
-            }
-        });
-        ui.add_space(12.0);
-        if fill && let Some(f) = &facts {
-            self.samples_fill(f);
-        }
-        match &facts {
-            Some(f) => self.samples_song_view(ui, f),
-            None if self.samples.board.song.is_some() => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(16.0).color(theme::MUTED()));
-                    ui.label(theme::small_label("Liedje openen…"));
-                });
-            }
-            None if self.samples.board.pads.is_empty() => {
-                theme::empty_hint(ui, icon::CUT, "Kies een liedje", "Links bij Liedjes. Daarna splits je het in drums, bas, zang en de rest, en staan de stukken op je pads.");
-                return;
-            }
-            None => {}
-        }
-        ui.add_space(12.0);
-        self.samples_board_view(ui);
-    }
-
-    /// Het liedje in sporen, met de bediening erboven.
-    fn samples_song_view(&mut self, ui: &mut egui::Ui, f: &Facts) {
-        let split = f.info.is_some();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let ready = self.samples.song.is_some();
-            if ready {
-                if deck::play_button(ui, self.samples.playing, if self.samples.playing { "Stop (spatie)" } else { "Liedje afspelen (spatie)" }) {
-                    self.samples_play(!self.samples.playing, false);
-                }
-            } else {
-                ui.add(egui::Spinner::new().size(18.0).color(theme::MUTED()));
-            }
-            let (r, _) = ui.allocate_exact_size(Vec2::new(86.0, 32.0), Sense::hover());
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{} / {}", fmt_time(self.samples.cursor), fmt_time(f.duration)), FontId::monospace(11.5), theme::MUTED());
-            let mut about = vec![f.title.clone()];
-            if let Some(g) = &f.grid {
-                about.push(format!("{:.0} BPM", g.bpm));
-            }
-            if let Some(k) = f.tone {
-                about.push(k.name());
-            }
-            let about = about.join(" · ");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(r) = self.samples.range {
-                    if r.pad.is_none() && theme::primary_button(ui, icon::ADD, "Op een pad").on_hover_text("Op de eerste vrije pad, of druk zelf op een lege pad").clicked() {
-                        match self.samples.board.free() {
-                            Some(p) => self.samples_place(p),
-                            None => self.toast_info("Alle pads zijn bezet"),
-                        }
-                    }
-                    let on = self.samples.audition;
-                    if theme::button(ui, if on { icon::STOP } else { icon::PLAY }, "Beluisteren").on_hover_text("Alleen dit stuk, steeds opnieuw (Enter)").clicked() {
-                        self.samples_play(!on, true);
-                    }
-                    let len = match &f.grid {
-                        Some(g) => {
-                            let beats = g.beat(r.to) - g.beat(r.from);
-                            let bars = beats / 4.0;
-                            if bars >= 0.99 && (bars - bars.round()).abs() < 0.02 {
-                                if bars < 1.5 { "1 maat".to_string() } else { format!("{bars:.0} maten") }
-                            } else {
-                                format!("{:.2} s", r.to - r.from)
-                            }
-                        }
-                        None => format!("{:.2} s", r.to - r.from),
-                    };
-                    ui.label(theme::small_label(len));
-                } else if !split {
-                    self.split_control(ui, &f.path, &f.title);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let w = ui.available_width();
-                    let font = FontId::proportional(12.5);
-                    let t = super::library::fit(ui, &about, &font, w);
-                    ui.label(egui::RichText::new(t).font(font).color(theme::MUTED()));
-                });
-            });
-        });
-        ui.add_space(8.0);
-        // Hoe hoger het venster, hoe hoger de sporen.
-        let tall = ui.available_height() > 560.0;
-        self.samples_lanes(
-            ui,
-            f,
-            if !split {
-                76.0
-            } else if tall {
-                42.0
-            } else {
-                33.0
-            },
-        );
-    }
-
-    fn samples_lanes(&mut self, ui: &mut egui::Ui, f: &Facts, h: f32) {
-        const HEAD: f32 = 92.0;
-        const RULER: f32 = 18.0;
-        let split = f.info.is_some();
-        let n = if split { 4 } else { 1 };
-        let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RULER + n as f32 * (h + 2.0)), Sense::hover());
-        let area = Rect::from_min_max(pos2(all.left() + HEAD, all.top()), all.max);
-        let lanes = Rect::from_min_max(pos2(area.left(), area.top() + RULER), area.max);
-        // Zoom binnen de perken houden.
-        let s = &mut self.samples;
-        s.view.1 = s.view.1.clamp(0.5, f.duration.max(1.0));
-        s.view.0 = s.view.0.clamp(0.0, (f.duration - s.view.1).max(0.0));
-        let resp = ui.interact(area, ui.scope_id().with("sample_lanes"), Sense::click_and_drag());
-        if let Some(p) = resp.hover_pos() {
-            let (d, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
-            let at = s.view.0 + f64::from((p.x - area.left()) / area.width()) * s.view.1;
-            let factor = if zoom != 1.0 { 1.0 / f64::from(zoom) } else { (-f64::from(d.y) * 0.004).exp() };
-            if factor != 1.0 {
-                s.view.1 = (s.view.1 * factor).clamp(0.5, f.duration.max(1.0));
-                s.view.0 = (at - f64::from((p.x - area.left()) / area.width()) * s.view.1).clamp(0.0, (f.duration - s.view.1).max(0.0));
-            }
-            if d.x != 0.0 {
-                s.view.0 = (s.view.0 - f64::from(d.x / area.width()) * s.view.1).clamp(0.0, (f.duration - s.view.1).max(0.0));
-            }
-        }
-        let (v0, vw) = s.view;
-        let x_of = |t: f64| area.left() + ((t - v0) / vw) as f32 * area.width();
-        let t_of = |x: f32| v0 + f64::from((x - area.left()) / area.width()) * vw;
-        let p = ui.painter_at(all);
-        // Maatlijnen met nummers.
-        p.rect_filled(lanes, CornerRadius::same(4), theme::PANEL());
-        if let Some(g) = &f.grid {
-            let px = f64::from(area.width()) / vw * 60.0 / g.bpm;
-            let (a, b) = (g.beat(v0).floor() as i64, g.beat(v0 + vw).ceil() as i64);
-            let every = [4, 16, 32, 64, 128].into_iter().find(|k| f64::from(*k) * px >= 34.0).unwrap_or(256);
-            for k in a..=b {
-                let bar = k.rem_euclid(4) == 0;
-                if !bar && px < 12.0 || bar && 4.0 * px < 6.0 && k.rem_euclid(i64::from(every)) != 0 {
-                    continue;
-                }
-                let x = x_of(g.time(k as f64));
-                p.vline(x, lanes.y_range(), Stroke::new(1.0, if bar { theme::BORDER_STRONG() } else { theme::BORDER() }));
-                if k >= 0 && k.rem_euclid(i64::from(every)) == 0 {
-                    p.text(pos2(x + 3.0, area.top() + RULER / 2.0), Align2::LEFT_CENTER, format!("{}", k / 4 + 1), FontId::proportional(10.0), theme::FAINT());
-                }
-            }
-        }
-        for i in 0..n {
-            let r = Rect::from_min_size(pos2(lanes.left(), lanes.top() + i as f32 * (h + 2.0)), Vec2::new(lanes.width(), h));
-            let part = split.then(|| Part::ALL[i]);
-            let col = part.map_or(theme::ACCENT(), |x| theme::led(samples::part_color(x)));
-            let heard = !split || self.samples.audible(i);
-            if i > 0 {
-                p.hline(r.x_range(), r.top() - 1.0, Stroke::new(1.0, theme::BG()));
-            }
-            deck::paint_wave(
-                &p.with_clip_rect(r.intersect(p.clip_rect())),
-                r.shrink2(Vec2::new(0.0, 3.0)),
-                if heard { col.gamma_multiply(0.85) } else { theme::FAINT().gamma_multiply(0.5) },
-                |a, b| f.peak(part, t_of(a), t_of(b)),
-            );
-            // Kop: naam, dempen en solo.
-            let head = Rect::from_min_max(pos2(all.left(), r.top()), pos2(area.left() - 6.0, r.bottom()));
-            p.text(pos2(head.left() + 2.0, head.center().y), Align2::LEFT_CENTER, part.map_or("Liedje", Part::name), FontId::proportional(12.0), if heard { theme::TEXT() } else { theme::FAINT() });
-            if split {
-                let b = |k: f32| Rect::from_center_size(pos2(head.right() - 10.0 - k * 22.0, head.center().y), Vec2::splat(19.0));
-                if deck::letter_button(ui, b(1.0), "M", self.samples.mute[i], theme::WARN, "Dempen") {
-                    self.samples.mute[i] ^= true;
-                }
-                if deck::letter_button(ui, b(0.0), "S", self.samples.solo[i], theme::ACCENT(), "Alleen dit") {
-                    self.samples.solo[i] ^= true;
-                }
-            }
-        }
-        // Waar de pads vandaan komen: een streepje onderin het spoor.
-        for pad in &self.samples.board.pads {
-            if let Source::Song { key, parts, .. } = &pad.source
-                && *key == f.key
-                && pad.end > v0
-                && pad.start < v0 + vw
-            {
-                let i = if split { parts.first().and_then(|x| Part::ALL.iter().position(|y| x == y)).unwrap_or(0) } else { 0 };
-                let y = lanes.top() + i as f32 * (h + 2.0) + h - 2.0;
-                let r = Rect::from_min_max(pos2(x_of(pad.start).max(lanes.left()), y - 2.0), pos2(x_of(pad.end).min(lanes.right()), y));
-                p.rect_filled(r, 1.0, theme::led(pad.color).gamma_multiply(if self.samples.sel == Some(pad.pad) { 1.0 } else { 0.45 }));
-            }
-        }
-        // Het gekozen stuk.
-        let lane_rect = |i: usize| Rect::from_min_size(pos2(lanes.left(), lanes.top() + i.min(n - 1) as f32 * (h + 2.0)), Vec2::new(lanes.width(), h));
-        if let Some(r) = self.samples.range {
-            let lr = lane_rect(r.lane);
-            let sel = Rect::from_min_max(pos2(x_of(r.from), lr.top()), pos2(x_of(r.to), lr.bottom()));
-            let p = p.with_clip_rect(lanes.intersect(p.clip_rect()));
-            p.rect(sel, CornerRadius::same(3), theme::ACCENT().gamma_multiply(0.18), Stroke::new(1.5, theme::ACCENT()), egui::StrokeKind::Inside);
-        }
-        let x = x_of(self.samples.cursor);
-        if x >= area.left() && x <= area.right() {
-            p.vline(x, area.y_range(), Stroke::new(1.5, theme::TEXT()));
-        }
-        self.samples_grab(ui, f, &resp, area, lanes, h, n, &x_of, &t_of);
-    }
-
-    /// Muis in de sporen: een stuk kiezen, randen verslepen, de afspeelkop verzetten.
-    #[allow(clippy::too_many_arguments)]
-    fn samples_grab(&mut self, ui: &egui::Ui, f: &Facts, resp: &egui::Response, area: Rect, lanes: Rect, h: f32, n: usize, x_of: &dyn Fn(f64) -> f32, t_of: &dyn Fn(f32) -> f64) {
-        let step = f.grid.as_ref().map_or(1.0, |g| snap_step(f64::from(area.width()) / self.samples.view.1 * 60.0 / g.bpm));
-        let free = ui.input(|i| i.modifiers.alt);
-        let snap = |t: f64| if free { t } else { snapped(f.grid.as_ref(), t, step) }.clamp(0.0, f.duration);
-        let lane_at = |y: f32| (((y - lanes.top()) / (h + 2.0)).max(0.0) as usize).min(n - 1);
-        let edge = |x: f32, y: f32| {
-            let r = self.samples.range?;
-            if lane_at(y) != r.lane.min(n - 1) || y < lanes.top() {
-                return None;
-            }
-            let (a, b) = ((x - x_of(r.from)).abs(), (x - x_of(r.to)).abs());
-            (a.min(b) < 6.0).then_some(if a < b { Grab::From } else { Grab::To })
-        };
-        if let Some(p) = resp.hover_pos() {
-            ui.ctx().set_cursor_icon(if edge(p.x, p.y).is_some() {
-                CursorIcon::ResizeHorizontal
-            } else if p.y < lanes.top() {
-                CursorIcon::Default
-            } else {
-                CursorIcon::Text
-            });
-        }
-        if resp.drag_started()
-            && let Some(p) = ui.input(|i| i.pointer.press_origin())
-        {
-            self.samples.grab = Some(match edge(p.x, p.y) {
-                Some(g) => g,
-                None if p.y < lanes.top() => Grab::Playhead,
-                None => Grab::New { lane: lane_at(p.y), at: snap(t_of(p.x)) },
-            });
-        }
-        if resp.dragged()
-            && let (Some(g), Some(p)) = (self.samples.grab, resp.interact_pointer_pos())
-        {
-            let t = snap(t_of(p.x));
-            match (g, &mut self.samples.range) {
-                (Grab::New { lane, at }, r) => {
-                    let (a, b) = (at.min(t), at.max(t));
-                    if b - a > 0.02 {
-                        *r = Some(Range { lane, from: a, to: b, pad: None });
-                        self.samples.sel = None;
-                    }
-                }
-                (Grab::From, Some(r)) if t < r.to - 0.02 => r.from = t,
-                (Grab::To, Some(r)) if t > r.from + 0.02 => r.to = t,
-                (Grab::Playhead, _) => self.samples_seek(t_of(p.x).clamp(0.0, f.duration)),
-                _ => {}
-            }
-            // Hoort het stuk bij een pad, dan verandert die mee.
-            if let Some(Range { from, to, pad: Some(pad), .. }) = self.samples.range
-                && let Some(i) = self.samples.board.at(pad)
-            {
-                let p = &mut self.samples.board.pads[i];
-                (p.start, p.end) = (from, to);
-            }
-        }
-        if resp.drag_stopped() {
-            self.samples.grab = None;
-        }
-        if resp.clicked()
-            && let Some(p) = resp.interact_pointer_pos()
-        {
-            if self.samples.range.is_some_and(|r| p.y >= lanes.top() && (lane_at(p.y) != r.lane || t_of(p.x) < r.from || t_of(p.x) > r.to)) {
-                self.samples.range = None;
-                self.samples.sel = None;
-                if self.samples.audition {
-                    self.samples_play(false, false);
-                }
-            }
-            self.samples_seek(t_of(p.x).clamp(0.0, f.duration));
-        }
-        if resp.double_clicked()
-            && let (Some(p), Some(g)) = (resp.interact_pointer_pos(), &f.grid)
-            && p.y >= lanes.top()
-        {
-            // Dubbelklik: de hele maat.
-            let bar = (g.beat(t_of(p.x)) / 4.0).floor() * 4.0;
-            self.samples.range = Some(Range { lane: lane_at(p.y), from: g.time(bar).max(0.0), to: g.time(bar + 4.0).min(f.duration), pad: None });
-            self.samples.sel = None;
-        }
-    }
-
-    fn samples_seek(&mut self, t: f64) {
-        self.samples.cursor = t;
-        if self.samples.playing
-            && !self.samples.audition
-            && let Some(a) = &self.game.audio
-        {
-            a.rack_play((t * f64::from(a.sample_rate)) as u64);
-        }
-    }
-
-    /// Onderin: de Launchpad en de eigenschappen van de gekozen pad.
-    fn samples_board_view(&mut self, ui: &mut egui::Ui) {
-        let h = ui.available_height().max(200.0);
-        let size = h.min(ui.available_width() * 0.56).min(620.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
-            let frame = self.device_frame.clone();
-            let names: HashMap<Pad, String> = self.samples.board.pads.iter().map(|p| (p.pad, p.name.clone())).collect();
-            let selected: Vec<Pad> = self.samples.sel.into_iter().collect();
-            let name = |p: Pad| names.get(&p).cloned();
-            let opts = PadOptions { selected: &selected, pad_name: Some(&name), ..Default::default() };
-            let r = pad_view::launchpad(ui, &frame, size, &mut self.samples.pads, &opts);
-            for p in &r.pressed {
-                self.samples_event(PadEvent { pad: *p, pressed: true, velocity: 110 });
-                if p.is_grid() && self.samples.range.is_none_or(|r| r.pad.is_some()) {
-                    let has = self.samples.board.at(*p).is_some();
-                    self.samples_select(has.then_some(*p));
-                }
-            }
-            for p in &r.released {
-                self.samples_event(PadEvent { pad: *p, pressed: false, velocity: 0 });
-            }
-            if let Some((a, b)) = r.dragged.filter(|(a, b)| a.is_grid() && b.is_grid()) {
-                self.samples_swap(a, b);
-            }
-            if let Some(resp) = &r.response {
-                let at = r.secondary.or(self.samples.sel);
-                if r.secondary.is_some() {
-                    self.samples_select(r.secondary.filter(|p| self.samples.board.at(*p).is_some()));
-                }
-                resp.context_menu(|ui| {
-                    let here = at.filter(|p| self.samples.board.at(*p).is_some());
-                    if ui.add_enabled(here.is_some(), egui::Button::new(theme::icon_text(icon::DELETE, "Van de pad halen"))).clicked()
-                        && let Some(p) = here
-                    {
-                        self.samples_remove(p);
-                    }
-                });
-            }
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(340.0));
-                self.samples_pad_panel(ui);
-            });
-        });
-    }
-
     /// Twee pads wisselen (slepen).
-    fn samples_swap(&mut self, a: Pad, b: Pad) {
+    pub(super) fn samples_swap(&mut self, a: Pad, b: Pad) {
         let Some(i) = self.samples.board.at(a) else { return };
         let j = self.samples.board.at(b);
         self.samples.board.pads[i].pad = b;
@@ -1242,117 +963,46 @@ impl App {
         self.samples_silence();
         self.samples_select(Some(b));
     }
-
-    fn samples_pad_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(i) = self.samples.sel.and_then(|p| self.samples.board.at(p)) else {
-            let lines: &[(&str, &str)] = if self.samples.board.pads.is_empty() {
-                &[(icon::CUT, "Sleep over een spoor om een stuk te kiezen"), (icon::GRID, "Druk daarna op een lege pad"), (icon::LOOP, "Dubbelklik op een spoor voor een hele maat")]
-            } else {
-                &[(icon::GRID, "Klik op een pad om hem aan te passen"), (icon::CUT, "Sleep over een spoor voor een nieuw stuk"), (icon::SYNC, "Sleep een pad naar een andere plek")]
-            };
-            ui.add_space(6.0);
-            for (ic, t) in lines {
-                ui.label(theme::small_label(theme::icon_text(ic, t)));
-                ui.add_space(4.0);
-            }
-            ui.add_space(8.0);
-            if theme::button(ui, icon::ADD, "Geluidsbestand…").on_hover_text("Een eigen geluid op een vrije pad. Slepen kan ook.").clicked()
-                && let Some(files) = rfd::FileDialog::new().add_filter("Geluid", &crate::audio::decode::AUDIO_EXTENSIONS).pick_files()
-            {
-                self.samples_add_files(&files);
-            }
-            return;
-        };
-        let mut remove = false;
-        let mut linked = None;
-        {
-            let p = &mut self.samples.board.pads[i];
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                ui.painter().rect_filled(r, 3.0, theme::led(p.color));
-                ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(200.0).char_limit(40));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    remove = theme::icon_button_sized(ui, icon::DELETE, "Van de pad halen (Delete)", 28.0, false).clicked();
-                });
-            });
-            ui.add_space(8.0);
-            let modes: Vec<&str> = PadMode::ALL.iter().map(|m| m.name()).collect();
-            let cur = PadMode::ALL.iter().position(|m| *m == p.mode).unwrap_or(0);
-            if let Some(k) = theme::segmented(ui, &modes, cur, &["Eén tik speelt het hele stuk", "Klinkt zolang je vasthoudt", "Blijft herhalen tot je weer drukt; loops lopen samen gelijk"]) {
-                p.mode = PadMode::ALL[k];
-            }
-            ui.add_space(8.0);
-            theme::prop_row(ui, "Volume", |ui| {
-                theme::fit_sliders(ui);
-                let mut v = p.gain * 100.0;
-                if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix("%").fixed_decimals(0)).changed() {
-                    p.gain = v / 100.0;
-                }
-            });
-            theme::prop_row(ui, "Toonhoogte", |ui| {
-                theme::fit_sliders(ui);
-                ui.add(egui::Slider::new(&mut p.pitch, -12.0..=12.0).step_by(1.0).fixed_decimals(0)).on_hover_text("Halve tonen");
-            });
-            theme::prop_row(ui, "Achterstevoren", |ui| {
-                theme::toggle(ui, &mut p.reverse);
-            });
-            theme::prop_row(ui, "Kapt af", |ui| {
-                let text = if p.choke == 0 { "Niets".to_string() } else { format!("Groep {}", p.choke) };
-                theme::dropdown(ui, "sample_choke", &text, 130.0, |ui| {
-                    ui.selectable_value(&mut p.choke, 0, "Niets");
-                    for g in 1..=8 {
-                        ui.selectable_value(&mut p.choke, g, format!("Groep {g}"));
-                    }
-                });
-                theme::info(ui, "Pads in dezelfde groep stoppen elkaar, zoals een open en een dichte hi-hat");
-            });
-            theme::prop_row(ui, "Kleur", |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for c in [Rgb::new(255, 90, 50), Rgb::new(255, 185, 30), Rgb::new(50, 210, 120), Rgb::new(40, 200, 255), Rgb::new(90, 130, 255), Rgb::new(150, 80, 255), Rgb::new(255, 80, 160)] {
-                    if theme::swatch(ui, theme::led(c), p.color == c, 20.0).clicked() {
-                        p.color = c;
-                    }
-                }
-            });
-            let from = match &p.source {
-                Source::Song { path, .. } => path,
-                Source::File { path } => path,
-            };
-            let from = from.clone();
-            let title = self.library.tracks.iter().find(|t| t.path == from).map_or_else(|| from.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), |t| t.title.clone());
-            let open = self.samples.board.song.as_ref().is_some_and(|s| s.1 == from);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let font = FontId::proportional(12.0);
-                let t = super::library::fit(ui, &title, &font, ui.available_width() - if open { 4.0 } else { 120.0 });
-                ui.label(egui::RichText::new(t).font(font).color(theme::FAINT()));
-                if !open && matches!(self.samples.board.pads[i].source, Source::Song { .. }) && theme::pill(ui, "Liedje openen", false).clicked() {
-                    linked = Some((from, title));
-                }
-            });
-        }
-        if let Some((path, title)) = linked {
-            let keep = self.samples.sel;
-            self.samples_open_song(&path, &title);
-            self.samples_select(keep);
-        }
-        if remove && let Some(p) = self.samples.sel {
-            self.samples_remove(p);
-        }
-    }
 }
+
+/// Hoe fel een pad brandt terwijl het liedje op `t` is. Losse klappen flitsen en doven, langere stukken
+/// blijven zacht aan. Met `lead` (Meespelen) gloeit hij op in de tel voordat hij aan de beurt is.
+fn glow(p: &SamplePad, t: f64, lead: Option<f64>) -> f32 {
+    let long = p.end - p.start > 0.7;
+    let now = p.heard(t).map_or(0.0, |d| if long { 0.45 + 0.55 * (-d * 5.0).exp() } else { (-d * 6.0).exp() }) as f32;
+    let next = lead.and_then(|l| p.coming(t).filter(|c| *c < l).map(|c| (1.0 - c / l).powi(2) * 0.4)).unwrap_or(0.0) as f32;
+    now.max(next)
+}
+
+/// Bovenrij van de Launchpad: alleen dit horen en zien.
+pub(super) const TOP: [(Cats, Cat); 4] = [(lay::DRUMS, Cat::Beat), (1 << 5, Cat::Bass), (1 << 6, Cat::Melody), (1 << 7, Cat::Vocals)];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pieces_snap_to_the_beat() {
-        let g = Grid::fixed(120.0, 0.25);
-        assert_eq!(snapped(Some(&g), 1.31, 1.0), 1.25);
-        assert!((snapped(Some(&g), 1.31, 0.25) - 1.25).abs() < 1e-9);
-        assert_eq!(snapped(None, 1.31, 1.0), 1.31);
-        assert_eq!((snap_step(100.0), snap_step(20.0), snap_step(2.0)), (0.25, 1.0, 4.0));
+    fn choosing_a_kind_decides_what_you_hear() {
+        assert_eq!(mix_for(EVERYTHING, false), ([true; 4], [false; 4]));
+        assert_eq!(mix_for(EVERYTHING, true), ([true; 4], [false; 4]), "alles meespelen: het liedje blijft erbij");
+        assert_eq!(mix_for(lay::DRUMS, false), ([true, false, false, false], [false; 4]));
+        assert_eq!(mix_for(lay::DRUMS, true), ([false, true, true, true], [false; 4]));
+        // Alleen de kick: horen zonder de andere drums, meespelen met alles behalve de kick.
+        assert_eq!(mix_for(Cat::Kick.bit(), false), ([true, false, false, false], [false, true, true, true]));
+        assert_eq!(mix_for(Cat::Kick.bit(), true), ([true; 4], [true, false, false, false]));
+        assert_eq!(mix_for(Cat::Vocals.bit(), false), ([false, false, true, false], [false; 4]));
+        for (cats, cat) in TOP {
+            assert!(cat.within(cats) && Cat::ALL.into_iter().all(|c| c.within(cats) == (c.part() == cat.part())));
+        }
+    }
+
+    #[test]
+    fn a_pad_flashes_on_its_moment_and_warns_before_it() {
+        let p = SamplePad { start: 1.0, end: 1.3, times: vec![1.0, 2.0], ..SamplePad::blank() };
+        assert!(glow(&p, 2.0, None) > 0.99 && glow(&p, 2.2, None) < 0.5);
+        assert_eq!(glow(&p, 1.8, None), 0.0);
+        assert!(glow(&p, 1.8, Some(0.5)) > glow(&p, 1.6, Some(0.5)), "steeds feller");
+        assert!(glow(&p, 1.99, Some(0.5)) < 0.45, "nooit zo fel als de klap zelf");
     }
 
     #[test]

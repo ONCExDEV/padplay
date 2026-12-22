@@ -268,7 +268,7 @@ fn notes_grid(ui: &mut egui::Ui, area: Rect, e: &mut NotesEdit, pat: &mut Patter
         if let Some(n) = pat.notes.get_mut(i) {
             let old = n.key;
             if edge {
-                n.len = (to(was.at + was.len + beat(at) - from, false) - was.at).clamp(snap.max(0.06), period - was.at);
+                n.len = resized(to(was.at + was.len + beat(at) - from, false) - was.at, snap, period - was.at);
             } else {
                 n.at = to(was.at + beat(at) - from, false).clamp(0.0, period - 0.05);
                 n.key = key.unwrap_or(n.key);
@@ -317,9 +317,23 @@ pub fn board_rows(id: &str) -> Vec<(u8, String)> {
     samples::load(id).map(|b| b.pads.iter().map(|p| (samples::pad_note(p.pad), p.name.clone())).collect()).unwrap_or_default()
 }
 
+/// Nieuwe lengte van een noot bij het uitrekken: minstens één rasterstap, maar nooit voorbij het
+/// einde van de loop (`room` tellen verderop).
+fn resized(len: f64, snap: f64, room: f64) -> f64 {
+    len.max(snap.max(0.06)).min(room.max(0.05))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_near_the_end_can_still_be_resized() {
+        // Rasterstap van een tel, maar nog een kwart tel over tot het einde van de loop.
+        assert_eq!(resized(2.0, 1.0, 0.25), 0.25);
+        assert_eq!(resized(0.0, 0.25, 3.0), 0.25);
+        assert_eq!(resized(9.0, 0.25, 3.0), 3.0);
+    }
 
     #[test]
     fn every_note_has_a_row() {

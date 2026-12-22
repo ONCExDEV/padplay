@@ -15,6 +15,7 @@ pub struct Best {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Scores {
     pub best: HashMap<String, Best>,
 }
@@ -25,11 +26,11 @@ fn id(key: &str, mode: Mode, d: Difficulty) -> String {
 
 impl Scores {
     pub fn load() -> Self {
-        util::load_json(&util::data_dir().join("scores.json")).unwrap_or_default()
+        util::load_kept(&util::data_dir().join("scores.json"), "Scores").unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let _ = util::save_json(&util::data_dir().join("scores.json"), self);
+        util::save_kept(&util::data_dir().join("scores.json"), self, "Scores");
     }
 
     pub fn get(&self, key: &str, mode: Mode, d: Difficulty) -> Option<&Best> {

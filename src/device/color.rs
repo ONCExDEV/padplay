@@ -128,6 +128,48 @@ impl Rgb {
     }
 }
 
+/// Hoe kleuren naar de lampjes van een RGB-Launchpad vertaald worden. Een lampje is geen scherm:
+/// een klein beetje bijmengkleur maakt het al flets, en zwak licht valt weg in een lichte kamer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LedColor {
+    /// Precies de kleuren zoals ze gemaakt zijn.
+    Exact,
+    #[default]
+    Vivid,
+    Max,
+}
+
+impl LedColor {
+    pub const ALL: [LedColor; 3] = [LedColor::Exact, LedColor::Vivid, LedColor::Max];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LedColor::Exact => "Precies",
+            LedColor::Vivid => "Fel",
+            LedColor::Max => "Extra fel",
+        }
+    }
+
+    /// Zwak licht omhoog en de kleur zuiverder. Zwart, wit en volle kleuren blijven wat ze zijn, en
+    /// feller blijft altijd feller dan zwakker.
+    pub fn apply(self, c: Rgb) -> Rgb {
+        let (lift, purity) = match self {
+            LedColor::Exact => return c,
+            LedColor::Vivid => (0.7, 1.5),
+            LedColor::Max => (0.5, 1.9),
+        };
+        let max = f32::from(c.max_channel());
+        if max <= 0.0 {
+            return c;
+        }
+        let v = max / 255.0;
+        // De laatste restjes van een uitdovend licht mogen niet blijven hangen.
+        let v = v.powf(lift).min(v * 6.0);
+        let ch = |x: u8| (f32::from(x) / max).powf(purity) * v;
+        Rgb::from_f32(ch(c.r), ch(c.g), ch(c.b))
+    }
+}
+
 /// Een fijne, goed onderscheidbare reeks kleuren voor secties en groepen.
 pub const SECTION_PALETTE: [Rgb; 10] = [
     Rgb::new(0, 200, 255),   // cyaan
@@ -178,6 +220,24 @@ mod tests {
         // blauw moet toch iets laten branden
         let (r, g) = Rgb::BLUE.to_red_green();
         assert!(r + g > 0);
+    }
+
+    #[test]
+    fn vivid_leds_are_brighter_and_purer_but_keep_their_order() {
+        for mode in LedColor::ALL {
+            for c in [Rgb::BLACK, Rgb::WHITE, Rgb::RED, Rgb::GREEN, Rgb::BLUE] {
+                assert_eq!(mode.apply(c), c);
+            }
+            // Van uit naar vol: nooit een stap terug, ook niet na het afronden.
+            let ramp: Vec<u8> = (0..=255).map(|v| mode.apply(Rgb::new(v, 0, 0)).r).collect();
+            assert!(ramp.windows(2).all(|w| w[0] <= w[1]));
+        }
+        let dim = Rgb::new(36, 0, 0);
+        let (exact, vivid, max) = (LedColor::Exact.apply(dim).r, LedColor::Vivid.apply(dim).r, LedColor::Max.apply(dim).r);
+        assert!(exact < vivid && vivid < max, "{exact} {vivid} {max}");
+        // Lichtroze wordt echt roze: de sterkste kleur blijft, de bijmenging zakt.
+        let pink = LedColor::Vivid.apply(Rgb::new(255, 110, 200));
+        assert!(pink.r == 255 && pink.g < 80 && pink.b < 200 && pink.b > pink.g);
     }
 
     #[test]

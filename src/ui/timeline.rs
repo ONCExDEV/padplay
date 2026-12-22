@@ -116,8 +116,8 @@ fn trim(c: &mut Clip, grip: Grip, beat: f64) {
             c.offset += by;
         }
         Grip::Right => c.len = (beat - c.start).max(MIN),
-        Grip::FadeIn => c.fade_in = (beat - c.start).clamp(0.0, c.len - c.fade_out),
-        Grip::FadeOut => c.fade_out = (c.end() - beat).clamp(0.0, c.len - c.fade_in),
+        Grip::FadeIn => c.fade_in = (beat - c.start).clamp(0.0, (c.len - c.fade_out).max(0.0)),
+        Grip::FadeOut => c.fade_out = (c.end() - beat).clamp(0.0, (c.len - c.fade_in).max(0.0)),
         Grip::Body => {}
     }
     c.fade_in = c.fade_in.min(c.len);
@@ -968,6 +968,21 @@ fn fit_text(p: &egui::Painter, text: &str, font: &FontId, w: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fades_can_be_dragged_after_a_clip_was_cut_short() {
+        use crate::mix::{Pattern, Session};
+        let clip = |start: f64, len: f64| Clip::new("x", start, len, Content::Notes(Pattern { period: 4.0, ..Default::default() }));
+        let mut s = Session::fresh("t");
+        let mut long = clip(0.0, 16.0);
+        long.fade_in = 8.0;
+        let id = s.place(0, long);
+        // Er komt een clip overheen: van de lange blijven twee tellen over.
+        s.place(0, clip(2.0, 14.0));
+        let c = s.find_mut(id).unwrap();
+        trim(c, Grip::FadeOut, 1.0);
+        assert!(c.fade_in >= 0.0 && c.fade_out >= 0.0 && c.fade_in + c.fade_out <= c.len + 1e-9);
+    }
 
     fn clip(start: f64, len: f64) -> Clip {
         Clip::new("x", start, len, Content::Notes(Pattern { period: 4.0, ..Default::default() }))

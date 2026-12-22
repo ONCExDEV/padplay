@@ -1,13 +1,17 @@
 //! Samples: stukjes uit liedjes op de pads. Een bord is een set van hooguit 64 pads; het bewaart
 //! alleen waar elk stukje vandaan komt, het geluid zelf wordt er bij het openen uit geknipt.
 
-use crate::analysis::Analysis;
-use crate::analysis::stems::{DrumHit, DrumKind, best_hits};
+pub mod lay;
+pub mod rhythm;
+
+pub use lay::Cat;
+
+use crate::analysis::stems::DrumHit;
 use crate::audio::SongBuffer;
 use crate::audio::warp::{self, ClipRender, WarpPiece};
 use crate::device::{Pad, Rgb};
-use crate::mix::{Grid, Source, SourceCache, new_id, now_secs};
-use crate::song::parts::{Info, Part, WAVE_RATE};
+use crate::mix::{Source, SourceCache, new_id, now_secs};
+use crate::song::parts::{Part, WAVE_RATE};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -55,6 +59,51 @@ pub struct SamplePad {
     pub choke: u8,
     #[serde(default)]
     pub reverse: bool,
+    /// Soort klank: bepaalt de rij en de kleur, en waar je hem terugvindt.
+    #[serde(default)]
+    pub cat: Option<Cat>,
+    /// Elk moment (seconden) waarop deze klank in het liedje klinkt. Leeg = alleen waar hij vandaan komt.
+    #[serde(default)]
+    pub times: Vec<f64>,
+}
+
+impl SamplePad {
+    /// Een pad zonder iets bijzonders, om vanuit te beginnen.
+    pub fn blank() -> Self {
+        Self {
+            pad: Pad::grid(0, 0),
+            name: String::new(),
+            color: Rgb::new(90, 130, 255),
+            source: Source::File { path: PathBuf::new() },
+            start: 0.0,
+            end: 1.0,
+            gain: 1.0,
+            pitch: 0.0,
+            mode: PadMode::Once,
+            choke: 0,
+            reverse: false,
+            cat: None,
+            times: Vec::new(),
+        }
+    }
+
+    /// De momenten waarop deze klank in het liedje klinkt.
+    pub fn moments(&self) -> &[f64] {
+        if self.times.is_empty() { std::slice::from_ref(&self.start) } else { &self.times }
+    }
+
+    /// Klinkt deze klank op songtijd `t`? Zo ja: hoeveel seconden al.
+    pub fn heard(&self, t: f64) -> Option<f64> {
+        let m = self.moments();
+        let i = m.partition_point(|x| *x <= t).checked_sub(1)?;
+        Some(t - m[i]).filter(|d| *d < self.end - self.start)
+    }
+
+    /// Over hoeveel seconden deze klank weer komt.
+    pub fn coming(&self, t: f64) -> Option<f64> {
+        let m = self.moments();
+        m.get(m.partition_point(|x| *x <= t)).map(|x| x - t)
+    }
 }
 
 fn one() -> f32 {
@@ -99,6 +148,12 @@ impl Board {
         self.pads.retain(|x| x.pad != p.pad);
         self.pads.push(p);
         self.pads.len() - 1
+    }
+
+    /// Nieuwe pads neerleggen in een vlak; wat daar stond gaat weg, de rest blijft.
+    pub fn lay(&mut self, area: lay::Area, pads: Vec<SamplePad>) {
+        self.pads.retain(|p| !area.has(p.pad));
+        self.pads.extend(pads);
     }
 
     /// Eerste vrije pad, linksonder beginnend.
@@ -149,51 +204,6 @@ pub fn part_color(p: Part) -> Rgb {
         Part::Vocals => Rgb::new(40, 200, 255),
         Part::Rest => Rgb::new(50, 210, 120),
     }
-}
-
-/// Een bord vol uit een gesplitst liedje: linksonder losse drums, rechtsonder drumloops en baslijnen,
-/// linksboven zanglijnen en rechtsboven stukjes melodie. Alles valt op de maat.
-pub fn auto_pads(key: &str, path: &std::path::Path, info: &Info, analysis: &Analysis) -> Vec<SamplePad> {
-    let mut pads = Vec::new();
-    let pad = |x: usize, y: usize, name: String, part: Part, (start, end): (f64, f64), mode: PadMode, choke: u8| SamplePad {
-        pad: from_bottom(x as u8, y as u8),
-        name,
-        color: part_color(part),
-        source: Source::song(key, path, &[part]),
-        start: start.max(0.0),
-        end,
-        gain: 1.0,
-        pitch: 0.0,
-        mode,
-        choke,
-        reverse: false,
-    };
-    // Losse drums: per soort een rij, de mooiste eerst.
-    for (y, kind) in [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat, DrumKind::Perc].into_iter().enumerate() {
-        for (x, h) in best_hits(&info.hits, kind, 4).into_iter().enumerate() {
-            let range = hit_range(&info.hits, &h, info.duration);
-            let mut p = pad(x, y, format!("{} {}", if kind == DrumKind::Perc { "Perc" } else { kind.name() }, x + 1), Part::Drums, range, PadMode::Once, u8::from(kind == DrumKind::HiHat));
-            p.color = crate::song::kit::kind_color(kind);
-            pads.push(p);
-        }
-    }
-    let Some(grid) = Grid::of(analysis) else { return pads };
-    let wave = |p: Part| info.waves.get(Part::ALL.iter().position(|x| *x == p).unwrap_or(0)).map_or(&[][..], |v| &v[..]);
-    let bars = ((grid.beat(info.duration) / 4.0).floor().max(0.0)) as usize;
-    let time = |b: usize| grid.time(b as f64 * 4.0);
-    for (part, y, len, name) in [(Part::Drums, 0, 1, "Beat"), (Part::Drums, 1, 2, "Beat"), (Part::Bass, 2, 1, "Bas"), (Part::Bass, 3, 2, "Bas")] {
-        for (x, b) in best_bars(wave(part), bars, len, 4, &time).into_iter().enumerate() {
-            pads.push(pad(4 + x, y, format!("{name} {}", (len - 1) * 4 + x + 1), part, (time(b), time(b + len)), PadMode::Loop, if part == Part::Drums { 2 } else { 3 }));
-        }
-    }
-    // Zang: hele zinnen, van stilte tot stilte.
-    for (i, range) in phrases(wave(Part::Vocals), 16).into_iter().enumerate() {
-        pads.push(pad(i % 4, 4 + i / 4, format!("Zang {}", i + 1), Part::Vocals, range, PadMode::Hold, 4));
-    }
-    for (i, b) in best_bars(wave(Part::Rest), bars, 1, 16, &time).into_iter().enumerate() {
-        pads.push(pad(4 + i % 4, 4 + i / 4, format!("Mel {}", i + 1), Part::Rest, (time(b), time(b + 1)), PadMode::Hold, 5));
-    }
-    pads
 }
 
 /// De `n` sterkste hele maten die onderling verschillend klinken, op volgorde.
@@ -286,12 +296,23 @@ pub fn save(b: &Board) -> anyhow::Result<()> {
 }
 
 pub fn load(id: &str) -> Option<Board> {
-    let mut b: Board = util::load_json(&file(id))?;
+    let mut b: Board = util::load_kept(&file(id), "Samples")?;
     b.id = id.to_string();
     b.pads.retain(|p| p.pad.is_grid() && p.start.is_finite() && p.end.is_finite() && p.start >= 0.0 && p.end > p.start && p.gain.is_finite() && p.pitch.is_finite());
     for p in &mut b.pads {
         p.gain = p.gain.clamp(0.0, 2.0);
         p.pitch = p.pitch.clamp(-24.0, 24.0);
+        // Borden van vroeger: de kleur van de soort zoals die nu overal is.
+        if p.cat.is_none()
+            && let Some(c) = Cat::of(p)
+        {
+            p.cat = Some(c);
+            if c.kind().is_some_and(|k| p.color == crate::song::kit::kind_color(k)) {
+                p.color = c.color();
+            }
+        }
+        p.times.retain(|t| t.is_finite());
+        p.times.sort_by(f64::total_cmp);
     }
     Some(b)
 }
@@ -352,19 +373,15 @@ mod tests {
     }
 
     #[test]
-    fn a_split_song_fills_the_board() {
-        let kinds = [DrumKind::Kick, DrumKind::HiHat, DrumKind::Snare, DrumKind::HiHat];
-        let hits: Vec<DrumHit> = (0..120).map(|i| DrumHit { time: 1.0 + i as f64 * 0.25, kind: kinds[i % 4], strength: 0.8, centroid: 0.0 }).collect();
-        let loud: Vec<f32> = (0..(40.0 * WAVE_RATE) as usize).map(|i| if (i / 37) % 2 == 1 { 0.7 } else { 0.0 }).collect();
-        let info = Info { duration: 40.0, hits, waves: vec![loud; 4], ..Default::default() };
-        let a = Analysis { beats: (0..80).map(|i| i as f64 * 0.5).collect(), bpm: 120.0, duration: 40.0, ..Default::default() };
-        let pads = auto_pads("k", std::path::Path::new("a.mp3"), &info, &a);
-        let places: std::collections::HashSet<Pad> = pads.iter().map(|p| p.pad).collect();
-        assert_eq!(places.len(), pads.len(), "elke pad één keer");
-        assert!(pads.len() >= 50, "{}", pads.len());
-        assert!(pads.iter().all(|p| p.end > p.start && p.start >= 0.0 && p.end <= 40.1));
-        let beat = pads.iter().find(|p| p.pad == from_bottom(4, 0)).unwrap();
-        assert!((beat.end - beat.start - 2.0).abs() < 0.02 && beat.mode == PadMode::Loop, "een maat van 120 BPM");
+    fn a_pad_knows_when_it_sounds_in_the_song() {
+        let p = SamplePad { start: 2.0, end: 2.5, times: vec![2.0, 4.0, 8.0], ..SamplePad::blank() };
+        assert_eq!(p.heard(1.9), None);
+        assert!((p.heard(4.2).unwrap() - 0.2).abs() < 1e-9);
+        assert_eq!(p.heard(4.6), None);
+        assert!((p.coming(4.0 + 1e-6).unwrap() - 4.0).abs() < 1e-3);
+        assert_eq!(p.coming(9.0), None);
+        let own = SamplePad { times: Vec::new(), ..p };
+        assert!(own.heard(2.1).is_some() && own.heard(4.1).is_none(), "zonder lijst telt zijn eigen plek");
     }
 
     #[test]
@@ -375,19 +392,7 @@ mod tests {
         let tone: Vec<f32> = (0..rate * 2).flat_map(|i| [(i as f32 * 0.06).sin() * 0.5 * (i as f32 / 88_200.0); 2]).collect();
         crate::audio::engine::write_wav(&f, rate as u32, &tone).unwrap();
         let cache = SourceCache::default();
-        let base = SamplePad {
-            pad: Pad::grid(0, 0),
-            name: "a".into(),
-            color: Rgb::WHITE,
-            source: Source::File { path: f },
-            start: 0.5,
-            end: 1.5,
-            gain: 1.0,
-            pitch: 0.0,
-            mode: PadMode::Once,
-            choke: 0,
-            reverse: false,
-        };
+        let base = SamplePad { source: Source::File { path: f }, start: 0.5, end: 1.5, ..SamplePad::blank() };
         let loud = |b: &[f32], at: usize| b[at * 2..(at + 2000) * 2].iter().fold(0.0f32, |m, x| m.max(x.abs()));
         let a = render_pad(&base, &cache, rate as u32).unwrap();
         assert_eq!(a.len() / 2, rate as usize);

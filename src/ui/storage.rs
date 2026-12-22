@@ -160,7 +160,7 @@ impl App {
                                 remove = Some((s.key.clone(), !s.used.is_empty()));
                             }
                             if theme::icon_button_sized(ui, icon::FOLDER, "Map openen met drums, bas, zang en rest", 28.0, false).clicked() {
-                                let _ = std::process::Command::new("explorer").arg(parts::dir(&s.key)).spawn();
+                                super::dialog::show_folder(&parts::dir(&s.key));
                             }
                         });
                     }
@@ -208,7 +208,7 @@ impl App {
             });
             row(ui, "Map op je computer", &dir.to_string_lossy(), |ui| {
                 if theme::button(ui, icon::FOLDER, "Openen").clicked() {
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    super::dialog::show_folder(&dir);
                 }
             });
             row(ui, "Liedjes in de bibliotheek", "Je muziek blijft in je eigen map; PadPlay maakt geen kopie", |ui| {
