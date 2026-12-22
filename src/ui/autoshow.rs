@@ -107,6 +107,7 @@ impl App {
     fn autoshow_make(&mut self) {
         let Some(song) = self.game.song.as_mut() else { return };
         song.map.unfocus_press();
+        song.map.take_back_drums();
         if self.autoshow.base.as_ref().is_none_or(|b| b.0 != song.key) {
             self.autoshow.base = Some((song.key.clone(), song.map.clone()));
         }

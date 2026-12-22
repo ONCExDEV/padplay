@@ -462,6 +462,9 @@ impl App {
         }
         self.follow_cover();
         self.take_update(now);
+        if let Some(t) = self.editor.take.as_ref().map(|rv| rv.cursor) {
+            self.show_set(t);
+        }
         let Some(rv) = &self.editor.take else { return };
         let blank = rv.blank;
         let hands = rv.take.hands();
@@ -720,7 +723,7 @@ impl App {
             && let Some(s) = &self.game.song
             && let Some(kit) = &s.map.kit
         {
-            for kp in &kit.pads {
+            for (_, kp) in kit.shown_pads() {
                 frame.set(kp.pad, kp.color.scale(0.25));
                 dev_extra.push((kp.pad, kp.color.scale(0.25)));
             }

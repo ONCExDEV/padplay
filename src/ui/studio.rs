@@ -219,6 +219,14 @@ impl App {
         }
     }
 
+    /// De pads die je in deze opname al gedrukt hebt, op deze pagina (met de drums van nu).
+    fn pressed_pads(&self, page: u8) -> Vec<Pad> {
+        let Some(rec) = &self.editor.rec else { return Vec::new() };
+        let kit = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref());
+        let drums = kit.into_iter().flat_map(|k| k.shown_pads()).filter(|(k, _)| self.editor.rec_drums.iter().any(|h| h.1 == *k)).map(|(_, p)| p.pad);
+        rec.presses.iter().filter(|p| p.1 == page).map(|p| p.2).chain(drums).collect()
+    }
+
     /// Songtijd van de opname (negatief tijdens het aftellen).
     fn rec_time(&self, now: f64) -> Option<f64> {
         let r = self.editor.rec.as_ref()?;
@@ -602,7 +610,7 @@ impl App {
                         self.cfg.rec_start_on_pad = !self.cfg.rec_start_on_pad;
                     }
                     ui.add_space(8.0);
-                    // Kleur van nieuwe pads in de indeling; tijdens het opnemen blijft alles donker.
+                    // Kleur van nieuwe pads in de indeling; tijdens het opnemen zijn gedrukte pads wit.
                     theme::room_for(ui, 350.0);
                     ui.label(theme::overline("Nieuwe pads"));
                     let st = &mut self.cfg.rec_style;
@@ -658,13 +666,16 @@ impl App {
         }
         ui.add_space(12.0);
         // ---- Raster ----
+        // Je drums horen bij waar je in het liedje bent.
+        let at = self.rec_time(now).or_else(|| self.game.song.as_ref().map(|s| self.recording_start(&s.analysis)));
+        self.show_set(at.unwrap_or(0.0));
         let Some(s) = &self.game.song else { return };
         let page = self.editor.rec_page;
         let mut frame = Frame::default();
         let under = self.editor.rec.as_ref().and_then(|r| r.over.as_ref());
         let hand = under.is_some();
-        // Opnemen doe je op een donkere Launchpad: geen indeling, geen lichten, ook niet bij je drukken.
-        // Alleen bij "Andere hand" zie je waar je eerste hand speelt; daar speel je immers overheen.
+        // Opnemen doe je op een donkere Launchpad: geen indeling en geen lichteffecten. Alleen de pads
+        // die je al gedrukt hebt zijn wit. Bij "Andere hand" zie je ook waar je eerste hand speelt; daar speel je immers overheen.
         let mut dev_extra: Vec<(Pad, Rgb)> = Vec::new();
         if let Some(under) = under {
             for p in under.presses.iter().filter(|p| p.1 == page) {
@@ -673,7 +684,7 @@ impl App {
                 frame.set(p.2, c.scale(0.2));
             }
             // Je drums liggen er ook: die speel je met deze hand.
-            for kp in s.map.kit.iter().filter(|_| !blank).flat_map(|k| &k.pads) {
+            for (_, kp) in s.map.kit.iter().filter(|_| !blank).flat_map(|k| k.shown_pads()) {
                 frame.set(kp.pad, kp.color.scale(0.25));
                 dev_extra.push((kp.pad, kp.color.scale(0.25)));
             }
@@ -687,8 +698,12 @@ impl App {
             }
             self.editor.fx_engine.render(&mut frame, now, None);
         }
-        // De namen van je drums staan alleen op het scherm; de Launchpad blijft donker.
-        let names: Vec<(Pad, String)> = s.map.kit.iter().filter(|_| !blank).flat_map(|k| &k.pads).map(|p| (p.pad, p.name.clone())).collect();
+        for pad in self.pressed_pads(page) {
+            frame.set(pad, REC_LIGHT);
+            dev_extra.push((pad, REC_LIGHT));
+        }
+        // De namen van je drums staan alleen op het scherm.
+        let names: Vec<(Pad, String)> = s.map.kit.iter().filter(|_| !blank).flat_map(|k| k.shown_pads()).map(|(_, p)| (p.pad, p.name.clone())).collect();
         let name = |p: Pad| names.iter().find(|n| n.0 == p).map(|n| n.1.clone());
         let opts = PadOptions { pad_name: Some(&name), ..Default::default() };
         let t = self.rec_time(now);
@@ -717,7 +732,7 @@ impl App {
         let started = self.editor.rec.as_ref().is_some_and(|r| r.started);
         let section_name = t.and_then(|tt| s.analysis.section_at_bar(s.analysis.bar_at(tt.max(0.0)))).and_then(|i| s.analysis.sections.get(i)).map(|x| x.name.clone()).unwrap_or_default();
         let beat = s.analysis.beat_period();
-        self.studio_frame = Some(if hand { self.studio_device(&frame, page, false, &dev_extra, now) } else { Frame::default() });
+        self.studio_frame = Some(if hand { self.studio_device(&frame, page, false, &dev_extra, now) } else { frame.clone() });
         ui.horizontal_top(|ui| {
             let r = pad_view::launchpad(ui, &frame, grid, &mut self.editor.rec_pad_state, &opts);
             if self.editor.rec.is_some() {

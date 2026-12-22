@@ -178,7 +178,15 @@ pub fn get_cover(st: &State, a: &Args) -> anyhow::Result<Out> {
             o,
             "Drums ({:?}): {}",
             k.zone,
-            k.pads.iter().enumerate().map(|(i, p)| format!("{} {} ({} hits)", pad_text(p.pad), p.name, k.hits.iter().filter(|h| h.pad == i).count())).collect::<Vec<_>>().join(", ")
+            k.pads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let set = k.sets.get(p.set).map_or(String::new(), |s| format!(", {} from {:.2} s to {:.2} s", s.name, s.from, s.to));
+                    format!("{} {} ({} hits{set})", pad_text(p.pad), p.name, k.hits.iter().filter(|h| h.pad == i).count())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let loose = m.unplaced_count();

@@ -29,7 +29,7 @@ use crate::lights::{self, LightEngine};
 use crate::lights::{LightFx, Shape};
 #[cfg(test)]
 use crate::song::Track;
-use crate::song::kit::{Kit, KitSource};
+use crate::song::kit::{Kit, KitSource, Shown};
 use crate::song::{Difficulty, SongMap};
 use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
@@ -855,6 +855,7 @@ impl Game {
     // ---------- invoer ----------
 
     pub fn handle(&mut self, ev: PadEvent, now: f64) {
+        self.show_drums(now);
         let idx = ev.pad.index();
         if idx < 100 {
             self.held[idx] = ev.pressed;
@@ -1220,7 +1221,7 @@ impl Game {
     fn effect_for_kit(&mut self, k: usize, now: f64, vel: f32) {
         let Some(kp) = self.kit().and_then(|kit| kit.pads.get(k)).cloned() else { return };
         if self.lights.settings.press_effects || self.stage {
-            self.lights.trigger_layers(&kp.lights, kp.pad, now, 0.5 + 0.5 * vel);
+            self.lights.start_drum(&kp.lights, kp.pad, now, 0.5 + 0.5 * vel, kp.order);
         }
         self.flash(kp.pad, kp.color.lerp(Rgb::WHITE, 0.6), now, 0.15);
     }
@@ -1800,12 +1801,21 @@ impl Game {
         }
     }
 
+    /// De drumset van dit moment onder je vingers leggen.
+    pub fn show_drums(&mut self, now: f64) {
+        let t = self.song_time(now);
+        if let Some(kit) = self.song.as_mut().and_then(|s| s.map.kit.as_mut()) {
+            kit.shown = Shown(kit.set_ahead(t));
+        }
+    }
+
     /// Drumklappen: automatisch meespelen (demo / "computer speelt drums") of als gemist tellen.
     fn update_kit(&mut self, now: f64) {
         // Op het Podium is het laatste stukje al "klaar" bij de druk: de drums spelen het nog uit.
         if !self.running && !self.autoplay && !self.finished && !(self.stage && self.last_slice.is_some()) {
             return;
         }
+        self.show_drums(now);
         let t = self.song_time(now);
         let until = self.played_until;
         let Some(kit) = self.song.as_ref().and_then(|s| s.map.kit.as_ref()) else { return };
@@ -2137,7 +2147,7 @@ impl Game {
     /// Drumzone: pads zwak in hun kleur, komende klappen steeds feller.
     fn draw_kit(&self, f: &mut Frame, now: f64, dim: f32, guide: bool) {
         let Some(kit) = self.kit() else { return };
-        for p in &kit.pads {
+        for (_, p) in kit.shown_pads() {
             f.set(p.pad, p.color.scale(dim));
         }
         if !guide {
@@ -3442,6 +3452,55 @@ mod tests {
             }
             let before = g.kit_judged.iter().filter(|j| **j).count();
             assert!(before >= want, "{before} van {want}");
+            now += 2.0;
+        }
+    }
+
+    /// Op dezelfde pad ligt verderop in het liedje een andere drum; opnieuw beginnen legt de eerste terug.
+    #[test]
+    fn the_stage_switches_drum_sets_along_with_the_song() {
+        use crate::song::kit::DrumSet;
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let (drum, turn) = {
+            let s = g.song.as_mut().unwrap();
+            let (pad, turn, end) = (s.map.drum_spots(1)[0], s.map.slices[2].start, s.analysis.duration);
+            let set = |name: &str, from, to| DrumSet { name: name.into(), from, to };
+            let hit = |time, pad| KitHit { time, pad, strength: 0.8, raw: Some(0.0) };
+            s.map.kit = Some(Kit {
+                zone: Zone::Free,
+                pads: vec![KitPad { pad, span: Some((0.0, turn)), ..Default::default() }, KitPad { pad, span: Some((turn, end)), set: 1, ..Default::default() }],
+                hits: vec![hit(s.map.slices[1].start + 0.1, 0), hit(turn + 0.3, 1)],
+                sets: vec![set("Drumset 1", 0.0, turn), set("Drumset 2", turn, end)],
+                ..Default::default()
+            });
+            s.map.make_room(pad, None);
+            (pad, turn)
+        };
+        g.set_stage(true);
+        let mut now = 5.0;
+        for round in 1..=2 {
+            g.start(now);
+            let mut struck = [false; 2];
+            for i in 0..=3 {
+                let pad = next_pad(&g);
+                press(&mut g, pad, now);
+                let end = now + g.song.as_ref().map(|s| s.map.slices[i].duration()).unwrap();
+                while now < end - 0.004 {
+                    g.update(now);
+                    let t = g.song_time(now);
+                    let k = g.song.as_ref().unwrap().map.kit_pad_at(drum).unwrap();
+                    assert!(k == usize::from(t >= turn) || (t - turn).abs() < 0.13, "ronde {round}: drum {k} op {t}");
+                    let due = g.kit().unwrap().hits[k].time;
+                    if !struck[k] && t >= due {
+                        press(&mut g, drum, now);
+                        struck[k] = true;
+                    }
+                    now += 0.008;
+                }
+                now = end;
+                g.update(now);
+            }
+            assert_eq!((struck, g.drum_stats), ([true; 2], (2, 0)), "ronde {round}");
             now += 2.0;
         }
     }

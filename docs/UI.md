@@ -72,12 +72,16 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - **Welke slag bij welke pad** (`Kit::arrange`): elke klap van het liedje hoort bij de pad van die soort die er het meest op lijkt (`KitPad::tone`). Eén kick speelt alle kicks; twee keer dezelfde klank gaat om en om.
 - **Tijdlijn**: per drum een balk van–tot (`KitPad::span`, op hele maten, dubbelklik = hele liedje) en de rijen met slagen. Buiten de balk speelt het liedje die drum zelf; slagen die daar staan wachten in `Kit::parked`.
 - Speel je een opname in één keer door en drum je meer dan twee maten niet aan het begin of het eind, dan wordt de balk vanzelf zo kort (`Kit::fit_spans`). Alle pads van één soort gaan dan samen.
+- **Nieuwe drumset**: vanaf dat punt in het liedje andere drums, ook op dezelfde pads (`Kit::sets`, `KitPad::set`). Begint waar je klikte, of na je laatste drums. De strook onder de golfvorm toont de sets: klik = die set, sleep de grens = eerder of later wisselen. Welke set onder je vingers ligt (`Kit::shown`) volgt de plek in het liedje, ook op het Podium en bij Opnemen; is een set uitgespeeld, dan ligt de volgende al klaar.
+- Wat al in je klank zit (een klap over je kick heen), gaat ook uit het liedje (`kit::taken`).
+- Bij **Licht** staan de drums tussen de andere pads, met naam, klank en eigen licht. Ze zijn dan tijdelijk een groep (`SongMap::lend_drums` tot `take_back_drums`), zodat alles er ook op werkt. Meer drumsets: kies onder de Launchpad welke je ziet.
 - Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
 - Een gekozen deel herhaalt. Bij de overgang worden de slagen van die ronde bewaard; alleen de drums die je in die ronde speelde, worden vervangen.
 - **Deel van het liedje** (`SongMap::part`): keuze rechtsboven in de Studio, geldt ook op het Podium en in een video.
 - De drums die je niet speelt, worden op de achtergrond bij het liedje gemengd (`App::rest_tick`).
 
 ## Andere hand opnemen (Studio › Opnemen)
+- Tijdens het opnemen (ook bij **Drums opnemen**) zijn er geen lichteffecten. Pads die je al gedrukt hebt zijn wit, op het scherm en op de Launchpad; haal je een druk weg, dan gaat hij weer uit.
 - **Start bij eerste pad**: het liedje wacht, de pads van de eerste hand op dat moment knipperen, en je eerste druk start het. Klik op de golfvorm = ergens anders beginnen (`Recording::wait_at`).
 - Drumpads die je erbij speelt, staan na het stoppen in de cover. Hun namen staan op het scherm; bij de andere hand lichten ze ook zacht op.
 - Knop **Andere hand opnemen**: bij een bestaande cover, en bij het nakijken van een opname. Het liedje begint opnieuw; de pads van de eerste hand lichten op en de pagina's wisselen vanzelf mee.

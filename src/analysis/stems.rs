@@ -353,14 +353,14 @@ pub fn detect_hits(drums: &[f32], rate: u32) -> Vec<DrumHit> {
 /// geluid weg waar die soort klinkt (een kick laag, een hi-hat hoog). Speelt er verder niets, dan is
 /// het stil; zo blijven er geen restjes over.
 pub fn without_kinds(drums: &[f32], hits: &[DrumHit], mine: &[DrumKind], rate: u32) -> Vec<f32> {
-    without(drums, hits, |h| mine.contains(&h.kind), rate)
+    without(drums, hits, &hits.iter().map(|h| mine.contains(&h.kind)).collect::<Vec<_>>(), rate)
 }
 
-/// Het drumspoor zonder de klappen waarvoor `mine` waar is.
-pub fn without(drums: &[f32], hits: &[DrumHit], mine: impl Fn(&DrumHit) -> bool, rate: u32) -> Vec<f32> {
+/// Het drumspoor zonder de klappen waarvoor `mine` (zelfde volgorde als `hits`) waar is.
+pub fn without(drums: &[f32], hits: &[DrumHit], mine: &[bool], rate: u32) -> Vec<f32> {
     let frames = drums.len() / 2;
-    let others: Vec<f64> = hits.iter().filter(|h| !mine(h)).map(|h| h.time).collect();
-    let gone: Vec<(f64, DrumKind)> = hits.iter().filter(|h| mine(h)).map(|h| (h.time, h.kind)).collect();
+    let others: Vec<f64> = hits.iter().zip(mine).filter(|(_, m)| !**m).map(|(h, _)| h.time).collect();
+    let gone: Vec<(f64, DrumKind)> = hits.iter().zip(mine).filter(|(_, m)| **m).map(|(h, _)| (h.time, h.kind)).collect();
     if others.is_empty() || frames == 0 {
         return vec![0.0; drums.len()];
     }
@@ -489,7 +489,7 @@ mod tests {
         }
         let hit = |time| DrumHit { time, kind: DrumKind::Kick, strength: 1.0, centroid: 100.0 };
         // Alleen de kick in de eerste helft speel je zelf.
-        let out = without(&drums, &[hit(1.0), hit(3.0)], |h| h.time < 2.0, rate as u32);
+        let out = without(&drums, &[hit(1.0), hit(3.0)], &[true, false], rate as u32);
         let loud = |b: &[f32], at: usize| b[at * rate * 2..(at * rate + 800) * 2].iter().map(|v| v * v).sum::<f32>();
         assert!(loud(&out, 1) < loud(&drums, 1) * 0.05);
         // Op de afronding van de berekening na gelijk.

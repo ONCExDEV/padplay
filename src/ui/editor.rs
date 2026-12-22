@@ -13,6 +13,7 @@ use crate::lights::edge;
 use crate::lights::fx::{Direction, Instance, LightFx, Palette, Shape, ShapeGroup};
 use crate::lights::presets::{self, Category, UserPreset};
 use crate::lights::{self, LayerOrder, LightEngine};
+use crate::song::kit::Shown;
 use crate::song::{Difficulty, SongMap, map};
 use crate::util::{Rng, fmt_time};
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -2001,22 +2002,35 @@ impl App {
     /// Is er één druk gekozen, dan bewerkt alles hierna alleen het licht van die druk (tot
     /// `unfocus_press`). Past de druk niet meer bij de gekozen pad, dan geldt weer elke druk.
     pub(super) fn focus_press(&mut self) {
+        // Bij Licht horen de drums gewoon bij de pads.
+        if self.editor.sub == StudioTab::Light
+            && let Some(s) = self.game.song.as_mut().filter(|s| !s.map.drums_lent())
+        {
+            s.map.lend_drums(self.editor.page);
+        }
         let Some(i) = self.editor.press else {
-            self.unfocus_press();
+            self.unfocus_only();
             return;
         };
         let groups = self.selected_groups();
         let ok = self.editor.sub == StudioTab::Light && matches!(groups.as_slice(), [g] if self.editor.sel_pads.len() == 1 && self.game.song.as_mut().is_some_and(|s| s.map.focus_press(i, *g)));
         if !ok {
-            self.unfocus_press();
+            self.unfocus_only();
             self.editor.press = None;
         }
     }
 
-    pub(super) fn unfocus_press(&mut self) {
+    fn unfocus_only(&mut self) {
         if let Some(s) = self.game.song.as_mut() {
             s.map.unfocus_press();
         }
+    }
+
+    /// De cover weer zoals hij bewaard wordt. Geeft of er iets anders stond.
+    pub(super) fn unfocus_press(&mut self) -> bool {
+        let Some(s) = self.game.song.as_mut() else { return false };
+        let focused = s.map.unfocus_press().is_some();
+        s.map.take_back_drums().is_some() || focused
     }
 
     /// Het licht van druk `i` van de gekozen pad gaan bewerken (None = elke druk), en hem laten
@@ -2039,12 +2053,16 @@ impl App {
     pub(super) fn save_map(&mut self) {
         if let Some(s) = &mut self.game.song {
             let focus = s.map.unfocus_press();
+            let lent = s.map.take_back_drums();
             s.map.edited = true;
             // Een knop die weer een stukje kreeg: zijn bewaarde lichten terug.
             s.map.restore_kept_lights();
             // Gebruikte tekeningen gaan met de cover mee.
             s.map.keep_drawings(&self.cfg.drawings);
             map::save(&s.key, &s.map);
+            if let Some(page) = lent {
+                s.map.lend_drums(page);
+            }
             if let Some((i, g)) = focus {
                 s.map.focus_press(i, g);
             }
@@ -2168,6 +2186,14 @@ impl App {
             self.editor.sel_pads = vec![pad];
         }
         let Some(g) = s.map.group_at(self.editor.page, pad) else { return };
+        // Een drum: zijn eigen klank en licht.
+        if let Some(k) = s.map.lent_drum(g) {
+            let grp = &s.map.groups[g];
+            self.editor.fx_engine.start_drum(&grp.lights, pad, now, 1.0, grp.light_order);
+            self.editor.press = None;
+            self.game.play_kit_sound(k, 0.9);
+            return;
+        }
         let pick = self.editor.press.and_then(|i| next_press(&s.map, g, i)).or_else(|| studio_pick(&s.map, g, self.editor.studio_cursor));
         let (layers, order) = s.map.press_lights(pick.unwrap_or(usize::MAX), g);
         self.editor.fx_engine.trigger_ordered(layers, pad, now, 1.0, order);
@@ -2216,7 +2242,9 @@ impl App {
         } else {
             None
         };
-        let opts = PadOptions { selected: &sel, drop_target, ..Default::default() };
+        let names: Vec<(Pad, String)> = m.kit.iter().flat_map(|k| k.shown_pads()).map(|(_, p)| (p.pad, p.name.clone())).collect();
+        let name = |p: Pad| names.iter().find(|n| n.0 == p).map(|n| n.1.clone());
+        let opts = PadOptions { selected: &sel, drop_target, pad_name: Some(&name), ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.editor.pad_state, &opts);
         self.studio_frame = Some(self.studio_device(&frame, page, true, &[], now));
         self.editor.grid_hover = r.hovered;
@@ -2295,6 +2323,16 @@ impl App {
                 let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
                 if let Some(i) = theme::segmented(ui, &refs, self.editor.page as usize, &[]) {
                     self.editor.page = i as u8;
+                    self.editor.sel_pads.clear();
+                }
+            }
+            // Meer drumsets: welke je hier ziet.
+            if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()).filter(|k| k.sets.len() > 1) {
+                ui.label(theme::small_label("Drums"));
+                let short: Vec<&str> = kit.sets.iter().map(|s| s.name.rsplit(' ').next().unwrap_or(&s.name)).collect();
+                let tips: Vec<&str> = kit.sets.iter().map(|s| s.name.as_str()).collect();
+                if let Some(i) = theme::segmented(ui, &short, kit.shown.0, &tips) {
+                    kit.shown = Shown(i);
                     self.editor.sel_pads.clear();
                 }
             }
@@ -2542,6 +2580,10 @@ impl App {
             _ => {}
         }
         let Some(song) = self.game.song.as_mut() else { return };
+        if matches!(act, PadAction::Continue(_) | PadAction::Chop(_)) && groups.iter().any(|&g| song.map.lent_drum(g).is_some()) {
+            self.toast_info("Dit kan alleen met pads van het liedje, niet met drums");
+            return;
+        }
         let m = &mut song.map;
         // Lagen van een pad; zonder effect komt er een gloed bij, zodat de keuze iets doet.
         fn ensure_layer(m: &mut SongMap, g: usize) {
@@ -2671,7 +2713,7 @@ impl App {
     pub(super) fn studio_undoable(&mut self, f: impl FnOnce(&mut Self)) {
         self.sync_history();
         // De stappen bewaren altijd de gewone cover; daarbinnen geldt de gekozen druk.
-        let outer = self.game.song.as_mut().is_some_and(|s| s.map.unfocus_press().is_some());
+        let outer = self.unfocus_press();
         let before = self.game.song.as_ref().map(|s| s.map.clone());
         if self.tab == super::Tab::Studio {
             self.focus_press();
@@ -2827,14 +2869,20 @@ impl App {
             // ---- Kop ----
             let grp = m.groups[primary].clone();
             let n_slices = m.slices.iter().filter(|s| s.group == primary).count();
+            let drum = m.lent_drum(primary).and_then(|k| m.kit.as_ref()?.pads.get(k)).map(|p| p.name.clone());
             let section_name = analysis.sections.iter().find(|s| s.label == grp.label).map(|s| s.name.clone()).unwrap_or_default();
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
                 ui.painter().rect_filled(r, CornerRadius::same(7), theme::led(grp.color));
                 ui.vertical(|ui| {
                     if groups.len() == 1 {
-                        ui.label(theme::strong(format!("Pad {}", pad_view::pad_name(grp.pad))).size(16.0));
-                        ui.label(theme::small_label(format!("{section_name} · {n_slices} stukje{}", if n_slices == 1 { "" } else { "s" })));
+                        let title = drum.clone().unwrap_or_else(|| "Pad".to_string());
+                        ui.label(theme::strong(format!("{title} {}", pad_view::pad_name(grp.pad))).size(16.0));
+                        ui.label(theme::small_label(if drum.is_some() {
+                            "Drum die jij speelt".to_string()
+                        } else {
+                            format!("{section_name} · {n_slices} stukje{}", if n_slices == 1 { "" } else { "s" })
+                        }));
                     } else {
                         ui.label(theme::strong(format!("{} pads", groups.len())).size(16.0));
                         ui.label(theme::small_label("samen bewerken"));
@@ -2871,6 +2919,9 @@ impl App {
                         edit = true;
                     }
                     // Hoe de padkleur op de Launchpad brandt (tijdens het spelen).
+                    if drum.is_some() {
+                        return;
+                    }
                     ui.add_space(8.0);
                     let mut glow = grp.glow;
                     if glow_picker(ui, &mut glow, grp.color) {

@@ -6,7 +6,7 @@ use crate::analysis::stems::{self, DrumHit};
 use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
-use crate::song::kit::{KitSource, Mine};
+use crate::song::kit::{self, KitSource, Mine};
 use crate::song::parts::{self, Part};
 use crate::song::{Difficulty, LayoutStyle, SongMap, Track, map};
 use crate::util;
@@ -27,7 +27,7 @@ pub struct Stems {
 impl Stems {
     /// De melodie met alle drums behalve wat jij speelt (een seconde werk).
     pub fn mix_rest(&self, mine: &[Mine], rate: u32) -> SongBuffer {
-        let rest = stems::without(&self.drums, &self.hits, |h| mine.iter().any(|m| m.has(h)), rate);
+        let rest = stems::without(&self.drums, &self.hits, &kit::taken(mine, &self.hits), rate);
         SongBuffer::new(self.melody.iter().enumerate().map(|(i, x)| x + rest.get(i).copied().unwrap_or(0.0)).collect())
     }
 }

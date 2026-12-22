@@ -4,7 +4,7 @@
 use crate::analysis::stems::{DrumHit, DrumKind};
 pub use crate::audio::drums::DrumSound;
 use crate::device::{Pad, Rgb};
-use crate::lights::{Direction, LightFx, Palette, Shape};
+use crate::lights::{Direction, LayerOrder, LightFx, Palette, Shape};
 use crate::samples::lay::Voice;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -125,6 +125,8 @@ pub struct KitPad {
     pub source: KitSource,
     pub color: Rgb,
     pub lights: Vec<LightFx>,
+    #[serde(skip_serializing_if = "LayerOrder::is_together")]
+    pub order: LayerOrder,
     /// 0..1.5
     pub gain: f32,
     /// Hoe helder zijn klank is (log Hz). Zijn er meer pads van deze soort, dan krijgt elke pad de
@@ -134,6 +136,38 @@ pub struct KitPad {
     /// Van waar tot waar (s) jij hem speelt; daarbuiten doet het liedje het zelf. None = overal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<(f64, f64)>,
+    /// Bij welke drumset hij hoort (index in `Kit::sets`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub set: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Een stuk van het liedje met zijn eigen drumpads. Sets sluiten op elkaar aan; op dezelfde pad kan
+/// in elke set een andere drum liggen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DrumSet {
+    pub name: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// Zoveel drums passen er in een cover: elk geluid heeft zijn eigen plek in de speler.
+pub const MAX_DRUMS: usize = 48;
+/// Een drumset is minstens zo lang (s).
+pub const MIN_SET: f64 = 0.5;
+
+/// Welke set nu onder je vingers ligt. Hoort bij het moment en niet bij de cover: het telt niet mee
+/// als verandering.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shown(pub usize);
+
+impl PartialEq for Shown {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Een klap mag net voor de maatstreep vallen en toch bij die maat horen.
@@ -143,17 +177,63 @@ fn within(span: Option<(f64, f64)>, t: f64) -> bool {
     span.is_none_or(|(a, b)| t >= a - LEAN && t < b - LEAN)
 }
 
-/// Een soort drum die jij speelt, en waar in het liedje.
+/// Een drumpad zoals het liedje hem moet missen: welke klappen jij speelt en waar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mine {
     pub kind: DrumKind,
     pub span: Option<(f64, f64)>,
+    tone: Option<f32>,
+    /// Begin van zijn klank, als die uit het liedje komt.
+    sample: Option<f64>,
 }
 
 impl Mine {
     pub fn has(&self, h: &DrumHit) -> bool {
         h.kind == self.kind && within(self.span, h.time)
     }
+}
+
+/// Klappen binnen deze tijd (s) horen bij hetzelfde moment.
+const TOGETHER: f64 = 0.03;
+
+/// Welke klappen uit het liedje weg moeten. Naast de drums die jij speelt ook wat al in je klank zit:
+/// een kick met een klap eroverheen speelt allebei, en die klap hoeft het liedje er niet nog eens
+/// onder te zetten.
+pub fn taken(mine: &[Mine], hits: &[DrumHit]) -> Vec<bool> {
+    let mut out: Vec<bool> = hits.iter().map(|h| mine.iter().any(|m| m.has(h))).collect();
+    let at = |t: f64| hits.iter().enumerate().skip(hits.partition_point(|h| h.time < t - TOGETHER)).take_while(move |(_, h)| h.time <= t + TOGETHER);
+    let inside: Vec<Vec<DrumKind>> = mine.iter().map(|m| m.sample.map_or(Vec::new(), |t| at(t + SAMPLE_LEAD).map(|(_, h)| h.kind).collect())).collect();
+    for kind in DrumKind::ALL {
+        for (t, k) in owners(mine, kind, hits) {
+            if within(mine[k].span, t) {
+                for (i, _) in at(t).filter(|(_, h)| inside[k].contains(&h.kind)) {
+                    out[i] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Bij welke pad elke klap van deze soort hoort: (tijd, pad), op volgorde. Alleen pads die daar
+/// meedoen; doet er geen een mee, dan de pad die er het meest op lijkt.
+fn owners(mine: &[Mine], kind: DrumKind, found: &[DrumHit]) -> Vec<(f64, usize)> {
+    let pads: Vec<usize> = (0..mine.len()).filter(|k| mine[*k].kind == kind).collect();
+    let far = |k: usize, tone: f32| mine[k].tone.map_or(99.0, |t| (t - tone).abs());
+    let mut last = vec![f64::NEG_INFINITY; mine.len()];
+    let mut out = Vec::new();
+    for h in found.iter().filter(|h| h.kind == kind && h.strength > CLEAR) {
+        let tone = h.centroid.max(1.0).ln();
+        let here: Vec<usize> = pads.iter().copied().filter(|k| within(mine[*k].span, h.time)).collect();
+        let from = if here.is_empty() { &pads } else { &here };
+        let Some(near) = from.iter().map(|k| far(*k, tone)).min_by(f32::total_cmp) else { break };
+        // Twee keer dezelfde klank: om en om, zodat je met twee vingers kunt spelen.
+        let same = from.iter().copied().filter(|k| far(*k, tone) - near < 1e-4);
+        let Some(k) = (if near < 90.0 { same.min_by(|a, b| last[*a].total_cmp(&last[*b])) } else { from.first().copied() }) else { break };
+        last[k] = h.time;
+        out.push((h.time, k));
+    }
+    out
 }
 
 impl Default for KitPad {
@@ -165,9 +245,11 @@ impl Default for KitPad {
             source: KitSource::Stem { start: 0.0, end: 0.1 },
             color: Rgb::WHITE,
             lights: Vec::new(),
+            order: LayerOrder::default(),
             gain: 1.0,
             tone: None,
             span: None,
+            set: 0,
         }
     }
 }
@@ -205,6 +287,8 @@ const SNAP: f64 = 0.12;
 const HIT_GAP: f64 = 0.04;
 /// Zachter dan dit is een gevonden klap meestal een restje van iets anders.
 const CLEAR: f32 = 0.12;
+/// Een klank uit het liedje begint net voor de klap (zie `samples::hit_range`).
+const SAMPLE_LEAD: f64 = 0.004;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -228,38 +312,181 @@ pub struct Kit {
     /// Slagen buiten het stuk waar hun drum meedoet: ze doen niets, tot je dat stuk langer maakt.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parked: Vec<KitHit>,
+    /// Meer drumsets na elkaar. Leeg = één set voor het hele liedje.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<DrumSet>,
+    #[serde(skip)]
+    pub shown: Shown,
 }
 
 impl Default for Kit {
     fn default() -> Self {
-        Self { zone: Zone::BottomLeft, melody_only: true, pads: Vec::new(), hits: Vec::new(), guide_hits: true, auto_drums: false, rest: false, snap: true, moved: Vec::new(), parked: Vec::new() }
+        Self {
+            zone: Zone::BottomLeft,
+            melody_only: true,
+            pads: Vec::new(),
+            hits: Vec::new(),
+            guide_hits: true,
+            auto_drums: false,
+            rest: false,
+            snap: true,
+            moved: Vec::new(),
+            parked: Vec::new(),
+            sets: Vec::new(),
+            shown: Shown(0),
+        }
     }
 }
 
 impl Kit {
+    /// De drum op deze pad in de set die nu onder je vingers ligt.
     pub fn pad_at(&self, pad: Pad) -> Option<usize> {
-        self.pads.iter().position(|k| k.pad == pad)
+        self.pad_in(self.shown.0, pad)
+    }
+
+    pub fn pad_in(&self, set: usize, pad: Pad) -> Option<usize> {
+        self.pads.iter().position(|k| k.pad == pad && k.set == set)
+    }
+
+    /// De drums van de set die nu onder je vingers ligt, met hun index.
+    pub fn shown_pads(&self) -> impl Iterator<Item = (usize, &KitPad)> {
+        self.pads.iter().enumerate().filter(|(_, p)| p.set == self.shown.0)
+    }
+
+    /// Van waar tot waar deze set loopt (None = er is maar één set).
+    pub fn set_range(&self, set: usize) -> Option<(f64, f64)> {
+        self.sets.get(set).map(|s| (s.from, s.to))
+    }
+
+    /// Welke set op dit moment van het liedje hoort.
+    pub fn set_at(&self, t: f64) -> usize {
+        // Een druk mag net voor de wissel vallen.
+        self.sets.partition_point(|s| s.from <= t + SNAP).saturating_sub(1)
+    }
+
+    /// Welke set je op dit moment ziet: is alles van een set gespeeld, dan ligt de volgende al klaar.
+    pub fn set_ahead(&self, t: f64) -> usize {
+        let mut i = self.set_at(t);
+        while i + 1 < self.sets.len() && !self.pads.iter().any(|p| p.set == i && p.span.is_none_or(|(_, b)| b + SNAP > t)) {
+            i += 1;
+        }
+        i
+    }
+
+    /// Vanaf `t` een nieuwe, lege set (de set die daar speelde stopt dan). Geeft zijn index.
+    pub fn split_set(&mut self, t: f64, duration: f64, found: &[DrumHit]) -> Option<usize> {
+        if self.sets.is_empty() {
+            self.sets.push(DrumSet { name: "Drumset 1".into(), from: 0.0, to: duration });
+        }
+        let i = self.sets.partition_point(|s| s.from <= t).saturating_sub(1);
+        let (from, to) = self.set_range(i)?;
+        if t < from + MIN_SET || t > to - MIN_SET {
+            if self.sets.len() == 1 {
+                self.sets.clear();
+            }
+            return None;
+        }
+        let name = (1..).map(|n| format!("Drumset {n}")).find(|n| self.sets.iter().all(|s| s.name != *n)).unwrap_or_default();
+        self.sets[i].to = t;
+        self.sets.insert(i + 1, DrumSet { name, from: t, to });
+        for p in self.pads.iter_mut().filter(|p| p.set > i) {
+            p.set += 1;
+        }
+        self.arrange(found);
+        Some(i + 1)
+    }
+
+    /// De wissel naar set `i` op een ander moment. Drums die tot de wissel liepen gaan mee, als er in
+    /// dat stuk iets te spelen is; anders speelt het liedje ze daar zelf.
+    pub fn move_set(&mut self, i: usize, t: f64, found: &[DrumHit]) {
+        if i == 0 || i >= self.sets.len() {
+            return;
+        }
+        let old = self.sets[i].from;
+        let t = t.clamp(self.sets[i - 1].from + MIN_SET, self.sets[i].to - MIN_SET);
+        (self.sets[i - 1].to, self.sets[i].from) = (t, t);
+        self.unpark();
+        let between = |x: f64| x >= old.min(t) && x < old.max(t);
+        let known = |kind: DrumKind| {
+            let song = found.iter().filter(|h| h.kind == kind && h.strength > CLEAR && between(h.time)).count();
+            2 * self.hits.iter().filter(|h| self.pads[h.pad].kind == kind && between(h.time)).count() >= song
+        };
+        let follow = DrumKind::ALL.map(|k| (k, known(k)));
+        for p in self.pads.iter_mut().filter(|p| follow.contains(&(p.kind, true))) {
+            if let Some((a, b)) = &mut p.span {
+                if p.set == i && (*a - old).abs() < 1e-6 {
+                    *a = t;
+                }
+                if p.set + 1 == i && (*b - old).abs() < 1e-6 {
+                    *b = t;
+                }
+            }
+        }
+        self.arrange(found);
+    }
+
+    /// Een set weg, met zijn drums en je slagen erop. Zijn stuk gaat naar de set ervoor.
+    pub fn remove_set(&mut self, i: usize, found: &[DrumHit]) {
+        if i >= self.sets.len() {
+            return;
+        }
+        self.unpark();
+        let keep: Vec<bool> = self.pads.iter().map(|p| p.set != i).collect();
+        let index = |k: usize| keep[..k].iter().filter(|x| **x).count();
+        // De klappen van het liedje blijven bekend bij een andere drum van dezelfde soort.
+        let heir: Vec<Option<usize>> = self.pads.iter().map(|p| (0..keep.len()).find(|o| keep[*o] && self.pads[*o].kind == p.kind)).collect();
+        self.hits.retain_mut(|h| {
+            let to = if keep[h.pad] { Some(h.pad) } else { heir[h.pad].filter(|_| h.raw.is_none()) };
+            h.pad = to.map_or(0, index);
+            to.is_some()
+        });
+        self.pads.retain(|p| p.set != i);
+        for p in self.pads.iter_mut().filter(|p| p.set > i) {
+            p.set -= 1;
+        }
+        let gone = self.sets.remove(i);
+        match i.checked_sub(1) {
+            Some(b) => self.sets[b].to = gone.to,
+            None => {
+                if let Some(s) = self.sets.first_mut() {
+                    s.from = gone.from;
+                }
+            }
+        }
+        if self.sets.len() == 1 {
+            self.sets.clear();
+        }
+        self.shown = Shown(self.shown.0.min(self.sets.len().saturating_sub(1)));
+        self.arrange(found);
+    }
+
+    /// Elke drum blijft binnen het stuk van zijn set.
+    fn fence(&mut self) {
+        for p in &mut self.pads {
+            let Some(s) = self.sets.get(p.set) else { continue };
+            let (a, b) = p.span.unwrap_or((s.from, s.to));
+            let (a, b) = (a.max(s.from), b.min(s.to));
+            p.span = Some(if b - a < 0.1 { (s.from, s.to) } else { (a, b) });
+        }
+    }
+
+    fn mine(&self) -> Vec<Mine> {
+        let sample = |p: &KitPad| match p.source {
+            KitSource::Stem { start, .. } => Some(start),
+            _ => None,
+        };
+        self.pads.iter().map(|p| Mine { kind: p.kind, span: p.span, tone: p.tone, sample: sample(p) }).collect()
     }
 
     /// Hoort deze pad bij de drums (en dus niet bij het liedje)?
     pub fn covers(&self, pad: Pad) -> bool {
-        if self.zone == Zone::Free { self.pad_at(pad).is_some() } else { self.zone.contains(pad) }
+        if self.zone == Zone::Free { self.pads.iter().any(|p| p.pad == pad) } else { self.zone.contains(pad) }
     }
 
     /// Wat uit het liedje weg moet omdat jij het speelt, terwijl de andere drums blijven klinken.
     /// None = alle drums blijven weg.
     pub fn keeps_rest(&self) -> Option<Vec<Mine>> {
-        if !(self.melody_only && self.rest) {
-            return None;
-        }
-        let mut mine: Vec<Mine> = Vec::new();
-        for p in &self.pads {
-            let m = Mine { kind: p.kind, span: p.span };
-            if !mine.contains(&m) {
-                mine.push(m);
-            }
-        }
-        Some(mine)
+        (self.melody_only && self.rest).then(|| self.mine())
     }
 
     /// Een drum erbij op `pad`, met de klappen van het liedje die erbij horen. Zonder klank uit het
@@ -268,7 +495,7 @@ impl Kit {
         let source = voice.map_or_else(|| KitSource::synth(main_sound(kind)), |v| KitSource::Stem { start: v.start, end: v.end });
         let color = voice.map_or(kind_color(kind), |v| v.color);
         let name = voice.map_or_else(|| kind.name().to_string(), |v| v.name.clone());
-        let new = KitPad { pad, name, kind, source, color, lights: kind_lights(kind, color), gain: 1.0, tone: voice.map(|v| v.tone), span: None };
+        let new = KitPad { pad, name, kind, source, color, lights: kind_lights(kind, color), tone: voice.map(|v| v.tone), set: self.shown.0, ..KitPad::default() };
         let old = self.pad_at(pad);
         if let Some(k) = old.filter(|k| self.pads[*k].kind == kind) {
             // Dezelfde soort, andere klank: wat je al speelde blijft.
@@ -279,12 +506,16 @@ impl Kit {
         if let Some(k) = old {
             self.remove_drum(k, found);
         }
-        let first = !self.pads.iter().any(|p| p.kind == kind);
+        self.unpark();
+        let before: Vec<Mine> = self.mine();
         self.pads.push(new);
+        self.fence();
         let k = self.pads.len() - 1;
-        if first {
-            self.hits.extend(found.iter().filter(|h| h.kind == kind && h.strength > CLEAR).map(|h| KitHit { time: h.time, pad: k, strength: h.strength, raw: None }));
-        }
+        // Waar nog niemand deze soort speelde, horen de klappen van het liedje bij de nieuwe drum.
+        let taken: Vec<f64> = self.hits.iter().filter(|h| self.pads[h.pad].kind == kind).map(|h| h.time).collect();
+        let free = |t: f64| taken.get(taken.partition_point(|x| *x < t - HIT_GAP)).is_none_or(|x| *x > t + HIT_GAP);
+        let fresh = found.iter().filter(|h| h.kind == kind && h.strength > CLEAR && !before.iter().any(|m| m.has(h)) && free(h.time));
+        self.hits.extend(fresh.map(|h| KitHit { time: h.time, pad: k, strength: h.strength, raw: None }));
         self.arrange(found);
         k
     }
@@ -309,35 +540,16 @@ impl Kit {
         self.arrange(found);
     }
 
-    /// Bij welke pad elke klap van deze soort hoort: (tijd, pad), op volgorde. Alleen pads die daar
-    /// meedoen; doet er geen een mee, dan de pad die er het meest op lijkt.
-    fn owners(&self, kind: DrumKind, found: &[DrumHit]) -> Vec<(f64, usize)> {
-        let pads: Vec<usize> = (0..self.pads.len()).filter(|k| self.pads[*k].kind == kind).collect();
-        let far = |k: usize, tone: f32| self.pads[k].tone.map_or(99.0, |t| (t - tone).abs());
-        let mut last = vec![f64::NEG_INFINITY; self.pads.len()];
-        let mut out = Vec::new();
-        for h in found.iter().filter(|h| h.kind == kind && h.strength > CLEAR) {
-            let tone = h.centroid.max(1.0).ln();
-            let here: Vec<usize> = pads.iter().copied().filter(|k| within(self.pads[*k].span, h.time)).collect();
-            let from = if here.is_empty() { &pads } else { &here };
-            let Some(near) = from.iter().map(|k| far(*k, tone)).min_by(f32::total_cmp) else { break };
-            // Twee keer dezelfde klank: om en om, zodat je met twee vingers kunt spelen.
-            let same = from.iter().copied().filter(|k| far(*k, tone) - near < 1e-4);
-            let Some(k) = (if near < 90.0 { same.min_by(|a, b| last[*a].total_cmp(&last[*b])) } else { from.first().copied() }) else { break };
-            last[k] = h.time;
-            out.push((h.time, k));
-        }
-        out
-    }
-
     /// Alles op zijn plek na een verandering: de klappen van het liedje verdeeld over de pads die ze
     /// spelen, en wat buiten het stuk van een drum valt aan de kant.
     pub fn arrange(&mut self, found: &[DrumHit]) {
         self.unpark();
+        self.fence();
         // Een vaste zone heeft zijn eigen verdeling (zie `guide_hits`).
         if self.zone == Zone::Free {
+            let mine = self.mine();
             for kind in DrumKind::ALL {
-                let own = self.owners(kind, found);
+                let own = owners(&mine, kind, found);
                 for h in self.hits.iter_mut().filter(|h| h.raw.is_none()) {
                     let i = own.partition_point(|o| o.0 < h.time - 1e-3);
                     if let Some(o) = own.get(i).filter(|o| (o.0 - h.time).abs() <= 1e-3 && self.pads[h.pad].kind == kind) {
@@ -374,6 +586,7 @@ impl Kit {
             && !within(Some((*a, *b)), t)
         {
             (*a, *b) = (a.min(t), b.max(t + SNAP + LEAN));
+            self.fence();
             self.unpark();
             self.park();
         }
@@ -387,7 +600,7 @@ impl Kit {
         for k in 0..self.pads.len() {
             // Pads van dezelfde soort horen bij elkaar: stopt de ene kick eerder dan de andere, dan
             // speelt het liedje daar anders geen van beide. Ook wat je er eerder op speelde telt mee.
-            let same = |i: usize| self.pads.get(i).is_some_and(|p| p.kind == self.pads[k].kind);
+            let same = |i: usize| self.pads.get(i).is_some_and(|p| p.kind == self.pads[k].kind && p.set == self.pads[k].set);
             let mine = || played.iter().filter(|p| same(p.1)).map(|p| p.0).chain(self.hits.iter().filter(|h| same(h.pad)).filter_map(|h| h.raw));
             if !played.iter().any(|p| same(p.1)) {
                 continue;
@@ -422,7 +635,7 @@ impl Kit {
         // Wat een andere pad van deze soort daar al speelt, blijft van die pad.
         let taken: Vec<f64> = self.hits.iter().filter(|h| self.pads[h.pad].kind == kind).map(|h| h.time).collect();
         let free = |t: f64| !taken.iter().skip(taken.partition_point(|x| *x < t - HIT_GAP)).take(1).any(|x| *x < t + HIT_GAP);
-        let own = self.owners(kind, found);
+        let own = owners(&self.mine(), kind, found);
         let strength = |t: f64| found.iter().find(|h| h.kind == kind && h.time == t).map_or(0.8, |h| h.strength);
         self.hits.extend(own.iter().filter(|o| o.1 == k && inside(o.0) && free(o.0)).map(|o| KitHit { time: o.0, pad: k, strength: strength(o.0), raw: None }));
         self.park();
@@ -785,13 +998,76 @@ mod tests {
     }
 
     #[test]
+    fn a_clap_inside_your_kick_leaves_the_song_too() {
+        // Kick met een klap eroverheen op elke tel, en een losse klap ertussen.
+        let mut found = Vec::new();
+        for i in 0..8 {
+            let t = f64::from(i);
+            found.extend([hit(t, DrumKind::Kick, 900.0), hit(t, DrumKind::Snare, 900.0), hit(t + 0.5, DrumKind::Snare, 1500.0)]);
+        }
+        let mut kit = Kit { zone: Zone::Free, rest: true, ..Default::default() };
+        let k = add(&mut kit, DrumKind::Kick, 0, &found);
+        kit.set_span(k, Some((0.0, 4.0)), &found);
+        let gone = |kit: &Kit| -> Vec<(f64, DrumKind)> { found.iter().zip(taken(&kit.keeps_rest().unwrap(), &found)).filter(|(_, g)| *g).map(|(h, _)| (h.time, h.kind)).collect() };
+        let both: Vec<(f64, DrumKind)> = (0..4).flat_map(|i| [(f64::from(i), DrumKind::Kick), (f64::from(i), DrumKind::Snare)]).collect();
+        assert_eq!(gone(&kit), both, "de losse klappen en alles na 4 s blijven in het liedje");
+        // Met een ingebouwde kick hoor je de klap van het liedje wel nog.
+        kit.pads[k].source = KitSource::synth(DrumSound::Kick);
+        assert!(gone(&kit).iter().all(|g| g.1 == DrumKind::Kick));
+    }
+
+    #[test]
+    fn every_set_has_its_own_drums_on_the_same_pads() {
+        let (mut found, _) = two_kicks();
+        found.extend((0..8).map(|i| hit(f64::from(i) + 0.25, DrumKind::Snare, 1500.0)));
+        found.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let v = voices(&found, &[], 8.0);
+        let snare = v.iter().find(|v| v.kind == DrumKind::Snare).unwrap();
+        let pad = Pad::grid(0, 7);
+        let mut kit = Kit { zone: Zone::Free, rest: true, ..Default::default() };
+        let low = kit.add_drum(DrumKind::Kick, pad, Some(&v[0]), &found);
+        assert_eq!(kit.split_set(4.0, 8.0, &found), Some(1));
+        assert_eq!((times(&kit, low).len(), kit.pads[low].span), (8, Some((0.0, 4.0))));
+        // Dezelfde pad, een andere drum in de tweede set.
+        kit.shown = Shown(1);
+        assert_eq!(kit.pad_at(pad), None);
+        let s = kit.add_drum(DrumKind::Snare, pad, Some(snare), &found);
+        assert_eq!((kit.pad_at(pad), kit.pads.len()), (Some(s), 2));
+        assert_eq!(times(&kit, s), [4.25, 5.25, 6.25, 7.25]);
+        let high = kit.add_drum(DrumKind::Kick, Pad::grid(1, 7), Some(&v[1]), &found);
+        assert_eq!((times(&kit, low).len(), times(&kit, high).len()), (8, 8), "elke set speelt zijn eigen kicks");
+        assert_eq!([0.0, 3.5, 3.9, 6.0].map(|t| kit.set_at(t)), [0, 0, 1, 1]);
+        // De eerste set stopt eerder: de tweede ligt daarna al klaar.
+        kit.set_span(low, Some((0.0, 2.0)), &found);
+        assert_eq!((kit.set_ahead(1.0), kit.set_ahead(2.5), kit.set_at(2.5)), (0, 1, 0));
+        // Later wisselen; wat tot de wissel liep, loopt mee.
+        kit.move_set(1, 6.0, &found);
+        assert_eq!((kit.pads[low].span, kit.pads[s].span, times(&kit, s).len()), (Some((0.0, 2.0)), Some((6.0, 8.0)), 2));
+        // Bewaren en weer openen.
+        assert_eq!(serde_json::from_str::<Kit>(&serde_json::to_string(&kit).unwrap()).unwrap(), kit);
+        // Eerder wisselen dan waar de eerste set nog speelt: die houdt dan op, de tweede begint er.
+        kit.move_set(1, 1.0, &found);
+        assert_eq!((kit.pads[low].span, times(&kit, s).len()), (Some((0.0, 1.0)), 7));
+        // Heeft de eerste set daar niets te spelen, dan wordt hij niet langer.
+        kit.hits.retain(|h| kit.pads[h.pad].kind != DrumKind::Kick || h.time < 1.0);
+        kit.parked.clear();
+        kit.move_set(1, 6.0, &found);
+        assert_eq!((kit.pads[low].span, kit.pads[s].span), (Some((0.0, 1.0)), Some((6.0, 8.0))));
+        kit.remove_set(1, &found);
+        assert_eq!((kit.sets.len(), kit.pads.len(), kit.shown.0), (0, 1, 0));
+        assert!(kit.hits.iter().chain(&kit.parked).all(|h| h.pad == 0));
+        assert_eq!(kit.split_set(7.9, 8.0, &found), None);
+        assert!(kit.sets.is_empty());
+    }
+
+    #[test]
     fn older_covers_open_unchanged() {
         let (found, _) = beat();
         let mut kit = Kit { zone: Zone::Free, ..Default::default() };
         add(&mut kit, DrumKind::Kick, 0, &found);
         kit.pads[0].tone = None;
         let text = serde_json::to_string(&kit).unwrap();
-        assert!(!text.contains("parked") && !text.contains("span") && !text.contains("tone"));
+        assert!(!text.contains("parked") && !text.contains("span") && !text.contains("tone") && !text.contains("set") && !text.contains("order"));
         assert_eq!(serde_json::from_str::<Kit>(&text).unwrap(), kit);
     }
 

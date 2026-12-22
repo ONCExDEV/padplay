@@ -27,6 +27,8 @@ pub struct DrumRun {
     /// Klappen van deze ronde.
     pub played: Vec<Hit>,
     next: Vec<Hit>,
+    /// Drums uit eerdere rondes.
+    earlier: Vec<usize>,
     /// Het geluid van de volgende ronde staat al klaar.
     pub queued: bool,
     /// Tot waar (songtijd) de drums die meeklinken al naar de geluidskaart zijn.
@@ -43,8 +45,8 @@ impl DrumRun {
     }
 
     /// Opnemen dat pas begint bij de eerste klap.
-    pub fn on_first_pad(part: (f64, f64), looped: bool) -> Self {
-        Self { wait_pad: true, play_at: f64::INFINITY, ..Self::new(part, part.0, looped, true, 0.0, 0.0) }
+    pub fn on_first_pad(part: (f64, f64), begin: f64, looped: bool) -> Self {
+        Self { wait_pad: true, play_at: f64::INFINITY, ..Self::new(part, begin, looped, true, 0.0, 0.0) }
     }
 
     /// Songtijd in deze ronde (voor `from` tijdens het aftellen).
@@ -59,18 +61,18 @@ impl DrumRun {
         }
         let begins = self.wait_pad;
         if begins {
-            (self.wait_pad, self.started, self.play_at) = (false, true, now);
+            (self.wait_pad, self.started, self.play_at) = (false, true, now - (self.begun - self.from));
         }
         // Vlak voor de start na het aftellen telt als de eerste tel.
         let t = self.time(now);
-        if t < self.from - EARLY {
+        if t < self.first() - EARLY {
             return false;
         }
         self.total += 1;
         if self.looped && t > self.to - EARLY {
             self.next.push((self.from, pad, strength));
         } else {
-            self.played.push((t.clamp(self.from, self.to), pad, strength));
+            self.played.push((t.clamp(self.first(), self.to), pad, strength));
         }
         begins
     }
@@ -80,12 +82,20 @@ impl DrumRun {
         self.played.iter().any(|h| h.1 == pad)
     }
 
+    /// Heb je deze drum in deze opname al gespeeld, ook in een eerdere ronde?
+    pub fn pressed(&self, pad: usize) -> bool {
+        self.played.iter().chain(&self.next).any(|h| h.1 == pad) || self.earlier.contains(&pad)
+    }
+
     /// Is de ronde voorbij? Dan de klappen ervan, en begint (als het deel herhaalt) de volgende.
     pub fn wrap(&mut self, now: f64) -> Option<Vec<Hit>> {
         if !self.started || self.time(now) < self.to {
             return None;
         }
         let done = std::mem::replace(&mut self.played, std::mem::take(&mut self.next));
+        self.earlier.extend(done.iter().map(|h| h.1));
+        self.earlier.sort_unstable();
+        self.earlier.dedup();
         if self.looped {
             // Na een hapering (venster versleept) niet alle gemiste rondes inhalen.
             let len = (self.to - self.from).max(0.1);
@@ -130,6 +140,7 @@ mod tests {
         assert_eq!(r.wrap(106.01).unwrap().len(), 2);
         assert_eq!((r.round, r.played.as_slice()), (1, &[(10.0, 0, 0.9)][..]));
         assert!((r.time(107.0) - 11.0).abs() < 1e-9);
+        assert!(r.pressed(0) && r.pressed(1) && !r.plays(1) && !r.pressed(2));
         assert_eq!(r.undo(), Some((10.0, 0, 0.9)));
         assert_eq!(r.undo(), None);
         // Lang stilgestaan: gewoon verder in de ronde die nu loopt.
@@ -139,13 +150,22 @@ mod tests {
 
     #[test]
     fn the_first_press_starts_the_song_and_counts() {
-        let mut r = DrumRun::on_first_pad((5.0, 9.0), false);
+        let mut r = DrumRun::on_first_pad((5.0, 9.0), 0.0, false);
         assert!(r.wrap(1000.0).is_none());
         assert!(r.press(50.0, 2, 1.0));
         assert_eq!(r.played, [(5.0, 2, 1.0)]);
         assert!(!r.press(51.0, 2, 1.0));
         assert_eq!(r.played[1].0, 6.0);
         assert_eq!(r.wrap(54.0).unwrap().len(), 2);
+        // Verderop beginnen.
+        let mut r = DrumRun::on_first_pad((5.0, 9.0), 7.0, false);
+        assert!(r.press(50.0, 2, 1.0));
+        assert_eq!((r.played[0].0, r.first()), (7.0, 7.0));
+        // Tijdens het aftellen daarvoor telt een klap niet.
+        let mut r = DrumRun::new((5.0, 9.0), 7.0, false, true, 0.0, 2.0);
+        r.press(1.0, 0, 1.0);
+        r.press(1.95, 0, 1.0);
+        assert_eq!(r.played, [(7.0, 0, 1.0)]);
     }
 
     #[test]

@@ -957,6 +957,9 @@ impl App {
         }
         self.handle_actions();
         self.game.update(now);
+        if !studio {
+            self.game.show_drums(now);
+        }
         let (mut dev, scr) = if studio {
             // Studio levert een volledig beeld, inclusief uitgeschakelde randknoppen.
             let frame = self.designer_frame(now).or_else(|| self.drawer_frame(now)).or_else(|| self.studio_frame.clone()).unwrap_or_default();

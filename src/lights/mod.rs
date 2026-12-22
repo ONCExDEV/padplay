@@ -195,6 +195,12 @@ impl LightEngine {
         self.presses = self.presses.wrapping_add(1);
     }
 
+    /// Een druk op een drumpad: net als `trigger_layers`, met de volgorde van zijn lagen.
+    pub fn start_drum(&mut self, layers: &[LightFx], pad: Pad, now: f64, intensity: f32, order: LayerOrder) {
+        self.start_layers(layers, pad, now, intensity, order);
+        self.presses = self.presses.wrapping_add(1);
+    }
+
     /// Een druk op een pad van het liedje (ook zonder eigen licht). Een pad zonder blijvende lagen
     /// beëindigt de blijvende lichten van groep 1 ("Tot de volgende pad"), met hun uitfade. Groepen
     /// 2–8 blijven staan tot een pad met hetzelfde groepnummer: zo kan een achtergrondlicht blijven.

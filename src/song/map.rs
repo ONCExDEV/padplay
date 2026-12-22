@@ -418,7 +418,14 @@ pub struct SongMap {
     /// in de Studio ook op één druk. Zie `focus_press`.
     #[serde(skip)]
     focus: Option<(usize, usize)>,
+    /// Alleen tijdens het bewerken van licht: de drumpads staan als gewone pads achteraan in `groups`
+    /// (pagina, index in `Kit::pads`, plek). Zie `lend_drums`.
+    #[serde(skip)]
+    lent: Option<(u8, Vec<(usize, Pad)>)>,
 }
+
+/// Het deel van een uitgeleende drumpad: drums horen bij geen deel van het liedje.
+const DRUM_LABEL: usize = usize::MAX;
 
 /// Lagen die de padkleur volgden, gaan mee met de nieuwe kleur.
 fn follow_color(lights: &mut [LightFx], old: Rgb, new: Rgb) {
@@ -507,6 +514,43 @@ impl SongMap {
         Some((i, g))
     }
 
+    /// De drumpads (van de set die nu onder je vingers ligt) tijdelijk als gewone pads op `page`
+    /// zetten, zodat alles bij Licht er ook op werkt. Tot `take_back_drums`.
+    pub fn lend_drums(&mut self, page: u8) {
+        self.take_back_drums();
+        let Some(kit) = &self.kit else { return };
+        let mut lent = Vec::new();
+        for (k, p) in kit.shown_pads().filter(|(_, p)| p.pad.is_grid()) {
+            lent.push((k, p.pad));
+            self.groups.push(Group { page, pad: p.pad, color: p.color, lights: p.lights.clone(), light_order: p.order, label: DRUM_LABEL, glow: PadGlow::default() });
+        }
+        self.lent = Some((page, lent));
+    }
+
+    /// De drumpads weer uit `groups` halen, met wat er aan hun licht veranderde. Geeft de pagina.
+    pub fn take_back_drums(&mut self) -> Option<u8> {
+        let (page, lent) = self.lent.take()?;
+        for (k, pad) in lent {
+            let Some(g) = self.groups.iter().rposition(|g| g.page == page && g.pad == pad) else { continue };
+            let grp = self.groups.remove(g);
+            if let Some(p) = self.kit.as_mut().and_then(|kit| kit.pads.get_mut(k)).filter(|p| p.pad == pad) {
+                (p.color, p.lights, p.order) = (grp.color, grp.lights, grp.light_order);
+            }
+        }
+        Some(page)
+    }
+
+    pub fn drums_lent(&self) -> bool {
+        self.lent.is_some()
+    }
+
+    /// Is groep `g` een uitgeleende drumpad? Dan welke drum.
+    pub fn lent_drum(&self, g: usize) -> Option<usize> {
+        let (page, lent) = self.lent.as_ref()?;
+        let grp = self.groups.get(g).filter(|grp| grp.page == *page)?;
+        lent.iter().find(|l| l.1 == grp.pad).map(|l| l.0)
+    }
+
     /// Wordt nu het licht van één druk bewerkt?
     pub fn press_focused(&self) -> bool {
         self.focus.is_some()
@@ -543,6 +587,7 @@ impl SongMap {
             .flat_map(|g| g.lights.iter())
             .chain(self.slices.iter().flat_map(|s| s.own.iter().flat_map(|o| o.lights.iter())))
             .chain(self.kept_lights.iter().flat_map(|k| k.lights.iter()))
+            .chain(self.kit.iter().flat_map(|k| k.pads.iter().flat_map(|p| p.lights.iter())))
             .filter(|f| f.shape == Shape::Drawing && f.drawing != 0)
             .map(|f| f.drawing);
         // Getekend randlicht gaat ook mee.
@@ -615,10 +660,11 @@ impl SongMap {
             return false;
         }
         let old = kit.pads[k].pad;
-        if let Some(other) = kit.pad_at(pad) {
+        if let Some(other) = kit.pad_in(kit.pads[k].set, pad) {
             kit.pads[other].pad = old;
         }
         kit.pads[k].pad = pad;
+        // De oude plek kan nog bij een andere drumset horen.
         self.make_room(pad, Some(old));
         self.give_back();
         self.edited = true;
@@ -724,7 +770,14 @@ impl SongMap {
             let good = |h: &super::kit::KitHit| h.pad < n && h.time.is_finite() && h.time >= 0.0;
             kit.hits.retain(good);
             kit.parked.retain(good);
+            let fits = kit.sets.windows(2).all(|w| (w[0].to - w[1].from).abs() < 1e-6) && kit.sets.iter().all(|s| s.from.is_finite() && s.to.is_finite() && s.to > s.from);
+            if !fits {
+                kit.sets.clear();
+                notes.push("De drumsets klopten niet: alle drums staan nu in één set".to_string());
+            }
+            let last = kit.sets.len().saturating_sub(1);
             for p in &mut kit.pads {
+                p.set = p.set.min(last);
                 p.span = p.span.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a);
             }
             if kit.hits.len() != before {
@@ -1124,6 +1177,10 @@ impl SongMap {
         }
         for label in 0..self.label_colors.len() {
             self.set_label_color(label, colors[label % colors.len()]);
+        }
+        // Drums houden hun eigen kleuren, tenzij alles dezelfde kleur wordt.
+        if let [one] = colors {
+            self.set_label_color(DRUM_LABEL, *one);
         }
         self.edited = true;
     }
@@ -1801,6 +1858,7 @@ pub fn generate_with(a: &Analysis, difficulty: Difficulty, style: LayoutStyle, k
         kept_lights: Vec::new(),
         chord_play: ChordPlay::First,
         focus: None,
+        lent: None,
     }
 }
 
@@ -2218,6 +2276,38 @@ mod tests {
         // Rijen-stijl is anders dan patronen.
         let rows = generate_with(&a, Difficulty::Hard, LayoutStyle::Rows, None);
         assert_ne!(rows.groups.iter().map(|g| g.pad).collect::<Vec<_>>(), m.groups.iter().map(|g| g.pad).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn drums_can_be_edited_like_the_other_pads() {
+        let mut m = generate_with(&song(), Difficulty::Normal, LayoutStyle::Patterns, None);
+        let pad = m.drum_spots(1)[0];
+        let mut kit = Kit { zone: Zone::Free, ..Default::default() };
+        kit.add_drum(crate::analysis::stems::DrumKind::Kick, pad, None, &[]);
+        m.kit = Some(kit);
+        m.make_room(pad, None);
+        let (before, n) = (m.clone(), m.groups.len());
+        // Lenen en meteen terug verandert niets.
+        m.lend_drums(0);
+        let g = m.group_at(0, pad).unwrap();
+        assert_eq!((g, m.lent_drum(g), m.lent_drum(0)), (n, Some(0), None));
+        assert_eq!(m.take_back_drums(), Some(0));
+        assert_eq!(m, before);
+        // Een ander licht en een andere kleur komen bij de drum terecht.
+        m.lend_drums(0);
+        m.groups[g].lights = vec![LightFx::new(crate::lights::Shape::Ripple, Rgb::WHITE)];
+        m.groups[g].light_order = LayerOrder::Sequential;
+        m.set_group_color(g, Rgb::new(1, 2, 3));
+        m.take_back_drums();
+        let p = &m.kit.as_ref().unwrap().pads[0];
+        assert_eq!((m.groups.len(), p.lights.len(), p.order, p.color), (n, 1, LayerOrder::Sequential, Rgb::new(1, 2, 3)));
+        // Een kleurthema laat de drums met rust; één kleur voor alles niet.
+        for (theme, want) in [(vec![Rgb::WHITE, Rgb::new(9, 9, 9)], Rgb::new(1, 2, 3)), (vec![Rgb::new(7, 7, 7)], Rgb::new(7, 7, 7))] {
+            m.lend_drums(0);
+            m.apply_color_theme(&theme);
+            m.take_back_drums();
+            assert_eq!(m.kit.as_ref().unwrap().pads[0].color, want);
+        }
     }
 
     #[test]

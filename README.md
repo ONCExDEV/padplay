@@ -275,11 +275,16 @@ In the Studio → **Drums** tab you choose which drums of the song you play: **K
   that sounds most like it: one kick plays all kicks, more kicks share them.
 - **From where to where**: under **Tijdlijn** (*timeline*) every drum has a bar. Drag an end, and outside the bar the song plays
   that drum itself. Stop drumming halfway while recording and the bar gets that length by itself.
+- **Other drums later in the song**: click in the song where they should start and press **Nieuwe drumset** (*new drum set*).
+  Every set has its own sounds, its own hits and its own pads, and may use the same pads again. PadPlay switches by itself
+  while you play. Drag the border under the waveform to switch earlier or later.
+- **Lights**: your drums are in the Studio → **Licht** tab too. Press them to hear them, and give them any color or effect.
 - **Put them where you like**: drag a drum to another pad, or press **Andere pad** and then the pad on your Launchpad.
   A pad of the song that was there moves to a free spot, and comes back when you take the drum away.
 - **Drums opnemen** (*record drums*): play along, with a count-in or with **Start bij eerste pad** (*start on first pad*):
   the song waits, and your first hit starts it and counts. Choose a part and it repeats, so you can record one drum per
   round. A drum you play again replaces its old hits; the others stay. **Backspace** removes the last hit.
+- While recording there are no light effects. Pads you already pressed stay white, on the screen and on your Launchpad.
 - **Rechtzetten** (*straighten*, on by default) moves your hits onto the real drum hits of the song. Off = exactly as
   you pressed.
 - Every drum has a row with its hits: bright = yours, dim = found in the song. Click to add or remove a hit.
