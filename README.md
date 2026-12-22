@@ -270,6 +270,11 @@ You switch with the cover picker at the top of the Studio.
 In the Studio → **Drums** tab you choose which drums of the song you play: **Kick**, **Snare**, **Hi-hat**. Press
 **Klaarzetten** (*get ready*): those drums are taken out of the song and put on your pads. Everything is optional, per cover.
 
+- **Pick the sounds yourself**: under **Klanken** (*sounds*) you see the drum sounds of the song, with the same names as in
+  Samples: *Kick 1*, *Kick 2*, *Snare 1*… Click one and then a pad, or drag it there. Every hit of the song belongs to the pad
+  that sounds most like it: one kick plays all kicks, more kicks share them.
+- **From where to where**: under **Tijdlijn** (*timeline*) every drum has a bar. Drag an end, and outside the bar the song plays
+  that drum itself. Stop drumming halfway while recording and the bar gets that length by itself.
 - **Put them where you like**: drag a drum to another pad, or press **Andere pad** and then the pad on your Launchpad.
   A pad of the song that was there moves to a free spot, and comes back when you take the drum away.
 - **Drums opnemen** (*record drums*): play along, with a count-in or with **Start bij eerste pad** (*start on first pad*):

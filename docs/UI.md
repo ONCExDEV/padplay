@@ -67,7 +67,11 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - De lijst wordt op de achtergrond gemaakt bij het openen en na elke verandering.
 
 ## Drums zelf spelen (Studio › Drums)
-- Zonder drums: een kaart om Kick, Snare en Hi-hat te kiezen (**Klaarzetten**), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
+- Zonder drums: is het liedje al gesplitst, dan staan de Launchpad en **Klanken uit het liedje** er meteen. Anders een kaart met **Klanken zelf kiezen** en **Klaarzetten** (Kick, Snare, Hi-hat), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
+- **Klanken** (`samples::lay::voices`): dezelfde klanken met dezelfde namen als bij Samples. Klik en wijs een pad aan (op het scherm of de Launchpad), of sleep hem erheen. Op een pad met dezelfde soort drum verandert alleen de klank; op een andere soort komt hij in de plaats.
+- **Welke slag bij welke pad** (`Kit::arrange`): elke klap van het liedje hoort bij de pad van die soort die er het meest op lijkt (`KitPad::tone`). Eén kick speelt alle kicks; twee keer dezelfde klank gaat om en om.
+- **Tijdlijn**: per drum een balk van–tot (`KitPad::span`, op hele maten, dubbelklik = hele liedje) en de rijen met slagen. Buiten de balk speelt het liedje die drum zelf; slagen die daar staan wachten in `Kit::parked`.
+- Speel je een opname in één keer door en drum je meer dan twee maten niet aan het begin of het eind, dan wordt de balk vanzelf zo kort (`Kit::fit_spans`). Alle pads van één soort gaan dan samen.
 - Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
 - Een gekozen deel herhaalt. Bij de overgang worden de slagen van die ronde bewaard; alleen de drums die je in die ronde speelde, worden vervangen.
 - **Deel van het liedje** (`SongMap::part`): keuze rechtsboven in de Studio, geldt ook op het Podium en in een video.
@@ -75,7 +79,7 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 
 ## Andere hand opnemen (Studio › Opnemen)
 - **Start bij eerste pad**: het liedje wacht, de pads van de eerste hand op dat moment knipperen, en je eerste druk start het. Klik op de golfvorm = ergens anders beginnen (`Recording::wait_at`).
-- Drumpads die je erbij speelt, staan na het stoppen in de cover.
+- Drumpads die je erbij speelt, staan na het stoppen in de cover. Hun namen staan op het scherm; bij de andere hand lichten ze ook zacht op.
 - Knop **Andere hand opnemen**: bij een bestaande cover, en bij het nakijken van een opname. Het liedje begint opnieuw; de pads van de eerste hand lichten op en de pagina's wisselen vanzelf mee.
 - Wat dichter dan **Samen binnen** (0,05–0,30 s, standaard 0,15) bij een moment van de eerste hand komt, hoort daarbij en krijgt de tijd van de eerste hand. De rest wordt een eigen moment. Elk moment krijgt hooguit één druk van die hand: de dichtstbijzijnde. Er wordt met de echte tijden vergeleken, niet met de afgeronde.
 - Nakijken: elke hand heeft een eigen rij in de tijdlijn, een groene streep = samen. Scrollen verschuift, Ctrl+scrollen zoomt. Zelf samengevoegd of losgemaakt blijft zo als je de schuif verzet.

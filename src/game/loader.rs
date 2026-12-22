@@ -2,11 +2,11 @@
 //! samplefrequentie van de geluidskaart, de indeling laden en (als er een drumkit is) melodie en
 //! drums scheiden. Draait op een achtergrondthread.
 
-use crate::analysis::stems::{self, DrumHit, DrumKind};
+use crate::analysis::stems::{self, DrumHit};
 use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
-use crate::song::kit::KitSource;
+use crate::song::kit::{KitSource, Mine};
 use crate::song::parts::{self, Part};
 use crate::song::{Difficulty, LayoutStyle, SongMap, Track, map};
 use crate::util;
@@ -18,14 +18,16 @@ pub struct Stems {
     pub melody: SongBuffer,
     pub drums: SongBuffer,
     pub hits: Vec<DrumHit>,
+    /// Golfvorm van de drums (zie `parts::wave`).
+    pub wave: Vec<f32>,
     /// Melodie met de drums die jij niet speelt erbij: (wat jij speelt, geluid).
-    pub with_rest: Option<(Vec<DrumKind>, SongBuffer)>,
+    pub with_rest: Option<(Vec<Mine>, SongBuffer)>,
 }
 
 impl Stems {
-    /// De melodie met alle drums behalve die in `mine` (een seconde werk).
-    pub fn mix_rest(&self, mine: &[DrumKind], rate: u32) -> SongBuffer {
-        let rest = stems::without_kinds(&self.drums, &self.hits, mine, rate);
+    /// De melodie met alle drums behalve wat jij speelt (een seconde werk).
+    pub fn mix_rest(&self, mine: &[Mine], rate: u32) -> SongBuffer {
+        let rest = stems::without(&self.drums, &self.hits, |h| mine.iter().any(|m| m.has(h)), rate);
         SongBuffer::new(self.melody.iter().enumerate().map(|(i, x)| x + rest.get(i).copied().unwrap_or(0.0)).collect())
     }
 }
@@ -112,18 +114,19 @@ pub fn compute_stems(key: &str, buffer: &[f32], rate: u32) -> Stems {
         return s;
     }
     let sep = stems::separate(buffer, rate);
-    Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits, with_rest: None }
+    let wave = parts::wave(&sep.drums, rate);
+    Stems { melody: SongBuffer::new(sep.melody), drums: SongBuffer::new(sep.drums), hits: sep.hits, wave, with_rest: None }
 }
 
 fn split_stems(key: &str, buffer: &[f32], rate: u32) -> Option<Stems> {
-    let info = parts::info(key).filter(|_| parts::exists(key))?;
+    let mut info = parts::info(key).filter(|_| parts::exists(key))?;
     let drums = parts::load(key, Part::Drums, rate).ok()?;
     // Melodie = het liedje min de drums: zo mist er niets en klinkt alles samen als het origineel.
     if drums.len().abs_diff(buffer.len()) > rate as usize {
         return None;
     }
     let melody = buffer.iter().enumerate().map(|(i, x)| x - drums.get(i).copied().unwrap_or(0.0)).collect();
-    Some(Stems { melody: SongBuffer::new(melody), drums, hits: info.hits, with_rest: None })
+    Some(Stems { melody: SongBuffer::new(melody), drums, hits: info.hits, wave: if info.waves.is_empty() { Vec::new() } else { info.waves.swap_remove(0) }, with_rest: None })
 }
 
 /// Een eigen geluid inlezen (max. 12 s) op de samplefrequentie van de geluidskaart.

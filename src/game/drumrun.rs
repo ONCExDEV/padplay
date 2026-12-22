@@ -12,6 +12,8 @@ pub struct DrumRun {
     /// Het deel dat speelt (s).
     pub from: f64,
     pub to: f64,
+    /// Waar de eerste ronde begon: wat daarvoor staat, is nu niet gespeeld.
+    pub begun: f64,
     /// Steeds opnieuw beginnen (anders stopt het aan het eind).
     pub looped: bool,
     pub recording: bool,
@@ -37,7 +39,7 @@ impl DrumRun {
     /// `begin` = waar de eerste ronde begint (tussen `from` en `to`).
     pub fn new((from, to): (f64, f64), begin: f64, looped: bool, recording: bool, now: f64, count_in: f64) -> Self {
         let begin = if begin >= from && begin < to - 0.05 { begin } else { from };
-        Self { from, to, looped, recording, play_at: now + count_in.max(0.0) - (begin - from), ahead: begin, ..Self::default() }
+        Self { from, to, begun: begin, looped, recording, play_at: now + count_in.max(0.0) - (begin - from), ahead: begin, ..Self::default() }
     }
 
     /// Opnemen dat pas begint bij de eerste klap.
@@ -95,6 +97,11 @@ impl DrumRun {
         Some(done)
     }
 
+    /// Van waar deze ronde gespeeld is.
+    pub fn first(&self) -> f64 {
+        if self.round == 0 { self.begun } else { self.from }
+    }
+
     /// De laatste klap van deze ronde weer weg.
     pub fn undo(&mut self) -> Option<Hit> {
         let h = self.next.pop().or_else(|| self.played.pop())?;
@@ -145,10 +152,12 @@ mod tests {
     fn playing_can_begin_halfway_the_part() {
         let mut r = DrumRun::new((10.0, 14.0), 12.0, true, false, 100.0, 0.0);
         r.started = true;
+        assert_eq!(r.first(), 12.0);
         assert!((r.time(100.0) - 12.0).abs() < 1e-9);
         r.press(100.5, 0, 1.0);
         assert!(r.played.is_empty());
         r.wrap(102.0);
+        assert_eq!(r.first(), 10.0);
         assert!((r.time(102.0) - 10.0).abs() < 1e-9);
     }
 }

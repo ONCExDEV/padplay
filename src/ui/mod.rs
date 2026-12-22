@@ -133,7 +133,7 @@ pub struct App {
     analyze_job: Option<AnalyzeJob>,
     kit_job: Option<KitJob>,
     /// De drums die jij niet speelt worden bij de melodie gemengd.
-    rest_job: Option<Receiver<(String, Vec<crate::analysis::stems::DrumKind>, crate::audio::SongBuffer)>>,
+    rest_job: Option<Receiver<(String, Vec<crate::song::kit::Mine>, crate::audio::SongBuffer)>>,
     /// WAV-export op de achtergrond.
     wav_job: Option<Receiver<Result<PathBuf, String>>>,
     toast: Option<(String, ToastKind, f64)>,
@@ -540,6 +540,9 @@ impl App {
             ctx.request_repaint();
         });
         self.kit_job = Some(KitJob { key, zone, melody_only, rx });
+        if self.editor.drums.peek {
+            return;
+        }
         self.toast_info(format!("Drums worden uit het liedje gehaald… ({})", if ai { "ongeveer een minuut" } else { "een paar seconden" }));
     }
 
@@ -716,12 +719,14 @@ impl App {
                 }
                 let free = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).is_some_and(|k| k.zone == Zone::Free);
                 match job.zone {
+                    // Alleen om de klanken te laten zien.
+                    _ if std::mem::take(&mut self.editor.drums.peek) => {}
                     Some(z) => self.install_kit(z, &hits, job.melody_only),
                     None if self.editor.drums.want.is_some() => {
                         let kinds = self.editor.drums.want.take().unwrap_or_default();
                         self.install_own_drums(&kinds);
                     }
-                    None if free => self.own_drums_resplit(&hits),
+                    None if free => self.own_drums_resplit(),
                     None => {
                         let (mut n, mut melody) = (0, false);
                         if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()) {

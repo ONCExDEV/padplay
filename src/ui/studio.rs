@@ -238,13 +238,14 @@ impl App {
         let dur = self.game.song.as_ref().map(|s| s.analysis.duration).unwrap_or(0.0);
         // Drums die je erbij speelde staan meteen in de cover; de andere drukken kijk je eerst na.
         let drums = std::mem::take(&mut self.editor.rec_drums);
+        let mut kept = 0;
         if rec.started && !drums.is_empty() {
             let end = t.unwrap_or(dur).clamp(rec.from, dur.max(rec.from));
-            let mut n = 0;
-            self.studio_undoable(|a| n = a.keep_hits(&drums, (rec.from, end)));
+            self.studio_undoable(|a| kept = a.keep_hits(&drums, (rec.from, end), true));
             self.game.reset();
             if rec.presses.is_empty() && rec.punch.is_none() {
-                self.toast_good(format!("{n} drumslagen opgenomen · je vindt ze bij Drums"));
+                let rest = if self.editor.drums.take_fitted() { "waar je niet drumde, speelt het liedje zelf" } else { "je vindt ze bij Drums" };
+                self.toast_good(format!("{kept} drumslagen opgenomen · {rest}"));
                 if let Some(take) = rec.over.filter(|t| t.cover.is_none() || t.hands() > 0) {
                     self.editor.take = Some(TakeReview::new(take, blank));
                 }
@@ -286,10 +287,11 @@ impl App {
         }
         self.editor.take = Some(review);
         self.save_recording_draft();
+        let drums = if kept > 0 { format!(" · {kept} drumslagen staan er al in") } else { String::new() };
         if hand {
-            self.toast_info(format!("{joined} samen · {loose} los · kijk het na en klik Toepassen"));
+            self.toast_info(format!("{joined} samen · {loose} los · kijk het na en klik Toepassen{drums}"));
         } else {
-            self.toast_info(format!("{n} drukken · kijk de opname na en klik Toepassen"));
+            self.toast_info(format!("{n} drukken · kijk de opname na en klik Toepassen{drums}"));
         }
     }
 
@@ -670,6 +672,11 @@ impl App {
                 let c = if c == map::PLAIN { Rgb::new(150, 150, 160) } else { c };
                 frame.set(p.2, c.scale(0.2));
             }
+            // Je drums liggen er ook: die speel je met deze hand.
+            for kp in s.map.kit.iter().filter(|_| !blank).flat_map(|k| &k.pads) {
+                frame.set(kp.pad, kp.color.scale(0.25));
+                dev_extra.push((kp.pad, kp.color.scale(0.25)));
+            }
             // Wacht het liedje op je eerste druk, dan knippert wat de eerste hand daar speelt.
             if let Some(r) = self.editor.rec.as_ref().filter(|r| r.wait_pad) {
                 let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (now * 5.0).sin() as f32);
@@ -680,7 +687,10 @@ impl App {
             }
             self.editor.fx_engine.render(&mut frame, now, None);
         }
-        let opts = PadOptions::default();
+        // De namen van je drums staan alleen op het scherm; de Launchpad blijft donker.
+        let names: Vec<(Pad, String)> = s.map.kit.iter().filter(|_| !blank).flat_map(|k| &k.pads).map(|p| (p.pad, p.name.clone())).collect();
+        let name = |p: Pad| names.iter().find(|n| n.0 == p).map(|n| n.1.clone());
+        let opts = PadOptions { pad_name: Some(&name), ..Default::default() };
         let t = self.rec_time(now);
         let dur = s.analysis.duration;
         let rec = self.editor.rec.as_ref();
@@ -849,12 +859,12 @@ impl App {
     /// De klanken van alle drumpads uit het liedje halen, of weer de ingebouwde nemen.
     pub(super) fn kit_sounds(&mut self, from_song: bool) {
         let Some(s) = self.game.song.as_mut() else { return };
-        let hits = s.stems.as_ref().map(|x| x.hits.clone());
+        let voices = s.stems.as_ref().map(|x| crate::samples::lay::voices(&x.hits, &x.wave, s.analysis.duration));
         let Some(kit) = s.map.kit.as_mut() else { return };
         if !from_song {
             crate::song::kit::built_in_sounds(kit);
-        } else if let Some(hits) = hits {
-            if crate::song::kit::sounds_from_song(kit, &hits, s.analysis.duration) == 0 {
+        } else if let Some(voices) = voices {
+            if crate::song::kit::sounds_from_song(kit, &voices) == 0 {
                 self.toast_info("Geen duidelijke drums gevonden in dit liedje");
                 return;
             }
@@ -888,7 +898,6 @@ impl App {
         {
             let Some(s) = self.game.song.as_mut() else { return };
             let dur = s.analysis.duration;
-            let song_hits = s.stems.as_ref().map(|x| x.hits.clone());
             let Some(kp) = s.map.kit.as_mut().and_then(|kit| kit.pads.get_mut(k)) else {
                 self.editor.kit_sel = None;
                 return;
@@ -965,9 +974,9 @@ impl App {
                         save = true;
                     }
                     if theme::pill(ui, "Uit het liedje", src == 1).on_hover_text("Een klap van deze soort uit het drumdeel van het liedje (klinkt minder schoon)").clicked() && src != 1 {
-                        match song_hits.as_ref().map(|h| crate::song::kit::song_sample(h, kp.kind, dur)) {
-                            Some(Some((start, end))) => {
-                                kp.source = KitSource::Stem { start, end };
+                        match s.stems.as_ref().map(|x| crate::samples::lay::main_voice(&x.hits, &x.wave, kp.kind, dur)) {
+                            Some(Some(v)) => {
+                                kp.source = KitSource::Stem { start: v.start, end: v.end };
                                 save = true;
                                 audition = true;
                             }

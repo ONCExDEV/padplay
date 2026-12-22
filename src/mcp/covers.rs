@@ -505,12 +505,14 @@ pub fn add_drums(st: &State, a: &Args) -> anyhow::Result<Out> {
                 l => l.iter().map(|k| choose("drum", k, &DrumKind::ALL.map(|k| (kind_name(k), k)))).collect::<Result<_, _>>()?,
             };
             let (found, an) = (hits(&t)?, analysis(&t)?);
+            let wave = parts::info(&t.key()).and_then(|i| i.waves.into_iter().next()).unwrap_or_default();
             m.set_kit(Some(Kit { zone: Zone::Free, rest: true, ..Kit::default() }));
             let mut spots = m.drum_spots(kinds.len());
             spots.sort_by_key(|p| (p.y, p.x));
             for (k, pad) in kinds.iter().zip(spots) {
                 if let Some(kit) = &mut m.kit {
-                    kit.add_drum(*k, pad, &found, an.duration);
+                    let voice = crate::samples::lay::main_voice(&found, &wave, *k, an.duration);
+                    kit.add_drum(*k, pad, voice.as_ref(), &found);
                 }
                 m.make_room(pad, None);
             }

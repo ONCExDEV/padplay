@@ -721,7 +721,12 @@ impl SongMap {
         if let Some(kit) = &mut self.kit {
             let n = kit.pads.len();
             let before = kit.hits.len();
-            kit.hits.retain(|h| h.pad < n && h.time.is_finite() && h.time >= 0.0);
+            let good = |h: &super::kit::KitHit| h.pad < n && h.time.is_finite() && h.time >= 0.0;
+            kit.hits.retain(good);
+            kit.parked.retain(good);
+            for p in &mut kit.pads {
+                p.span = p.span.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a);
+            }
             if kit.hits.len() != before {
                 notes.push(format!("{} drumslag(en) naar een niet-bestaande kitpad verwijderd", before - kit.hits.len()));
             }
@@ -743,10 +748,12 @@ impl SongMap {
                         i += 1;
                         keep[i - 1]
                     });
-                    kit.hits.retain_mut(|h| {
-                        h.pad = remap[h.pad];
-                        h.pad != usize::MAX
-                    });
+                    for list in [&mut kit.hits, &mut kit.parked] {
+                        list.retain_mut(|h| {
+                            h.pad = remap[h.pad];
+                            h.pad != usize::MAX
+                        });
+                    }
                     notes.push(format!("{} kitpad(s) buiten het speelveld verwijderd", before - k));
                 }
             }
@@ -2222,7 +2229,7 @@ mod tests {
         let (busy, page) = m.groups.iter().find(|g| g.placed()).map(|g| (g.pad, g.page)).unwrap();
         let mut kit = Kit { zone: Zone::Free, ..Default::default() };
         let spot = m.drum_spots(1)[0];
-        kit.add_drum(DrumKind::Kick, spot, &[], a.duration);
+        kit.add_drum(DrumKind::Kick, spot, None, &[]);
         m.kit = Some(kit);
         m.make_room(spot, None);
         // Op een pad met een stukje: dat stukje gaat opzij en speelt nog steeds.

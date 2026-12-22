@@ -203,6 +203,12 @@ impl Layout {
     }
 }
 
+/// De pad onder dit punt, als de Launchpad in `rect` getekend is.
+pub fn grid_pad_at(rect: Rect, pos: Pos2) -> Option<Pad> {
+    let lay = Layout::new(rect);
+    Pad::all_grid().find(|p| lay.cell_rect(*p).contains(pos))
+}
+
 /// Midden van een pad als de Launchpad in `rect` getekend is.
 pub fn pad_center(rect: Rect, pad: Pad) -> Pos2 {
     Layout::new(rect).cell_rect(pad).center()

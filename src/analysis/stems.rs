@@ -353,9 +353,14 @@ pub fn detect_hits(drums: &[f32], rate: u32) -> Vec<DrumHit> {
 /// geluid weg waar die soort klinkt (een kick laag, een hi-hat hoog). Speelt er verder niets, dan is
 /// het stil; zo blijven er geen restjes over.
 pub fn without_kinds(drums: &[f32], hits: &[DrumHit], mine: &[DrumKind], rate: u32) -> Vec<f32> {
+    without(drums, hits, |h| mine.contains(&h.kind), rate)
+}
+
+/// Het drumspoor zonder de klappen waarvoor `mine` waar is.
+pub fn without(drums: &[f32], hits: &[DrumHit], mine: impl Fn(&DrumHit) -> bool, rate: u32) -> Vec<f32> {
     let frames = drums.len() / 2;
-    let others: Vec<f64> = hits.iter().filter(|h| !mine.contains(&h.kind)).map(|h| h.time).collect();
-    let gone: Vec<(f64, DrumKind)> = hits.iter().filter(|h| mine.contains(&h.kind)).map(|h| (h.time, h.kind)).collect();
+    let others: Vec<f64> = hits.iter().filter(|h| !mine(h)).map(|h| h.time).collect();
+    let gone: Vec<(f64, DrumKind)> = hits.iter().filter(|h| mine(h)).map(|h| (h.time, h.kind)).collect();
     if others.is_empty() || frames == 0 {
         return vec![0.0; drums.len()];
     }
@@ -471,6 +476,26 @@ mod tests {
     use super::*;
 
     /// Andere drums blijven klinken als jij de kick speelt, en niets blijft over als jij alles doet.
+    #[test]
+    fn a_hit_you_do_not_play_stays_as_it_was() {
+        let rate = 8000;
+        let mut drums = vec![0.0f32; rate * 4 * 2];
+        for at in [1, 3] {
+            for i in 0..800 {
+                let v = (i as f32 * 0.08).sin() * (1.0 - i as f32 / 800.0);
+                drums[(at * rate + i) * 2] = v;
+                drums[(at * rate + i) * 2 + 1] = v;
+            }
+        }
+        let hit = |time| DrumHit { time, kind: DrumKind::Kick, strength: 1.0, centroid: 100.0 };
+        // Alleen de kick in de eerste helft speel je zelf.
+        let out = without(&drums, &[hit(1.0), hit(3.0)], |h| h.time < 2.0, rate as u32);
+        let loud = |b: &[f32], at: usize| b[at * rate * 2..(at * rate + 800) * 2].iter().map(|v| v * v).sum::<f32>();
+        assert!(loud(&out, 1) < loud(&drums, 1) * 0.05);
+        // Op de afronding van de berekening na gelijk.
+        assert!(out[2 * rate * 2..].iter().zip(&drums[2 * rate * 2..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
     #[test]
     fn drums_you_play_leave_and_the_others_stay() {
         let rate = 44_100u32;

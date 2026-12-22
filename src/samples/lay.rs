@@ -305,7 +305,7 @@ fn sounds(s: &Song, grid: Option<&Grid>, c: Cat, (from, to): (f64, f64), piece: 
         let most = if kind == DrumKind::Perc { 8 } else { 4 };
         return variants(&hits, wave(s.info, Part::Drums), kind, n.min(most))
             .into_iter()
-            .map(|(h, times)| (hit_range(&s.info.hits, &h, s.info.duration), times))
+            .map(|(h, times, _)| (hit_range(&s.info.hits, &h, s.info.duration), times))
             .map(|((start, end), times)| Found { start, end, times, name: None, silent: false })
             .collect();
     }
@@ -362,8 +362,8 @@ fn loud(b: &BarBeat) -> f32 {
 }
 
 /// De verschillende klanken van één soort drum, van donker naar helder, met alle momenten waarop ze
-/// klinken. Klinken alle klappen hetzelfde, dan is het er één.
-fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumHit, Vec<f64>)> {
+/// klinken en hoe helder ze zijn (log Hz). Klinken alle klappen hetzelfde, dan is het er één.
+fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumHit, Vec<f64>, f32)> {
     let mine: Vec<(f32, DrumHit)> = hits.iter().filter(|h| h.kind == kind).map(|h| (h.centroid.max(1.0).ln(), *h)).collect();
     // Nauwelijks hoorbare tikjes zijn meestal restjes van iets anders.
     let mine = if mine.iter().any(|x| x.1.strength > 0.1) { mine.into_iter().filter(|x| x.1.strength > 0.1).collect() } else { mine };
@@ -392,7 +392,48 @@ fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumH
     (0..k)
         .filter_map(|i| {
             let group: Vec<DrumHit> = mine.iter().filter(|x| nearest(&mid, x.0) == i).map(|x| x.1).collect();
-            Some((typical(hits, w, &group)?, group.iter().map(|h| h.time).collect()))
+            Some((typical(hits, w, &group)?, group.iter().map(|h| h.time).collect(), mid[i]))
+        })
+        .collect()
+}
+
+/// Een drumklank uit het liedje, zoals Samples en Drums hem allebei laten kiezen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voice {
+    pub kind: DrumKind,
+    pub name: String,
+    pub color: Rgb,
+    /// Waar hij uit geknipt wordt (seconden).
+    pub start: f64,
+    pub end: f64,
+    /// Hoe helder (log Hz): klappen die hier het dichtst bij liggen, horen bij deze klank.
+    pub tone: f32,
+    /// Hoe vaak hij in het liedje klinkt.
+    pub count: usize,
+}
+
+/// Alle drumklanken van het liedje, met dezelfde namen als op een bord in Samples.
+pub fn voices(hits: &[DrumHit], w: &[f32], duration: f64) -> Vec<Voice> {
+    let one = |kind| if kind == DrumKind::Perc { 8 } else { 4 };
+    DrumKind::ALL.into_iter().flat_map(|kind| voices_of(hits, w, kind, one(kind), duration)).collect()
+}
+
+/// De gewoonste klap van deze soort, voor één pad die ze allemaal speelt.
+pub fn main_voice(hits: &[DrumHit], w: &[f32], kind: DrumKind, duration: f64) -> Option<Voice> {
+    let v = voices_of(hits, w, kind, 1, duration).into_iter().next()?;
+    Some(Voice { name: kind.name().into(), ..v })
+}
+
+fn voices_of(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize, duration: f64) -> Vec<Voice> {
+    let cat = Cat::ALL.into_iter().find(|c| c.kind() == Some(kind)).unwrap_or(Cat::Perc);
+    variants(hits, w, kind, n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (h, times, tone))| {
+            let (start, end) = hit_range(hits, &h, duration);
+            // Lichter per klank, zodat je twee kicks op de Launchpad uit elkaar houdt.
+            let color = cat.color().lerp(Rgb::WHITE, i as f32 * 0.14);
+            Voice { kind, name: format!("{} {}", cat.short(), i + 1), color, start, end, tone, count: times.len() }
         })
         .collect()
 }
