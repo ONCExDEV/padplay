@@ -52,6 +52,8 @@ pub const GROUP_KEYS: u8 = 128;
 
 /// Samples: 128 + pad. Deelt de nummers met de toetsen; die twee klinken nooit tegelijk.
 pub const GROUP_SAMPLES: u8 = 128;
+/// Samples: even luisteren naar een klank, zonder een pad te storen.
+pub const GROUP_SAMPLES_LISTEN: u8 = 192;
 
 /// Van wie geplande stemmen zijn (zodat de piano de beat niet stopt en andersom).
 pub const OWNER_BEAT: u8 = 0;
@@ -84,6 +86,8 @@ pub enum Due {
 struct Pending {
     at: u64,
     owner: u8,
+    /// Voor wie dit gepland staat, zodat die ene het weer kan afzeggen (0 = niemand in het bijzonder).
+    by: u8,
     what: Due,
 }
 
@@ -108,17 +112,20 @@ pub struct PlayOpts {
     /// bron die binnen deze afstand van `start` zit, dan loopt die gewoon door tot `end` in plaats
     /// van opnieuw te beginnen. Zo geeft een iets te vroege of te late druk geen hapering.
     pub join: u32,
+    /// Gelijk oplopen met de lus in deze groep: (groep, frames). De plek binnen elk stuk van zoveel frames
+    /// wordt overgenomen, dus op de sample gelijk, ook als het startmoment er een tikje naast zit.
+    pub lock: Option<(u8, u32)>,
 }
 
 impl PlayOpts {
     /// Een stukje van het liedje (melodie-groep, stopt het vorige stukje).
     pub fn song(start: usize, end: usize, choke: bool) -> Self {
-        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0, join: 0 }
+        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0, join: 0, lock: None }
     }
 
     /// Een losse klank (drum, sample) die niets anders stopt.
     pub fn one_shot(slot: u8, start: usize, end: usize, group: u8) -> Self {
-        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0, join: 0 }
+        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0, join: 0, lock: None }
     }
 }
 
@@ -129,11 +136,13 @@ enum Cmd {
     /// Een eigen buffer spelen (noot, drumklank) zonder slot.
     PlayBuf(SongBuffer, PlayOpts),
     /// Op een vast moment (nanoseconden sinds de start van de engine) iets doen.
-    At(u64, u8, Due),
+    At(u64, u8, u8, Due),
     /// Een groep zacht laten uitklinken (seconden).
     Release(u8, f32),
     /// Alles wat nog gepland staat van deze eigenaar vergeten.
     CancelScheduled(u8),
+    /// Alleen wat er voor één pad gepland stond (eigenaar, voor wie).
+    CancelBy(u8, u8),
     StopAll,
     SetVolume(f32),
     SetFx(u8, TrackFx),
@@ -365,9 +374,13 @@ impl MixCore {
 
     /// Plan iets over `delay` frames.
     pub fn schedule_due(&mut self, delay: u64, owner: u8, what: Due) {
+        self.schedule_by(delay, owner, 0, what);
+    }
+
+    pub fn schedule_by(&mut self, delay: u64, owner: u8, by: u8, what: Due) {
         let at = self.frame + delay;
         self.next_due = self.next_due.min(at);
-        self.pending.push(Pending { at, owner, what });
+        self.pending.push(Pending { at, owner, by, what });
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -377,6 +390,10 @@ impl MixCore {
 
     pub fn cancel_owner(&mut self, owner: u8) {
         self.pending.retain(|p| p.owner != owner);
+    }
+
+    pub fn cancel_by(&mut self, owner: u8, by: u8) {
+        self.pending.retain(|p| p.owner != owner || p.by != by);
     }
 
     /// Effecten van één mixerkanaal.
@@ -515,23 +532,35 @@ impl MixCore {
         if frames == 0 {
             return;
         }
-        self.start_voice(o, frames, None);
+        self.start_voice(o, frames, None, None);
+    }
+
+    /// Hoe ver de lus in deze groep van het dichtstbijzijnde begin van een stuk af is (frames).
+    fn phase(&self, (group, unit): (u8, u32)) -> Option<i64> {
+        let v = self.voices.iter().rev().find(|v| v.group == group && v.looped && v.fade_out.is_none() && v.pos < v.end)?;
+        let unit = i64::from(unit.max(1));
+        Some(((v.pos - v.start) as i64 + unit / 2).rem_euclid(unit) - unit / 2)
     }
 
     /// Een eigen buffer spelen (stereo, interleaved).
     pub fn play_buffer(&mut self, buf: SongBuffer, o: PlayOpts) {
-        if let Some(g) = o.choke {
-            self.fade(|v| v.group == g);
+        let phase = o.lock.and_then(|l| self.phase(l));
+        match (o.choke, o.lock) {
+            // Dezelfde lus, bijgewerkt: de oude gaat precies zo snel uit als de nieuwe erin komt.
+            (Some(g), Some((of, _))) if g == of && phase.is_some() => self.release(g, self.fade_in_len as f32 / self.rate as f32),
+            (Some(g), _) => self.fade(|v| v.group == g),
+            _ => {}
         }
         let frames = buf.len() / 2;
-        self.start_voice(o, frames, Some(buf));
+        self.start_voice(o, frames, Some(buf), phase);
     }
 
-    fn start_voice(&mut self, o: PlayOpts, frames: usize, own: Option<SongBuffer>) {
+    fn start_voice(&mut self, o: PlayOpts, frames: usize, own: Option<SongBuffer>, phase: Option<i64>) {
         let end = o.end.min(frames);
         if o.start >= end {
             return;
         }
+        let from = phase.map_or(0, |p| p.rem_euclid((end - o.start) as i64) as usize);
         if self.voices.len() >= MAX_VOICES {
             // Liefst een stem die toch al wegsterft, anders de oudste losse klank. Het liedje zelf en
             // de afspeelbalk blijven spelen.
@@ -543,7 +572,7 @@ impl MixCore {
         self.voices.push(Voice {
             own,
             slot: o.slot,
-            pos: o.start,
+            pos: o.start + from,
             start: o.start,
             end,
             gain: o.gain,
@@ -622,7 +651,11 @@ impl MixCore {
             // Ook tijdens het wegsterven rond, anders breekt de lus midden in de fade af.
             if v.looped && v.pos >= v.end {
                 v.pos = v.start;
-                v.fade_in = fi;
+                // Loopt het geluid netjes door over de naad, dan is een vervaging daar juist een gaatje.
+                let edge = |k: usize| buf.get(k).copied().unwrap_or(0.0);
+                if (0..2).any(|c| (edge(v.start * 2 + c) - edge(i + c)).abs() > 0.02) {
+                    v.fade_in = fi;
+                }
             }
         }
         if let Some(lv) = &mut self.live {
@@ -748,12 +781,13 @@ impl Mixer {
                 Cmd::SetBuffer(slot, b) => self.core.set_buffer(slot, b),
                 Cmd::Play(o) => self.core.play(o),
                 Cmd::PlayBuf(b, o) => self.core.play_buffer(b, o),
-                Cmd::At(at, owner, what) => {
+                Cmd::At(at, owner, by, what) => {
                     let delay = at.saturating_sub(now) as u128 * self.core.rate as u128 / 1_000_000_000;
-                    self.core.schedule_due(delay as u64, owner, what);
+                    self.core.schedule_by(delay as u64, owner, by, what);
                 }
                 Cmd::Release(g, secs) => self.core.release(g, secs),
                 Cmd::CancelScheduled(owner) => self.core.cancel_owner(owner),
+                Cmd::CancelBy(owner, by) => self.core.cancel_by(owner, by),
                 Cmd::StopAll => self.core.stop_all(),
                 Cmd::SetVolume(v) => self.core.volume = v.clamp(0.0, 1.5),
                 Cmd::SetFx(bus, fx) => self.core.set_fx(bus, fx),
@@ -983,8 +1017,17 @@ impl AudioEngine {
 
     /// Iets op een vast moment laten gebeuren (sample-precies).
     pub fn at(&self, when: Instant, owner: u8, what: Due) {
+        self.at_by(when, owner, 0, what);
+    }
+
+    /// Hetzelfde, maar later met `cancel_by` alleen voor deze ene af te zeggen.
+    pub fn at_by(&self, when: Instant, owner: u8, by: u8, what: Due) {
         let at = when.saturating_duration_since(self.started).as_nanos() as u64;
-        let _ = self.cmd.send(Cmd::At(at, owner, what));
+        let _ = self.cmd.send(Cmd::At(at, owner, by, what));
+    }
+
+    pub fn cancel_by(&self, owner: u8, by: u8) {
+        let _ = self.cmd.send(Cmd::CancelBy(owner, by));
     }
 
     /// Een groep zacht laten uitklinken (losgelaten toets).
@@ -1155,7 +1198,7 @@ impl EngineRemote {
     /// Op een vast moment (sample-precies); momenten in het verleden gebeuren meteen.
     pub fn at(&self, when: Instant, owner: u8, what: Due) {
         let at = when.saturating_duration_since(self.started).as_nanos() as u64;
-        let _ = self.cmd.send(Cmd::At(at, owner, what));
+        let _ = self.cmd.send(Cmd::At(at, owner, 0, what));
     }
 
     pub fn cancel_owner(&self, owner: u8) {
@@ -1512,6 +1555,73 @@ mod tests {
         c.schedule(5, o, Some(tone(100, 0.5)));
         c.stop_all();
         assert!(c.is_silent());
+    }
+
+    fn ramp(frames: usize) -> SongBuffer {
+        Arc::new((0..frames).flat_map(|i| [i as f32 / frames as f32 * 0.5; 2]).collect())
+    }
+
+    #[test]
+    fn a_loop_joins_another_on_the_exact_frame() {
+        let of = |g: u8, lock| PlayOpts { choke: Some(g), looped: true, lock, ..PlayOpts::one_shot(SLOT_NONE, 0, usize::MAX, g) };
+        // Hoe ver het eerste begint, en waar het tweede van 1000 dan moet staan (eenheid 400).
+        for (wait, want) in [(0, 0), (30, 30), (390, 990), (430, 30), (800, 0)] {
+            let mut c = MixCore::new(1000);
+            c.play_buffer(ramp(400), of(130, None));
+            for _ in 0..wait {
+                c.next_frame();
+            }
+            c.play_buffer(ramp(1000), of(131, Some((130, 400))));
+            assert_eq!(c.voices.last().unwrap().pos, want, "na {wait} frames");
+        }
+        // Even lange lussen blijven eindeloos gelijk, waar je ook inspringt.
+        let mut c = MixCore::new(1000);
+        c.play_buffer(ramp(400), of(130, None));
+        for _ in 0..250 {
+            c.next_frame();
+        }
+        c.play_buffer(ramp(400), of(131, Some((130, 400))));
+        for _ in 0..1234 {
+            c.next_frame();
+        }
+        assert_eq!((c.voices.len(), c.voices[0].pos), (2, c.voices[1].pos));
+        // Loopt daar niets (meer), dan begint hij gewoon vooraan.
+        c.release(130, 0.01);
+        c.play_buffer(ramp(400), of(132, Some((130, 400))));
+        assert_eq!(c.voices.last().unwrap().pos, 0);
+    }
+
+    #[test]
+    fn replacing_a_loop_is_not_heard() {
+        let same = tone(500, 0.4);
+        let o = PlayOpts { choke: Some(130), looped: true, lock: Some((130, 500)), ..PlayOpts::one_shot(SLOT_NONE, 0, usize::MAX, 130) };
+        let mut c = MixCore::new(8000);
+        c.volume = 1.0;
+        c.play_buffer(same.clone(), o);
+        for _ in 0..100 {
+            c.next_frame();
+        }
+        let before = c.next_frame().0;
+        c.play_buffer(same, o);
+        // Ook over de naad heen: overal hetzelfde geluid, geen gaatje en geen bult.
+        for i in 0..900 {
+            let v = c.next_frame().0;
+            assert!((v - before).abs() < 1e-3, "frame {i}: {v} in plaats van {before}");
+        }
+    }
+
+    #[test]
+    fn one_pad_can_be_called_off_without_the_others() {
+        let mut c = MixCore::new(1000);
+        let o = |g| PlayOpts::one_shot(SLOT_NONE, 0, usize::MAX, g);
+        c.schedule_by(5, OWNER_SAMPLES, 130, Due::Play(o(130), Some(tone(100, 0.5))));
+        c.schedule_by(5, OWNER_SAMPLES, 130, Due::Release(129, 0.01));
+        c.schedule_by(5, OWNER_SAMPLES, 131, Due::Play(o(131), Some(tone(100, 0.5))));
+        c.cancel_by(OWNER_SAMPLES, 130);
+        for _ in 0..10 {
+            c.next_frame();
+        }
+        assert_eq!(c.voices.iter().map(|v| v.group).collect::<Vec<_>>(), [131]);
     }
 
     #[test]

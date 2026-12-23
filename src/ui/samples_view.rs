@@ -11,7 +11,7 @@ use crate::device::{Pad, PadEvent, Rgb};
 use crate::mix::{Grid, Source};
 use crate::samples::lay::{Area, Cat, Cut, EVERYTHING, Heard, LEAD, Wish};
 use crate::samples::rhythm::{self, Patterns};
-use crate::samples::{PadMode, SamplePad, from_bottom};
+use crate::samples::{PadMode, SamplePad, from_bottom, is_beat};
 use crate::song::parts::Part;
 use crate::util::fmt_time;
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
@@ -64,6 +64,9 @@ fn length_text(grid: Option<&Grid>, (a, b): (f64, f64)) -> String {
 
 impl App {
     pub(super) fn samples_screen(&mut self, ui: &mut egui::Ui) {
+        if self.samples.maker.is_some() {
+            return self.maker_screen(ui);
+        }
         let facts = self.samples_facts();
         let title = self.samples.board.name.clone();
         let mut about = vec![match self.samples.board.pads.len() {
@@ -332,7 +335,7 @@ impl App {
     fn samples_launchpad(&mut self, ui: &mut egui::Ui, size: f32) -> Rect {
         let frame = self.device_frame.clone();
         let s = &self.samples;
-        let names: HashMap<Pad, String> = s.board.pads.iter().filter(|p| s.focused(p)).map(|p| (p.pad, p.name.clone())).collect();
+        let names: HashMap<Pad, String> = s.board.pads.iter().filter(|p| s.focused(p)).map(|p| (p.pad, if p.beat.is_some() { p.name.replace("Mijn beat", "Mijn") } else { p.name.clone() })).collect();
         let selected: Vec<Pad> = s.sel.into_iter().collect();
         let name = |p: Pad| names.get(&p).cloned();
         // Meespelen: een ring krimpt naar de pad tot het moment dat je moet drukken.
@@ -351,7 +354,8 @@ impl App {
         // Niet meer dan je kunt volgen: de eerste drie.
         guides.sort_by(|a, b| b.progress.total_cmp(&a.progress));
         guides.truncate(3);
-        let opts = PadOptions { guides: &guides, selected: &selected, pad_name: Some(&name), ..Default::default() };
+        let groups = s.board.sets();
+        let opts = PadOptions { guides: &guides, selected: &selected, pad_name: Some(&name), groups: &groups, ..Default::default() };
         let r = pad_view::launchpad(ui, &frame, size, &mut self.samples.pads, &opts);
         for p in &r.pressed {
             let had = self.samples.board.at(*p).is_some();
@@ -499,7 +503,7 @@ impl App {
         let col = theme::led(c.color()).gamma_multiply(if on { 1.0 } else { 0.22 });
         let seen = sc.from - 0.5..sc.from + sc.secs + 0.1;
         let sel = s.sel.and_then(|q| s.board.at(q)).map(|i| &s.board.pads[i]).filter(|q| s.is_from_song(q) && Cat::of(q) == Some(c));
-        let chosen = |t: f64| sel.is_some_and(|q| q.moments().iter().any(|m| (m - t).abs() < 0.03));
+        let chosen = |t: f64| sel.is_some_and(|q| if q.is_part() { (q.start - 0.03..q.end - 0.03).contains(&t) } else { q.moments().iter().any(|m| (m - t).abs() < 0.03) });
         if let (Some(kind), Some(info)) = (c.kind(), &f.info) {
             // Het eigen spoor erachter: zo zie je hoe lang een klap doorklinkt en waar je kunt knippen.
             if info.apart() {
@@ -618,7 +622,7 @@ impl App {
             if let Some(o) = s.one.as_ref().filter(|o| f.info.is_none() || o.row == cat_at(y)) {
                 return near(o.from, o.to, Grab::OneFrom, Grab::OneTo);
             }
-            let pad = s.sel.and_then(|p| s.board.at(p)).map(|i| &s.board.pads[i]).filter(|p| s.is_from_song(p) && (f.info.is_none() || Cat::of(p) == Some(cat_at(y))));
+            let pad = s.sel.and_then(|p| s.board.at(p)).map(|i| &s.board.pads[i]).filter(|p| s.is_from_song(p) && p.beat.is_none() && (f.info.is_none() || Cat::of(p) == Some(cat_at(y))));
             pad.and_then(|p| near(p.start, p.end, Grab::PadFrom(p.pad), Grab::PadTo(p.pad))).or_else(|| s.piece.and_then(|(a, b)| near(a, b, Grab::From, Grab::To)))
         };
         if let Some(p) = resp.hover_pos() {
@@ -666,6 +670,9 @@ impl App {
                             Grab::PadTo(_) if t > q.start + 0.02 => q.end = t.min(q.start + crate::samples::MAX_SECS),
                             _ => {}
                         }
+                        // Een beat en zijn delen blijven even lang, anders lopen ze niet meer gelijk.
+                        let (set, start, end) = (q.set, q.start, q.end);
+                        s.board.pads.iter_mut().filter(|p| set > 0 && p.set == set).for_each(|p| (p.start, p.end) = (start, end));
                     }
                 }
                 (Grab::Playhead, _) => self.samples_seek(sc.t(p.x).clamp(0.0, f.duration)),
@@ -718,7 +725,7 @@ impl App {
                 (heard.range(h), heard.alike(h))
             }
             None => {
-                let on = |p: &&SamplePad| self.samples.is_from_song(p) && Cat::of(p) == Some(c) && (p.start..p.end).contains(&t);
+                let on = |p: &&SamplePad| self.samples.is_from_song(p) && p.beat.is_none() && Cat::of(p) == Some(c) && (p.start..p.end).contains(&t);
                 let found = self.samples.board.pads.iter().filter(on).min_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start)));
                 let Some(p) = found else { return false };
                 ((p.start, p.end), Vec::new())
@@ -737,7 +744,7 @@ impl App {
 
     /// De pad waar deze klank al op ligt.
     fn samples_home(&self, c: Cat, from: f64) -> Option<Pad> {
-        let here = |p: &&SamplePad| self.samples.is_from_song(p) && Cat::of(p) == Some(c) && p.moments().iter().any(|m| (m - from).abs() < 0.03);
+        let here = |p: &&SamplePad| self.samples.is_from_song(p) && !p.is_part() && p.beat.is_none() && Cat::of(p) == Some(c) && p.moments().iter().any(|m| (m - from).abs() < 0.03);
         self.samples.board.pads.iter().find(here).map(|p| p.pad)
     }
 
@@ -942,11 +949,13 @@ impl App {
         let mut remove = false;
         let mut close = false;
         let mut linked: Option<(PathBuf, String)> = None;
+        let (mut apart, mut make) = (false, false);
         let p = &self.samples.board.pads[i];
         let from = match &p.source {
             Source::Song { path, .. } | Source::File { path } => path.clone(),
         };
         let here = self.samples.is_from_song(p);
+        let (beat, own, pulled) = (is_beat(p), p.beat.is_some(), !self.samples.board.parts_of(p).is_empty());
         let is_song = matches!(p.source, Source::Song { .. });
         let title = self.library.tracks.iter().find(|t| t.path == from).map_or_else(|| from.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), |t| t.title.clone());
         let p = &mut self.samples.board.pads[i];
@@ -970,7 +979,9 @@ impl App {
                 p.mode = PadMode::ALL[k];
             }
             let n = p.moments().len();
-            let place = if here && n > 1 {
+            let place = if own {
+                "zelf gemaakt".to_string()
+            } else if here && n > 1 {
                 format!("klinkt {n}× in het liedje")
             } else if here {
                 format!("op {}", fmt_time(p.start))
@@ -982,6 +993,14 @@ impl App {
                 remove = theme::icon_button_sized(ui, icon::DELETE, "Van de pad halen (Delete)", 28.0, false).clicked();
                 if !here && is_song && theme::pill(ui, "Liedje openen", false).clicked() {
                     linked = Some((from.clone(), title.clone()));
+                }
+                if beat {
+                    make = theme::button(ui, icon::DRUM, if own { "Beat aanpassen" } else { "Beat maken" })
+                        .on_hover_text(if own { "Klappen aan- en uitzetten" } else { "Een eigen beat maken, met deze als begin. Deze blijft zoals hij is" })
+                        .clicked();
+                    let (text, tip) =
+                        if pulled { ("Bij elkaar halen", "De losse delen weer weg; de beat zelf blijft") } else { ("Uit elkaar halen", "Kick, snare en hi-hat van deze beat elk op een eigen pad") };
+                    apart = theme::button(ui, if pulled { icon::LAYERS } else { icon::CUT }, text).on_hover_text(tip).clicked();
                 }
                 ui.add(egui::Label::new(theme::small_label(place)).truncate());
             });
@@ -1015,6 +1034,14 @@ impl App {
             let keep = self.samples.sel;
             self.samples_open_song(&path, &title);
             self.samples_select(keep);
+        }
+        if let Some(pad) = self.samples.sel.filter(|_| apart || make) {
+            if apart {
+                self.samples_apart(pad)
+            } else {
+                self.maker_open(pad)
+            }
+            return;
         }
         if close {
             self.samples.sel = None;

@@ -29,6 +29,8 @@ pub struct PadOptions<'a> {
     pub pad_name: Option<&'a dyn Fn(Pad) -> Option<String>>,
     /// Pad waar iets op losgelaten kan worden (slepen van een preset).
     pub drop_target: Option<Pad>,
+    /// Vakken met pads die bij elkaar horen (linksonder, rechtsboven): daar komt een lijn omheen.
+    pub groups: &'a [(Pad, Pad)],
     /// Podium: zwarte behuizing, rustige opdruk en felle, verzadigde kleuren met een gloed.
     pub stage: bool,
 }
@@ -272,6 +274,11 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
             let t = super::library::fit(ui, &t, &font, r.width() - 6.0);
             painter.text(r.center_bottom() - vec2(0.0, cell * 0.07), Align2::CENTER_BOTTOM, t, font, col);
         }
+    }
+
+    for (a, b) in opts.groups {
+        let r = lay.cell_rect(*a).union(lay.cell_rect(*b)).expand(cell * 0.045);
+        painter.rect_stroke(r, CornerRadius::same((cell * 0.18) as u8), Stroke::new(1.5, Color32::from_white_alpha(150)), StrokeKind::Middle);
     }
 
     if look.stage {

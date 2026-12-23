@@ -97,6 +97,10 @@ Cut a song into sounds and play them. Every kind has its own colour and its own 
   **Op volgorde** cuts the piece into equal blocks that you play from top-left to bottom-right. Use the whole Launchpad or
   one half, so two songs fit on one board.
 - Click a pad to change it: volume, pitch, how it plays, backwards. Drag a pad to move it.
+- **Uit elkaar halen** (*take apart*), on a beat: the kick, snare and hi-hat of that same bar each get their own pad, side by
+  side in a group. They run exactly in time, so you can switch one off and on while the rest keeps going.
+- **Beat maken** (*make a beat*), on a beat: boxes per drum, already filled in with the beat of the song. Switch hits on and off,
+  with the mouse or on the Launchpad, and hear it at once. It becomes a new pad; the beat of the song stays as it is.
 
 ## Looper
 

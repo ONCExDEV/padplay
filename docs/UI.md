@@ -37,6 +37,9 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - Midden: de Launchpad met per rij één soort, en rechts op dezelfde hoogte waar die soort in het liedje zit. Een naam aanklikken = alleen die soort.
 - Onder: het gekozen stuk (aantal maten, wat de beat doet, losse klanken of op volgorde, waar op de Launchpad), of de gekozen pad.
 - Bovenrij van de Launchpad: Drums, Bas, Melodie, Zang, dan 7 = Meespelen en 8 = afspelen. Rechterrij: live effecten.
+- **Uit elkaar halen** (bij een beat-pad): kick, snare, hi-hat en percussie van diezelfde maat elk op een eigen pad, als groep met een lijn eromheen en als het kan met een lege kolom ertussen (`src/samples/apart.rs`). Een drum die niet meeklinkt krijgt geen pad. Beat en delen zijn hetzelfde stuk: ze wisselen elkaar af en vallen in op dezelfde plek. **Bij elkaar halen** ruimt de delen weer op.
+- **Beat maken** (`src/ui/beat_maker.rs`, de beat zelf in `src/samples/beat.rs`): vakjes per drum, al ingevuld met de klappen uit het liedje. Het wordt een nieuwe pad "Mijn beat 1"; de beat van het liedje verandert niet. Zonder wijziging blijft er niets achter. Op de Launchpad heeft elke drum twee rijen (boven tel 1 en 2, onder tel 3 en 4); boven 3/4 = maat, 7 = klaar, 8 = afspelen, rechtsonder = stop.
+- Herhalende pads: de eerste begint meteen, een volgende op de maat, en alles blijft daarna op het sample gelijk (`PlayOpts::lock`).
 
 ## Looper (staat uit, `Config::looper_tab`)
 - **Loopen**: kolommen zijn sporen, vakjes zijn loops. **Tijdlijn**: sporen onder elkaar met blokken.

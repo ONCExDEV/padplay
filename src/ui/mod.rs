@@ -4,6 +4,7 @@
 mod ai;
 mod autoshow;
 mod backup;
+mod beat_maker;
 mod blend;
 mod covers;
 mod deck;

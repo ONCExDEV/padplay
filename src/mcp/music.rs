@@ -447,8 +447,9 @@ pub fn samples(st: &State, a: &Args) -> anyhow::Result<Out> {
             b.pads.len(),
             pads.iter()
                 .map(|p| {
+                    let own = if p.beat.is_some() { " | own beat, made by the user" } else { "" };
                     let often = if p.times.len() > 1 { format!(" | heard {} times", p.times.len()) } else { String::new() };
-                    format!("{} | {} | {:.2}-{:.2} s | {:?}{often}", pad_text(p.pad), p.name, p.start, p.end, p.mode)
+                    format!("{} | {} | {:.2}-{:.2} s | {:?}{often}{own}", pad_text(p.pad), p.name, p.start, p.end, p.mode)
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -531,6 +532,9 @@ pub fn samples(st: &State, a: &Args) -> anyhow::Result<Out> {
                 None => old.as_ref().map_or(PadMode::Once, |o| o.mode),
             };
             let old_pitch = old.as_ref().map_or(0.0, |o| o.pitch);
+            // Alleen de naam, kleur of zo veranderen laat een zelfgemaakte beat heel.
+            let keep = old.as_ref().filter(|o| o.source == source && o.start == start && o.end == end);
+            let (set, beat, cat, times) = keep.map_or((0, None, None, Vec::new()), |o| (o.set, o.beat.clone(), o.cat, o.times.clone()));
             b.put(SamplePad {
                 pad,
                 name: a.text("name").or(old.as_ref().map(|o| o.name.clone())).unwrap_or_else(|| pad_text(pad)),
@@ -543,8 +547,10 @@ pub fn samples(st: &State, a: &Args) -> anyhow::Result<Out> {
                 mode,
                 choke: old.as_ref().map_or(0, |o| o.choke),
                 reverse: a.flag("reverse", old.as_ref().is_some_and(|o| o.reverse)),
-                cat: None,
-                times: Vec::new(),
+                cat,
+                times,
+                set,
+                beat,
             });
         }
     }

@@ -1,9 +1,13 @@
 //! Samples: stukjes uit liedjes op de pads. Een bord is een set van hooguit 64 pads; het bewaart
 //! alleen waar elk stukje vandaan komt, het geluid zelf wordt er bij het openen uit geknipt.
 
+pub mod apart;
+pub mod beat;
 pub mod lay;
 pub mod rhythm;
 
+pub use apart::is_beat;
+pub use beat::Beat;
 pub use lay::Cat;
 
 use crate::analysis::stems::DrumHit;
@@ -66,6 +70,16 @@ pub struct SamplePad {
     /// Elk moment (seconden) waarop deze klank in het liedje klinkt. Leeg = alleen waar hij vandaan komt.
     #[serde(default)]
     pub times: Vec<f64>,
+    /// Uit elkaar gehaald: de hele beat en zijn delen hebben hetzelfde nummer (0 = niet).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub set: u32,
+    /// Een zelfgemaakte beat, met de klappen uit dit stuk van het liedje.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<Beat>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl SamplePad {
@@ -85,6 +99,8 @@ impl SamplePad {
             reverse: false,
             cat: None,
             times: Vec::new(),
+            set: 0,
+            beat: None,
         }
     }
 
@@ -95,6 +111,10 @@ impl SamplePad {
 
     /// Klinkt deze klank op songtijd `t`? Zo ja: hoeveel seconden al.
     pub fn heard(&self, t: f64) -> Option<f64> {
+        // Een zelfgemaakte beat zit niet in het liedje.
+        if self.beat.is_some() {
+            return None;
+        }
         let m = self.moments();
         let i = m.partition_point(|x| *x <= t).checked_sub(1)?;
         Some(t - m[i]).filter(|d| *d < self.end - self.start)
@@ -102,6 +122,9 @@ impl SamplePad {
 
     /// Over hoeveel seconden deze klank weer komt.
     pub fn coming(&self, t: f64) -> Option<f64> {
+        if self.beat.is_some() {
+            return None;
+        }
         let m = self.moments();
         m.get(m.partition_point(|x| *x <= t)).map(|x| x - t)
     }
@@ -156,10 +179,17 @@ impl Board {
         self.pads.len() - 1
     }
 
-    /// Nieuwe pads neerleggen in een vlak; wat daar stond gaat weg, de rest blijft.
+    /// Nieuwe pads neerleggen in een vlak; wat daar stond gaat weg, de rest blijft. Een beat die je zelf
+    /// maakte gooit PadPlay niet weg: die schuift op als zijn plek nodig is.
     pub fn lay(&mut self, area: lay::Area, pads: Vec<SamplePad>) {
+        let own: Vec<SamplePad> = self.pads.iter().filter(|p| area.has(p.pad) && p.beat.is_some() && !p.is_part()).cloned().collect();
         self.pads.retain(|p| !area.has(p.pad));
         self.pads.extend(pads);
+        for p in own {
+            if let Some(pad) = Some(p.pad).filter(|q| self.at(*q).is_none()).or_else(|| self.free_for(Cat::Beat)) {
+                self.put(SamplePad { pad, ..p });
+            }
+        }
     }
 
     /// Eerste vrije pad, linksonder beginnend.
@@ -179,19 +209,26 @@ impl Board {
 
 /// Het geluid van een pad.
 pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Result<SongBuffer> {
-    let src = cache.get(&p.source, rate)?;
     let len = (p.end - p.start).clamp(0.01, MAX_SECS);
+    let (src, start) = match &p.beat {
+        Some(b) => (SongBuffer::new(render_beat(b, p, len, cache, rate)?), 0.0),
+        None => (cache.get(&p.source, rate)?, p.start.max(0.0)),
+    };
+    // Een zelfgemaakte beat loopt rond; daar zit geen rand aan.
+    let round = p.beat.is_some() && p.pitch.abs() <= 0.005;
     let mut out = if p.pitch.abs() > 0.005 {
-        let clip = ClipRender { pieces: vec![WarpPiece { at: 0.0, src: p.start, rate: 1.0 }], length: len, keep_pitch: true, fade_in: 0.0, fade_out: 0.0 };
+        let clip = ClipRender { pieces: vec![WarpPiece { at: 0.0, src: start, rate: 1.0 }], length: len, keep_pitch: true, fade_in: 0.0, fade_out: 0.0 };
         // Een losse klap klinkt beter als hij gewoon sneller of langzamer speelt, net als op een echte sampler.
         if len < 0.6 {
             let speed = 2f64.powf(f64::from(p.pitch) / 12.0);
-            warp::render(&src, rate, &ClipRender { pieces: vec![WarpPiece { at: 0.0, src: p.start, rate: speed }], length: len / speed, keep_pitch: false, ..clip }, 1.0)
+            warp::render(&src, rate, &ClipRender { pieces: vec![WarpPiece { at: 0.0, src: start, rate: speed }], length: len / speed, keep_pitch: false, ..clip }, 1.0)
         } else {
             warp::stretch(&src, rate, &clip, p.pitch)
         }
     } else {
-        let (a, b) = ((p.start.max(0.0) * f64::from(rate)) as usize * 2, ((p.start.max(0.0) + len) * f64::from(rate)) as usize * 2);
+        // De lengte apart afronden: even lange stukken krijgen precies evenveel frames en blijven als lus gelijk.
+        let a = (start * f64::from(rate)).round() as usize * 2;
+        let b = a + (len * f64::from(rate)).round() as usize * 2;
         src.get(a.min(src.len())..b.min(src.len())).unwrap_or_default().to_vec()
     };
     if p.reverse {
@@ -199,7 +236,7 @@ pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Resu
     }
     // Randen glad, tegen tikken.
     let frames = out.len() / 2;
-    let edge = (rate as usize / 500).min(frames / 2);
+    let edge = if round { 0 } else { (rate as usize / 500).min(frames / 2) };
     for i in 0..edge {
         let g = i as f32 / edge as f32;
         for c in 0..2 {
@@ -208,6 +245,25 @@ pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Resu
         }
     }
     Ok(SongBuffer::new(out))
+}
+
+fn render_beat(b: &Beat, p: &SamplePad, secs: f64, cache: &SourceCache, rate: u32) -> anyhow::Result<Vec<f32>> {
+    let track = |k: usize| {
+        if !b.sounds(k) {
+            return Ok(SongBuffer::default());
+        }
+        let mut s = p.source.clone();
+        s.set_parts(&[Part::KIT[k]]);
+        cache.get(&s, rate)
+    };
+    // Tegelijk inlezen: de eerste keer komen ze van schijf.
+    let tracks: Vec<anyhow::Result<SongBuffer>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..4).map(|k| s.spawn(move || track(k))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("lezen mislukt")))).collect()
+    });
+    let tracks: Vec<SongBuffer> = tracks.into_iter().collect::<anyhow::Result<_>>()?;
+    let tracks: [SongBuffer; 4] = tracks.try_into().map_err(|_| anyhow::anyhow!("lezen mislukt"))?;
+    Ok(b.render(secs, rate, &tracks))
 }
 
 // ---------- vanzelf vullen ----------
@@ -335,6 +391,7 @@ fn read(id: &str) -> Option<Board> {
                 p.color = c.color();
             }
         }
+        p.beat = p.beat.take().filter(Beat::valid);
         p.times.retain(|t| t.is_finite());
         p.times.sort_by(f64::total_cmp);
     }

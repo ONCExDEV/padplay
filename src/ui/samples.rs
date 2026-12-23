@@ -1,20 +1,21 @@
 //! Samples: stukjes uit je liedjes op de pads. Hier staan het geluid, de pads, de lichten en de borden;
 //! het scherm zelf staat in `samples_view`. Alles bewaart zichzelf.
 
+use super::beat_maker::Maker;
 use super::deck::{Facts, ShelfAct};
 use super::pad_view::PadState;
 use super::shell::Undo;
 use super::theme::{self, icon};
 use super::{App, Tab};
 use crate::analysis::stems::{self, DrumKind};
-use crate::audio::engine::{Due, GROUP_SAMPLES, OWNER_SAMPLES, PlayOpts, SLOT_NONE, SongBuffer};
+use crate::audio::engine::{Due, GROUP_SAMPLES, GROUP_SAMPLES_LISTEN, OWNER_SAMPLES, PlayOpts, SLOT_NONE, SongBuffer};
 use crate::audio::rack::{LaneScore, Piece, Score};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::mix::{Source, SourceCache};
 use crate::samples::lay::{self, Area, Cat, Cats, Cut, EVERYTHING, Wish};
 use crate::samples::rhythm::Patterns;
 use crate::samples::{self, Board, PadMode, SamplePad, from_bottom};
-use crate::song::parts::Part;
+use crate::song::parts::{self, Info, Part};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Key, Modifiers};
 use std::collections::HashMap;
@@ -90,10 +91,27 @@ impl Pick {
 
 /// Een pad die klinkt.
 #[derive(Clone, Copy, Debug)]
-struct Ringing {
-    from: Instant,
-    secs: f64,
-    looped: bool,
+pub(super) struct Ringing {
+    /// Het begin van het stuk; bij een lus die halverwege inviel ligt dat voor het moment van drukken.
+    pub from: Instant,
+    pub secs: f64,
+    pub looped: bool,
+    frames: usize,
+    /// Welk geluid, en hoe hard: verandert de pad, dan verandert de lus terwijl hij loopt.
+    id: u64,
+    gain: f32,
+    /// Stopt op dit moment, omdat deze pad dan begint.
+    until: Option<(Instant, Pad)>,
+}
+
+/// Zoveel te laat drukken telt nog als op de maat (s).
+const LATE: f64 = 0.06;
+
+/// Een lus erbij die `t` seconden geleden begon: hoe lang wachten, en hoe ver is hij dan al? `unit` is een
+/// maat; met `at_once` valt hij meteen in, op de plek waar de andere is.
+fn join_in(t: f64, unit: f64, at_once: bool) -> (f64, f64) {
+    let into = t.rem_euclid(unit);
+    if at_once || into < LATE { (0.0, into) } else { (unit - into, 0.0) }
 }
 
 struct Row {
@@ -124,7 +142,7 @@ pub struct SamplesState {
     /// Eén aangeklikte klank, klaar om op een pad te zetten.
     pub(super) one: Option<Pick>,
     /// Klinkt zodra het geluid ervan klaarstaat.
-    hear: Option<SamplePad>,
+    pub(super) hear: Option<SamplePad>,
     /// Bord en liedje waarvan de pads al bij de laatste herkenning horen.
     renewed: Option<(String, String)>,
     /// De rij waar het slepen begon.
@@ -157,7 +175,11 @@ pub struct SamplesState {
     score: Option<u64>,
     pub(super) playing: bool,
     started: Instant,
-    ringing: HashMap<Pad, Ringing>,
+    pub(super) ringing: HashMap<Pad, Ringing>,
+    /// Lussen die beginnen zodra hun geluid klaarstaat, allemaal tegelijk.
+    pub(super) begin: Vec<Pad>,
+    /// De beat die je aan het maken bent.
+    pub(super) maker: Option<Maker>,
     pub(super) pads: PadState,
     tx: Sender<Made>,
     rx: Receiver<Made>,
@@ -200,6 +222,8 @@ impl Default for SamplesState {
             playing: false,
             started: Instant::now(),
             ringing: HashMap::new(),
+            begin: Vec::new(),
+            maker: None,
             pads: PadState::default(),
             tx,
             rx,
@@ -228,7 +252,7 @@ fn mix_for(focus: Cats, join: bool) -> ([bool; 4], [bool; 4]) {
 }
 
 fn sound_id(p: &SamplePad, rate: u32) -> u64 {
-    crate::util::fnv1a(format!("{}|{:.5}|{:.5}|{:.2}|{}|{rate}", p.source.id(), p.start, p.end, p.pitch, p.reverse).as_bytes())
+    crate::util::fnv1a(format!("{}|{:.5}|{:.5}|{:.2}|{}|{rate}|{:?}", p.source.id(), p.start, p.end, p.pitch, p.reverse, p.beat).as_bytes())
 }
 
 /// Elke pad heeft zijn eigen groep, zodat hij los te stoppen is.
@@ -258,7 +282,7 @@ impl SamplesState {
         self.back.clear();
         self.forward.clear();
         self.sel = None;
-        (self.piece, self.one) = (None, None);
+        (self.piece, self.one, self.maker) = (None, None, None);
         self.fill = None;
         self.fresh_view();
         self.score = None;
@@ -377,11 +401,20 @@ impl App {
                 self.samples.sound(&p, rate, &self.deck.sources, &ctx);
             }
         }
-        if self.samples.sounds.len() > 400 {
+        if self.samples.sounds.len() > 160 {
             let keep: Vec<u64> = self.samples.board.pads.iter().map(|p| sound_id(p, rate)).collect();
             self.samples.sounds.retain(|k, _| keep.contains(k));
         }
-        self.samples.ringing.retain(|_, r| r.looped || r.from.elapsed().as_secs_f64() < r.secs);
+        let now = Instant::now();
+        self.samples.ringing.retain(|_, r| if r.looped { r.until.is_none_or(|u| u.0 > now) } else { r.from.elapsed().as_secs_f64() < r.secs });
+        // De pad is weg (ongedaan gemaakt, weggehaald): dan hoor je hem ook niet meer.
+        let gone: Vec<Pad> = self.samples.ringing.keys().filter(|p| self.samples.board.at(**p).is_none()).copied().collect();
+        gone.into_iter().for_each(|p| self.samples_stop(p, 0.02));
+        self.samples_follow_pads(rate);
+        self.samples_begin(rate);
+        if self.samples.maker.as_ref().is_some_and(|m| self.samples.board.at(m.pad).is_none_or(|i| self.samples.board.pads[i].beat.is_none())) {
+            self.samples.maker = None;
+        }
         self.samples_song_tick(rate);
         self.samples_hear(rate, &ctx);
         // Opnieuw gesplitst: de pads die PadPlay maakte krijgen de klanken van nu.
@@ -610,6 +643,7 @@ impl App {
                 a.release(group(*p), 0.03);
             }
         }
+        self.samples.begin.clear();
         self.samples.ringing.clear();
     }
 
@@ -626,7 +660,7 @@ impl App {
             s.board.name = title.to_string();
         }
         s.board.song = Some((key, path.to_path_buf(), title.to_string()));
-        (s.piece, s.one, s.sel) = (None, None, None);
+        (s.piece, s.one, s.sel, s.maker) = (None, None, None, None);
         s.fresh_view();
         s.song = None;
         s.drums = None;
@@ -662,13 +696,16 @@ impl App {
         let Some(buf) = self.samples.sound(&p, rate, &self.deck.sources, ctx) else { return };
         self.samples.hear = None;
         if let Some(a) = &self.game.audio {
-            let (g, end) = (group(p.pad), buf.len() / 2);
-            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end, gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0 });
+            let (g, end) = (GROUP_SAMPLES_LISTEN, buf.len() / 2);
+            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end, gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0, lock: None });
         }
     }
 
     /// Een pad van de Launchpad of het scherm.
     pub(super) fn samples_event(&mut self, ev: PadEvent) {
+        if self.samples.maker.is_some() {
+            return self.maker_event(ev);
+        }
         if ev.pad.is_grid() {
             return if ev.pressed { self.samples_press(ev.pad, ev.velocity) } else { self.samples_release(ev.pad) };
         }
@@ -688,7 +725,7 @@ impl App {
         }
     }
 
-    fn samples_press(&mut self, pad: Pad, velocity: u8) {
+    pub(super) fn samples_press(&mut self, pad: Pad, velocity: u8) {
         let Some(i) = self.samples.board.at(pad) else {
             // Een klank of stuk gekozen en dan een lege pad: daar komt het.
             if self.samples.one.is_some() || self.samples.piece.is_some() {
@@ -698,54 +735,184 @@ impl App {
         };
         let rate = self.game.audio_rate();
         let p = self.samples.board.pads[i].clone();
-        let running = self.samples.ringing.get(&pad).is_some_and(|r| r.looped);
-        let Some(a) = &self.game.audio else { return };
-        if p.mode == PadMode::Loop && running {
-            a.cancel_owner(OWNER_SAMPLES);
-            a.release(group(pad), 0.02);
-            self.samples.ringing.remove(&pad);
-            return;
+        if self.samples.begin.contains(&pad) || p.mode == PadMode::Loop && self.samples.ringing.get(&pad).is_some_and(|r| r.looped) {
+            self.samples.begin.retain(|b| *b != pad);
+            return self.samples_stop(pad, 0.02);
         }
         let ctx = self.ctx.clone();
-        let Some(buf) = self.samples.sound(&p, rate, &self.deck.sources, &ctx) else { return };
-        // Loops die samen klinken beginnen op dezelfde maat.
-        let now = Instant::now();
-        let start = if p.mode == PadMode::Loop { self.samples_next_bar(now) } else { now };
-        if p.choke > 0 {
-            let rest: Vec<Pad> = self.samples.board.pads.iter().filter(|o| o.choke == p.choke && o.pad != pad).map(|o| o.pad).collect();
-            for o in rest {
-                if self.samples.ringing.remove(&o).is_some() {
-                    a.at(start, OWNER_SAMPLES, Due::Release(group(o), 0.01));
-                }
+        let Some(buf) = self.samples.sound(&p, rate, &self.deck.sources, &ctx) else {
+            // Nog niet uitgeknipt: een lus begint zodra dat klaar is.
+            if p.mode == PadMode::Loop {
+                self.samples.begin.push(pad);
             }
+            return;
+        };
+        let now = Instant::now();
+        let looped = p.mode == PadMode::Loop;
+        // Wat hierdoor stopt. Wachtte het zelf nog op de maat, dan komt het helemaal niet meer.
+        let cut = |s: &SamplesState| -> Vec<(Pad, Instant)> {
+            let stops = |o: &Pad| *o != pad && s.board.at(*o).is_some_and(|k| p.cuts(&s.board.pads[k]));
+            s.ringing.iter().filter(|(o, _)| stops(o)).map(|(o, r)| (*o, r.from)).collect()
+        };
+        for (o, _) in cut(&self.samples).into_iter().filter(|c| c.1 > now) {
+            self.samples_call_off(o);
         }
         let frames = buf.len() / 2;
-        // Hard aanslaan klinkt harder, maar nooit onhoorbaar zacht.
-        let gain = p.gain * (0.45 + 0.55 * f32::from(velocity.max(1)) / 127.0).min(1.0);
-        let o = PlayOpts { slot: SLOT_NONE, start: 0, end: frames, gain, choke: Some(group(pad)), group: group(pad), looped: p.mode == PadMode::Loop, main: false, bus: 0, join: 0 };
+        // Hard aanslaan klinkt harder, maar nooit onhoorbaar zacht. Een lus is een schakelaar: die klinkt
+        // altijd zoals hij hoort, anders raken de delen van een beat uit balans.
+        let gain = p.gain * if looped { 1.0 } else { (0.45 + 0.55 * f32::from(velocity.max(1)) / 127.0).min(1.0) };
+        let (start, from, lock) = if looped { self.samples_join(&p, now, frames) } else { (now, now, None) };
+        let Some(a) = &self.game.audio else { return };
+        let me = group(pad);
+        let o = PlayOpts { slot: SLOT_NONE, start: 0, end: frames, gain, choke: Some(me), group: me, looped, main: false, bus: 0, join: 0, lock };
         if start <= now {
             a.play_buffer(buf, o);
         } else {
-            a.at(start, OWNER_SAMPLES, Due::Play(o, Some(buf)));
+            a.at_by(start, OWNER_SAMPLES, me, Due::Play(o, Some(buf)));
         }
-        self.samples.ringing.insert(pad, Ringing { from: start, secs: frames as f64 / f64::from(rate), looped: p.mode == PadMode::Loop });
+        // Pas nadat de nieuwe is ingevallen: die leest nog af waar de oude was.
+        for (o, _) in cut(&self.samples) {
+            let same = self.samples.board.at(o).is_some_and(|k| self.samples.board.pads[k].same_piece(&p));
+            let secs = if same { 0.002 } else { 0.01 };
+            if start <= now {
+                a.release(group(o), secs);
+                self.samples.ringing.remove(&o);
+            } else {
+                a.at_by(start, OWNER_SAMPLES, me, Due::Release(group(o), secs));
+                if let Some(r) = self.samples.ringing.get_mut(&o) {
+                    r.until = Some((start, pad));
+                }
+            }
+        }
+        self.samples.ringing.insert(pad, Ringing { from, secs: frames as f64 / f64::from(rate), looped, frames, id: sound_id(&p, rate), gain, until: None });
     }
 
-    /// Wanneer een loop begint: op de volgende maat van wat er al loopt, anders meteen.
-    fn samples_next_bar(&self, now: Instant) -> Instant {
-        let bar = |p: &SamplePad| match &p.source {
-            Source::Song { path, .. } => self.deck.known(path).and_then(|f| f.grid.as_ref().map(|g| 240.0 / g.bpm)).unwrap_or(p.end - p.start),
-            Source::File { .. } => p.end - p.start,
-        };
-        let first = self.samples.ringing.iter().filter(|(_, r)| r.looped).min_by_key(|(_, r)| r.from);
-        let Some((bar, from)) = first.and_then(|(pad, r)| Some((bar(&self.samples.board.pads[self.samples.board.at(*pad)?]), r.from))) else { return now };
-        if bar < 0.1 || from > now {
-            return from.max(now);
+    /// Wat voor deze pad nog gepland stond afzeggen; wat hij zou stoppen speelt gewoon door.
+    fn samples_call_off(&mut self, pad: Pad) {
+        if let Some(a) = &self.game.audio {
+            a.cancel_by(OWNER_SAMPLES, group(pad));
         }
-        let t = now.duration_since(from).as_secs_f64();
-        let into = t.rem_euclid(bar);
-        // Een tikje te laat gedrukt: dan hoort hij nog bij deze maat.
-        if into < 0.06 { now } else { now + Duration::from_secs_f64(bar - into) }
+        self.samples.ringing.remove(&pad);
+        self.samples.ringing.values_mut().filter(|r| r.until.is_some_and(|u| u.1 == pad)).for_each(|r| r.until = None);
+    }
+
+    pub(super) fn samples_stop(&mut self, pad: Pad, secs: f32) {
+        self.samples_call_off(pad);
+        if let Some(a) = &self.game.audio {
+            a.release(group(pad), secs);
+        }
+    }
+
+    /// Hoe een lus invalt naast wat er al loopt: (moment, begin van het stuk, waarmee gelijk). Hetzelfde
+    /// stuk valt meteen in op dezelfde plek, zoals een spoor dat je weer aanzet; al het andere wacht op
+    /// de volgende maat.
+    fn samples_join(&self, p: &SamplePad, now: Instant, frames: usize) -> (Instant, Instant, Option<(u8, u32)>) {
+        let s = &self.samples;
+        let loops = || s.ringing.iter().filter(|(_, r)| r.looped).filter_map(|(q, r)| Some((*q, *r, &s.board.pads[s.board.at(*q)?])));
+        let first = |q: &(Pad, Ringing, &SamplePad)| (q.1.until.is_some(), q.1.from, group(q.0));
+        let same = loops().filter(|q| q.2.same_piece(p) && q.1.frames == frames && q.1.until.is_none()).min_by_key(first);
+        let at_once = same.is_some();
+        let Some((pad, r, q)) = same.or_else(|| loops().min_by_key(first)) else { return (now, now, None) };
+        let bar = match &q.source {
+            Source::Song { path, .. } => self.deck.known(path).and_then(|f| f.grid.as_ref().map(|g| 240.0 / g.bpm)).unwrap_or(r.secs),
+            Source::File { .. } => r.secs,
+        };
+        // Een maat is een heel deel van de lus die al loopt, anders schuift het bij elk rondje op.
+        let parts = if at_once { 1.0 } else { (r.secs / bar.max(0.1)).round().max(1.0) };
+        let lock = Some((group(pad), (r.frames as f64 / parts).round() as u32));
+        if r.from > now {
+            return (r.from, r.from, lock);
+        }
+        let (wait, into) = join_in(now.duration_since(r.from).as_secs_f64(), r.secs / parts, at_once);
+        let start = now + Duration::from_secs_f64(wait);
+        (start, start.checked_sub(Duration::from_secs_f64(into)).unwrap_or(start), lock)
+    }
+
+    /// Een lus waarvan de pad veranderde (volume, toonhoogte, een vakje in je beat) verandert mee terwijl
+    /// hij loopt, precies op de plek waar hij is.
+    fn samples_follow_pads(&mut self, rate: u32) {
+        let Some(a) = &self.game.audio else { return };
+        let s = &mut self.samples;
+        let now = Instant::now();
+        for (pad, r) in s.ringing.iter_mut().filter(|(_, r)| r.looped && r.from <= now && r.until.is_none()) {
+            let Some(p) = s.board.at(*pad).map(|i| &s.board.pads[i]) else { continue };
+            let id = sound_id(p, rate);
+            if (id, p.gain) == (r.id, r.gain) {
+                continue;
+            }
+            let Some(buf) = s.sounds.get(&id).cloned().flatten().filter(|b| b.len() / 2 == r.frames) else { continue };
+            let g = group(*pad);
+            let lock = Some((g, r.frames as u32));
+            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end: r.frames, gain: p.gain, choke: Some(g), group: g, looped: true, main: false, bus: 0, join: 0, lock });
+            (r.id, r.gain) = (id, p.gain);
+        }
+    }
+
+    /// Lussen die op hun geluid wachtten beginnen samen, zodra het er allemaal is.
+    fn samples_begin(&mut self, rate: u32) {
+        if self.samples.begin.is_empty() {
+            return;
+        }
+        let s = &self.samples;
+        let ready = |p: &Pad| s.board.at(*p).is_none_or(|i| s.sounds.get(&sound_id(&s.board.pads[i], rate)).is_some_and(Option::is_some));
+        if s.begin.iter().all(ready) {
+            for p in std::mem::take(&mut self.samples.begin) {
+                if !self.samples.ringing.contains_key(&p) && self.samples.board.at(p).is_some() {
+                    self.samples_press(p, 127);
+                }
+            }
+        }
+    }
+
+    // ---------- een beat uit elkaar ----------
+
+    /// De losse drums van het liedje van deze pad; zegt wat er moet gebeuren als ze er niet zijn.
+    pub(super) fn samples_kit(&mut self, p: &SamplePad) -> Option<Arc<Info>> {
+        let here = self.samples.is_from_song(p);
+        let info = match self.samples_facts().filter(|_| here) {
+            Some(f) => f.info.clone(),
+            None => p.source.song_key().and_then(parts::info).map(Arc::new),
+        };
+        let info = info.filter(|i| i.apart());
+        if info.is_none() {
+            self.toast_info(if here {
+                "Kick, snare en hi-hat staan nog niet los. Kies eerst boven Opnieuw splitsen"
+            } else {
+                "Kick, snare en hi-hat staan nog niet los. Open dit liedje en kies Opnieuw splitsen"
+            });
+        }
+        info
+    }
+
+    /// De beat op deze pad uit elkaar halen, of zijn delen weer bij elkaar. Speelt hij, dan speelt hij door.
+    pub(super) fn samples_apart(&mut self, pad: Pad) {
+        let Some(i) = self.samples.board.at(pad) else { return };
+        let p = self.samples.board.pads[i].clone();
+        let parts = self.samples.board.parts_of(&p);
+        let plays = |s: &SamplesState, q: &Pad| s.ringing.get(q).is_some_and(|r| r.looped);
+        if !parts.is_empty() {
+            if parts.iter().any(|q| plays(&self.samples, q)) && !plays(&self.samples, &pad) {
+                self.samples_press(pad, 127);
+            }
+            for q in self.samples.board.put_together(p.set) {
+                self.samples_stop(q, 0.01);
+            }
+            self.toast_good(format!("De losse delen van {} zijn weer weg", p.name));
+            return;
+        }
+        let info = if p.beat.is_some() { None } else { Some(self.samples_kit(&p)) };
+        if info.as_ref().is_some_and(Option::is_none) {
+            return;
+        }
+        match self.samples.board.pull_apart(i, info.flatten().as_deref()) {
+            Ok(spots) => {
+                if plays(&self.samples, &pad) {
+                    self.samples.begin = spots;
+                }
+                self.toast_good(format!("{} ligt nu ook in losse delen op je Launchpad", p.name));
+            }
+            Err(e) => self.toast_info(&e),
+        }
     }
 
     fn samples_release(&mut self, pad: Pad) {
@@ -818,10 +985,7 @@ impl App {
     }
 
     pub(super) fn samples_remove(&mut self, pad: Pad) {
-        if let Some(a) = &self.game.audio {
-            a.release(group(pad), 0.02);
-        }
-        self.samples.ringing.remove(&pad);
+        self.samples_stop(pad, 0.02);
         self.samples.board.pads.retain(|p| p.pad != pad);
         if self.samples.sel == Some(pad) {
             self.samples.sel = None;
@@ -873,6 +1037,9 @@ impl App {
     // ---------- lichten ----------
 
     pub(super) fn samples_frame(&self, now: f64) -> Frame {
+        if self.samples.maker.is_some() {
+            return self.maker_frame();
+        }
         let mut f = Frame::default();
         let s = &self.samples;
         let at = Instant::now();
@@ -917,6 +1084,9 @@ impl App {
     // ---------- toetsen ----------
 
     pub(super) fn samples_key(&mut self, key: Key, m: Modifiers) -> bool {
+        if self.samples.maker.is_some() && !m.command {
+            return self.maker_key(key);
+        }
         match key {
             Key::Space => self.samples_play(!self.samples.playing),
             // Terug naar het begin (van het stuk).
@@ -1121,9 +1291,20 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_waits_for_the_bar_or_falls_in_at_once() {
+        // Midden in de maat: wachten tot de volgende.
+        assert_eq!(join_in(2.5, 2.0, false), (1.5, 0.0));
+        // Een tikje te laat: meteen, maar wel op de plek waar de ander al is.
+        let (wait, into) = join_in(4.04, 2.0, false);
+        assert!(wait == 0.0 && (into - 0.04).abs() < 1e-9);
+        // Hetzelfde stuk: meteen meelopen.
+        assert_eq!(join_in(2.5, 2.0, true), (0.0, 0.5));
+    }
+
+    #[test]
     fn every_pad_has_its_own_voice_group() {
         let g: std::collections::HashSet<u8> = Pad::all_grid().map(group).collect();
         assert_eq!(g.len(), 64);
-        assert!(g.iter().all(|x| *x >= GROUP_SAMPLES));
+        assert!(g.iter().all(|x| *x >= GROUP_SAMPLES && *x < GROUP_SAMPLES_LISTEN));
     }
 }

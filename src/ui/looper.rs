@@ -1014,6 +1014,7 @@ impl App {
             main: false,
             bus: BUS_PIANO,
             join: 0,
+            lock: None,
         };
         match &sound {
             Sound::Synth(_) | Sound::Drums => {

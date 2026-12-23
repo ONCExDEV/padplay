@@ -273,6 +273,8 @@ pub fn lay(s: &Song, w: &Wish) -> Vec<SamplePad> {
                 reverse: false,
                 cat: Some(c),
                 times: f.times,
+                set: 0,
+                beat: None,
             });
         }
     }
@@ -403,6 +405,11 @@ impl<'a> Heard<'a> {
         let quiet = (at + 4..at + (RING * WAVE_RATE) as usize).find(|i| w.get(*i).copied().unwrap_or(0.0) < top * 0.06);
         let end = quiet.map_or(h.time + RING, |i| (i + 1) as f64 / WAVE_RATE);
         (start, end.min(next).min(self.duration).max(start + 0.05))
+    }
+
+    /// De gewoonste van deze klappen (van één soort).
+    pub fn usual(&self, group: &[DrumHit]) -> Option<DrumHit> {
+        typical(self, group)
     }
 
     /// Alle drumklanken van het liedje, met dezelfde namen als op een bord in Samples.

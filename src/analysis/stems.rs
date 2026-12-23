@@ -299,9 +299,15 @@ fn loudest(level: &[f32]) -> f32 {
 
 /// Alles onder `hz` weg.
 fn high_pass(x: &[f32], hz: f32, rate: u32) -> Vec<f32> {
+    pass(x, hz, rate, true)
+}
+
+/// Alleen wat boven (`high`) of juist onder `hz` zit.
+fn pass(x: &[f32], hz: f32, rate: u32, high: bool) -> Vec<f32> {
     let (sin, c) = (std::f32::consts::TAU * hz / rate as f32).sin_cos();
     let al = sin / std::f32::consts::SQRT_2;
-    let (b0, b1, a1, a2) = ((1.0 + c) / 2.0 / (1.0 + al), -(1.0 + c) / (1.0 + al), -2.0 * c / (1.0 + al), (1.0 - al) / (1.0 + al));
+    let b1 = if high { -(1.0 + c) } else { 1.0 - c } / (1.0 + al);
+    let (b0, a1, a2) = (b1.abs() / 2.0, -2.0 * c / (1.0 + al), (1.0 - al) / (1.0 + al));
     let mut out = x.to_vec();
     for _ in 0..2 {
         let (mut z1, mut z2) = (0.0f32, 0.0f32);
@@ -327,9 +333,26 @@ pub fn kit_hits(kit: &[Vec<f32>; 4], rate: u32) -> Vec<DrumHit> {
         let jobs: Vec<_> = jobs.into_iter().map(|(kind, ear, x, l, top)| s.spawn(move || if top <= (most * ear.floor).max(1e-4) { Vec::new() } else { hits_on(x, l, top, kind, ear, rate) })).collect();
         jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
     });
-    // Een zwakke kick precies onder een hardere snare (of andersom) is meestal wat de AI liet doorlekken.
+    // Een zwakke kick precies onder een hardere snare (of andersom) kan zijn wat de AI liet doorlekken.
     let louder = |all: &[DrumHit], h: &DrumHit| all.iter().skip(all.partition_point(|o| o.time < h.time - 0.03)).take_while(|o| o.time < h.time + 0.03).any(|o| o.strength > h.strength);
-    let kicks: Vec<DrumHit> = found[0].iter().filter(|h| h.strength >= 0.8 || !louder(&found[1], h)).copied().collect();
+    let (sure, unsure): (Vec<DrumHit>, Vec<DrumHit>) = found[0].iter().partition(|h| h.strength >= 0.8 || !louder(&found[1], h));
+    let mut kicks = sure;
+    if !unsure.is_empty() && !kicks.is_empty() {
+        // Een echte kick brengt nieuw diep laag mee, ongeveer evenveel als de andere kicks. Wat van een snare
+        // komt niet; wat er dan aan laag klinkt is de nadreun van de vorige kick, en die telt dus niet.
+        let low = pass(&mono[0], 100.0, rate, false);
+        let len = rate as usize * 80 / 1000;
+        let deep = |h: &DrumHit| {
+            let at = ((h.time * f64::from(rate)) as usize).min(low.len());
+            let power = |x: &[f32], a: usize, b: usize| x[a..b.min(x.len())].iter().map(|v| v * v).sum::<f32>() / (b - a).max(1) as f32;
+            (power(&low, at, at + len) - power(&low, at.saturating_sub(len / 2), at)).max(0.0) / power(&mono[0], at, at + len).max(1e-9)
+        };
+        let mut usual: Vec<f32> = kicks.iter().map(deep).collect();
+        usual.sort_by(f32::total_cmp);
+        let least = usual[usual.len() / 2] * 0.1;
+        kicks.extend(unsure.iter().filter(|h| deep(h) > least));
+        kicks.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
     let snares: Vec<DrumHit> = found[1].iter().filter(|h| h.strength >= 0.6 || !louder(&found[0], h)).copied().collect();
     (found[0], found[1]) = (kicks, snares);
     let mut hits = found.concat();
@@ -669,6 +692,36 @@ mod tests {
             }
         }
         kit
+    }
+
+    /// Kick en klap samen, de kick wat zachter dan de rest: die hoort erbij. Een snare die in het kickspoor
+    /// doorlekt mist het diepe laag en telt niet.
+    #[test]
+    fn a_soft_kick_under_a_snare_counts_and_a_leak_does_not() {
+        use crate::audio::drums::DrumSound;
+        let rate = 44_100u32;
+        let mut kit: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0f32; rate as usize * 2 * 9]);
+        let mut put = |k: usize, sound: DrumSound, t: f64, g: f32| {
+            let at = (t * f64::from(rate)) as usize * 2;
+            for (x, v) in kit[k][at..].iter_mut().zip(sound.render(rate, 0.0, 1.0).iter()) {
+                *x += v * g;
+            }
+        };
+        for b in 0..4 {
+            let t = f64::from(b) * 2.0 + 0.01;
+            put(0, DrumSound::Kick, t, 0.8);
+            put(0, DrumSound::Kick, t + 0.5, 0.45);
+            put(1, DrumSound::Snare, t + 0.5, 0.8);
+            put(0, DrumSound::Snare, t + 1.0, 0.5);
+            put(1, DrumSound::Snare, t + 1.0, 0.8);
+        }
+        let hits = kit_hits(&kit, rate);
+        let kicks: Vec<f64> = hits.iter().filter(|h| h.kind == DrumKind::Kick).map(|h| h.time).collect();
+        assert_eq!(kicks.len(), 8, "{kicks:?}");
+        assert!(kicks.iter().all(|t| t.rem_euclid(2.0) < 0.6), "{kicks:?}");
+        // De proef klopt alleen als het lek zelf hard genoeg is om op te vallen.
+        let alone = kit_hits(&[kit[0].clone(), vec![0.0; kit[0].len()], vec![0.0; kit[0].len()], vec![0.0; kit[0].len()]], rate);
+        assert_eq!(alone.len(), 12, "zonder snarespoor tellen de lekken mee");
     }
 
     #[test]
