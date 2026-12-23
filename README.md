@@ -292,7 +292,9 @@ In the Studio → **Drums** tab you choose which drums of the song you play: **K
 - **Rechtzetten** (*straighten*, on by default) moves your hits onto the real drum hits of the song. Off = exactly as
   you pressed.
 - Every drum has a row with its hits: bright = yours, dim = found in the song. Click to add or remove a hit.
-- **Andere drums horen** (*hear the other drums*): what you do not play keeps sounding in the song. No drumming today?
+- **The real hit on your pad**: only the hits you play leave the song, and your pad plays back exactly that hit. Played on
+  time, it sounds like the original. Between the hits of the song you hear the sound you chose for the pad.
+- **Andere drums horen** (*hear the other drums*): every hit you do not play keeps sounding in the song. No drumming today?
   Choose **Speelt PadPlay** and PadPlay plays your hits.
 - You can also hit your drum pads while recording with **Andere hand opnemen**; they are saved along.
 

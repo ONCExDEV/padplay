@@ -35,6 +35,7 @@ use crate::util::{self, Rng};
 use serde::{Deserialize, Serialize};
 
 pub use buttons::{ButtonAction, ButtonMap};
+use loader::Real;
 pub use loader::{LoadedSong, load_song};
 pub use looper::{LoopOutput, LoopState, Looper, Quantize, Trigger};
 
@@ -1139,7 +1140,7 @@ impl Game {
         if let Some(st) = &s.stems {
             v.push((SLOT_MELODY, s.backing().unwrap_or(&st.melody).clone()));
             v.push((SLOT_DRUMS, st.drums.clone()));
-            v.extend(st.apart.iter().flat_map(|a| a.kit.iter().enumerate().map(|(i, b)| (SLOT_KIT + i as u8, b.clone()))));
+            v.extend(st.pieces.kit.iter().enumerate().map(|(i, b)| (SLOT_KIT + i as u8, b.clone())));
         }
         for (i, b) in s.samples.iter().enumerate() {
             if let Some(b) = b
@@ -1151,22 +1152,71 @@ impl Game {
         v
     }
 
-    /// Geluid van een kitpad.
+    /// De eigen klank van een kitpad, los van het liedje.
     pub fn play_kit_sound(&mut self, k: usize, vel: f32) {
         if let Some(o) = self.kit_sound(k, vel) {
             self.emit(o);
         }
     }
 
-    /// Een drumklap die pas over `wait` seconden klinkt, precies op tijd.
-    pub fn play_kit_sound_in(&mut self, k: usize, vel: f32, wait: f64) {
-        let Some(o) = self.kit_sound(k, vel) else { return };
+    /// Je slaat drumpad `k` op songtijd `t` (None = het liedje speelt niet): is daar een klap van die soort,
+    /// dan klinkt precies die klap. `mine` = jij speelt de drums en PadPlay niet.
+    pub fn play_kit_press(&mut self, k: usize, vel: f32, t: Option<f64>, mine: bool) {
+        let real = t.and_then(|t| Some(self.song.as_ref()?.real_hit(k, t))).unwrap_or(Real::Own);
+        let o = match real {
+            Real::Piece(i) if mine => self.piece_sound(k, i, vel).map(|o| PlayOpts { choke: Some(o.group), ..o }),
+            Real::Piece(_) | Real::InSong => None,
+            Real::Own => self.kit_sound(k, vel),
+        };
+        if let Some(o) = o {
+            self.emit(o);
+        }
+    }
+
+    /// Een slag van de cover (op songtijd `time`) die over `wait` seconden klinkt, gelijk met het liedje.
+    pub fn play_kit_hit_in(&mut self, k: usize, time: f64, vel: f32, wait: f64) {
+        let Some((o, shift)) = self.kit_hit(k, time, vel) else { return };
+        // Iets eerder klaarzetten; het laatste stukje wacht hij op het liedje zelf.
+        let wait = wait + shift - eng::SYNC_EARLY;
         if let Some(a) = &self.audio {
             a.at(std::time::Instant::now() + std::time::Duration::from_secs_f64(wait.clamp(0.0, 1.0)), eng::OWNER_KIT, eng::Due::Play(o, None));
         }
         if let Some((t0, ev)) = &mut self.session {
-            ev.push(OfflineEvent::Play(self.last_now + wait - *t0, o));
+            ev.push(OfflineEvent::Play((self.last_now + wait - *t0).max(0.0), o));
         }
+    }
+
+    /// Geluid van een slag van de cover, en hoeveel seconden na `time` het begint.
+    fn kit_hit(&self, k: usize, time: f64, vel: f32) -> Option<(PlayOpts, f64)> {
+        let s = self.song.as_ref()?;
+        let rate = f64::from(s.rate);
+        let (o, shift) = match s.real_hit(k, time) {
+            Real::Piece(i) => {
+                let o = self.piece_sound(k, i, vel)?;
+                (o, o.start as f64 / rate - s.stems.as_ref()?.hits[i].time)
+            }
+            Real::InSong => return None,
+            Real::Own => (self.kit_sound(k, vel)?, 0.0),
+        };
+        Some((PlayOpts { sync: Some(((time + shift).max(0.0) * rate).round() as usize), ..o }, shift))
+    }
+
+    /// Klap `i` van het liedje zelf, op pad `k`.
+    fn piece_sound(&self, k: usize, i: usize, vel: f32) -> Option<PlayOpts> {
+        let s = self.song.as_ref()?;
+        let (kp, st) = (s.map.kit.as_ref()?.pads.get(k)?, s.stems.as_ref()?);
+        let ((start, end), kind) = (st.pieces.cut(i), kp.kind.index() as u8);
+        // Gewoon aangeslagen klinkt hij zo hard als in het liedje.
+        let gain = kp.gain * (0.65 + 0.35 * vel / 0.9).min(1.0);
+        Some(PlayOpts { gain, ..PlayOpts::one_shot(SLOT_KIT + kind, start, end, eng::GROUP_DRUM_KIND + kind) })
+    }
+
+    /// Waar het liedje nu is, als het klinkt; anders None.
+    fn heard_time(&self, now: f64) -> Option<f64> {
+        let (w, s) = self.anchor.filter(|_| !self.paused && self.mode != Mode::Free)?;
+        let t = if self.mode == Mode::Rhythm { self.song_time(now) } else { s + now - w };
+        let end = if self.mode == Mode::Rhythm { f64::INFINITY } else { self.played_until + SEAM_OVERHANG };
+        (t >= 0.0 && t <= end).then_some(t)
     }
 
     fn kit_sound(&self, k: usize, vel: f32) -> Option<PlayOpts> {
@@ -1206,7 +1256,10 @@ impl Game {
         let kit = s.map.kit.as_ref()?;
         let at = |t: f64| (t.max(0.0) * f64::from(s.rate)) as usize;
         let mut ev = vec![OfflineEvent::Play(0.0, PlayOpts { slot: SLOT_MELODY, ..PlayOpts::song(at(from), at(to), true) })];
-        ev.extend(kit.hits.iter().filter(|h| h.time >= from && h.time < to).filter_map(|h| Some(OfflineEvent::Play(h.time - from, self.kit_sound(h.pad, h.velocity())?))));
+        ev.extend(kit.hits.iter().filter(|h| h.time >= from && h.time < to).filter_map(|h| {
+            let (o, shift) = self.kit_hit(h.pad, h.time, h.velocity())?;
+            Some(OfflineEvent::Play((h.time + shift - from - eng::SYNC_EARLY).max(0.0), o))
+        }));
         // Een slag zonder geluid op het eind: zo loopt het mengen tot daar door.
         ev.push(OfflineEvent::StopAll(to - from));
         let mut out = crate::audio::engine::render_offline(s.rate, &self.session_buffers(), &ev, 0.0);
@@ -1256,15 +1309,15 @@ impl Game {
         self.flashes.push(Flash { pad, color, start: now, duration });
     }
 
+    fn drum_starts(&self, now: f64) -> bool {
+        // Loopt het laatste stukje nog (of net niet meer), dan hoort de klap daarbij.
+        let busy = self.anchor.is_some_and(|(w, s)| now < w + (self.played_until - s) + 0.3);
+        self.stage && !self.running && self.cursor_unplaced() && !busy
+    }
+
     /// Podium: staat het begin van de cover op geen pad, dan begint het liedje bij je eerste drumklap.
     fn drum_starts_song(&mut self, now: f64) {
-        if !self.stage || self.running || !self.cursor_unplaced() {
-            return;
-        }
-        // Het laatste stukje loopt nog (of net niet meer): dan hoort de klap daarbij.
-        if let Some((w, s)) = self.anchor
-            && now < w + (self.played_until - s) + 0.3
-        {
+        if !self.drum_starts(now) {
             return;
         }
         let Some(from) = self.song.as_ref().map(|s| s.map.span(self.cursor).0) else { return };
@@ -1275,7 +1328,10 @@ impl Game {
     }
 
     fn press_kit(&mut self, k: usize, now: f64, vel: f32) {
-        self.play_kit_sound(k, vel);
+        // Begint het liedje met deze klap, dan hoort hij bij het begin.
+        let t = if self.drum_starts(now) { self.song.as_ref().map(|s| s.map.span(self.cursor).0) } else { self.heard_time(now) };
+        let auto = self.autoplay || self.kit().is_some_and(|kit| kit.auto_drums);
+        self.play_kit_press(k, vel, t, !auto);
         self.effect_for_kit(k, now, vel);
         self.drum_starts_song(now);
         match self.mode {
@@ -1827,7 +1883,7 @@ impl Game {
         let Some(kit) = self.song.as_ref().and_then(|s| s.map.kit.as_ref()) else { return };
         let auto = kit.melody_only && (self.autoplay || kit.auto_drums);
         let window = 0.15 * self.settings.leniency * 1.4;
-        let mut play: Vec<(usize, f32, f64)> = Vec::new();
+        let mut play: Vec<(usize, f64, f32, f64)> = Vec::new();
         let mut missed = 0;
         let mut k = self.kit_next;
         while let Some(h) = kit.hits.get(k) {
@@ -1840,7 +1896,7 @@ impl Game {
                 if h.time <= t || (h.time <= t + KIT_AHEAD && h.time < until - 0.03) {
                     // Alleen klappen die net aan de beurt zijn (niet na een sprong vooruit).
                     if t - h.time < 0.25 {
-                        play.push((h.pad, h.velocity(), (h.time - t).max(0.0)));
+                        play.push((h.pad, h.time, h.velocity(), h.time - t));
                     }
                     self.kit_judged[k] = true;
                     k += 1;
@@ -1858,8 +1914,8 @@ impl Game {
         }
         self.kit_next = k;
         self.drum_stats.1 += missed;
-        for (p, vel, wait) in play {
-            self.play_kit_sound_in(p, vel, wait);
+        for (p, time, vel, wait) in play {
+            self.play_kit_hit_in(p, time, vel, wait);
             self.effect_for_kit(p, now, 0.7);
         }
     }
@@ -2414,7 +2470,7 @@ fn upload_extra(a: &AudioEngine, s: &LoadedSong) {
     a.set_buffer(SLOT_MELODY, s.backing().or(s.stems.as_ref().map(|x| &x.melody)).cloned());
     a.set_buffer(SLOT_DRUMS, s.stems.as_ref().map(|x| x.drums.clone()));
     for i in 0..4 {
-        a.set_buffer(SLOT_KIT + i as u8, s.stems.as_ref().and_then(|x| x.apart.as_ref()).map(|x| x.kit[i].clone()));
+        a.set_buffer(SLOT_KIT + i as u8, s.stems.as_ref().map(|x| x.pieces.kit[i].clone()));
     }
     let n = (eng::MAX_SLOTS - SLOT_USER as usize).min(s.samples.len().max(32));
     for i in 0..n {
@@ -3254,35 +3310,52 @@ mod tests {
         use crate::song::kit::Kit;
         use crate::song::map::LayoutStyle;
         let (Ok(key), Ok(out)) = (std::env::var("PADPLAY_KEY"), std::env::var("PADPLAY_OUT")) else { return };
-        let info = crate::song::parts::info(&key).unwrap();
-        let track = crate::song::library::Library::load().tracks.into_iter().find(|t| t.title == info.title).unwrap();
+        let track = crate::song::library::Library::load().tracks.into_iter().find(|t| util::file_key(&t.path) == key).unwrap();
         let mut s = loader::load_song(&track, 44_100, Difficulty::Hard, LayoutStyle::default()).unwrap();
         assert_eq!(s.key, key);
         let st = loader::compute_stems(&key, &s.buffer, s.rate);
-        let mut kit = Kit { zone: Zone::Free, rest: true, melody_only: true, ..Kit::default() };
-        for (x, kind) in [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat].into_iter().enumerate() {
-            let v = st.heard(s.analysis.duration).main_voice(kind);
-            kit.add_drum(kind, Pad::grid(x as u8, 7), v.as_ref(), &st.hits);
-        }
-        println!("{:?}", kit.pads.iter().map(|p| (&p.name, &p.source)).collect::<Vec<_>>());
+        let own = s.map.kit.take().filter(|k| !k.pads.is_empty());
+        let kit = own.unwrap_or_else(|| {
+            let mut kit = Kit { zone: Zone::Free, rest: true, melody_only: true, ..Kit::default() };
+            for (x, kind) in [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat].into_iter().enumerate() {
+                let v = st.heard(s.analysis.duration).main_voice(kind);
+                kit.add_drum(kind, Pad::grid(x as u8, 7), v.as_ref(), &st.hits);
+            }
+            kit
+        });
+        let (from, to) = kit.pads.iter().filter_map(|p| p.span).fold((60.0, 90.0), |a, b| if a == (60.0, 90.0) { b } else { (a.0.min(b.0), a.1.max(b.1)) });
+        println!("{:?} in {from:.1}..{to:.1}, {} slagen", kit.pads.iter().map(|p| (&p.name, p.gain, p.span)).collect::<Vec<_>>(), kit.hits.len());
         s.map.kit = Some(kit);
         s.stems = Some(st);
-        let mine = s.map.kit.as_ref().unwrap().keeps_rest().unwrap();
-        let rest = s.stems.as_ref().unwrap().mix_rest(&mine, s.rate);
-        s.stems.as_mut().unwrap().with_rest = Some((mine, rest));
-        let (rate, song, back) = (s.rate, s.buffer.clone(), s.backing().unwrap().clone());
+        s.prepare_drums();
+        let gone = s.stems.as_ref().unwrap().with_rest.as_ref().map_or(0, |r| r.0.len());
+        let (rate, song, back, hits) = (s.rate, s.buffer.clone(), s.backing().unwrap().clone(), s.map.kit.as_ref().unwrap().hits.clone());
+        let mut kinds = [0; 3];
+        for h in hits.iter().filter(|h| (from..to).contains(&h.time)) {
+            kinds[match s.real_hit(h.pad, h.time) {
+                Real::Piece(_) => 0,
+                Real::InSong => 1,
+                Real::Own => 2,
+            }] += 1;
+        }
+        println!("{gone} klappen uit het liedje; in dit stuk echte klap, al in het liedje, eigen klank: {kinds:?}");
         let mut g = Game::new(None);
         g.song = Some(s);
-        let (from, to) = (60.0, 90.0);
         let cover = g.cover_sound(from, to).unwrap();
         let at = |t: f64| (t * f64::from(rate)) as usize * 2;
-        for (name, x) in [("liedje", &song[at(from)..at(to)]), ("cover", &cover[..]), ("zonder-jouw-drums", &back[at(from)..at(to)])] {
-            crate::audio::engine::write_wav(&std::path::Path::new(&out).join(format!("{name}.wav")), rate, x).unwrap();
+        let (song, back) = (&song[at(from)..at(to)], &back[at(from)..at(to)]);
+        let db = |x: &mut dyn Iterator<Item = f32>| {
+            let (mut n, mut e) = (0usize, 0.0f64);
+            x.for_each(|v| (n, e) = (n + 1, e + f64::from(v * v)));
+            10.0 * (e / n as f64).log10()
+        };
+        let level = db(&mut song.iter().copied());
+        for (name, x) in [("cover", &cover[..]), ("zonder-jouw-drums", back)] {
+            let diff = db(&mut x.iter().zip(song).skip(2000).map(|(a, b)| a - b));
+            println!("{name}: {:+.2} dB hard, verschil met het liedje {:.1} dB", db(&mut x.iter().copied()) - level, diff - level);
         }
-        for k in 0..3 {
-            let o = g.kit_sound(k, 1.0).unwrap();
-            println!("pad {k}: slot {} {:.0} ms", o.slot, (o.end - o.start) as f64 / f64::from(rate) * 1000.0);
-            assert_eq!(o.slot, eng::SLOT_KIT + k as u8);
+        for (name, x) in [("liedje", song), ("cover", &cover[..]), ("zonder-jouw-drums", back)] {
+            crate::audio::engine::write_wav(&std::path::Path::new(&out).join(format!("{key}-{name}.wav")), rate, x).unwrap();
         }
     }
 
@@ -3463,6 +3536,45 @@ mod tests {
             g.update(start + (to - from) + 0.5);
             assert!(!g.running);
         }
+    }
+
+    /// Op het Podium: een klap die in het liedje zit klinkt als die klap zelf, een klap die het liedje al
+    /// speelt klinkt niet dubbel, en ertussen klinkt de eigen klank van de pad.
+    #[test]
+    fn your_press_plays_the_real_hit_of_the_song() {
+        use crate::analysis::stems::DrumKind;
+        let mut g = game(Mode::Song, Difficulty::Normal);
+        let (t, drum) = {
+            let s = g.song.as_mut().unwrap();
+            let st = loader::compute_stems("geen-echt-liedje", &s.buffer, s.rate);
+            let drum = s.map.drum_spots(1)[0];
+            // Twee kicks in hetzelfde stukje van het liedje: de eerste speel jij, de tweede niet.
+            let kicks: Vec<f64> = st.hits.iter().filter(|h| h.kind == DrumKind::Kick && h.strength > 0.3).map(|h| h.time).collect();
+            let sl = s.map.slices.iter().map(|x| (x.start, x.end));
+            let t = kicks.windows(2).find(|w| w[1] - w[0] > 0.4 && sl.clone().any(|(a, b)| a <= w[0] && w[1] + 0.05 < b)).map(|w| (w[0], w[1]));
+            let t = t.unwrap_or((kicks[4], kicks[5]));
+            let pad = KitPad { pad: drum, kind: DrumKind::Kick, source: KitSource::Stem { start: 1.0, end: 1.2 }, ..Default::default() };
+            s.map.kit = Some(Kit { zone: Zone::Free, pads: vec![pad], hits: vec![KitHit { time: t.0, pad: 0, strength: 1.0, raw: Some(t.0) }], rest: true, melody_only: true, ..Default::default() });
+            s.stems = Some(st);
+            s.prepare_drums();
+            (t, 0)
+        };
+        g.session = Some((0.0, Vec::new()));
+        let mut sound = |at: Option<f64>, mine: bool| {
+            g.play_kit_press(drum, 0.9, at, mine);
+            g.session.as_mut().unwrap().1.pop().map(|e| match e {
+                OfflineEvent::Play(_, o) => (o.slot, o.start, o.gain),
+                OfflineEvent::StopAll(_) => unreachable!(),
+            })
+        };
+        let own = sound(None, true).unwrap();
+        let real = sound(Some(t.0 + 0.03), true).unwrap();
+        assert_eq!((real.0, real.2), (SLOT_KIT, 1.0));
+        assert!((real.1 as f64 / 22_050.0 - t.0).abs() < 0.013, "precies deze klap, van het begin af");
+        assert_ne!(real.1, own.1);
+        assert_eq!(sound(Some(t.0), false), None, "PadPlay speelt hem al");
+        assert_eq!(sound(Some(t.1 + 0.02), true), None, "het liedje speelt hem al");
+        assert_eq!(sound(Some((t.0 + t.1) / 2.0), true), Some(own));
     }
 
     /// PadPlay speelt de drums op het Podium elke ronde mee, ook in het laatste stukje.

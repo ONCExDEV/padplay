@@ -4,6 +4,7 @@
 
 pub mod dsp;
 pub mod key;
+pub mod pieces;
 pub mod sections;
 pub mod split;
 pub mod stems;

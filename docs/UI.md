@@ -34,6 +34,7 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - Een klap aanklikken, of een stukje korter dan een maat slepen, pakt precies die klank (`Pick`): zeggen wat het is, kiezen wat erin zit (eigen spoor, alle drums, alles), de randen verslepen en op een pad zetten.
 - Een liedje van de vorige AI krijgt **Opnieuw splitsen**. Pads die PadPlay zelf maakte krijgen dan de losse klanken (`samples::lay::renew`); wat je zelf koos of knipte blijft.
 - Boven: afspelen, soorten (Alles, Drums, Bas, Melodie, Zang) en Meekijken/Meespelen. Daaronder het hele liedje; een deel aanklikken of slepen kiest een stuk.
+- Losse kicks, snares en hi-hats klinken allemaal goed hoorbaar, ook als ze in het liedje zacht zijn (`samples::lift`); Volume op de pad komt daar bovenop. Beats en hun delen blijven zoals in het liedje.
 - Midden: de Launchpad met per rij één soort, en rechts op dezelfde hoogte waar die soort in het liedje zit. Een naam aanklikken = alleen die soort.
 - Onder: het gekozen stuk (aantal maten, wat de beat doet, losse klanken of op volgorde, waar op de Launchpad), of de gekozen pad.
 - Bovenrij van de Launchpad: Drums, Bas, Melodie, Zang, dan 7 = Meespelen en 8 = afspelen. Rechterrij: live effecten.
@@ -79,12 +80,13 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - **Tijdlijn**: per drum een balk van–tot (`KitPad::span`, op hele maten, dubbelklik = hele liedje) en de rijen met slagen. Buiten de balk speelt het liedje die drum zelf; slagen die daar staan wachten in `Kit::parked`.
 - Speel je een opname in één keer door en drum je meer dan twee maten niet aan het begin of het eind, dan wordt de balk vanzelf zo kort (`Kit::fit_spans`). Alle pads van één soort gaan dan samen.
 - **Nieuwe drumset**: vanaf dat punt in het liedje andere drums, ook op dezelfde pads (`Kit::sets`, `KitPad::set`). Begint waar je klikte, of na je laatste drums. De strook onder de golfvorm toont de sets: klik = die set, sleep de grens = eerder of later wisselen. Welke set onder je vingers ligt (`Kit::shown`) volgt de plek in het liedje, ook op het Podium en bij Opnemen; is een set uitgespeeld, dan ligt de volgende al klaar.
-- Wat al in je klank zit (een klap over je kick heen), gaat ook uit het liedje (`kit::taken`).
+- **Elke klap is een eigen stukje geluid** (`src/analysis/pieces.rs`): van net voor de tik tot de volgende klap van die soort. Alleen de klappen die jij speelt gaan uit het liedje (`Kit::gone`), en je pad speelt precies dat stukje terug (`LoadedSong::real_hit`). Alles op tijd gespeeld = het origineel. Is er geen klap in de buurt, dan klinkt de eigen klank van de pad; speelt het liedje hem al, dan blijft de pad stil. Een ingebouwd of eigen geluid blijft altijd dat geluid.
+- Slagen die PadPlay speelt lopen tot op het sample gelijk met het liedje (`PlayOpts::sync`).
 - Bij **Licht** staan de drums tussen de andere pads, met naam, klank en eigen licht. Ze zijn dan tijdelijk een groep (`SongMap::lend_drums` tot `take_back_drums`), zodat alles er ook op werkt. Meer drumsets: kies onder de Launchpad welke je ziet.
 - Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
 - Een gekozen deel herhaalt. Bij de overgang worden de slagen van die ronde bewaard; alleen de drums die je in die ronde speelde, worden vervangen.
 - **Deel van het liedje** (`SongMap::part`): keuze rechtsboven in de Studio, geldt ook op het Podium en in een video.
-- De drums die je niet speelt, worden op de achtergrond bij het liedje gemengd (`App::rest_tick`).
+- Het liedje zonder jouw klappen wordt op de achtergrond gemaakt (`App::rest_tick`).
 
 ## Andere hand opnemen (Studio › Opnemen)
 - Tijdens het opnemen (ook bij **Drums opnemen**) zijn er geen lichteffecten. Pads die je al gedrukt hebt zijn wit, op het scherm en op de Launchpad; haal je een druk weg, dan gaat hij weer uit.

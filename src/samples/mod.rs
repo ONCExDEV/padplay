@@ -10,7 +10,7 @@ pub use apart::is_beat;
 pub use beat::Beat;
 pub use lay::Cat;
 
-use crate::analysis::stems::DrumHit;
+use crate::analysis::stems::{DrumHit, DrumKind};
 use crate::audio::SongBuffer;
 use crate::audio::warp::{self, ClipRender, WarpPiece};
 use crate::device::{Pad, Rgb};
@@ -102,6 +102,13 @@ impl SamplePad {
             set: 0,
             beat: None,
         }
+    }
+
+    /// Een losse drumklap uit een liedje (geen beat of deel daarvan): die klinkt even hard als de andere
+    /// losse drums, hoe zacht hij ook in het liedje zat.
+    pub fn loose_drum(&self) -> Option<DrumKind> {
+        let whole = self.mode != PadMode::Once || self.beat.is_some() || self.is_part() || !matches!(self.source, Source::Song { .. });
+        Cat::of(self).and_then(Cat::kind).filter(|_| !whole)
     }
 
     /// De momenten waarop deze klank in het liedje klinkt.
@@ -207,6 +214,19 @@ impl Board {
     }
 }
 
+/// Zoveel harder moet een losse drumklap met deze piek om naast de andere pads goed te horen te zijn. Een
+/// hi-hat klinkt scherp en hoeft dus minder hoog te komen dan een kick. Harder dan dit blijft zoals het is.
+fn lift(kind: DrumKind, peak: f32) -> f32 {
+    let goal = match kind {
+        DrumKind::Kick => 0.63,
+        DrumKind::Snare => 0.56,
+        DrumKind::HiHat => 0.28,
+        DrumKind::Perc => 0.45,
+    };
+    // Bijna stil: daar zit vooral ruis, die hoeft niet hard.
+    if peak < 1e-3 { 1.0 } else { (goal / peak).clamp(1.0, 8.0) }
+}
+
 /// Het geluid van een pad.
 pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Result<SongBuffer> {
     let len = (p.end - p.start).clamp(0.01, MAX_SECS);
@@ -233,6 +253,10 @@ pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Resu
     };
     if p.reverse {
         out.as_chunks_mut::<2>().0.reverse();
+    }
+    if let Some(kind) = p.loose_drum() {
+        let up = lift(kind, out.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+        out.iter_mut().for_each(|v| *v *= up);
     }
     // Randen glad, tegen tikken.
     let frames = out.len() / 2;
@@ -508,5 +532,39 @@ mod tests {
         let cross = |b: &[f32]| b.as_chunks::<2>().0.windows(2).filter(|w| w[0][0] <= 0.0 && w[1][0] > 0.0).count() as f32;
         assert_eq!(up.len(), a.len(), "even lang");
         assert!((cross(&up) / cross(&a) - 2.0).abs() < 0.1, "een octaaf hoger");
+    }
+
+    #[test]
+    fn only_loose_drums_from_a_song_are_brought_up() {
+        let hat = SamplePad { source: Source::song("k", std::path::Path::new("a.mp3"), &[Part::Hats]), cat: Some(Cat::HiHat), ..SamplePad::blank() };
+        assert_eq!(hat.loose_drum(), Some(DrumKind::HiHat));
+        for p in [
+            SamplePad { mode: PadMode::Loop, ..hat.clone() },
+            SamplePad { set: 1, ..hat.clone() },
+            SamplePad { beat: Some(Beat::default()), ..hat.clone() },
+            SamplePad { cat: Some(Cat::Vocals), ..hat.clone() },
+            SamplePad { source: Source::File { path: "hat.wav".into() }, ..hat.clone() },
+        ] {
+            assert_eq!(p.loose_drum(), None, "{p:?}");
+        }
+        let after = |k, peak: f32| peak * lift(k, peak);
+        // Een hi-hat van -20 dB en een snare van -26 dB komen naast een kick te staan.
+        assert!((after(DrumKind::HiHat, 0.1) - 0.28).abs() < 1e-6 && after(DrumKind::Snare, 0.05) >= 0.4 - 1e-6);
+        assert_eq!((after(DrumKind::Kick, 0.9), after(DrumKind::Kick, 0.0005)), (0.9, 0.0005), "hard genoeg, of alleen ruis");
+    }
+
+    /// Handmatig: hoe hard de losse pads van de echte borden klinken (`PADPLAY_DATA_DIR` = kopie van de data).
+    #[test]
+    #[ignore]
+    fn real_boards_have_loose_drums_you_can_hear() {
+        let cache = SourceCache::default();
+        let db = |b: &[f32]| 20.0 * b.iter().fold(0.0f32, |m, v| m.max(v.abs())).log10();
+        for b in list() {
+            for p in b.pads.iter().filter(|p| p.loose_drum().is_some()) {
+                let (now, song) = (render_pad(p, &cache, 44_100).unwrap(), cache.get(&p.source, 44_100).unwrap());
+                let at = |t: f64| (t * 44_100.0) as usize * 2;
+                println!("{:<24} {:<10} {:>6.1} dB -> {:>6.1} dB", b.name, p.name, db(&song[at(p.start)..at(p.end).min(song.len())]), db(&now));
+            }
+        }
     }
 }

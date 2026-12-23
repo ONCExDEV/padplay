@@ -466,28 +466,27 @@ impl App {
         }
     }
 
-    /// De andere drums van het liedje erbij mengen als er iets aan je drums veranderde. Dat duurt
-    /// een seconde, dus op de achtergrond.
+    /// Wat jij speelt uit het liedje halen als er iets aan je drums veranderde, op de achtergrond.
     pub(super) fn rest_tick(&mut self) {
         if let Some(rx) = &self.rest_job
-            && let Ok((key, mine, buf)) = rx.try_recv()
+            && let Ok((key, gone, buf)) = rx.try_recv()
         {
             self.rest_job = None;
             if let Some(st) = self.game.song.as_mut().filter(|s| s.key == key).and_then(|s| s.stems.as_mut()) {
-                st.with_rest = Some((mine, buf));
+                st.with_rest = Some((gone, buf));
                 self.game.refresh_buffers();
             }
         }
         let Some(s) = &self.game.song else { return };
-        let (Some(mine), Some(st)) = (s.map.kit.as_ref().and_then(Kit::keeps_rest), &s.stems) else { return };
-        if self.rest_job.is_some() || st.with_rest.as_ref().is_some_and(|r| r.0 == mine) {
-            return;
-        }
+        let (Some(kit), Some(st)) = (&s.map.kit, &s.stems) else { return };
+        // Tijdens het opnemen verandert het liedje niet onder je vingers.
+        let busy = self.rest_job.is_some() || self.editor.drums.run.as_ref().is_some_and(|r| r.recording && !r.looped);
+        let Some(gone) = kit.gone(&st.hits).filter(|g| !busy && st.with_rest.as_ref().is_none_or(|r| r.0 != *g)) else { return };
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let (st, key, rate, ctx) = (st.clone(), s.key.clone(), s.rate, self.ctx.clone());
+        let (st, key, ctx) = (st.clone(), s.key.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let buf = st.mix_rest(&mine, rate);
-            let _ = tx.send((key, mine, buf));
+            let buf = st.mix_rest(&gone);
+            let _ = tx.send((key, gone, buf));
             ctx.request_repaint();
         });
         self.rest_job = Some(rx);
@@ -609,12 +608,12 @@ impl App {
         let until = (t + KIT_AHEAD).min(to);
         // Gesprongen: niet alles ertussen alsnog spelen.
         let from = if ahead < t - 0.25 || ahead > until + 0.5 { t } else { ahead };
-        let due: Vec<(usize, f32, f64)> = match self.game.song.as_ref().filter(|s| s.backing().is_some()).and_then(|s| s.map.kit.as_ref()) {
-            Some(kit) => kit.hits.iter().filter(|h| h.time >= from && h.time < until && (!own || h.raw.is_some()) && !mute(h.pad)).map(|h| (h.pad, h.velocity(), (h.time - t).max(0.0))).collect(),
+        let due: Vec<(usize, f64, f32, f64)> = match self.game.song.as_ref().filter(|s| s.backing().is_some()).and_then(|s| s.map.kit.as_ref()) {
+            Some(kit) => kit.hits.iter().filter(|h| h.time >= from && h.time < until && (!own || h.raw.is_some()) && !mute(h.pad)).map(|h| (h.pad, h.time, h.velocity(), h.time - t)).collect(),
             None => Vec::new(),
         };
-        for (k, vel, wait) in due {
-            self.game.play_kit_sound_in(k, vel, wait);
+        for (k, time, vel, wait) in due {
+            self.game.play_kit_hit_in(k, time, vel, wait);
         }
         until.max(from)
     }
@@ -708,8 +707,10 @@ impl App {
             return;
         };
         let vel = f32::from(velocity.max(1)) / 127.0;
-        // Eerst het geluid, dan de rest.
-        self.game.play_kit_sound(k, vel);
+        // Eerst het geluid, dan de rest. Bij het afspelen slaat PadPlay de drums al.
+        let run = self.editor.drums.run.as_ref();
+        let t = run.and_then(|r| r.song_time(now));
+        self.game.play_kit_press(k, vel, t, run.is_none_or(|r| r.recording));
         // Opnemen gaat zonder lichteffecten.
         if self.editor.drums.run.as_ref().is_none_or(|r| !r.recording) {
             self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
@@ -1519,7 +1520,7 @@ impl App {
                         act = Some(Act::Save);
                     }
                     ui.add_space(8.0);
-                    if theme::pill(ui, "Andere drums horen", kit.rest).on_hover_text("De drums die jij niet speelt, blijven in het liedje klinken").clicked() {
+                    if theme::pill(ui, "Andere drums horen", kit.rest).on_hover_text("Elke klap die jij niet speelt, blijft in het liedje klinken").clicked() {
                         kit.rest = !kit.rest;
                         act = Some(Act::Save);
                     }

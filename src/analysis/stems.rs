@@ -44,6 +44,16 @@ impl DrumKind {
     pub fn index(self) -> usize {
         self as usize
     }
+
+    /// Tussen welke tonen (Hz) deze soort vooral klinkt.
+    pub fn band(self) -> (f32, f32) {
+        match self {
+            DrumKind::Kick => (0.0, 260.0),
+            DrumKind::Snare => (140.0, 7000.0),
+            DrumKind::HiHat => (5000.0, 30_000.0),
+            DrumKind::Perc => (120.0, 12_000.0),
+        }
+    }
 }
 
 /// Eén herkende drumklap.
@@ -417,35 +427,6 @@ fn hits_on(x: &[f32], e: &[f32], top: f32, kind: DrumKind, ear: &Ear, rate: u32)
     out
 }
 
-/// Het drumspoor zonder de klappen waarvoor `mine` waar is, met de losse sporen erbij: van elke soort gaat
-/// precies zijn eigen geluid eruit, vanaf jouw klap tot de volgende die blijft. De rest klinkt onveranderd.
-pub fn without_apart(drums: &[f32], kit: [&[f32]; 4], hits: &[DrumHit], mine: &[bool], rate: u32) -> Vec<f32> {
-    if hits.iter().zip(mine).all(|(_, m)| *m) {
-        return vec![0.0; drums.len()];
-    }
-    let mut out = drums.to_vec();
-    let fade = f64::from(rate) * 0.006;
-    for kind in DrumKind::ALL {
-        let own: Vec<(f64, bool)> = hits.iter().zip(mine).filter(|(h, _)| h.kind == kind).map(|(h, m)| ((h.time - 0.008) * f64::from(rate), *m)).collect();
-        if !own.iter().any(|o| o.1) {
-            continue;
-        }
-        let (mut i, mut gate) = (0usize, 0.0f32);
-        for (f, (o, k)) in out.as_chunks_mut::<2>().0.iter_mut().zip(kit[kind.index()].as_chunks::<2>().0).enumerate() {
-            while i < own.len() && own[i].0 <= f as f64 {
-                i += 1;
-            }
-            // Voor de eerste klap hoort wat er klinkt bij die klap.
-            let gone = own[i.saturating_sub(1)].1;
-            let step = (1.0 / fade) as f32;
-            gate = if gone { (gate + step).min(1.0) } else { (gate - step).max(0.0) };
-            o[0] -= k[0] * gate;
-            o[1] -= k[1] * gate;
-        }
-    }
-    out
-}
-
 /// Het drumspoor zonder de soorten in `mine`: rond elke klap daarvan gaat alleen het stuk van het
 /// geluid weg waar die soort klinkt (een kick laag, een hi-hat hoog). Speelt er verder niets, dan is
 /// het stil; zo blijven er geen restjes over.
@@ -470,14 +451,6 @@ pub fn without(drums: &[f32], hits: &[DrumHit], mine: &[bool], rate: u32) -> Vec
     let window: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
     let mut planner = FftPlanner::<f32>::new();
     let (fft, ifft) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
-    // Welk deel van het geluid bij een soort hoort, en hoe lang de harde tik van het begin over alles
-    // heen klinkt.
-    let band = |k: DrumKind| match k {
-        DrumKind::Kick => (0.0, 260.0),
-        DrumKind::Snare => (140.0, 7000.0),
-        DrumKind::HiHat => (5000.0, 30_000.0),
-        DrumKind::Perc => (120.0, 12_000.0),
-    };
     let edge = n as f64 / 2.0 / f64::from(rate);
     let mut out = vec![0.0f32; drums.len()];
     let mut sum = vec![0.0f32; frames];
@@ -504,7 +477,7 @@ pub fn without(drums: &[f32], hits: &[DrumHit], mine: &[bool], rate: u32) -> Vec
             let alone = others.get(i).is_none_or(|o| *o > at + 0.03);
             let body = (1.0 - (dt - kind.length()) / 0.08).clamp(0.0, 1.0) as f32;
             let tick = if alone { (1.0 - (dt - 0.03) / 0.04).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let (lo, hi) = band(kind);
+            let (lo, hi) = kind.band();
             for (k, g) in gain.iter_mut().enumerate() {
                 let fr = k as f32 * hz;
                 let in_band = fr >= lo && fr <= hi;
@@ -751,25 +724,5 @@ mod tests {
         assert!(times(DrumKind::Perc).is_empty());
         assert!(hits.is_sorted_by(|a, b| a.time <= b.time));
         assert!(kit_hits(&std::array::from_fn(|_| vec![0.0; 200_000]), rate).is_empty());
-    }
-
-    #[test]
-    fn your_own_drums_leave_from_their_own_track() {
-        let rate = 44_100u32;
-        let kit = kit(rate);
-        let drums: Vec<f32> = (0..kit[0].len()).map(|i| kit.iter().map(|k| k[i]).sum()).collect();
-        let hits = kit_hits(&kit, rate);
-        let parts: [&[f32]; 4] = std::array::from_fn(|k| &kit[k][..]);
-        let same = |a: &[f32], b: &dyn Fn(usize) -> f32, r: std::ops::Range<usize>| r.clone().all(|i| (a[i] - b(i)).abs() < 1e-3);
-        let no_kick: Vec<bool> = hits.iter().map(|h| h.kind == DrumKind::Kick).collect();
-        let out = without_apart(&drums, parts, &hits, &no_kick, rate);
-        // Snare en hi-hat zijn onaangeroerd, ook precies op de kick. De eerste paar ms zijn de overgang.
-        assert!(same(&out, &|i| kit[1][i] + kit[2][i] + kit[3][i], 2000..drums.len()));
-        // Alleen de eerste kick zelf spelen: vanaf de tweede klinkt alles weer.
-        let mut first = vec![false; hits.len()];
-        first[hits.iter().position(|h| h.kind == DrumKind::Kick).unwrap()] = true;
-        let out = without_apart(&drums, parts, &hits, &first, rate);
-        assert!(same(&out, &|i| drums[i], rate as usize * 2 + 2000..drums.len()));
-        assert!(without_apart(&drums, parts, &hits, &vec![true; hits.len()], rate).iter().all(|v| *v == 0.0));
     }
 }

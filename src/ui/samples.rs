@@ -252,7 +252,7 @@ fn mix_for(focus: Cats, join: bool) -> ([bool; 4], [bool; 4]) {
 }
 
 fn sound_id(p: &SamplePad, rate: u32) -> u64 {
-    crate::util::fnv1a(format!("{}|{:.5}|{:.5}|{:.2}|{}|{rate}|{:?}", p.source.id(), p.start, p.end, p.pitch, p.reverse, p.beat).as_bytes())
+    crate::util::fnv1a(format!("{}|{:.5}|{:.5}|{:.2}|{}|{rate}|{:?}|{:?}", p.source.id(), p.start, p.end, p.pitch, p.reverse, p.beat, p.loose_drum()).as_bytes())
 }
 
 /// Elke pad heeft zijn eigen groep, zodat hij los te stoppen is.
@@ -697,7 +697,7 @@ impl App {
         self.samples.hear = None;
         if let Some(a) = &self.game.audio {
             let (g, end) = (GROUP_SAMPLES_LISTEN, buf.len() / 2);
-            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end, gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0, lock: None });
+            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end, gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0, lock: None, sync: None });
         }
     }
 
@@ -764,7 +764,7 @@ impl App {
         let (start, from, lock) = if looped { self.samples_join(&p, now, frames) } else { (now, now, None) };
         let Some(a) = &self.game.audio else { return };
         let me = group(pad);
-        let o = PlayOpts { slot: SLOT_NONE, start: 0, end: frames, gain, choke: Some(me), group: me, looped, main: false, bus: 0, join: 0, lock };
+        let o = PlayOpts { slot: SLOT_NONE, start: 0, end: frames, gain, choke: Some(me), group: me, looped, main: false, bus: 0, join: 0, lock, sync: None };
         if start <= now {
             a.play_buffer(buf, o);
         } else {
@@ -843,7 +843,7 @@ impl App {
             let Some(buf) = s.sounds.get(&id).cloned().flatten().filter(|b| b.len() / 2 == r.frames) else { continue };
             let g = group(*pad);
             let lock = Some((g, r.frames as u32));
-            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end: r.frames, gain: p.gain, choke: Some(g), group: g, looped: true, main: false, bus: 0, join: 0, lock });
+            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end: r.frames, gain: p.gain, choke: Some(g), group: g, looped: true, main: false, bus: 0, join: 0, lock, sync: None });
             (r.id, r.gain) = (id, p.gain);
         }
     }

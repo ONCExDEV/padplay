@@ -475,7 +475,9 @@ impl App {
         let kit_hit = self.game.song.as_ref().filter(|_| !blank).and_then(|s| s.map.kit_pad_at(pad));
         if let Some(k) = kit_hit {
             // Een drum klinkt meteen en wacht nergens op; hij knipt het liedje ook niet.
-            self.game.play_kit_sound(k, 0.9);
+            let rec = self.editor.rec.as_ref();
+            let t = rec.filter(|r| r.wait_pad || r.started).map(|r| if r.started { r.from + (now - r.play_at) } else { r.from });
+            self.game.play_kit_press(k, 0.9, t, true);
             self.rec_begin(now);
             if let Some(rec) = self.editor.rec.as_ref().filter(|r| r.started) {
                 self.editor.rec_drums.push((rec.from + (now - rec.play_at), k, 0.9));

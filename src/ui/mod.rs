@@ -134,7 +134,7 @@ pub struct App {
     analyze_job: Option<AnalyzeJob>,
     kit_job: Option<KitJob>,
     /// De drums die jij niet speelt worden bij de melodie gemengd.
-    rest_job: Option<Receiver<(String, Vec<crate::song::kit::Mine>, crate::audio::SongBuffer)>>,
+    rest_job: Option<Receiver<(String, Vec<usize>, crate::audio::SongBuffer)>>,
     /// WAV-export op de achtergrond.
     wav_job: Option<Receiver<Result<PathBuf, String>>>,
     toast: Option<(String, ToastKind, f64)>,

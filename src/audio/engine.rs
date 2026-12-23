@@ -115,17 +115,35 @@ pub struct PlayOpts {
     /// Gelijk oplopen met de lus in deze groep: (groep, frames). De plek binnen elk stuk van zoveel frames
     /// wordt overgenomen, dus op de sample gelijk, ook als het startmoment er een tikje naast zit.
     pub lock: Option<(u8, u32)>,
+    /// Gelijk met het liedje (frame in het liedje): begint precies als het liedje daar is. Alleen voor een
+    /// stem die [`SYNC_EARLY`] te vroeg gestart wordt; zo maakt het niet uit of de klok er een tikje naast zit.
+    pub sync: Option<usize>,
+}
+
+/// Zoveel eerder (s) wordt een stem met `sync` gestart.
+pub const SYNC_EARLY: f64 = 0.02;
+
+/// Hoe lang een stem in- en uitfadet (frames).
+fn fades(rate: u32) -> (u32, u32) {
+    let ms = (rate / 1000).max(1);
+    (ms * 2, ms * 6)
+}
+
+/// Hoe hard frame `i` klinkt van een stuk van `len` frames dat in zijn geheel gespeeld wordt.
+pub fn edge(i: usize, len: usize, rate: u32) -> f32 {
+    let (fade_in, fade_out) = fades(rate);
+    (i as f32 / fade_in as f32).min(1.0) * ((len - i.min(len)) as f32 / fade_out as f32).min(1.0)
 }
 
 impl PlayOpts {
     /// Een stukje van het liedje (melodie-groep, stopt het vorige stukje).
     pub fn song(start: usize, end: usize, choke: bool) -> Self {
-        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0, join: 0, lock: None }
+        Self { slot: SLOT_SONG, start, end, gain: 1.0, choke: choke.then_some(GROUP_MELODY), group: GROUP_MELODY, looped: false, main: true, bus: 0, join: 0, lock: None, sync: None }
     }
 
     /// Een losse klank (drum, sample) die niets anders stopt.
     pub fn one_shot(slot: u8, start: usize, end: usize, group: u8) -> Self {
-        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0, join: 0, lock: None }
+        Self { slot, start, end, gain: 1.0, choke: None, group, looped: false, main: false, bus: 0, join: 0, lock: None, sync: None }
     }
 }
 
@@ -336,13 +354,14 @@ const MAX_VOICES: usize = 96;
 impl MixCore {
     pub fn new(rate: u32) -> Self {
         let rate = rate.max(1);
+        let (fade_in_len, fade_out_len) = fades(rate);
         Self {
             buffers: vec![None; MAX_SLOTS],
             voices: Vec::with_capacity(MAX_VOICES),
             volume: 0.9,
             volume_now: f32::NAN,
-            fade_in_len: (rate / 1000).max(1) * 2,
-            fade_out_len: (rate / 1000).max(1) * 6,
+            fade_in_len,
+            fade_out_len,
             rate,
             frame: 0,
             pending: Vec::new(),
@@ -503,7 +522,23 @@ impl MixCore {
         }
     }
 
+    /// Waar het liedje nu is, als het speelt.
+    fn song_at(&self) -> Option<usize> {
+        self.voices.iter().rev().find(|v| v.main && v.group == GROUP_MELODY && v.fade_out.is_none() && v.pos < v.end).map(|v| v.pos)
+    }
+
     pub fn play(&mut self, o: PlayOpts) {
+        let mut into = None;
+        if let Some(at) = o.sync {
+            let early = (SYNC_EARLY * f64::from(self.rate)) as i64;
+            // Hoeveel frames te laat; speelt het liedje niet (daar), dan gewoon op de klok.
+            match self.song_at().map(|p| p as i64 - at as i64).filter(|d| d.abs() <= early * 4) {
+                Some(0) => {}
+                Some(late @ 1..) => into = Some(late),
+                Some(wait) => return self.schedule_due(wait.unsigned_abs(), OWNER_KIT, Due::Play(o, None)),
+                None => return self.schedule_due(early as u64, OWNER_KIT, Due::Play(PlayOpts { sync: None, ..o }, None)),
+            }
+        }
         let frames = match self.buffers.get(o.slot as usize) {
             Some(Some(buf)) => buf.len() / 2,
             _ => 0,
@@ -532,7 +567,7 @@ impl MixCore {
         if frames == 0 {
             return;
         }
-        self.start_voice(o, frames, None, None);
+        self.start_voice(o, frames, None, into);
     }
 
     /// Hoe ver de lus in deze groep van het dichtstbijzijnde begin van een stuk af is (frames).

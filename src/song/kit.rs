@@ -1,6 +1,7 @@
 //! Drumkit: een vaste zone op de Launchpad (bv. 4×4 linksonder) met drumklanken uit het liedje
 //! zelf of eigen samples, zoals profs dat doen in hun covers.
 
+use crate::analysis::pieces::{CLEAR, nearest};
 use crate::analysis::stems::{DrumHit, DrumKind};
 pub use crate::audio::drums::DrumSound;
 use crate::device::{Pad, Rgb};
@@ -183,36 +184,12 @@ pub struct Mine {
     pub kind: DrumKind,
     pub span: Option<(f64, f64)>,
     pub tone: Option<f32>,
-    /// Begin van zijn klank, als die uit het liedje komt.
-    pub sample: Option<f64>,
 }
 
 impl Mine {
     pub fn has(&self, h: &DrumHit) -> bool {
         h.kind == self.kind && within(self.span, h.time)
     }
-}
-
-/// Klappen binnen deze tijd (s) horen bij hetzelfde moment.
-const TOGETHER: f64 = 0.03;
-
-/// Welke klappen uit het liedje weg moeten. Naast de drums die jij speelt ook wat al in je klank zit:
-/// een kick met een klap eroverheen speelt allebei, en die klap hoeft het liedje er niet nog eens
-/// onder te zetten.
-pub fn taken(mine: &[Mine], hits: &[DrumHit]) -> Vec<bool> {
-    let mut out: Vec<bool> = hits.iter().map(|h| mine.iter().any(|m| m.has(h))).collect();
-    let at = |t: f64| hits.iter().enumerate().skip(hits.partition_point(|h| h.time < t - TOGETHER)).take_while(move |(_, h)| h.time <= t + TOGETHER);
-    let inside: Vec<Vec<DrumKind>> = mine.iter().map(|m| m.sample.map_or(Vec::new(), |t| at(t + SAMPLE_LEAD).map(|(_, h)| h.kind).collect())).collect();
-    for kind in DrumKind::ALL {
-        for (t, k) in owners(mine, kind, hits) {
-            if within(mine[k].span, t) {
-                for (i, _) in at(t).filter(|(_, h)| inside[k].contains(&h.kind)) {
-                    out[i] = true;
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Bij welke pad elke klap van deze soort hoort: (tijd, pad), op volgorde. Alleen pads die daar
@@ -282,13 +259,9 @@ pub struct Moved {
 }
 
 /// Zo ver (s) mag je naast een echte drumslag zitten om er bij het rechtzetten op te komen.
-const SNAP: f64 = 0.12;
+pub const SNAP: f64 = 0.12;
 /// Twee slagen op dezelfde drum liggen minstens zo ver uit elkaar.
 const HIT_GAP: f64 = 0.04;
-/// Zachter dan dit is een gevonden klap meestal een restje van iets anders.
-const CLEAR: f32 = 0.12;
-/// Een klank uit het liedje begint net voor de klap (zie `samples::hit_range`).
-const SAMPLE_LEAD: f64 = 0.004;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -471,11 +444,7 @@ impl Kit {
     }
 
     fn mine(&self) -> Vec<Mine> {
-        let sample = |p: &KitPad| match p.source {
-            KitSource::Stem { start, .. } => Some(start),
-            _ => None,
-        };
-        self.pads.iter().map(|p| Mine { kind: p.kind, span: p.span, tone: p.tone, sample: sample(p) }).collect()
+        self.pads.iter().map(|p| Mine { kind: p.kind, span: p.span, tone: p.tone }).collect()
     }
 
     /// Hoort deze pad bij de drums (en dus niet bij het liedje)?
@@ -483,10 +452,16 @@ impl Kit {
         if self.zone == Zone::Free { self.pads.iter().any(|p| p.pad == pad) } else { self.zone.contains(pad) }
     }
 
-    /// Wat uit het liedje weg moet omdat jij het speelt, terwijl de andere drums blijven klinken.
+    /// Welke gevonden klappen uit het liedje weg moeten omdat jij ze speelt; alle andere blijven klinken.
     /// None = alle drums blijven weg.
-    pub fn keeps_rest(&self) -> Option<Vec<Mine>> {
-        (self.melody_only && self.rest).then(|| self.mine())
+    pub fn gone(&self, found: &[DrumHit]) -> Option<Vec<usize>> {
+        if !(self.melody_only && self.rest) {
+            return None;
+        }
+        let mut out: Vec<usize> = self.hits.iter().filter_map(|h| nearest(found, self.pads.get(h.pad)?.kind, h.time, SNAP, |_| true)).collect();
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
     }
 
     /// Een drum erbij op `pad`, met de klappen van het liedje die erbij horen. Zonder klank uit het
@@ -963,9 +938,7 @@ mod tests {
         let low = kit.add_drum(DrumKind::Kick, Pad::grid(0, 7), Some(&v[0]), &found);
         kit.set_span(low, Some((0.0, 4.0)), &found);
         assert_eq!(times(&kit, low).len(), 8);
-        let mine = kit.keeps_rest().unwrap();
-        let gone = |t: f64| mine.iter().any(|m| m.has(&hit(t, DrumKind::Kick, 100.0)));
-        assert!(gone(0.0) && gone(3.5) && !gone(4.0) && !gone(3.99) && !gone(7.0), "na het eind speelt het liedje hem zelf");
+        assert_eq!(kit.gone(&found).unwrap(), (0..8).collect::<Vec<_>>(), "na het eind speelt het liedje hem zelf");
         // Een andere kick neemt het over: die krijgt daar alle klappen.
         let high = kit.add_drum(DrumKind::Kick, Pad::grid(1, 7), Some(&v[1]), &found);
         kit.set_span(high, Some((4.0, 8.0)), &found);
@@ -1021,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clap_inside_your_kick_leaves_the_song_too() {
+    fn only_the_hits_you_play_leave_the_song() {
         // Kick met een klap eroverheen op elke tel, en een losse klap ertussen.
         let mut found = Vec::new();
         for i in 0..8 {
@@ -1031,12 +1004,15 @@ mod tests {
         let mut kit = Kit { zone: Zone::Free, rest: true, ..Default::default() };
         let k = add(&mut kit, DrumKind::Kick, 0, &found);
         kit.set_span(k, Some((0.0, 4.0)), &found);
-        let gone = |kit: &Kit| -> Vec<(f64, DrumKind)> { found.iter().zip(taken(&kit.keeps_rest().unwrap(), &found)).filter(|(_, g)| *g).map(|(h, _)| (h.time, h.kind)).collect() };
-        let both: Vec<(f64, DrumKind)> = (0..4).flat_map(|i| [(f64::from(i), DrumKind::Kick), (f64::from(i), DrumKind::Snare)]).collect();
-        assert_eq!(gone(&kit), both, "de losse klappen en alles na 4 s blijven in het liedje");
-        // Met een ingebouwde kick hoor je de klap van het liedje wel nog.
-        kit.pads[k].source = KitSource::synth(DrumSound::Kick);
-        assert!(gone(&kit).iter().all(|g| g.1 == DrumKind::Kick));
+        let gone = |kit: &Kit| -> Vec<(f64, DrumKind)> { kit.gone(&found).unwrap().into_iter().map(|i| (found[i].time, found[i].kind)).collect() };
+        let kicks = |t: &[f64]| t.iter().map(|t| (*t, DrumKind::Kick)).collect::<Vec<_>>();
+        assert_eq!(gone(&kit), kicks(&[0.0, 1.0, 2.0, 3.0]), "de klap op dezelfde tel blijft in het liedje");
+        // Twee van de vier gespeeld, een ervan 30 ms te laat en niet rechtgezet, en een slag erbij.
+        kit.snap = false;
+        kit.record(&[(1.03, k, 1.0), (2.0, k, 1.0), (2.5, k, 1.0)], (0.0, 4.0));
+        assert_eq!(gone(&kit), kicks(&[1.0, 2.0]));
+        kit.melody_only = false;
+        assert_eq!(kit.gone(&found), None);
     }
 
     #[test]
@@ -1110,7 +1086,7 @@ mod tests {
         let hat = add(&mut kit, DrumKind::HiHat, 7, &found);
         assert!(kit.covers(Pad::grid(6, 7)) && !kit.covers(Pad::grid(5, 7)));
         kit.rest = true;
-        assert_eq!(kit.keeps_rest().unwrap().iter().map(|m| m.kind).collect::<Vec<_>>(), [DrumKind::Kick, DrumKind::HiHat]);
+        assert_eq!(kit.gone(&found).unwrap().len(), found.len());
         let count = |kit: &Kit, k| kit.hits.iter().filter(|h| h.pad == k).count();
         assert_eq!((count(&kit, kick), count(&kit, hat)), (16, 16));
         // Iets te vroeg en te laat gespeeld in 2..4 s, met één extra slag tussendoor.
@@ -1118,6 +1094,9 @@ mod tests {
         kit.settle(&found, &a);
         let mine: Vec<f64> = kit.hits.iter().filter(|h| h.pad == kick && h.raw.is_some()).map(|h| h.time).collect();
         assert_eq!(mine, [2.0, 2.5, 2.75, 3.0]);
+        // De kick op 3,5 sloeg je niet: die speelt het liedje zelf.
+        let left: Vec<f64> = (0..found.len()).filter(|i| !kit.gone(&found).unwrap().contains(i)).map(|i| found[i].time).collect();
+        assert_eq!(left, [3.5]);
         // Buiten het stuk en bij de andere drum verandert er niets; binnen het stuk is het jouw ritme.
         assert_eq!((count(&kit, kick), count(&kit, hat)), (12 + 4, 16));
         // Rechtzetten uit: precies zoals je drukte, en weer aan.

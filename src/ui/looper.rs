@@ -1015,6 +1015,7 @@ impl App {
             bus: BUS_PIANO,
             join: 0,
             lock: None,
+            sync: None,
         };
         match &sound {
             Sound::Synth(_) | Sound::Drums => {

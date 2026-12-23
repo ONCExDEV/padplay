@@ -482,12 +482,17 @@ fn variants(d: &Heard, kind: DrumKind, n: usize) -> Vec<(DrumHit, Vec<f64>, f32)
             }
         }
     }
-    (0..k)
-        .filter_map(|i| {
-            let group: Vec<DrumHit> = mine.iter().filter(|x| nearest(&mid, x.0) == i).map(|x| x.1).collect();
-            Some((typical(d, &group)?, group.iter().map(|h| h.time).collect(), mid[i]))
-        })
-        .collect()
+    let groups: Vec<(f32, Vec<DrumHit>)> = (0..k).map(|i| (mid[i], mine.iter().filter(|x| nearest(&mid, x.0) == i).map(|x| x.1).collect())).collect();
+    // Een klank die maar een enkele keer voorkomt of steeds veel zachter is dan de rest, is geen eigen
+    // drum maar een toevallige of half hoorbare klap.
+    let most = groups.iter().map(|g| g.1.len()).max().unwrap_or(0);
+    let loud = |g: &[DrumHit]| {
+        let mut s: Vec<f32> = g.iter().map(|h| h.strength).collect();
+        s.sort_by(f32::total_cmp);
+        s.get(s.len() / 2).copied().unwrap_or(0.0)
+    };
+    let top = groups.iter().map(|g| loud(&g.1)).fold(0.0, f32::max);
+    groups.into_iter().filter(|(_, g)| g.len() * 25 >= most && loud(g) >= top * 0.25).filter_map(|(tone, g)| Some((typical(d, &g)?, g.iter().map(|h| h.time).collect(), tone))).collect()
 }
 
 /// Een drumklank uit het liedje, zoals Samples en Drums hem allebei laten kiezen.
@@ -711,6 +716,22 @@ mod tests {
         assert_ne!(kick.0.time, 8.0, "niet de ene losse, harde kick");
         assert!(kick.0.time > 5.5, "en niet een die wordt afgekapt: {}", kick.0.time);
         assert!(variants(&Heard::mixed(&[], &[], 1.0), DrumKind::Kick, 4).is_empty());
+    }
+
+    #[test]
+    fn a_chance_or_barely_audible_hit_is_no_sound_of_its_own() {
+        let hit = |time: f64, centroid: f32, strength: f32| DrumHit { time, kind: DrumKind::Snare, strength, centroid };
+        let mut info = kicks_with_snare();
+        info.hits = (0..60).map(|i| hit(f64::from(i) * 0.25, if i % 2 == 0 { 900.0 } else { 2400.0 }, 0.9)).collect();
+        let tones = |info: &Info| variants(&Heard::of(info), DrumKind::Snare, 4).iter().map(|v| v.1.len()).collect::<Vec<_>>();
+        assert_eq!(tones(&info).iter().sum::<usize>(), 60);
+        let before = tones(&info).len();
+        assert!(before >= 2);
+        // Een halve klap in een heel andere toon komt er niet als eigen pad bij.
+        info.hits.push(hit(15.5, 9000.0, 0.9));
+        info.hits.extend((0..6).map(|i| hit(16.0 + f64::from(i), 150.0, 0.12)));
+        let heard = Heard::of(&info);
+        assert!(variants(&heard, DrumKind::Snare, 4).iter().all(|v| v.0.strength > 0.5 && (500.0..5000.0).contains(&v.0.centroid)));
     }
 
     #[test]

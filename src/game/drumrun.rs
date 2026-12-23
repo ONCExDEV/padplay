@@ -54,6 +54,11 @@ impl DrumRun {
         self.from + (now - self.play_at)
     }
 
+    /// Waar het liedje klinkt op het moment van een klap; None = nog niet begonnen.
+    pub fn song_time(&self, now: f64) -> Option<f64> {
+        if self.wait_pad { Some(self.begun) } else { Some(self.time(now)).filter(|t| *t >= self.first() - EARLY) }
+    }
+
     /// Een klap. Geeft true als het liedje hiermee begint.
     pub fn press(&mut self, now: f64, pad: usize, strength: f32) -> bool {
         if !self.recording {
@@ -128,7 +133,7 @@ mod tests {
     fn rounds_repeat_and_keep_their_own_hits() {
         let mut r = DrumRun::new((10.0, 14.0), 0.0, true, true, 100.0, 2.0);
         // Tijdens het aftellen telt een klap niet, vlak voor de eerste tel wel.
-        assert!(!r.press(100.5, 0, 1.0) && r.played.is_empty());
+        assert!(!r.press(100.5, 0, 1.0) && r.played.is_empty() && r.song_time(100.5).is_none());
         r.started = true;
         r.press(101.95, 0, 1.0);
         r.press(103.0, 1, 0.5);
@@ -139,7 +144,7 @@ mod tests {
         r.press(105.95, 0, 0.9);
         assert_eq!(r.wrap(106.01).unwrap().len(), 2);
         assert_eq!((r.round, r.played.as_slice()), (1, &[(10.0, 0, 0.9)][..]));
-        assert!((r.time(107.0) - 11.0).abs() < 1e-9);
+        assert!((r.time(107.0) - 11.0).abs() < 1e-9 && r.song_time(107.0) == Some(r.time(107.0)));
         assert!(r.pressed(0) && r.pressed(1) && !r.plays(1) && !r.pressed(2));
         assert_eq!(r.undo(), Some((10.0, 0, 0.9)));
         assert_eq!(r.undo(), None);
@@ -151,7 +156,7 @@ mod tests {
     #[test]
     fn the_first_press_starts_the_song_and_counts() {
         let mut r = DrumRun::on_first_pad((5.0, 9.0), 0.0, false);
-        assert!(r.wrap(1000.0).is_none());
+        assert!(r.wrap(1000.0).is_none() && r.song_time(1000.0) == Some(5.0));
         assert!(r.press(50.0, 2, 1.0));
         assert_eq!(r.played, [(5.0, 2, 1.0)]);
         assert!(!r.press(51.0, 2, 1.0));
