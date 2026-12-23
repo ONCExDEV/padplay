@@ -12,7 +12,7 @@ use crate::device::{Frame, Pad, Rgb};
 use crate::download::{self, Extra};
 use crate::game::drumrun::{DrumRun, Hit};
 use crate::game::{self, KIT_AHEAD};
-use crate::samples::lay::{self, Voice};
+use crate::samples::lay::Voice;
 use crate::song::kit::{Kit, MAX_DRUMS, Shown, Zone};
 use crate::song::map::{self, MIN_PART};
 use crate::util::fmt_time;
@@ -209,7 +209,7 @@ impl App {
         let mut spots = s.map.drum_spots(kinds.len());
         spots.sort_by_key(|p| (p.y, p.x));
         for (kind, pad) in kinds.iter().zip(spots) {
-            let voice = s.stems.as_ref().and_then(|x| lay::main_voice(&x.hits, &x.wave, *kind, s.analysis.duration));
+            let voice = s.stems.as_ref().and_then(|x| x.heard(s.analysis.duration).main_voice(*kind));
             if let Some(kit) = &mut s.map.kit {
                 kit.add_drum(*kind, pad, voice.as_ref(), &found);
             }
@@ -233,7 +233,7 @@ impl App {
         let Some(s) = &self.game.song else { return Vec::new() };
         let Some(st) = &s.stems else { return Vec::new() };
         if self.editor.drums.voices.as_ref().is_none_or(|v| v.0 != st.hits.len()) {
-            self.editor.drums.voices = Some((st.hits.len(), lay::voices(&st.hits, &st.wave, s.analysis.duration)));
+            self.editor.drums.voices = Some((st.hits.len(), st.heard(s.analysis.duration).voices()));
         }
         self.editor.drums.voices.as_ref().map(|v| v.1.clone()).unwrap_or_default()
     }
@@ -433,7 +433,7 @@ impl App {
     fn add_drum(&mut self, kind: DrumKind) {
         let Some(s) = &mut self.game.song else { return };
         let found = s.stems.as_ref().map(|x| x.hits.clone()).unwrap_or_default();
-        let voice = s.stems.as_ref().and_then(|x| lay::main_voice(&x.hits, &x.wave, kind, s.analysis.duration));
+        let voice = s.stems.as_ref().and_then(|x| x.heard(s.analysis.duration).main_voice(kind));
         let Some(pad) = s.map.drum_spots(1).first().copied() else { return };
         if s.map.kit.as_ref().is_some_and(|k| k.pads.len() >= MAX_DRUMS) {
             self.toast_info(format!("Een cover heeft hooguit {MAX_DRUMS} drums"));
@@ -1086,12 +1086,16 @@ impl App {
     /// Zonder de AI lukt splitsen minder schoon: aanbieden om hem te gebruiken.
     fn split_hint(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.game.song else { return };
-        if crate::song::parts::exists(&s.key) {
+        if crate::song::parts::exists(&s.key) && !crate::song::parts::dated(&s.key) {
             return;
         }
         let split = s.stems.is_some();
         if Extra::Split.ready() {
-            if split && theme::button(ui, icon::SYNC, "Schoner splitsen met de AI").on_hover_text("Duurt ongeveer een minuut. Je slagen en pads blijven.").clicked() {
+            if split
+                && theme::button(ui, icon::SYNC, "Schoner splitsen met de AI")
+                    .on_hover_text("Kick, snare en hi-hat komen dan echt los. Duurt ongeveer een minuut. Je slagen en pads blijven.")
+                    .clicked()
+            {
                 self.start_separation(None, true);
             }
             return;
@@ -1556,8 +1560,9 @@ impl App {
         let Some(s) = &mut self.game.song else { return };
         let (Some(st), Some(kit)) = (&s.stems, s.map.kit.as_mut()) else { return };
         let dur = s.analysis.duration;
-        let voices = lay::voices(&st.hits, &st.wave, dur);
-        kit.resplit(&voices, &|kind| lay::main_voice(&st.hits, &st.wave, kind, dur), &st.hits, &s.analysis);
+        let heard = st.heard(dur);
+        let voices = heard.voices();
+        kit.resplit(&voices, &|kind| heard.main_voice(kind), &st.hits, &s.analysis);
         self.editor.drums.voices = None;
         self.drums_changed();
         self.toast_good("Opnieuw gesplitst met de AI");

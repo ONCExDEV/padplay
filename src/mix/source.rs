@@ -30,7 +30,7 @@ impl Source {
         let mut p = parts.to_vec();
         p.sort();
         p.dedup();
-        if p.len() == Part::ALL.len() {
+        if p == Part::ALL {
             p.clear();
         }
         Source::Song { key: key.to_string(), path: path.to_path_buf(), parts: p }
@@ -40,6 +40,13 @@ impl Source {
         match self {
             Source::Song { key, parts, .. } => format!("l{key}{}", parts.iter().map(|p| format!("{p:?}")).collect::<String>()),
             Source::File { path } => format!("b{}", path.display()),
+        }
+    }
+
+    /// Andere sporen van hetzelfde liedje.
+    pub fn set_parts(&mut self, to: &[Part]) {
+        if let Source::Song { key, path, .. } = self {
+            *self = Source::song(key, path, to);
         }
     }
 
@@ -105,6 +112,13 @@ struct Stored {
 const MAX_STORED: usize = 250_000_000;
 
 impl SourceCache {
+    /// De sporen van dit liedje zijn opnieuw gemaakt: wat er nog van staat geldt niet meer.
+    pub fn forget(&self, key: &str) {
+        if let Ok(mut m) = self.map.lock() {
+            m.map.retain(|k, _| !k.contains(&format!("l{key}")));
+        }
+    }
+
     pub fn get(&self, s: &Source, rate: u32) -> anyhow::Result<SongBuffer> {
         let key = format!("{rate}{}", s.id());
         if let Ok(mut m) = self.map.lock() {

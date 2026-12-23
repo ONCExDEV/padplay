@@ -166,6 +166,15 @@ impl Board {
     pub fn free(&self) -> Option<Pad> {
         (0..8).flat_map(|y| (0..8).map(move |x| from_bottom(x, y))).find(|p| self.at(*p).is_none())
     }
+
+    /// Een vrije pad voor deze soort: naast wat er al van ligt, anders op een lege rij, anders waar het kan.
+    pub fn free_for(&self, cat: Cat) -> Option<Pad> {
+        let row = |y: u8| self.pads.iter().filter(move |p| p.pad.y == y);
+        let open = |y: u8| (0..8).map(|x| from_bottom(x, y)).find(|p| self.at(*p).is_none());
+        let line = |y: u8| from_bottom(0, y).y;
+        let own = (0..8).filter(|y| row(line(*y)).any(|p| Cat::of(p) == Some(cat)) && row(line(*y)).all(|p| Cat::of(p) == Some(cat))).find_map(open);
+        own.or_else(|| (0..8).find(|y| row(line(*y)).next().is_none()).and_then(open)).or_else(|| self.free())
+    }
 }
 
 /// Het geluid van een pad.
@@ -205,7 +214,7 @@ pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Resu
 
 pub fn part_color(p: Part) -> Rgb {
     match p {
-        Part::Drums => Rgb::new(255, 90, 50),
+        Part::Drums | Part::Kick | Part::Snare | Part::Hats | Part::Toms => Rgb::new(255, 90, 50),
         Part::Bass => Rgb::new(150, 80, 255),
         Part::Vocals => Rgb::new(40, 200, 255),
         Part::Rest => Rgb::new(50, 210, 120),
@@ -242,14 +251,14 @@ fn best_bars(wave: &[f32], bars: usize, len: usize, n: usize, time: &dyn Fn(usiz
     out
 }
 
-/// Van net voor de klap tot aan de volgende (of tot hij uitgeklonken is).
+/// Uit één drumspoor geknipt: van net voor de klap tot aan de volgende, van welke soort ook.
 pub fn hit_range(hits: &[DrumHit], h: &DrumHit, duration: f64) -> (f64, f64) {
     let start = (h.time - 0.004).max(0.0);
     let next = hits.iter().map(|o| o.time).find(|t| *t > h.time + 0.06).unwrap_or(duration);
     (start, (h.time + h.kind.length()).min(next - 0.008).max(start + 0.05).min(duration.max(start + 0.05)))
 }
 
-fn peak(wave: &[f32], from: f64, to: f64) -> f32 {
+pub fn peak(wave: &[f32], from: f64, to: f64) -> f32 {
     let (a, b) = ((from.max(0.0) * WAVE_RATE) as usize, (to.max(0.0) * WAVE_RATE).ceil() as usize);
     wave.get(a.min(wave.len())..b.min(wave.len())).map_or(0.0, |w| w.iter().copied().fold(0.0, f32::max))
 }
@@ -385,6 +394,17 @@ pub fn follow_moved(moved: &[crate::song::moved::Moved]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_free_pad_lies_next_to_its_own_kind() {
+        let on = |x, y, cat| SamplePad { pad: from_bottom(x, y), cat: Some(cat), ..SamplePad::blank() };
+        let mut b = Board { pads: vec![on(0, 0, Cat::Kick), on(0, 1, Cat::Snare), on(1, 1, Cat::Snare)], ..Board::default() };
+        assert_eq!(b.free_for(Cat::Snare), Some(from_bottom(2, 1)));
+        assert_eq!(b.free_for(Cat::HiHat), Some(from_bottom(0, 2)), "nog geen hi-hat: een lege rij");
+        // Alles bezet, op één pad na.
+        b.pads = (0..64).filter(|i| *i != 9).map(|i| on(i % 8, i / 8, Cat::Kick)).collect();
+        assert_eq!(b.free_for(Cat::HiHat), Some(from_bottom(1, 1)));
+    }
 
     #[test]
     fn phrases_run_from_silence_to_silence() {

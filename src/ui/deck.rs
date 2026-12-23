@@ -34,7 +34,7 @@ impl Facts {
     /// Piek tussen twee tijden; `part` = één spoor, anders het hele liedje.
     pub fn peak(&self, part: Option<Part>, from: f64, to: f64) -> f32 {
         let (wave, rate): (&[f32], f64) = match (part, &self.info) {
-            (Some(p), Some(i)) => (i.waves.get(Part::ALL.iter().position(|x| *x == p).unwrap_or(0)).map_or(&[], |w| w), parts::WAVE_RATE),
+            (Some(p), Some(i)) => (i.wave(p), parts::WAVE_RATE),
             _ => (&self.analysis.waveform, SONG_WAVE),
         };
         peak(wave, rate, from, to)

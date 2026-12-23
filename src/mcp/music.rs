@@ -3,8 +3,8 @@
 use super::covers;
 use super::friendly::{pad_text, parse_color, parse_grid_pad};
 use super::tools::{Args, Out, State, choose};
-use crate::analysis::demucs;
 use crate::analysis::key::SongKey;
+use crate::analysis::split;
 use crate::analysis::stems::DrumKind;
 use crate::analysis::{self, Analysis};
 use crate::audio::instruments::{Sound, SoundBank, Synth, drum_at};
@@ -727,12 +727,12 @@ pub fn projects(st: &State, a: &Args) -> anyhow::Result<Out> {
 pub fn split(st: &State, a: &Args) -> anyhow::Result<Out> {
     let t = covers::song(a)?;
     let k = t.key();
-    if parts::exists(&k) {
-        return Ok(Out::text(format!("'{}' is already split into Drums, Bass, Vocals and Rest.", t.display())));
+    if parts::exists(&k) && !parts::dated(&k) {
+        return Ok(Out::text(format!("'{}' is already split into Drums, Bass, Vocals and Rest, and the drums into kick, snare, hi-hats and toms.", t.display())));
     }
     ensure!(Extra::Split.ready(), "the splitting AI is not installed yet ({} download). Ask the user, then use install_component", fmt_size(Extra::Split.size()));
     st.jobs.run(format!("split {}", t.display()), move |j| {
-        let p = Arc::new(demucs::Progress::default());
+        let p = Arc::new(split::Progress::default());
         // Doorgeven hoever het is en of het moet stoppen.
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let r = std::thread::scope(|s| {
@@ -745,12 +745,17 @@ pub fn split(st: &State, a: &Args) -> anyhow::Result<Out> {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| demucs::split_file(&t.path, &p)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| split::split_file(&t.path, &p)));
             done.store(true, Ordering::Relaxed);
             r.unwrap_or_else(|_| bail!("unexpected problem while splitting"))
         })?;
         let i = parts::save(&k, &t.title, &r)?;
-        Ok(Out::text(format!("'{}' is split into Drums, Bass, Vocals and Rest. Key: {}. {} drum hits found.", t.display(), i.key.map_or("unknown".into(), |k| k.name()), i.hits.len())))
+        Ok(Out::text(format!(
+            "'{}' is split into Drums, Bass, Vocals and Rest, and the drums into kick, snare, hi-hats and toms. Key: {}. {} drum hits found.",
+            t.display(),
+            i.key.map_or("unknown".into(), |k| k.name()),
+            i.hits.len()
+        )))
     })
 }
 

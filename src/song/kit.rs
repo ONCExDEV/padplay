@@ -182,9 +182,9 @@ fn within(span: Option<(f64, f64)>, t: f64) -> bool {
 pub struct Mine {
     pub kind: DrumKind,
     pub span: Option<(f64, f64)>,
-    tone: Option<f32>,
+    pub tone: Option<f32>,
     /// Begin van zijn klank, als die uit het liedje komt.
-    sample: Option<f64>,
+    pub sample: Option<f64>,
 }
 
 impl Mine {
@@ -641,6 +641,21 @@ impl Kit {
         self.park();
     }
 
+    /// Is de cover gemaakt met een vroegere herkenning, dan volgt hij wat er nu gevonden is. Dat is te zien
+    /// aan aangewezen klappen die er niet meer zijn.
+    pub fn follow(&mut self, voices: &[Voice], main: &dyn Fn(DrumKind) -> Option<Voice>, found: &[DrumHit], a: &crate::analysis::Analysis) -> bool {
+        let known = |h: &KitHit| found[found.partition_point(|f| f.time < h.time - 1e-4)..].iter().take_while(|f| f.time < h.time + 1e-4).any(|f| f.kind == self.pads[h.pad].kind);
+        if found.is_empty() || self.hits.iter().chain(&self.parked).filter(|h| h.raw.is_none() && h.pad < self.pads.len()).all(known) {
+            return false;
+        }
+        if self.zone == Zone::Free {
+            self.resplit(voices, main, found, a);
+        } else {
+            self.hits = guide_hits(found, &self.pads);
+        }
+        true
+    }
+
     /// Het liedje is opnieuw gesplitst: klanken en klappen volgen wat er nu gevonden is. Soorten waar
     /// je zelf op speelde houden je slagen.
     pub fn resplit(&mut self, voices: &[Voice], main: &dyn Fn(DrumKind) -> Option<Voice>, found: &[DrumHit], a: &crate::analysis::Analysis) {
@@ -871,7 +886,15 @@ pub fn built_in_sounds(kit: &mut Kit) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::lay::{main_voice, voices};
+    use crate::samples::lay::Heard;
+
+    fn voices(hits: &[DrumHit], wave: &[f32], secs: f64) -> Vec<Voice> {
+        Heard::mixed(hits, wave, secs).voices()
+    }
+
+    fn main_voice(hits: &[DrumHit], wave: &[f32], kind: DrumKind, secs: f64) -> Option<Voice> {
+        Heard::mixed(hits, wave, secs).main_voice(kind)
+    }
 
     fn hit(time: f64, kind: DrumKind, centroid: f32) -> DrumHit {
         DrumHit { time, kind, strength: 0.8, centroid }

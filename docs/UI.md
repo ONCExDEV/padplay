@@ -30,6 +30,9 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 
 ## Samples
 - Links: borden en liedjes. Code: `src/ui/samples.rs` (geluid, lampjes, bediening) en `src/ui/samples_view.rs` (scherm); het verdelen over de pads staat in `src/samples/lay.rs`, het ritme lezen in `src/samples/rhythm.rs`.
+- Golf: links slepen kiest een stuk, rechts (of met de middelste knop) slepen schuift het liedje; in het overzicht net zo.
+- Een klap aanklikken, of een stukje korter dan een maat slepen, pakt precies die klank (`Pick`): zeggen wat het is, kiezen wat erin zit (eigen spoor, alle drums, alles), de randen verslepen en op een pad zetten.
+- Een liedje van de vorige AI krijgt **Opnieuw splitsen**. Pads die PadPlay zelf maakte krijgen dan de losse klanken (`samples::lay::renew`); wat je zelf koos of knipte blijft.
 - Boven: afspelen, soorten (Alles, Drums, Bas, Melodie, Zang) en Meekijken/Meespelen. Daaronder het hele liedje; een deel aanklikken of slepen kiest een stuk.
 - Midden: de Launchpad met per rij één soort, en rechts op dezelfde hoogte waar die soort in het liedje zit. Een naam aanklikken = alleen die soort.
 - Onder: het gekozen stuk (aantal maten, wat de beat doet, losse klanken of op volgorde, waar op de Launchpad), of de gekozen pad.
@@ -68,7 +71,7 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 
 ## Drums zelf spelen (Studio › Drums)
 - Zonder drums: is het liedje al gesplitst, dan staan de Launchpad en **Klanken uit het liedje** er meteen. Anders een kaart met **Klanken zelf kiezen** en **Klaarzetten** (Kick, Snare, Hi-hat), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
-- **Klanken** (`samples::lay::voices`): dezelfde klanken met dezelfde namen als bij Samples. Klik en wijs een pad aan (op het scherm of de Launchpad), of sleep hem erheen. Op een pad met dezelfde soort drum verandert alleen de klank; op een andere soort komt hij in de plaats.
+- **Klanken** (`samples::lay::Heard::voices`): dezelfde klanken met dezelfde namen als bij Samples. Klik en wijs een pad aan (op het scherm of de Launchpad), of sleep hem erheen. Op een pad met dezelfde soort drum verandert alleen de klank; op een andere soort komt hij in de plaats.
 - **Welke slag bij welke pad** (`Kit::arrange`): elke klap van het liedje hoort bij de pad van die soort die er het meest op lijkt (`KitPad::tone`). Eén kick speelt alle kicks; twee keer dezelfde klank gaat om en om.
 - **Tijdlijn**: per drum een balk van–tot (`KitPad::span`, op hele maten, dubbelklik = hele liedje) en de rijen met slagen. Buiten de balk speelt het liedje die drum zelf; slagen die daar staan wachten in `Kit::parked`.
 - Speel je een opname in één keer door en drum je meer dan twee maten niet aan het begin of het eind, dan wordt de balk vanzelf zo kort (`Kit::fit_spans`). Alle pads van één soort gaan dan samen.

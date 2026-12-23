@@ -3,7 +3,7 @@
 
 use super::App;
 use super::theme::{self, icon};
-use crate::analysis::demucs::{self, Progress};
+use crate::analysis::split::{self, Progress};
 use crate::download::{self, Extra};
 use crate::song::parts;
 use crossbeam_channel::{Receiver, bounded};
@@ -61,6 +61,11 @@ impl Extras {
     }
 }
 
+/// Al gesplitst, en met de AI van nu.
+fn done(key: &str) -> bool {
+    parts::exists(key) && !parts::dated(key)
+}
+
 impl App {
     /// Een onderdeel ophalen.
     pub(super) fn download_extra(&mut self, extra: Extra) {
@@ -73,7 +78,7 @@ impl App {
 
     /// Een liedje splitsen. Is de AI er nog niet, dan wordt die eerst opgehaald.
     pub(super) fn split_song(&mut self, path: &Path, title: &str) {
-        if self.extras.split_state(path) != SplitState::None || parts::exists(&crate::util::file_key(path)) {
+        if self.extras.split_state(path) != SplitState::None || done(&crate::util::file_key(path)) {
             return;
         }
         let item = (path.to_path_buf(), title.to_string());
@@ -129,8 +134,8 @@ impl App {
             let j = self.extras.split.take().unwrap();
             match r {
                 Ok(()) => {
-                    self.extras.generation += 1;
                     self.toast_good(format!("'{}' is gesplitst", j.title));
+                    self.song_split(&j.key, &j.path);
                     self.extras.finished.push(j.key);
                 }
                 Err(e) if e.is_empty() => {}
@@ -141,14 +146,14 @@ impl App {
             && let Some((path, title)) = self.extras.queue.pop_front()
         {
             let key = crate::util::file_key(&path);
-            if key.is_empty() || parts::exists(&key) {
+            if key.is_empty() || self::done(&key) {
                 return;
             }
             let progress = Arc::new(Progress::default());
             let (tx, rx) = bounded(1);
             let (p, k, t, pr, ctx) = (path.clone(), key.clone(), title.clone(), progress.clone(), self.ctx.clone());
             let _ = std::thread::Builder::new().name("splitsen".into()).spawn(move || {
-                let r = demucs::split_file(&p, &pr).and_then(|s| parts::save(&k, &t, &s)).map(|_| ()).map_err(|e| format!("{e:#}"));
+                let r = split::split_file(&p, &pr).and_then(|s| parts::save(&k, &t, &s)).map(|_| ()).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
@@ -156,14 +161,31 @@ impl App {
         }
     }
 
+    /// Een liedje heeft nieuwe sporen: alles wat de oude nog vasthoudt opnieuw ophalen.
+    pub(super) fn song_split(&mut self, key: &str, path: &Path) {
+        self.extras.generation += 1;
+        self.deck.sources.forget(key);
+        self.deck.forget(path);
+        self.samples_resplit(key);
+        // Staat het ook open met drums eruit, dan volgen die mee.
+        if self.game.song.as_ref().is_some_and(|s| s.key == key && s.stems.as_ref().is_some_and(|t| t.apart.is_none())) {
+            self.start_separation(None, true);
+        }
+    }
+
     /// Splitsknop of voortgang voor een liedje. `true` = dit liedje is al gesplitst.
     pub(super) fn split_control(&mut self, ui: &mut egui::Ui, path: &Path, title: &str) -> bool {
-        if parts::exists(&crate::util::file_key(path)) {
+        let key = crate::util::file_key(path);
+        if done(&key) {
             return true;
         }
+        let again = parts::exists(&key);
         match self.extras.split_state(path) {
             SplitState::None => {
-                if theme::primary_button(ui, icon::CUT, "Splitsen").on_hover_text("Drums, bas, zang en de rest uit elkaar halen (ongeveer een minuut)").clicked() {
+                if theme::primary_button(ui, icon::CUT, if again { "Opnieuw splitsen" } else { "Splitsen" })
+                    .on_hover_text("Kick, snare, hi-hat, bas, zang en de rest uit elkaar halen. Ongeveer een minuut, zonder goede videokaart langer")
+                    .clicked()
+                {
                     self.split_song(path, title);
                 }
                 if !Extra::Split.ready() {

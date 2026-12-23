@@ -22,7 +22,7 @@ use crate::analysis::Analysis;
 use crate::audio::AudioEngine;
 #[cfg(test)]
 use crate::audio::SongBuffer;
-use crate::audio::engine::{self as eng, GROUP_DRUM, OfflineEvent, PlayOpts, SLOT_DRUMS, SLOT_MELODY, SLOT_SONG, SLOT_USER};
+use crate::audio::engine::{self as eng, GROUP_DRUM, OfflineEvent, PlayOpts, SLOT_DRUMS, SLOT_KIT, SLOT_MELODY, SLOT_SONG, SLOT_USER};
 use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::lights::edge::{self, EdgeCtx};
 use crate::lights::{self, LightEngine};
@@ -1139,6 +1139,7 @@ impl Game {
         if let Some(st) = &s.stems {
             v.push((SLOT_MELODY, s.backing().unwrap_or(&st.melody).clone()));
             v.push((SLOT_DRUMS, st.drums.clone()));
+            v.extend(st.apart.iter().flat_map(|a| a.kit.iter().enumerate().map(|(i, b)| (SLOT_KIT + i as u8, b.clone()))));
         }
         for (i, b) in s.samples.iter().enumerate() {
             if let Some(b) = b
@@ -1175,7 +1176,12 @@ impl Game {
             KitSource::Stem { start, end } => {
                 let at = |t: f64| (t.max(0.0) * f64::from(s.rate)) as usize;
                 let (st, en) = (at(*start), at(*end));
-                let slot = if s.stems.is_some() { SLOT_DRUMS } else { SLOT_SONG };
+                // Het liefst van zijn eigen spoor: dan klinkt er niets anders doorheen.
+                let slot = match &s.stems {
+                    Some(t) if t.has_own(kp.kind, *start, *end) => SLOT_KIT + kp.kind.index() as u8,
+                    Some(_) => SLOT_DRUMS,
+                    None => SLOT_SONG,
+                };
                 PlayOpts::one_shot(slot, st, en, GROUP_DRUM)
             }
             KitSource::File { .. } | KitSource::Synth { .. } => {
@@ -2407,6 +2413,9 @@ fn clear_edge(f: &mut Frame) {
 fn upload_extra(a: &AudioEngine, s: &LoadedSong) {
     a.set_buffer(SLOT_MELODY, s.backing().or(s.stems.as_ref().map(|x| &x.melody)).cloned());
     a.set_buffer(SLOT_DRUMS, s.stems.as_ref().map(|x| x.drums.clone()));
+    for i in 0..4 {
+        a.set_buffer(SLOT_KIT + i as u8, s.stems.as_ref().and_then(|x| x.apart.as_ref()).map(|x| x.kit[i].clone()));
+    }
     let n = (eng::MAX_SLOTS - SLOT_USER as usize).min(s.samples.len().max(32));
     for i in 0..n {
         a.set_buffer(SLOT_USER + i as u8, s.samples.get(i).cloned().flatten());
@@ -3234,6 +3243,47 @@ mod tests {
         assert!((g.anchor.unwrap().1 - second).abs() < 1e-9, "tweede druk: het volgende stukje");
         press(&mut g, pad, 3.0);
         assert!((g.anchor.unwrap().1 - first).abs() < 1e-9, "daarna weer vooraan");
+    }
+
+    /// Handmatig: klinkt een cover met eigen drums, met elke slag op tijd, als het liedje zelf?
+    /// `PADPLAY_DATA_DIR` = map met gesplitst liedje, `PADPLAY_KEY` = zijn sleutel, `PADPLAY_OUT` = map voor de wav's.
+    #[test]
+    #[ignore]
+    fn a_real_cover_with_your_own_drums_sounds_like_the_song() {
+        use crate::analysis::stems::DrumKind;
+        use crate::song::kit::Kit;
+        use crate::song::map::LayoutStyle;
+        let (Ok(key), Ok(out)) = (std::env::var("PADPLAY_KEY"), std::env::var("PADPLAY_OUT")) else { return };
+        let info = crate::song::parts::info(&key).unwrap();
+        let track = crate::song::library::Library::load().tracks.into_iter().find(|t| t.title == info.title).unwrap();
+        let mut s = loader::load_song(&track, 44_100, Difficulty::Hard, LayoutStyle::default()).unwrap();
+        assert_eq!(s.key, key);
+        let st = loader::compute_stems(&key, &s.buffer, s.rate);
+        let mut kit = Kit { zone: Zone::Free, rest: true, melody_only: true, ..Kit::default() };
+        for (x, kind) in [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat].into_iter().enumerate() {
+            let v = st.heard(s.analysis.duration).main_voice(kind);
+            kit.add_drum(kind, Pad::grid(x as u8, 7), v.as_ref(), &st.hits);
+        }
+        println!("{:?}", kit.pads.iter().map(|p| (&p.name, &p.source)).collect::<Vec<_>>());
+        s.map.kit = Some(kit);
+        s.stems = Some(st);
+        let mine = s.map.kit.as_ref().unwrap().keeps_rest().unwrap();
+        let rest = s.stems.as_ref().unwrap().mix_rest(&mine, s.rate);
+        s.stems.as_mut().unwrap().with_rest = Some((mine, rest));
+        let (rate, song, back) = (s.rate, s.buffer.clone(), s.backing().unwrap().clone());
+        let mut g = Game::new(None);
+        g.song = Some(s);
+        let (from, to) = (60.0, 90.0);
+        let cover = g.cover_sound(from, to).unwrap();
+        let at = |t: f64| (t * f64::from(rate)) as usize * 2;
+        for (name, x) in [("liedje", &song[at(from)..at(to)]), ("cover", &cover[..]), ("zonder-jouw-drums", &back[at(from)..at(to)])] {
+            crate::audio::engine::write_wav(&std::path::Path::new(&out).join(format!("{name}.wav")), rate, x).unwrap();
+        }
+        for k in 0..3 {
+            let o = g.kit_sound(k, 1.0).unwrap();
+            println!("pad {k}: slot {} {:.0} ms", o.slot, (o.end - o.start) as f64 / f64::from(rate) * 1000.0);
+            assert_eq!(o.slot, eng::SLOT_KIT + k as u8);
+        }
     }
 
     /// Handmatig: een echte cover uit de datamap (PADPLAY_MAP=pad naar map-json) in Meespelen;

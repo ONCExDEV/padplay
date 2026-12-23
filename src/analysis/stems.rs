@@ -254,99 +254,173 @@ fn find_hits(flux: &[f32], bands: &[[f32; 4]], frame_dt: f64) -> Vec<DrumHit> {
     hits
 }
 
-/// Klappen zoeken in een schoon drumspoor (van de AI). Anders dan bij HPSS kunnen er op hetzelfde
-/// moment meer klappen gevonden worden, zoals een kick met een hi-hat erop.
-pub fn detect_hits(drums: &[f32], rate: u32) -> Vec<DrumHit> {
-    let n = if rate > 60_000 { 4096 } else { 2048 };
-    let hop = (rate as usize / 172).max(64);
-    let mono: Vec<f32> = drums.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect();
-    if mono.len() < n * 2 {
-        return Vec::new();
+/// Stapgrootte bij het zoeken naar klappen (samples).
+const STEP: usize = 256;
+
+/// Hoe klappen van één soort te herkennen zijn op hun eigen spoor.
+struct Ear {
+    /// Zachter dan dit deel van een flinke klap telt niet mee.
+    least: f32,
+    /// Zoveel keer luider dan vlak ervoor.
+    rise: f32,
+    /// Het hele spoor stiller dan dit deel van het luidste spoor: dan zit deze soort niet in het liedje.
+    floor: f32,
+    /// Een echte klap springt ook boven deze frequentie op, en wel zoveel keer. Een nadreun niet.
+    above: f32,
+    jump: f32,
+}
+
+/// Kick, snare, hi-hat, toms. Afgesteld op opnames waarvan elke klap bekend is.
+const EARS: [Ear; 4] = [
+    Ear { least: 0.3, rise: 1.3, floor: 0.05, above: 90.0, jump: 4.0 },
+    Ear { least: 0.28, rise: 1.6, floor: 0.05, above: 150.0, jump: 2.0 },
+    Ear { least: 0.07, rise: 1.5, floor: 0.02, above: 3000.0, jump: 1.5 },
+    Ear { least: 0.3, rise: 2.0, floor: 0.12, above: 60.0, jump: 2.0 },
+];
+
+/// Volumeverloop: om de `STEP` samples de sterkte van de `win` samples erna.
+fn levels(x: &[f32], win: usize) -> Vec<f32> {
+    let mut sum = Vec::with_capacity(x.len() + 1);
+    sum.push(0.0f64);
+    let mut t = 0.0f64;
+    for v in x {
+        t += f64::from(v * v);
+        sum.push(t);
     }
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
-    let window: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
-    let hz = rate as f32 / n as f32;
-    // Laag = kick, midden = snare en toms, kraak = de ruis van een snare, hoog = hi-hat en bekkens.
-    const BANDS: [(f32, f32); 4] = [(30.0, 110.0), (150.0, 600.0), (1800.0, 5000.0), (7500.0, 16_000.0)];
-    let frames = mono.len() / hop;
-    let mut level = vec![[0.0f32; 4]; frames];
-    let mut centroid = vec![0.0f32; frames];
-    let mut buf = vec![Complex32::default(); n];
-    for f in 0..frames {
-        let s0 = (f * hop) as isize - (n / 2) as isize;
-        for (i, b) in buf.iter_mut().enumerate() {
-            let k = s0 + i as isize;
-            let v = if k >= 0 && (k as usize) < mono.len() { mono[k as usize] } else { 0.0 };
-            *b = Complex32::new(v * window[i], 0.0);
+    (0..x.len() / STEP).map(|i| ((sum[(i * STEP + win).min(x.len())] - sum[i * STEP]) / win as f64).max(0.0).sqrt() as f32).collect()
+}
+
+/// Hoe hard een flinke klap is.
+fn loudest(level: &[f32]) -> f32 {
+    let mut v = level.to_vec();
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() * 995 / 1000).copied().unwrap_or(0.0)
+}
+
+/// Alles onder `hz` weg.
+fn high_pass(x: &[f32], hz: f32, rate: u32) -> Vec<f32> {
+    let (sin, c) = (std::f32::consts::TAU * hz / rate as f32).sin_cos();
+    let al = sin / std::f32::consts::SQRT_2;
+    let (b0, b1, a1, a2) = ((1.0 + c) / 2.0 / (1.0 + al), -(1.0 + c) / (1.0 + al), -2.0 * c / (1.0 + al), (1.0 - al) / (1.0 + al));
+    let mut out = x.to_vec();
+    for _ in 0..2 {
+        let (mut z1, mut z2) = (0.0f32, 0.0f32);
+        for v in &mut out {
+            let y = b0 * *v + z1;
+            z1 = b1 * *v - a1 * y + z2;
+            z2 = b0 * *v - a2 * y;
+            *v = y;
         }
-        fft.process(&mut buf);
-        let (mut tot, mut cen) = (0.0f32, 0.0f32);
-        for k in 1..n / 2 {
-            let fr = k as f32 * hz;
-            let e = buf[k].norm_sqr();
-            tot += e;
-            cen += e * fr;
-            for (b, (lo, hi)) in BANDS.iter().enumerate() {
-                if fr >= *lo && fr < *hi {
-                    level[f][b] += e;
-                }
-            }
-        }
-        for b in &mut level[f] {
-            *b = b.sqrt();
-        }
-        centroid[f] = if tot > 1e-9 { cen / tot } else { 0.0 };
     }
-    // Hoe sterk elke band ineens luider wordt, vergeleken met de harde klappen in het liedje.
-    let rise: Vec<[f32; 4]> = (0..frames).map(|f| std::array::from_fn(|b| if f < 3 { level[f][b] } else { (level[f][b] - level[f - 3][b]).max(0.0) })).collect();
-    let loud: [f32; 4] = std::array::from_fn(|b| {
-        let mut v: Vec<f32> = rise.iter().map(|r| r[b]).collect();
-        v.sort_by(f32::total_cmp);
-        v[(v.len() * 985 / 1000).min(v.len() - 1)]
+    out
+}
+
+/// Klappen zoeken in de losse drumsporen van de AI (kick, snare, hi-hat, toms). Elke soort heeft zijn eigen
+/// spoor, dus klappen tegelijk zitten elkaar niet in de weg.
+pub fn kit_hits(kit: &[Vec<f32>; 4], rate: u32) -> Vec<DrumHit> {
+    let mono: Vec<Vec<f32>> = kit.iter().map(|k| k.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect()).collect();
+    let level: Vec<Vec<f32>> = mono.iter().map(|m| levels(m, 512)).collect();
+    let top: Vec<f32> = level.iter().map(|l| loudest(l)).collect();
+    let most = top.iter().copied().fold(0.0f32, f32::max);
+    let mut found: Vec<Vec<DrumHit>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = DrumKind::ALL.into_iter().zip(&EARS).zip(mono.iter().zip(&level)).map(|((kind, ear), (x, l))| (kind, ear, x, l, top[kind.index()])).collect();
+        let jobs: Vec<_> = jobs.into_iter().map(|(kind, ear, x, l, top)| s.spawn(move || if top <= (most * ear.floor).max(1e-4) { Vec::new() } else { hits_on(x, l, top, kind, ear, rate) })).collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
     });
-    let top = loud.iter().copied().fold(0.0f32, f32::max);
-    if top < 1e-4 {
+    // Een zwakke kick precies onder een hardere snare (of andersom) is meestal wat de AI liet doorlekken.
+    let louder = |all: &[DrumHit], h: &DrumHit| all.iter().skip(all.partition_point(|o| o.time < h.time - 0.03)).take_while(|o| o.time < h.time + 0.03).any(|o| o.strength > h.strength);
+    let kicks: Vec<DrumHit> = found[0].iter().filter(|h| h.strength >= 0.8 || !louder(&found[1], h)).copied().collect();
+    let snares: Vec<DrumHit> = found[1].iter().filter(|h| h.strength >= 0.6 || !louder(&found[0], h)).copied().collect();
+    (found[0], found[1]) = (kicks, snares);
+    let mut hits = found.concat();
+    hits.sort_by(|a, b| a.time.total_cmp(&b.time));
+    hits
+}
+
+/// Waar een klap rond sample `near` precies begint, op 1 ms: waar het geluid een vijfde van zijn piek haalt.
+fn starts_at(x: &[f32], near: usize, rate: u32) -> usize {
+    let ms = (rate / 1000).max(1) as usize;
+    let from = near.saturating_sub(15 * ms);
+    let loud: Vec<f32> = x[from.min(x.len())..(near + 15 * ms).min(x.len())].chunks_exact(ms).map(|c| c.iter().fold(0.0, |a: f32, v| a.max(v.abs()))).collect();
+    let top = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+    // Wat er vlak ervoor nog naklinkt is het begin niet.
+    let enough = (top(&loud) * 0.2).max(top(&loud[..loud.len().min(5)]) * 1.3);
+    loud.iter().position(|v| *v > enough).map_or(near, |i| from + i * ms)
+}
+
+fn hits_on(x: &[f32], e: &[f32], top: f32, kind: DrumKind, ear: &Ear, rate: u32) -> Vec<DrumHit> {
+    let n = e.len();
+    if n < 20 {
         return Vec::new();
     }
-    // Een band die nooit echt meedoet (geen hi-hats in het liedje) telt niet mee.
-    let scale: [f32; 4] = std::array::from_fn(|b| loud[b].max(top * 0.02));
-    let dt = hop as f64 / f64::from(rate);
-    let gap = (0.07 / dt).ceil() as usize;
-    let strength: Vec<f32> = rise.iter().map(|r| (0..4).map(|b| (r[b] / scale[b]).min(1.5)).fold(0.0, f32::max)).collect();
-    let mut hits = Vec::new();
-    let mut last = 0usize;
-    let mut f = 1;
-    while f + 1 < frames {
-        let s = strength[f];
-        let peak = s >= 0.22 && s >= strength[f - 1] && s > strength[f + 1] && (hits.is_empty() || f - last >= gap);
-        if !peak {
-            f += 1;
+    let dt = STEP as f64 / f64::from(rate);
+    let crisp = high_pass(x, ear.above, rate);
+    let sharp = levels(&crisp, 256);
+    let sharp_top = loudest(&sharp);
+    let peak = |v: &[f32], a: usize, b: usize| v[a.min(v.len())..b.min(v.len())].iter().copied().fold(0.0f32, f32::max);
+    let at = |i: usize| e[i.min(n - 1)];
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(2048);
+    let mut out: Vec<DrumHit> = Vec::new();
+    let mut last: Option<usize> = None;
+    for i in 1..n - 1 {
+        let before = e[i.saturating_sub(3)..=i].iter().copied().fold(f32::MAX, f32::min);
+        let p = peak(e, i, i + 5);
+        let slope = at(i + 1) - at(i - 1);
+        // Het moet hier ook echt stijgen: in de stilte vlak ervoor telt nog niet.
+        if p <= ear.least * top || p <= ear.rise * before || slope <= 0.2 * (p - before) || slope < at(i + 2) - at(i) || slope < at(i) - at(i.saturating_sub(2)) {
             continue;
         }
-        last = f;
-        let around = f.saturating_sub(2)..(f + 4).min(frames);
-        let r: [f32; 4] = std::array::from_fn(|b| around.clone().map(|k| rise[k][b]).fold(0.0, f32::max) / scale[b]);
-        let cen = around.clone().map(|k| centroid[k]).fold(0.0, f32::max);
-        // Het begin van de klap ligt net voor de piek.
-        let time = ((f as f64 - 1.5) * dt).max(0.0);
-        let mut add = |kind, strength: f32| hits.push(DrumHit { time, kind, strength: strength.clamp(0.05, 1.0), centroid: cen });
-        let kick = r[0] > 0.3;
-        let snare = r[2] > 0.35 && r[1] > 0.25 && r[2] + r[1] > r[0] * 0.6;
-        if kick {
-            add(DrumKind::Kick, r[0]);
+        if last.is_some_and(|l| (i - l) as f64 * dt < 0.05) {
+            continue;
         }
-        if snare {
-            add(DrumKind::Snare, (r[1] + r[2]) * 0.5);
+        last = Some(i);
+        let was = &sharp[i.saturating_sub(10)..i.saturating_sub(3).max(1)];
+        let now = peak(&sharp, i.saturating_sub(2), i + 6);
+        if now <= ear.jump * was.iter().sum::<f32>() / was.len() as f32 || now <= sharp_top * 0.02 {
+            continue;
         }
-        if r[3] > 0.25 && !snare {
-            add(DrumKind::HiHat, r[3]);
+        // Hoe helder de klap klinkt: het zwaartepunt van zijn eerste 46 ms.
+        let from = i * STEP + 128;
+        let mut buf: Vec<Complex32> = (0..2048).map(|k| Complex32::new(x.get(from + k).copied().unwrap_or(0.0) * (0.5 + 0.5 * (std::f32::consts::PI * k as f32 / 2048.0).cos()), 0.0)).collect();
+        fft.process(&mut buf);
+        let (mut all, mut sum) = (0.0f32, 0.0f32);
+        for (k, b) in buf[1..1024].iter().enumerate() {
+            all += b.norm_sqr();
+            sum += b.norm_sqr() * (k + 1) as f32;
         }
-        if !kick && !snare && r[3] <= 0.25 {
-            add(DrumKind::Perc, r[1].max(r[2]));
-        }
-        f += 1;
+        let centroid = if all > 1e-12 { sum / all * rate as f32 / 2048.0 } else { 0.0 };
+        out.push(DrumHit { time: starts_at(&crisp, i * STEP + 256, rate) as f64 / f64::from(rate), kind, strength: (p / top).clamp(0.05, 1.0), centroid });
     }
-    hits
+    out
+}
+
+/// Het drumspoor zonder de klappen waarvoor `mine` waar is, met de losse sporen erbij: van elke soort gaat
+/// precies zijn eigen geluid eruit, vanaf jouw klap tot de volgende die blijft. De rest klinkt onveranderd.
+pub fn without_apart(drums: &[f32], kit: [&[f32]; 4], hits: &[DrumHit], mine: &[bool], rate: u32) -> Vec<f32> {
+    if hits.iter().zip(mine).all(|(_, m)| *m) {
+        return vec![0.0; drums.len()];
+    }
+    let mut out = drums.to_vec();
+    let fade = f64::from(rate) * 0.006;
+    for kind in DrumKind::ALL {
+        let own: Vec<(f64, bool)> = hits.iter().zip(mine).filter(|(h, _)| h.kind == kind).map(|(h, m)| ((h.time - 0.008) * f64::from(rate), *m)).collect();
+        if !own.iter().any(|o| o.1) {
+            continue;
+        }
+        let (mut i, mut gate) = (0usize, 0.0f32);
+        for (f, (o, k)) in out.as_chunks_mut::<2>().0.iter_mut().zip(kit[kind.index()].as_chunks::<2>().0).enumerate() {
+            while i < own.len() && own[i].0 <= f as f64 {
+                i += 1;
+            }
+            // Voor de eerste klap hoort wat er klinkt bij die klap.
+            let gone = own[i.saturating_sub(1)].1;
+            let step = (1.0 / fade) as f32;
+            gate = if gone { (gate + step).min(1.0) } else { (gate - step).max(0.0) };
+            o[0] -= k[0] * gate;
+            o[1] -= k[1] * gate;
+        }
+    }
+    out
 }
 
 /// Het drumspoor zonder de soorten in `mine`: rond elke klap daarvan gaat alleen het stuk van het
@@ -573,38 +647,76 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finds_kicks_snares_and_hats_in_a_clean_drum_track() {
+    /// 120 BPM: kick op 1 en 3, snare op 2 en 4, hi-hat op elke achtste; elk op zijn eigen spoor.
+    fn kit(rate: u32) -> [Vec<f32>; 4] {
         use crate::audio::drums::DrumSound;
-        let rate = 44_100u32;
-        // 120 BPM: kick op 1 en 3, snare op 2 en 4, hi-hat op elke achtste.
-        let mut s = vec![0.0f32; rate as usize * 2 * 8];
-        let mut put = |sound: DrumSound, t: f64, g: f32| {
+        let mut kit: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0f32; rate as usize * 2 * 8]);
+        let mut put = |k: usize, sound: DrumSound, t: f64, g: f32| {
             let at = (t * f64::from(rate)) as usize * 2;
             for (i, v) in sound.render(rate, 0.0, 1.0).iter().enumerate() {
-                if let Some(x) = s.get_mut(at + i) {
+                if let Some(x) = kit[k].get_mut(at + i) {
                     *x += v * g;
                 }
             }
         };
         for e in 0..32 {
-            let t = e as f64 * 0.25;
-            put(DrumSound::HatClosed, t, 0.35);
+            let t = e as f64 * 0.25 + 0.01;
+            put(2, DrumSound::HatClosed, t, 0.35);
             match e % 4 {
-                0 => put(DrumSound::Kick, t, 0.8),
-                2 => put(DrumSound::Snare, t, 0.7),
+                0 => put(0, DrumSound::Kick, t, 0.8),
+                2 => put(1, DrumSound::Snare, t, 0.7),
                 _ => {}
             }
         }
-        let hits = detect_hits(&s, rate);
-        let near = |kind, t: f64| hits.iter().any(|h| h.kind == kind && (h.time - t).abs() < 0.03);
-        let kicks = (0..8).filter(|k| near(DrumKind::Kick, *k as f64)).count();
-        let snares = (0..8).filter(|k| near(DrumKind::Snare, *k as f64 + 0.5)).count();
-        let hats = (0..16).filter(|k| near(DrumKind::HiHat, *k as f64 * 0.5 + 0.25)).count();
-        assert!(kicks >= 7 && snares >= 7 && hats >= 14, "kick {kicks}/8 snare {snares}/8 hat {hats}/16 {:?}", &hits[..hits.len().min(12)]);
-        assert!(hits.iter().filter(|h| h.kind == DrumKind::Kick).count() <= 10, "geen verzonnen kicks");
-        let best = best_hits(&hits, DrumKind::HiHat, 3);
-        assert!(best.len() == 3 && best.iter().all(|h| (h.time / 0.5).fract() > 0.2), "losse hi-hats eerst: {best:?}");
-        assert!(detect_hits(&vec![0.0; 200_000], rate).is_empty());
+        kit
+    }
+
+    #[test]
+    fn finds_every_hit_on_its_own_track_and_nothing_else() {
+        let rate = 44_100u32;
+        let mut kit = kit(rate);
+        // Een lage nadreun zonder tik na elke kick is geen nieuwe klap.
+        for b in 0..8 {
+            let at = (f64::from(b) * f64::from(rate)) as usize + 8000;
+            for i in 0..9000usize {
+                let v = 0.4 * (i as f32 * std::f32::consts::PI / 9000.0).sin() * (std::f32::consts::TAU * 45.0 * i as f32 / rate as f32).sin();
+                if let Some(f) = kit[0].get_mut((at + i) * 2..(at + i) * 2 + 2) {
+                    f[0] += v;
+                    f[1] += v;
+                }
+            }
+        }
+        let hits = kit_hits(&kit, rate);
+        let times = |kind| hits.iter().filter(|h| h.kind == kind).map(|h| h.time).collect::<Vec<_>>();
+        for (kind, n, first, every) in [(DrumKind::Kick, 8, 0.01, 1.0), (DrumKind::Snare, 8, 0.51, 1.0), (DrumKind::HiHat, 32, 0.01, 0.25)] {
+            let t = times(kind);
+            assert_eq!(t.len(), n, "{kind:?} {t:?}");
+            for (i, t) in t.iter().enumerate() {
+                assert!((t - first - i as f64 * every).abs() < 0.015, "{kind:?} {i} {t}");
+            }
+        }
+        assert!(times(DrumKind::Perc).is_empty());
+        assert!(hits.is_sorted_by(|a, b| a.time <= b.time));
+        assert!(kit_hits(&std::array::from_fn(|_| vec![0.0; 200_000]), rate).is_empty());
+    }
+
+    #[test]
+    fn your_own_drums_leave_from_their_own_track() {
+        let rate = 44_100u32;
+        let kit = kit(rate);
+        let drums: Vec<f32> = (0..kit[0].len()).map(|i| kit.iter().map(|k| k[i]).sum()).collect();
+        let hits = kit_hits(&kit, rate);
+        let parts: [&[f32]; 4] = std::array::from_fn(|k| &kit[k][..]);
+        let same = |a: &[f32], b: &dyn Fn(usize) -> f32, r: std::ops::Range<usize>| r.clone().all(|i| (a[i] - b(i)).abs() < 1e-3);
+        let no_kick: Vec<bool> = hits.iter().map(|h| h.kind == DrumKind::Kick).collect();
+        let out = without_apart(&drums, parts, &hits, &no_kick, rate);
+        // Snare en hi-hat zijn onaangeroerd, ook precies op de kick. De eerste paar ms zijn de overgang.
+        assert!(same(&out, &|i| kit[1][i] + kit[2][i] + kit[3][i], 2000..drums.len()));
+        // Alleen de eerste kick zelf spelen: vanaf de tweede klinkt alles weer.
+        let mut first = vec![false; hits.len()];
+        first[hits.iter().position(|h| h.kind == DrumKind::Kick).unwrap()] = true;
+        let out = without_apart(&drums, parts, &hits, &first, rate);
+        assert!(same(&out, &|i| drums[i], rate as usize * 2 + 2000..drums.len()));
+        assert!(without_apart(&drums, parts, &hits, &vec![true; hits.len()], rate).iter().all(|v| *v == 0.0));
     }
 }

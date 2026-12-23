@@ -6,7 +6,7 @@
 cargo test
 ```
 
-Stand bij 0.10.0: 644 geslaagd, 0 mislukt, 13 genegeerd (die hebben eigen projecten, een download of een
+Stand bij 0.11.0: 652 geslaagd, 0 mislukt, 14 genegeerd (die hebben eigen projecten, een download of een
 map voor de uitvoer nodig). Onder meer:
 
 - `ableton::tests::converts_a_kaskobi_style_set` – een synthetische Live Set van begin tot eind.
@@ -69,6 +69,11 @@ de gebruiker byte voor byte gelijk blijft. Met `-- --include-ignored` ook het ve
 ## Video
 
 `PADPLAY_VIDEO_OUT=<map> cargo test video_samples -- --ignored` maakt van elke vorm een voorbeeld.
+
+Splitsen op een echt liedje: `PADPLAY_DATA_DIR=<map met onderdelen/splitsen> PADPLAY_SONG=<mp3> PADPLAY_OUT=<map>
+cargo test splits_a_real_song -- --ignored --nocapture` (`PADPLAY_CPU=1` = zonder videokaart, `PADPLAY_SECS` = hoeveel).
+`PADPLAY_KEY=<sleutel> … cargo test a_real_cover_with -- --ignored` maakt van een gesplitst liedje een cover met eigen
+drums en schrijft die naast het origineel.
 
 ## Batch-diagnose van projecten
 

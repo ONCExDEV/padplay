@@ -27,8 +27,9 @@ of `cargo deny`; dat is nog niet gedaan.
 Deze onderdelen zitten niet in PadPlay. Je kunt ze in de app downloaden (Instellingen › Onderdelen); elk
 bestand wordt met een vaste SHA-256 gecontroleerd (`src/download.rs`).
 
-- Demucs (htdemucs) als ONNX-model, om liedjes te splitsen – MIT.
-- ONNX Runtime – MIT.
+- SCNet XL IHF als ONNX-model (halve precisie), om liedjes te splitsen – MIT (github.com/ZFTurbo/Music-Source-Separation-Training en github.com/starrytong/SCNet).
+- DrumSep als ONNX-model (halve precisie), om de drums te splitsen – MIT (github.com/inagoy/drumsep). De licentieteksten staan bij de download, in release `ai-1`.
+- ONNX Runtime – MIT, met DirectML van Microsoft uit hetzelfde pakket (rekenen op de videokaart).
 - GeneralUser GS SoundFont – eigen licentie: vrij te gebruiken, ook voor muziek die je verkoopt.
 
 Video's worden gemaakt met Media Foundation, een onderdeel van Windows.

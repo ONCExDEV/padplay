@@ -447,7 +447,7 @@ impl Session {
         };
         let factor = tempo_factor(grid.bpm, self.bpm);
         let g = grid.clone().scaled(factor);
-        let drums = matches!(&source, Source::Song { parts, .. } if parts[..] == [crate::song::parts::Part::Drums]);
+        let drums = matches!(&source, Source::Song { parts, .. } if !parts.is_empty() && parts.iter().all(|p| p.is_drums()));
         let pitch = match (key, self.key) {
             (Some(a), Some(b)) if !drums => a.shift_to(b) as f32,
             _ => 0.0,

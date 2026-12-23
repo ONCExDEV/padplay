@@ -1,6 +1,6 @@
 [package]
 name = "padplay"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "Speel elk liedje op je Novation Launchpad: automatische pads, lichtshow en meespeel-modi."
 license = "AGPL-3.0-only"
@@ -17,7 +17,7 @@ flate2 = "1.1.11"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.25.5"
 midir = "0.11.2"
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "directml", "preload-dylibs"] }
 quick-xml = "0.42.0"
 rfd = "0.18.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }

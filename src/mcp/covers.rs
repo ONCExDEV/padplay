@@ -11,6 +11,7 @@ use crate::device::{Pad, Rgb};
 use crate::game::loader::LoadedSong;
 use crate::lights::autoshow::{self, Mood, Plan};
 use crate::lights::edge;
+use crate::samples::lay::Heard;
 use crate::song::kit::{self, Kit, Zone};
 use crate::song::library::{Library, Track};
 use crate::song::map::{self, Difficulty, LayoutStyle, MAX_PAGES, MIN_PART, PressLight, SongMap};
@@ -513,13 +514,14 @@ pub fn add_drums(st: &State, a: &Args) -> anyhow::Result<Out> {
                 l => l.iter().map(|k| choose("drum", k, &DrumKind::ALL.map(|k| (kind_name(k), k)))).collect::<Result<_, _>>()?,
             };
             let (found, an) = (hits(&t)?, analysis(&t)?);
-            let wave = parts::info(&t.key()).and_then(|i| i.waves.into_iter().next()).unwrap_or_default();
+            let info = parts::info(&t.key());
+            let heard = info.as_ref().map_or_else(|| Heard::mixed(&found, &[], an.duration), Heard::of);
             m.set_kit(Some(Kit { zone: Zone::Free, rest: true, ..Kit::default() }));
             let mut spots = m.drum_spots(kinds.len());
             spots.sort_by_key(|p| (p.y, p.x));
             for (k, pad) in kinds.iter().zip(spots) {
                 if let Some(kit) = &mut m.kit {
-                    let voice = crate::samples::lay::main_voice(&found, &wave, *k, an.duration);
+                    let voice = heard.main_voice(*k);
                     kit.add_drum(*k, pad, voice.as_ref(), &found);
                 }
                 m.make_room(pad, None);

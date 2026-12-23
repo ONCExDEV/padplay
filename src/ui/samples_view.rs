@@ -5,15 +5,16 @@
 use super::App;
 use super::deck::{self, Facts};
 use super::pad_view::{self, Guide, PadOptions};
-use super::samples::{Grab, TOP};
+use super::samples::{Grab, Pick, TOP, Wide};
 use super::theme::{self, icon};
 use crate::device::{Pad, PadEvent, Rgb};
 use crate::mix::{Grid, Source};
-use crate::samples::lay::{Area, Cat, Cut, EVERYTHING, Wish};
+use crate::samples::lay::{Area, Cat, Cut, EVERYTHING, Heard, LEAD, Wish};
 use crate::samples::rhythm::{self, Patterns};
-use crate::samples::{PadMode, SamplePad, from_bottom, hit_range};
+use crate::samples::{PadMode, SamplePad, from_bottom};
+use crate::song::parts::Part;
 use crate::util::fmt_time;
-use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ const NAMES_W: f32 = 92.0;
 
 /// Welke stapgrootte (tellen) past bij deze zoom.
 fn snap_step(px_per_beat: f64) -> f64 {
-    [0.25, 0.5, 1.0, 4.0].into_iter().find(|s| s * px_per_beat >= 14.0).unwrap_or(4.0)
+    [0.0625, 0.125, 0.25, 0.5, 1.0, 4.0].into_iter().find(|s| s * px_per_beat >= 14.0).unwrap_or(4.0)
 }
 
 fn snapped(grid: Option<&Grid>, t: f64, step: f64) -> f64 {
@@ -99,6 +100,13 @@ impl App {
                 self.samples_look(ui, f);
                 self.samples_transport(ui, f);
                 ui.add_space(8.0);
+                if f.info.as_ref().is_some_and(|i| !i.apart()) {
+                    ui.horizontal(|ui| {
+                        self.split_control(ui, &f.path, &f.title);
+                        ui.label(theme::small_label("De nieuwe AI haalt ook kick, snare en hi-hat echt los. Je drumpads volgen vanzelf."));
+                    });
+                    ui.add_space(8.0);
+                }
                 self.samples_overview(ui, f);
                 ui.add_space(10.0);
             }
@@ -257,12 +265,15 @@ impl App {
         }
         p.vline(sc.x(self.samples.cursor), song.y_range(), Stroke::new(1.5, theme::TEXT()));
 
-        if resp.drag_started()
+        // Rechts slepen: wat je hieronder ziet schuift mee.
+        let by = f64::from(pan_by(ui, &resp) / rect.width()) * f.duration;
+        self.samples_pan(f, by);
+        if resp.drag_started_by(PointerButton::Primary)
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
         {
             self.samples.grab = Some(Grab::New(sc.t(o.x)));
         }
-        if resp.dragged()
+        if resp.dragged_by(PointerButton::Primary)
             && let (Some(Grab::New(o)), Some(q)) = (self.samples.grab, resp.interact_pointer_pos())
         {
             // Hier altijd hele maten.
@@ -385,6 +396,9 @@ impl App {
         let ruler = Rect::from_min_max(pos2(area.left(), area.top() - 20.0), pos2(area.right(), area.top()));
         let resp = ui.interact(ruler.union(area), ui.scope_id().with("sample_rows"), Sense::click_and_drag());
         self.samples_zoom(ui, f, &resp, area);
+        // Rechts slepen: het liedje schuift met de muis mee.
+        let by = f64::from(pan_by(ui, &resp) / area.width()) * self.samples.view.1;
+        self.samples_pan(f, -by);
         let sc = Scale { left: area.left(), width: area.width(), from: self.samples.view.0, secs: self.samples.view.1 };
         let p = ui.painter_at(all);
         p.rect_filled(area, CornerRadius::same(6), theme::PANEL());
@@ -410,6 +424,15 @@ impl App {
             p.circle_filled(pos2(x, ruler.top() + 7.0), 3.5, theme::TEXT());
         }
         self.samples_grab(ui, f, &resp, area, h, &sc);
+    }
+
+    /// Het beeld `by` seconden verschuiven; het blijft daarna waar je het neerzet.
+    fn samples_pan(&mut self, f: &Facts, by: f64) {
+        if by != 0.0 {
+            let s = &mut self.samples;
+            s.view.0 = (s.view.0 + by).clamp(0.0, (f.duration - s.view.1).max(0.0));
+            (s.goal, s.follow) = (None, false);
+        }
     }
 
     /// Scrollen = zoomen rond de muis, opzij = schuiven.
@@ -478,6 +501,10 @@ impl App {
         let sel = s.sel.and_then(|q| s.board.at(q)).map(|i| &s.board.pads[i]).filter(|q| s.is_from_song(q) && Cat::of(q) == Some(c));
         let chosen = |t: f64| sel.is_some_and(|q| q.moments().iter().any(|m| (m - t).abs() < 0.03));
         if let (Some(kind), Some(info)) = (c.kind(), &f.info) {
+            // Het eigen spoor erachter: zo zie je hoe lang een klap doorklinkt en waar je kunt knippen.
+            if info.apart() {
+                deck::paint_wave(p, r.shrink2(Vec2::new(0.0, 3.0)), col.gamma_multiply(0.3), |a, b| f.peak(Some(c.own_part(true)), sc.t(a), sc.t(b)));
+            }
             let from = info.hits.partition_point(|h| h.time < seen.start);
             // Net zo breed als een zestiende toelaat, zodat snelle hi-hats los blijven.
             let step = (f.grid.as_ref().map_or(0.12, |g| 15.0 / g.bpm) / sc.secs) as f32 * sc.width;
@@ -561,8 +588,8 @@ impl App {
                 p.rect_filled(Rect::from_min_max(pos2(sc.x(q.start) + 1.0, r.bottom() - 4.0), pos2(sc.x(q.end) - 1.0, r.bottom() - 2.0)), 1.0, theme::led(q.color));
             }
         }
-        if let Some((c, a, b)) = s.one {
-            bracket(Some(c), a, b, theme::ACCENT());
+        if let Some(o) = &s.one {
+            bracket(Some(o.row), o.from, o.to, theme::ACCENT());
         }
     }
 
@@ -570,7 +597,14 @@ impl App {
     fn samples_grab(&mut self, ui: &egui::Ui, f: &Facts, resp: &egui::Response, area: Rect, h: f32, sc: &Scale) {
         let step = f.grid.as_ref().map_or(1.0, |g| snap_step(f64::from(sc.width) / sc.secs * 60.0 / g.bpm));
         let free = ui.input(|i| i.modifiers.alt);
-        let snap = |t: f64| if free { t } else { snapped(f.grid.as_ref(), t, step) }.clamp(0.0, f.duration);
+        // Vlak bij een klap: precies het begin daarvan. Anders op de maat.
+        let near_hit = |t: f64, row: Option<Cat>| {
+            let (kind, info) = (row?.kind()?, f.info.as_ref()?);
+            let reach = 7.0 / f64::from(sc.width) * sc.secs;
+            let hits = &info.hits[info.hits.partition_point(|h| h.time < t - reach)..];
+            hits.iter().take_while(|h| h.time < t + reach).filter(|h| h.kind == kind).map(|h| h.time - if info.apart() { LEAD } else { 0.008 }).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        };
+        let snap = |t: f64, row: Option<Cat>| if free { t } else { near_hit(t, row).unwrap_or_else(|| snapped(f.grid.as_ref(), t, step)) }.clamp(0.0, f.duration);
         let cat_at = |y: f32| Cat::ALL[7 - (((y - area.top()) / h).max(0.0) as usize).min(7)];
         let edge = |x: f32, y: f32| {
             let near = |a: f64, b: f64, from: Grab, to: Grab| {
@@ -581,22 +615,41 @@ impl App {
                 return None;
             }
             let s = &self.samples;
+            if let Some(o) = s.one.as_ref().filter(|o| f.info.is_none() || o.row == cat_at(y)) {
+                return near(o.from, o.to, Grab::OneFrom, Grab::OneTo);
+            }
             let pad = s.sel.and_then(|p| s.board.at(p)).map(|i| &s.board.pads[i]).filter(|p| s.is_from_song(p) && (f.info.is_none() || Cat::of(p) == Some(cat_at(y))));
             pad.and_then(|p| near(p.start, p.end, Grab::PadFrom(p.pad), Grab::PadTo(p.pad))).or_else(|| s.piece.and_then(|(a, b)| near(a, b, Grab::From, Grab::To)))
         };
         if let Some(p) = resp.hover_pos() {
-            ui.ctx().set_cursor_icon(if edge(p.x, p.y).is_some() { CursorIcon::ResizeHorizontal } else { CursorIcon::Default });
+            let panning = resp.dragged() && !resp.dragged_by(PointerButton::Primary);
+            ui.ctx().set_cursor_icon(match edge(p.x, p.y) {
+                _ if panning => CursorIcon::Grabbing,
+                Some(_) => CursorIcon::ResizeHorizontal,
+                None => CursorIcon::Default,
+            });
         }
-        if resp.drag_started()
+        if resp.drag_started_by(PointerButton::Primary)
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
-            self.samples.grab = Some(edge(p.x, p.y).unwrap_or(if p.y < area.top() { Grab::Playhead } else { Grab::New(snap(sc.t(p.x))) }));
+            let row = (f.info.is_some() && p.y >= area.top()).then(|| cat_at(p.y));
+            let grab = edge(p.x, p.y).unwrap_or(if p.y < area.top() { Grab::Playhead } else { Grab::New(snap(sc.t(p.x), row)) });
+            (self.samples.grab, self.samples.row) = (Some(grab), row);
         }
-        if resp.dragged()
+        if resp.dragged_by(PointerButton::Primary)
             && let (Some(g), Some(p)) = (self.samples.grab, resp.interact_pointer_pos())
         {
-            let t = snap(sc.t(p.x));
+            let t = snap(sc.t(p.x), self.samples.row);
+            let exact = sc.t(p.x).clamp(0.0, f.duration);
             let s = &mut self.samples;
+            if let Some(o) = &mut s.one {
+                // Een losse klank knip je op gevoel.
+                match g {
+                    Grab::OneFrom if exact < o.to - 0.02 => o.from = exact,
+                    Grab::OneTo if exact > o.from + 0.02 => o.to = exact,
+                    _ => {}
+                }
+            }
             match (g, &mut s.piece) {
                 (Grab::New(o), piece) if (t - o).abs() > 0.02 => {
                     *piece = Some((o.min(t), o.max(t)));
@@ -620,7 +673,16 @@ impl App {
             }
         }
         if resp.drag_stopped() {
-            self.samples.grab = None;
+            match (self.samples.grab.take(), self.samples.piece, self.samples.row) {
+                // Een stukje korter dan een maat, in één rij: dat is een losse klank.
+                (Some(Grab::New(_)), Some((a, b)), Some(row)) if b - a < f.grid.as_ref().map_or(1.8, |g| 239.0 / g.bpm) => {
+                    self.samples.piece = None;
+                    self.samples.one = Some(Pick::new(row, (a, b), vec![a]));
+                    self.samples_listen(f);
+                }
+                (Some(Grab::OneFrom | Grab::OneTo), ..) => self.samples_listen(f),
+                _ => {}
+            }
         }
         let Some(p) = resp.interact_pointer_pos() else { return };
         if resp.double_clicked()
@@ -643,34 +705,40 @@ impl App {
         }
     }
 
-    /// Op een klank geklikt: laat hem horen en kies de pad waar hij op ligt. Ligt hij nergens, dan is hij
-    /// klaar om op een pad te zetten.
+    /// Op een klank geklikt: laat hem horen. Een klap is meteen klaar om op een pad te zetten; van een beat of
+    /// stuk zang dat al ergens ligt, opent de pad.
     fn samples_pick(&mut self, f: &Facts, c: Cat, t: f64, sc: &Scale) -> bool {
         let Some(info) = &f.info else { return false };
-        let range = match c.kind() {
+        let (range, times) = match c.kind() {
             Some(kind) => {
                 let reach = 9.0 / f64::from(sc.width) * sc.secs;
                 let hit = info.hits.iter().filter(|h| h.kind == kind && (-0.4 * reach..1.4 * reach).contains(&(t - h.time))).min_by(|a, b| (t - a.time).abs().total_cmp(&(t - b.time).abs()));
                 let Some(h) = hit else { return false };
-                hit_range(&info.hits, h, info.duration)
+                let heard = Heard::of(info);
+                (heard.range(h), heard.alike(h))
             }
             None => {
                 let on = |p: &&SamplePad| self.samples.is_from_song(p) && Cat::of(p) == Some(c) && (p.start..p.end).contains(&t);
                 let found = self.samples.board.pads.iter().filter(on).min_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start)));
                 let Some(p) = found else { return false };
-                (p.start, p.end)
+                ((p.start, p.end), Vec::new())
             }
         };
-        let here = |p: &&SamplePad| self.samples.is_from_song(p) && Cat::of(p) == Some(c) && p.moments().iter().any(|m| (m - range.0).abs() < 0.03);
-        if let Some(pad) = self.samples.board.pads.iter().find(here).map(|p| p.pad) {
+        if let Some(pad) = self.samples_home(c, range.0).filter(|_| c.kind().is_none()) {
             self.samples_event(PadEvent { pad, pressed: true, velocity: 110 });
             self.samples_select(Some(pad));
         } else {
             self.samples.sel = None;
-            self.samples.one = Some((c, range.0, range.1));
-            self.samples_listen(f, c.part(), range);
+            self.samples.one = Some(Pick::new(c, range, times));
+            self.samples_listen(f);
         }
         true
+    }
+
+    /// De pad waar deze klank al op ligt.
+    fn samples_home(&self, c: Cat, from: f64) -> Option<Pad> {
+        let here = |p: &&SamplePad| self.samples.is_from_song(p) && Cat::of(p) == Some(c) && p.moments().iter().any(|m| (m - from).abs() < 0.03);
+        self.samples.board.pads.iter().find(here).map(|p| p.pad)
     }
 
     // ---------- onderin ----------
@@ -695,17 +763,14 @@ impl App {
     fn samples_piece_panel(&mut self, ui: &mut egui::Ui, f: &Facts) {
         let grid = f.grid.as_ref();
         let split = f.info.is_some();
+        if self.samples.one.is_some() {
+            return self.samples_pick_panel(ui, f);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some((c, a, _)) = self.samples.one {
-                ui.label(theme::strong(format!("{} op {}", c.name(), fmt_time(a))).size(13.5));
-                ui.label(theme::small_label("Druk op een lege pad om hem daar te zetten."));
-                self.samples_free_pad(ui, "Op een vrije pad");
-                return;
-            }
             let Some((a, b)) = self.samples.piece else {
                 ui.label(theme::strong("Het hele liedje").size(13.5));
-                ui.label(theme::small_label("Sleep om een stuk te kiezen, of neem vanaf hier"));
+                ui.label(theme::small_label("Sleep om een stuk te kiezen, rechts slepen is schuiven. Of neem vanaf hier"));
                 self.samples_lengths(ui, f, self.samples.cursor);
                 return;
             };
@@ -731,9 +796,6 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        if self.samples.one.is_some() {
-            return;
-        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if !split {
@@ -785,9 +847,77 @@ impl App {
         });
     }
 
+    /// Een zelf aangewezen klank: wat is het, wat zit erin, en op welke pad.
+    fn samples_pick_panel(&mut self, ui: &mut egui::Ui, f: &Facts) {
+        let Some(mut o) = self.samples.one.clone() else { return };
+        let home = o.row.kind().and_then(|_| self.samples_home(o.row, o.from));
+        let mut listen = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if theme::icon_button_sized(ui, icon::PLAY, "Nog eens horen", 28.0, false).clicked() {
+                listen = true;
+            }
+            ui.label(theme::strong(format!("{} op {}", o.cat.name(), fmt_time(o.from))).size(13.5));
+            let often = if o.times.len() > 1 { format!(" · {}× in het liedje", o.times.len()) } else { String::new() };
+            ui.label(theme::small_label(format!("{:.0} ms{often}", (o.to - o.from) * 1000.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::icon_button_sized(ui, icon::CLOSE, "Toch niet (Esc)", 28.0, false).clicked() {
+                    self.samples.one = None;
+                }
+                ui.add(egui::Label::new(theme::small_label("Versleep de randen om te knippen. Druk op een lege pad om hem daar te zetten.")).truncate());
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let drums = o.row.part() == Part::Drums;
+            let wide_enough = ui.available_width() > 860.0;
+            if drums {
+                const KINDS: [Cat; 4] = [Cat::Kick, Cat::Snare, Cat::HiHat, Cat::Perc];
+                if wide_enough {
+                    ui.label(theme::small_label("Dit is"));
+                }
+                let cur = KINDS.iter().position(|c| *c == o.cat).unwrap_or(usize::MAX);
+                if let Some(i) = theme::segmented(ui, &KINDS.map(Cat::name), cur, &KINDS.map(Cat::help)) {
+                    o.cat = KINDS[i];
+                }
+            }
+            let own = if o.row == Cat::Beat { None } else { Some((Wide::Own, o.row.name(), "Alleen dit geluid, de rest is weg")) };
+            let all = [(Wide::Drums, "Alle drums", "Alle drums die hier klinken"), (Wide::All, "Alles", "Zoals het in het liedje klinkt")];
+            let wide: Vec<_> = own.into_iter().chain(all.into_iter().filter(|w| drums || w.0 == Wide::All)).collect();
+            if wide_enough {
+                ui.label(theme::small_label("Geluid"));
+            }
+            let cur = wide.iter().position(|w| w.0 == o.wide).unwrap_or(0);
+            let (names, tips): (Vec<&str>, Vec<&str>) = wide.iter().map(|w| (w.1, w.2)).unzip();
+            if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
+                o.wide = wide[i].0;
+                listen = true;
+            }
+            if self.samples.one.is_some() {
+                self.samples.one = Some(o);
+                self.samples_free_pad(ui, "Op een vrije pad");
+                if let Some(pad) = home
+                    && let Some(name) = self.samples.board.at(pad).map(|i| self.samples.board.pads[i].name.clone())
+                    && if wide_enough {
+                        theme::button(ui, icon::GRID, &format!("Naar {name}")).on_hover_text("Deze klank ligt al op een pad").clicked()
+                    } else {
+                        theme::icon_button_sized(ui, icon::GRID, &format!("Deze klank ligt al op {name}"), 28.0, false).clicked()
+                    }
+                {
+                    self.samples_select(Some(pad));
+                }
+            }
+        });
+        if listen {
+            self.samples_listen(f);
+        }
+    }
+
     fn samples_free_pad(&mut self, ui: &mut egui::Ui, text: &str) {
         if theme::button(ui, icon::ADD, text).on_hover_text("Op de eerste vrije pad, of druk zelf op een lege pad").clicked() {
-            match self.samples.board.free() {
+            let spot = self.samples.one.as_ref().map_or_else(|| self.samples.board.free(), |o| self.samples.board.free_for(o.cat));
+            match spot {
                 Some(p) => self.samples_place(p),
                 None => self.toast_info("Alle pads zijn bezet"),
             }
@@ -893,6 +1023,12 @@ impl App {
             self.samples_remove(p);
         }
     }
+}
+
+/// Hoeveel pixels er deze frame met de rechter- of middelste muisknop gesleept is.
+fn pan_by(ui: &egui::Ui, resp: &egui::Response) -> f32 {
+    let on = resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Middle);
+    if on { ui.input(|i| i.pointer.delta().x) } else { 0.0 }
 }
 
 /// Keuze met een gekleurde stip.

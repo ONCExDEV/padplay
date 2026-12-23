@@ -527,11 +527,13 @@ impl App {
         let ctx = self.ctx.clone();
         let song_key = key.clone();
         // Met de AI erbij worden de drums veel schoner; dat duurt ongeveer een minuut.
-        let ai = crate::download::Extra::Split.ready() && !crate::song::parts::exists(&key);
+        // Alleen even de klanken laten zien: dan niet ook nog opnieuw splitsen.
+        let old = crate::song::parts::dated(&key) && !self.editor.drums.peek;
+        let ai = crate::download::Extra::Split.ready() && (old || !crate::song::parts::exists(&key));
         let (path, title) = (s.track.path.clone(), s.track.title.clone());
         std::thread::spawn(move || {
             if ai {
-                let split = crate::analysis::demucs::split_file(&path, &Default::default()).and_then(|x| crate::song::parts::save(&song_key, &title, &x));
+                let split = crate::analysis::split::split_file(&path, &Default::default()).and_then(|x| crate::song::parts::save(&song_key, &title, &x));
                 if let Err(e) = split {
                     eprintln!("splitsen: {e:#}");
                 }

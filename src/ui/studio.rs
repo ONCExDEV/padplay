@@ -874,7 +874,7 @@ impl App {
     /// De klanken van alle drumpads uit het liedje halen, of weer de ingebouwde nemen.
     pub(super) fn kit_sounds(&mut self, from_song: bool) {
         let Some(s) = self.game.song.as_mut() else { return };
-        let voices = s.stems.as_ref().map(|x| crate::samples::lay::voices(&x.hits, &x.wave, s.analysis.duration));
+        let voices = s.stems.as_ref().map(|x| x.heard(s.analysis.duration).voices());
         let Some(kit) = s.map.kit.as_mut() else { return };
         if !from_song {
             crate::song::kit::built_in_sounds(kit);
@@ -989,7 +989,7 @@ impl App {
                         save = true;
                     }
                     if theme::pill(ui, "Uit het liedje", src == 1).on_hover_text("Een klap van deze soort uit het drumdeel van het liedje (klinkt minder schoon)").clicked() && src != 1 {
-                        match s.stems.as_ref().map(|x| crate::samples::lay::main_voice(&x.hits, &x.wave, kp.kind, dur)) {
+                        match s.stems.as_ref().map(|x| x.heard(dur).main_voice(kp.kind)) {
                             Some(Some(v)) => {
                                 kp.source = KitSource::Stem { start: v.start, end: v.end };
                                 save = true;

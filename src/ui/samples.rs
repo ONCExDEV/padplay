@@ -30,7 +30,62 @@ pub(super) enum Grab {
     To,
     PadFrom(Pad),
     PadTo(Pad),
+    OneFrom,
+    OneTo,
     Playhead,
+}
+
+/// Welk geluid er in een zelf gekozen klank zit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Wide {
+    /// Alleen het spoor van de rij.
+    Own,
+    Drums,
+    All,
+}
+
+/// Een klank die je zelf in het liedje aanwees, klaar om op een pad te zetten.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Pick {
+    /// De rij waar je hem koos.
+    pub row: Cat,
+    /// Wat het volgens jou is: bepaalt naam en kleur.
+    pub cat: Cat,
+    pub from: f64,
+    pub to: f64,
+    /// Elk moment waarop dezelfde klank klinkt.
+    pub times: Vec<f64>,
+    pub wide: Wide,
+}
+
+impl Pick {
+    pub(super) fn new(row: Cat, (from, to): (f64, f64), times: Vec<f64>) -> Self {
+        Self { row, cat: row, from, to, times, wide: Wide::Own }
+    }
+
+    fn parts(&self, apart: bool) -> Vec<Part> {
+        match self.wide {
+            Wide::Own => vec![self.row.own_part(apart)],
+            Wide::Drums => vec![Part::Drums],
+            Wide::All => Vec::new(),
+        }
+    }
+
+    fn pad(&self, f: &Facts, pad: Pad, name: String) -> SamplePad {
+        let short = self.cat.kind().is_some() || self.to - self.from < 0.6;
+        SamplePad {
+            pad,
+            name,
+            color: self.cat.color(),
+            source: Source::song(&f.key, &f.path, &self.parts(f.info.as_ref().is_some_and(|i| i.apart()))),
+            start: self.from,
+            end: self.to.min(self.from + samples::MAX_SECS),
+            mode: if short { PadMode::Once } else { PadMode::Hold },
+            cat: Some(self.cat),
+            times: self.times.clone(),
+            ..SamplePad::blank()
+        }
+    }
 }
 
 /// Een pad die klinkt.
@@ -67,7 +122,13 @@ pub struct SamplesState {
     /// Het gekozen stuk van het liedje (seconden); speelt steeds opnieuw.
     pub(super) piece: Option<(f64, f64)>,
     /// Eén aangeklikte klank, klaar om op een pad te zetten.
-    pub(super) one: Option<(Cat, f64, f64)>,
+    pub(super) one: Option<Pick>,
+    /// Klinkt zodra het geluid ervan klaarstaat.
+    hear: Option<SamplePad>,
+    /// Bord en liedje waarvan de pads al bij de laatste herkenning horen.
+    renewed: Option<(String, String)>,
+    /// De rij waar het slepen begon.
+    pub(super) row: Option<Cat>,
     pub(super) grab: Option<Grab>,
     /// Welke soorten je hoort en ziet.
     pub(super) focus: Cats,
@@ -116,6 +177,9 @@ impl Default for SamplesState {
             sel: None,
             piece: None,
             one: None,
+            hear: None,
+            renewed: None,
+            row: None,
             grab: None,
             focus: EVERYTHING,
             join: false,
@@ -319,6 +383,19 @@ impl App {
         }
         self.samples.ringing.retain(|_, r| r.looped || r.from.elapsed().as_secs_f64() < r.secs);
         self.samples_song_tick(rate);
+        self.samples_hear(rate, &ctx);
+        // Opnieuw gesplitst: de pads die PadPlay maakte krijgen de klanken van nu.
+        if let Some(f) = self.samples_facts()
+            && let Some(info) = f.info.as_ref().filter(|i| i.apart())
+        {
+            let now = (self.samples.board.id.clone(), f.key.clone());
+            if self.samples.renewed.as_ref() != Some(&now) {
+                self.samples.renewed = Some(now);
+                if lay::renew(&mut self.samples.board.pads, &f.key, info) {
+                    self.toast_good("Je drumpads hebben nu de losse klanken · Ctrl+Z is terug");
+                }
+            }
+        }
         // Net gesplitst: een leeg bord vult zichzelf.
         if let Some(f) = self.samples_facts()
             && f.info.is_some()
@@ -389,6 +466,17 @@ impl App {
         }
     }
 
+    /// Dit liedje heeft nieuwe sporen gekregen.
+    pub(super) fn samples_resplit(&mut self, key: &str) {
+        self.samples.sounds.clear();
+        self.samples.renewed = None;
+        if self.samples.board.song.as_ref().is_some_and(|s| s.0 == key) {
+            self.samples_play(false);
+            let s = &mut self.samples;
+            (s.song, s.song_busy, s.drums, s.score, s.patterns, s.one) = (None, None, None, None, None, None);
+        }
+    }
+
     // ---------- het liedje ----------
 
     fn samples_song_tick(&mut self, rate: u32) {
@@ -418,10 +506,16 @@ impl App {
         let ready = s.drums.as_ref().is_some_and(|d| d.0 == f.key && d.1 == rate && d.2 == gone);
         if let (true, false, None, Some(info), Some((_, _, bufs))) = (part_drums, ready, s.drums_busy, &f.info, &s.song) {
             s.drums_busy = Some(gone);
-            let (tx, ctx, info, buf, key) = (s.tx.clone(), self.ctx.clone(), info.clone(), bufs[0].clone(), f.key.clone());
+            let (tx, ctx, info, buf, f, cache) = (s.tx.clone(), self.ctx.clone(), info.clone(), bufs[0].clone(), f.clone(), self.deck.sources.clone());
             std::thread::spawn(move || {
                 let mine: Vec<DrumKind> = DrumKind::ALL.into_iter().filter(|k| gone[k.index()]).collect();
-                let _ = tx.send(Made::Drums(key, rate, gone, SongBuffer::new(stems::without_kinds(&buf, &info.hits, &mine, rate))));
+                // Elke soort die weg moet, gaat er met zijn eigen spoor precies uit.
+                let own: Option<Vec<SongBuffer>> = mine.iter().filter(|_| info.apart()).map(|k| cache.get(&Source::song(&f.key, &f.path, &[Part::KIT[k.index()]]), rate).ok()).collect();
+                let left = match own.filter(|o| !o.is_empty()) {
+                    Some(own) => (0..buf.len()).map(|i| buf[i] - own.iter().map(|o| o.get(i).copied().unwrap_or(0.0)).sum::<f32>()).collect(),
+                    None => stems::without_kinds(&buf, &info.hits, &mine, rate),
+                };
+                let _ = tx.send(Made::Drums(f.key.clone(), rate, gone, SongBuffer::new(left)));
                 ctx.request_repaint();
             });
         }
@@ -558,13 +652,19 @@ impl App {
 
     // ---------- pads ----------
 
-    /// Een stukje van één spoor even laten horen.
-    pub(super) fn samples_listen(&self, f: &Facts, part: Part, (from, to): (f64, f64)) {
-        let (Some(a), Some((_, rate, bufs))) = (&self.game.audio, &self.samples.song) else { return };
-        let Some(buf) = Part::ALL.iter().position(|p| *p == part).and_then(|i| bufs.get(i)).filter(|_| f.info.is_some()) else { return };
-        let at = |t: f64| ((t * f64::from(*rate)) as usize).min(buf.len() / 2);
-        let g = group(from_bottom(0, 0));
-        a.play_buffer(buf.clone(), PlayOpts { slot: SLOT_NONE, start: at(from), end: at(to), gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0 });
+    /// De aangewezen klank laten horen, precies zoals hij op een pad zou klinken.
+    pub(super) fn samples_listen(&mut self, f: &Facts) {
+        self.samples.hear = self.samples.one.as_ref().map(|o| o.pad(f, from_bottom(0, 0), String::new()));
+    }
+
+    fn samples_hear(&mut self, rate: u32, ctx: &egui::Context) {
+        let Some(p) = self.samples.hear.clone() else { return };
+        let Some(buf) = self.samples.sound(&p, rate, &self.deck.sources, ctx) else { return };
+        self.samples.hear = None;
+        if let Some(a) = &self.game.audio {
+            let (g, end) = (group(p.pad), buf.len() / 2);
+            a.play_buffer(buf, PlayOpts { slot: SLOT_NONE, start: 0, end, gain: 1.0, choke: Some(g), group: g, looped: false, main: false, bus: 0, join: 0 });
+        }
     }
 
     /// Een pad van de Launchpad of het scherm.
@@ -663,15 +763,18 @@ impl App {
         let Some(f) = self.samples_facts() else { return };
         let s = &self.samples;
         let split = f.info.is_some();
-        let (cat, from, to) = match (s.one, s.piece) {
-            (Some((c, a, b)), _) => (Some(c), a, b),
-            // Eén soort gekozen: alleen dat spoor; anders alles wat je nu hoort.
-            (_, Some((a, b))) => (Cat::ALL.into_iter().rev().find(|c| split && s.focus != EVERYTHING && c.within(s.focus)), a, b),
-            _ => return,
-        };
-        let cat = cat.map(|c| if s.one.is_none() && c.part() == Part::Drums { Cat::Beat } else { c });
+        let named = |name: &str| format!("{name} {}", s.board.pads.iter().filter(|p| p.name.starts_with(name)).count() + 1);
+        if let Some(o) = &s.one {
+            let p = o.pad(&f, pad, named(o.cat.short()));
+            self.samples.board.put(p);
+            (self.samples.one, self.samples.sel) = (None, Some(pad));
+            return;
+        }
+        let Some((from, to)) = s.piece else { return };
+        // Eén soort gekozen: alleen dat spoor; anders alles wat je nu hoort.
+        let cat = Cat::ALL.into_iter().rev().find(|c| split && s.focus != EVERYTHING && c.within(s.focus));
+        let cat = cat.map(|c| if c.part() == Part::Drums { Cat::Beat } else { c });
         let mut parts: Vec<Part> = match cat {
-            Some(c) if s.one.is_some() => vec![c.part()],
             Some(_) => Cat::ALL.into_iter().filter(|c| c.within(s.focus)).map(Cat::part).collect(),
             None => Vec::new(),
         };
@@ -686,11 +789,10 @@ impl App {
         } else {
             PadMode::Hold
         };
-        let name = cat.map_or("Stuk", Cat::name);
-        let n = s.board.pads.iter().filter(|p| p.name.starts_with(name)).count() + 1;
+        let name = named(cat.map_or("Stuk", Cat::name));
         self.samples.board.put(SamplePad {
             pad,
-            name: format!("{name} {n}"),
+            name,
             color: cat.map_or(Rgb::new(90, 130, 255), Cat::color),
             source: Source::song(&f.key, &f.path, &parts),
             start: from,
@@ -699,7 +801,6 @@ impl App {
             cat,
             ..SamplePad::blank()
         });
-        self.samples.one = None;
         self.samples.sel = Some(pad);
     }
 
@@ -1003,6 +1104,20 @@ mod tests {
         assert_eq!(glow(&p, 1.8, None), 0.0);
         assert!(glow(&p, 1.8, Some(0.5)) > glow(&p, 1.6, Some(0.5)), "steeds feller");
         assert!(glow(&p, 1.99, Some(0.5)) < 0.45, "nooit zo fel als de klap zelf");
+    }
+
+    #[test]
+    fn a_sound_you_point_at_comes_from_the_track_you_chose() {
+        let mut p = Pick::new(Cat::Snare, (1.0, 1.4), vec![1.0, 2.0]);
+        assert_eq!((p.parts(true), p.parts(false)), (vec![Part::Snare], vec![Part::Drums]));
+        // Er een andere naam aan geven verandert het geluid niet.
+        p.cat = Cat::Kick;
+        assert_eq!(p.parts(true), [Part::Snare]);
+        p.wide = Wide::Drums;
+        assert_eq!(p.parts(true), [Part::Drums]);
+        p.wide = Wide::All;
+        assert!(p.parts(true).is_empty(), "leeg = het hele liedje");
+        assert_eq!(Pick::new(Cat::Beat, (0.0, 1.0), vec![]).parts(true), [Part::Drums]);
     }
 
     #[test]

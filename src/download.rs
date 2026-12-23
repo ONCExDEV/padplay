@@ -22,34 +22,40 @@ pub enum Extra {
     Instruments,
 }
 
-/// Eén bestand van een onderdeel.
+/// Eén download van een onderdeel.
 struct Part {
     url: &'static str,
     sha256: &'static str,
     size: u64,
     /// Waar het terechtkomt (onder de gegevensmap).
     dir: &'static str,
-    file: &'static str,
-    /// Het bestand zit in een ZIP: dit deel eruit halen, de rest weggooien.
-    inside: Option<&'static str>,
+    /// De bestanden die eruit komen: (naam, plek in de ZIP). Zonder plek is de download zelf het bestand.
+    files: &'static [(&'static str, Option<&'static str>)],
 }
 
-const SPLIT: [Part; 2] = [
+const AI_DIR: &str = "onderdelen/splitsen";
+
+const SPLIT: [Part; 3] = [
     Part {
-        url: "https://files.pythonhosted.org/packages/6f/ee/a776ccc71ba54de3739c20c7c815d9695c55db1d08e2b3c621452676c23f/onnxruntime-1.32.0-cp313-cp313-win_amd64.whl",
-        sha256: "c7f9aa98036ba2a47aa041a4a8c6d0a1f7bfe1bde44c131dcd15ce334f2f148d",
-        size: 16_697_937,
-        dir: "onderdelen",
-        file: "onnxruntime.dll",
-        inside: Some("onnxruntime/capi/onnxruntime.dll"),
+        url: "https://files.pythonhosted.org/packages/60/53/2bd2696fac19cf8ca55496a0bcfe431f3aff9579eabbb0e231dc238acf6f/onnxruntime_directml-1.24.4-cp313-cp313-win_amd64.whl",
+        sha256: "2f1031cb2281e5b27cca9efe0b9399317c7286e4d226f7a79d4ab79bbd94d19e",
+        size: 25_112_253,
+        dir: AI_DIR,
+        files: &[("onnxruntime.dll", Some("onnxruntime/capi/onnxruntime.dll")), ("DirectML.dll", Some("onnxruntime/capi/DirectML.dll"))],
     },
     Part {
-        url: "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/d54ed9eb60e258ea82131c6ee14578628816456a/htdemucs_fp16weights.onnx",
-        sha256: "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a",
-        size: 165_612_636,
-        dir: "onderdelen",
-        file: "splitsen.onnx",
-        inside: None,
+        url: "https://github.com/ONCExDEV/padplay/releases/download/ai-1/liedje.onnx",
+        sha256: "bfe020c762f69f3c1a957e52233373124bea9d5817e83f6d9392733e937ab30e",
+        size: 108_473_505,
+        dir: AI_DIR,
+        files: &[("liedje.onnx", None)],
+    },
+    Part {
+        url: "https://github.com/ONCExDEV/padplay/releases/download/ai-1/drums.onnx",
+        sha256: "893b5768b678ddf8fc0736769ee487ffa03cfa2b3b52f0b6aa6ecb6c19944250",
+        size: 167_906_573,
+        dir: AI_DIR,
+        files: &[("drums.onnx", None)],
     },
 ];
 
@@ -58,17 +64,35 @@ const INSTRUMENTS: [Part; 1] = [Part {
     sha256: "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
     size: 32_319_396,
     dir: "soundfonts",
-    file: "GeneralUser-GS.sf2",
-    inside: None,
+    files: &[("GeneralUser-GS.sf2", None)],
 }];
 
+/// Bestanden van de AI van voor versie 0.11. Niets gebruikt ze nog.
+const OLD: [&str; 2] = ["onderdelen/onnxruntime.dll", "onderdelen/splitsen.onnx"];
+
+/// De vorige AI opruimen (180 MB).
+pub fn remove_old() {
+    remove_old_at(&util::data_dir());
+}
+
+fn remove_old_at(root: &Path) {
+    for f in OLD {
+        let _ = std::fs::remove_file(root.join(f));
+    }
+}
+
 impl Part {
-    fn path(&self) -> PathBuf {
-        util::data_dir().join(self.dir).join(self.file)
+    fn paths(&self) -> impl Iterator<Item = PathBuf> {
+        let dir = util::data_dir().join(self.dir);
+        self.files.iter().map(move |f| dir.join(f.0))
     }
 
     fn partial(&self) -> PathBuf {
-        util::data_dir().join(self.dir).join(format!("{}.part", self.file))
+        util::data_dir().join(self.dir).join(format!("{}.part", self.files[0].0))
+    }
+
+    fn ready(&self) -> bool {
+        self.paths().all(|p| p.is_file())
     }
 }
 
@@ -84,7 +108,7 @@ impl Extra {
 
     pub fn what(self) -> &'static str {
         match self {
-            Extra::Split => "Haalt een liedje uit elkaar in drums, bas, zang en de rest. Werkt daarna zonder internet, op je eigen computer.",
+            Extra::Split => "Haalt een liedje uit elkaar in kick, snare, hi-hat, toms, bas, zang en de rest. Werkt daarna zonder internet, op je eigen computer.",
             Extra::Instruments => "Piano, strijkers, gitaar, blazers en echte drumstellen voor de Looper.",
         }
     }
@@ -92,7 +116,7 @@ impl Extra {
     /// Waar het vandaan komt en onder welke licentie.
     pub fn origin(self) -> &'static str {
         match self {
-            Extra::Split => "Demucs (MIT) met ONNX Runtime (MIT)",
+            Extra::Split => "SCNet en DrumSep (MIT) met ONNX Runtime (MIT) en DirectML (Microsoft)",
             Extra::Instruments => "GeneralUser GS (vrij te gebruiken)",
         }
     }
@@ -111,20 +135,18 @@ impl Extra {
 
     /// Staat alles klaar?
     pub fn ready(self) -> bool {
-        self.parts().iter().all(|p| p.path().is_file())
+        self.parts().iter().all(Part::ready)
     }
 
     /// Pad van het zoveelste bestand.
     pub fn file(self, i: usize) -> PathBuf {
-        self.parts()[i].path()
+        self.parts().iter().flat_map(Part::paths).nth(i).unwrap_or_default()
     }
 
     /// Weghalen om ruimte te maken.
     pub fn remove(self) -> std::io::Result<()> {
-        for p in self.parts() {
-            if p.path().exists() {
-                std::fs::remove_file(p.path())?;
-            }
+        for p in self.parts().iter().flat_map(Part::paths).filter(|p| p.exists()) {
+            std::fs::remove_file(p)?;
         }
         Ok(())
     }
@@ -175,11 +197,8 @@ impl Job {
 fn fetch(extra: Extra, done: &AtomicU64, cancel: &AtomicBool, wake: &dyn Fn()) -> anyhow::Result<()> {
     let mut before = 0u64;
     for p in extra.parts() {
-        let dest = p.path();
-        if !dest.is_file() {
-            if let Some(dir) = dest.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
+        if !p.ready() {
+            std::fs::create_dir_all(util::data_dir().join(p.dir))?;
             let part = p.partial();
             let r = fetch_part(p, &part, before, done, cancel, wake);
             let _ = std::fs::remove_file(&part);
@@ -219,19 +238,19 @@ fn fetch_part(p: &Part, part: &Path, before: u64, done: &AtomicU64, cancel: &Ato
     if sha256_file(part)? != p.sha256 {
         bail!("het bestand klopt niet met het controlegetal en is weggegooid");
     }
-    let dest = p.path();
-    match p.inside {
-        None => std::fs::rename(part, &dest)?,
-        Some(name) => {
-            // Eerst helemaal uitpakken, dan pas op zijn plek: nooit een half bestand.
-            let tmp = dest.with_extension("new");
-            let mut zip = zip::ZipArchive::new(std::fs::File::open(part)?).context("onleesbaar archief")?;
-            let mut from = zip.by_name(name).context("archief mist een onderdeel")?;
-            let mut to = std::fs::File::create(&tmp)?;
-            std::io::copy(&mut from, &mut to)?;
-            drop(to);
-            std::fs::rename(&tmp, &dest)?;
-        }
+    for (dest, (_, inside)) in p.paths().zip(p.files) {
+        let Some(name) = inside else {
+            std::fs::rename(part, &dest)?;
+            continue;
+        };
+        // Eerst helemaal uitpakken, dan pas op zijn plek: nooit een half bestand.
+        let tmp = dest.with_extension("new");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(part)?).context("onleesbaar archief")?;
+        let mut from = zip.by_name(name).context("archief mist een onderdeel")?;
+        let mut to = std::fs::File::create(&tmp)?;
+        std::io::copy(&mut from, &mut to)?;
+        drop(to);
+        std::fs::rename(&tmp, &dest)?;
     }
     Ok(())
 }
@@ -264,12 +283,26 @@ mod tests {
         for e in Extra::ALL {
             for p in e.parts() {
                 assert!(p.url.starts_with("https://"), "{}", p.url);
-                assert_eq!(p.sha256.len(), 64, "{}", p.file);
+                assert_eq!(p.sha256.len(), 64, "{}", p.url);
+                assert!(p.files.len() == 1 || p.files.iter().all(|f| f.1.is_some()), "meer bestanden kan alleen uit een ZIP");
                 assert!(p.size > 1_000_000);
             }
         }
         assert_eq!(fmt_size(182_310_573), "182 MB");
         assert_eq!(fmt_size(1_340_000_000), "1,3 GB");
+    }
+
+    #[test]
+    fn the_previous_ai_goes_and_the_rest_stays() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(AI_DIR)).unwrap();
+        for f in OLD.into_iter().chain(["onderdelen/splitsen/liedje.onnx", "onderdelen/anders.txt"]) {
+            std::fs::write(d.path().join(f), b"x").unwrap();
+        }
+        remove_old_at(d.path());
+        remove_old_at(d.path());
+        assert!(OLD.iter().all(|f| !d.path().join(f).exists()));
+        assert!(d.path().join("onderdelen/splitsen/liedje.onnx").exists() && d.path().join("onderdelen/anders.txt").exists());
     }
 
     /// Haalt echt op: `PADPLAY_DATA_DIR=… cargo test --release -- --ignored fetch_split`.

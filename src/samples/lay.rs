@@ -57,7 +57,7 @@ impl Cat {
     }
 
     /// Korte naam, voor op een pad.
-    fn short(self) -> &'static str {
+    pub fn short(self) -> &'static str {
         match self {
             Cat::HiHat => "Hat",
             Cat::Perc => "Perc",
@@ -86,6 +86,11 @@ impl Cat {
             Cat::Vocals => Part::Vocals,
             _ => Part::Drums,
         }
+    }
+
+    /// Het spoor waar één klap van deze soort uit komt: zijn eigen, als de drums uit elkaar gehaald zijn.
+    pub fn own_part(self, apart: bool) -> Part {
+        self.kind().filter(|_| apart).map_or(self.part(), |k| Part::KIT[k.index()])
     }
 
     pub fn kind(self) -> Option<DrumKind> {
@@ -120,6 +125,10 @@ impl Cat {
             [Part::Bass] => Some(Cat::Bass),
             [Part::Vocals] => Some(Cat::Vocals),
             [Part::Rest] => Some(Cat::Melody),
+            [Part::Kick] => Some(Cat::Kick),
+            [Part::Snare] => Some(Cat::Snare),
+            [Part::Hats] => Some(Cat::HiHat),
+            [Part::Toms] => Some(Cat::Perc),
             _ => None,
         }
     }
@@ -254,7 +263,7 @@ pub fn lay(s: &Song, w: &Wish) -> Vec<SamplePad> {
                 pad: from_bottom(x as u8, y as u8),
                 name: f.name.unwrap_or_else(|| if w.cut == Cut::Order && c == Cat::Beat { (i + 1).to_string() } else { format!("{} {}", c.short(), i + 1) }),
                 color: c.color(),
-                source: Source::song(s.key, s.path, &[c.part()]),
+                source: Source::song(s.key, s.path, &[c.own_part(s.info.apart())]),
                 start: f.start,
                 end: f.end.min(f.start + MAX_SECS),
                 gain: 1.0,
@@ -294,22 +303,19 @@ fn blocks(wants: &[usize], area: Area) -> Vec<Vec<(usize, usize)>> {
     out
 }
 
-fn wave(info: &Info, p: Part) -> &[f32] {
-    info.waves.get(p as usize).map_or(&[][..], |v| &v[..])
-}
-
 fn sounds(s: &Song, grid: Option<&Grid>, c: Cat, (from, to): (f64, f64), piece: bool, n: usize) -> Vec<Found> {
     if let Some(kind) = c.kind() {
         let hits: Vec<DrumHit> = s.info.hits.iter().filter(|h| h.time >= from - 0.02 && h.time < to - 0.02).copied().collect();
         // Meer dan vier kicks naast elkaar hoor je niet uit elkaar; percussie is juist van alles wat.
         let most = if kind == DrumKind::Perc { 8 } else { 4 };
-        return variants(&hits, wave(s.info, Part::Drums), kind, n.min(most))
+        let heard = Heard::of(s.info);
+        return variants(&Heard { hits: &hits, ..heard }, kind, n.min(most))
             .into_iter()
-            .map(|(h, times, _)| (hit_range(&s.info.hits, &h, s.info.duration), times))
+            .map(|(h, times, _)| (heard.range(&h), times))
             .map(|((start, end), times)| Found { start, end, times, name: None, silent: false })
             .collect();
     }
-    let w = wave(s.info, c.part());
+    let w = s.info.wave(c.part());
     if c == Cat::Vocals {
         let cut = |t: f64| ((t * WAVE_RATE) as usize).min(w.len());
         let mut v: Vec<Found> = phrases(&w[cut(from)..cut(to)], n).into_iter().map(|(a, b)| Found::once(from + a, (from + b).min(to))).collect();
@@ -361,9 +367,89 @@ fn loud(b: &BarBeat) -> f32 {
     b.hits.iter().flatten().sum::<f32>() / 16.0
 }
 
+/// De drums van een liedje: elke klap en hoe hij klinkt.
+#[derive(Clone, Copy)]
+pub struct Heard<'a> {
+    pub hits: &'a [DrumHit],
+    /// Golfvorm per soort: van zijn eigen spoor, of anders van alle drums samen.
+    pub waves: [&'a [f32]; 4],
+    /// Heeft elke soort zijn eigen spoor?
+    pub apart: bool,
+    pub duration: f64,
+}
+
+impl<'a> Heard<'a> {
+    pub fn of(info: &'a Info) -> Self {
+        let apart = info.apart();
+        Self { hits: &info.hits, waves: std::array::from_fn(|k| info.wave(if apart { Part::KIT[k] } else { Part::Drums })), apart, duration: info.duration }
+    }
+
+    /// Alleen één drumspoor, met alles door elkaar.
+    pub fn mixed(hits: &'a [DrumHit], wave: &'a [f32], duration: f64) -> Self {
+        Self { hits, waves: [wave; 4], apart: false, duration }
+    }
+
+    /// Van net voor de klap tot hij uitgeklonken is. Op een eigen spoor zitten andere drums niet in de weg,
+    /// dus kapt alleen een volgende klap van dezelfde soort hem af.
+    pub fn range(&self, h: &DrumHit) -> (f64, f64) {
+        if !self.apart {
+            return hit_range(self.hits, h, self.duration);
+        }
+        let start = (h.time - LEAD).max(0.0);
+        let next = self.hits[self.hits.partition_point(|o| o.time <= h.time + 0.02)..].iter().find(|o| o.kind == h.kind).map_or(self.duration, |o| o.time - 0.012);
+        let w = self.waves[h.kind.index()];
+        let at = (h.time * WAVE_RATE) as usize;
+        let top = peak(w, h.time, h.time + 0.08);
+        let quiet = (at + 4..at + (RING * WAVE_RATE) as usize).find(|i| w.get(*i).copied().unwrap_or(0.0) < top * 0.06);
+        let end = quiet.map_or(h.time + RING, |i| (i + 1) as f64 / WAVE_RATE);
+        (start, end.min(next).min(self.duration).max(start + 0.05))
+    }
+
+    /// Alle drumklanken van het liedje, met dezelfde namen als op een bord in Samples.
+    pub fn voices(&self) -> Vec<Voice> {
+        let most = |kind| if kind == DrumKind::Perc { 8 } else { 4 };
+        DrumKind::ALL.into_iter().flat_map(|kind| self.voices_of(kind, most(kind))).collect()
+    }
+
+    /// De gewoonste klap van deze soort, voor één pad die ze allemaal speelt.
+    pub fn main_voice(&self, kind: DrumKind) -> Option<Voice> {
+        let v = self.voices_of(kind, 1).into_iter().next()?;
+        Some(Voice { name: kind.name().into(), ..v })
+    }
+
+    fn voices_of(&self, kind: DrumKind, n: usize) -> Vec<Voice> {
+        let cat = Cat::ALL.into_iter().find(|c| c.kind() == Some(kind)).unwrap_or(Cat::Perc);
+        variants(self, kind, n)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (h, times, tone))| {
+                let (start, end) = self.range(&h);
+                // Lichter per klank, zodat je twee kicks op de Launchpad uit elkaar houdt.
+                let color = cat.color().lerp(Rgb::WHITE, i as f32 * 0.14);
+                Voice { kind, name: format!("{} {}", cat.short(), i + 1), color, start, end, tone, count: times.len() }
+            })
+            .collect()
+    }
+
+    /// Elk moment waarop dezelfde klank klinkt als bij `h`.
+    pub fn alike(&self, h: &DrumHit) -> Vec<f64> {
+        let most = if h.kind == DrumKind::Perc { 8 } else { 4 };
+        let found = variants(self, h.kind, most).into_iter().map(|v| v.1).find(|t| t.contains(&h.time));
+        found.unwrap_or_else(|| vec![h.time])
+    }
+}
+
+/// Zoveel voor het begin van de klap begint de klank (s): genoeg om de tik niet af te snijden, te weinig om
+/// te merken als je drukt.
+pub const LEAD: f64 = 0.003;
+
+/// Zo lang mag een drumklap hooguit naklinken (s).
+const RING: f64 = 1.2;
+
 /// De verschillende klanken van één soort drum, van donker naar helder, met alle momenten waarop ze
 /// klinken en hoe helder ze zijn (log Hz). Klinken alle klappen hetzelfde, dan is het er één.
-fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumHit, Vec<f64>, f32)> {
+fn variants(d: &Heard, kind: DrumKind, n: usize) -> Vec<(DrumHit, Vec<f64>, f32)> {
+    let hits = d.hits;
     let mine: Vec<(f32, DrumHit)> = hits.iter().filter(|h| h.kind == kind).map(|h| (h.centroid.max(1.0).ln(), *h)).collect();
     // Nauwelijks hoorbare tikjes zijn meestal restjes van iets anders.
     let mine = if mine.iter().any(|x| x.1.strength > 0.1) { mine.into_iter().filter(|x| x.1.strength > 0.1).collect() } else { mine };
@@ -372,7 +458,7 @@ fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumH
     }
     // Een klap met andere drums erdoorheen klinkt helderder dan hij is: die tellen alleen mee voor hoeveel
     // klanken er zijn als er niets anders is.
-    let alone = |h: &DrumHit| !hits.iter().skip(hits.partition_point(|o| o.time < h.time - 0.03)).take_while(|o| o.time < h.time + 0.03).any(|o| o.kind != kind);
+    let alone = |h: &DrumHit| d.apart || !hits.iter().skip(hits.partition_point(|o| o.time < h.time - 0.03)).take_while(|o| o.time < h.time + 0.03).any(|o| o.kind != kind);
     let clean: Vec<f32> = mine.iter().filter(|x| alone(&x.1)).map(|x| x.0).collect();
     let mut tone: Vec<f32> = if clean.len() >= 4 { clean } else { mine.iter().map(|x| x.0).collect() };
     tone.sort_by(f32::total_cmp);
@@ -392,7 +478,7 @@ fn variants(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize) -> Vec<(DrumH
     (0..k)
         .filter_map(|i| {
             let group: Vec<DrumHit> = mine.iter().filter(|x| nearest(&mid, x.0) == i).map(|x| x.1).collect();
-            Some((typical(hits, w, &group)?, group.iter().map(|h| h.time).collect(), mid[i]))
+            Some((typical(d, &group)?, group.iter().map(|h| h.time).collect(), mid[i]))
         })
         .collect()
 }
@@ -412,41 +498,18 @@ pub struct Voice {
     pub count: usize,
 }
 
-/// Alle drumklanken van het liedje, met dezelfde namen als op een bord in Samples.
-pub fn voices(hits: &[DrumHit], w: &[f32], duration: f64) -> Vec<Voice> {
-    let one = |kind| if kind == DrumKind::Perc { 8 } else { 4 };
-    DrumKind::ALL.into_iter().flat_map(|kind| voices_of(hits, w, kind, one(kind), duration)).collect()
-}
-
-/// De gewoonste klap van deze soort, voor één pad die ze allemaal speelt.
-pub fn main_voice(hits: &[DrumHit], w: &[f32], kind: DrumKind, duration: f64) -> Option<Voice> {
-    let v = voices_of(hits, w, kind, 1, duration).into_iter().next()?;
-    Some(Voice { name: kind.name().into(), ..v })
-}
-
-fn voices_of(hits: &[DrumHit], w: &[f32], kind: DrumKind, n: usize, duration: f64) -> Vec<Voice> {
-    let cat = Cat::ALL.into_iter().find(|c| c.kind() == Some(kind)).unwrap_or(Cat::Perc);
-    variants(hits, w, kind, n)
-        .into_iter()
-        .enumerate()
-        .map(|(i, (h, times, tone))| {
-            let (start, end) = hit_range(hits, &h, duration);
-            // Lichter per klank, zodat je twee kicks op de Launchpad uit elkaar houdt.
-            let color = cat.color().lerp(Rgb::WHITE, i as f32 * 0.14);
-            Voice { kind, name: format!("{} {}", cat.short(), i + 1), color, start, end, tone, count: times.len() }
-        })
-        .collect()
-}
-
 /// De klap die het meest lijkt op alle andere in zijn groep: zo klinkt de pad als het liedje op de
 /// momenten waarop hij oplicht. Juist niet de schoonste: een kick die altijd samen met een snare klinkt,
 /// klinkt zonder die snare als een andere kick.
-fn typical(hits: &[DrumHit], w: &[f32], group: &[DrumHit]) -> Option<DrumHit> {
+fn typical(d: &Heard, group: &[DrumHit]) -> Option<DrumHit> {
+    let (hits, w) = (d.hits, d.waves[group.first()?.kind.index()]);
     struct Look {
         tone: f32,
         strength: f32,
         /// Verloop van het volume na de klap.
         shape: [f32; 8],
+        /// Hoe hij daarna uitklinkt, tot de volgende; alleen te horen op een eigen spoor.
+        tail: [Option<f32>; 6],
         /// Welke soorten drums er tegelijk klinken.
         with: [bool; 4],
         /// Welk deel van de klap er past voor de volgende komt.
@@ -456,9 +519,18 @@ fn typical(hits: &[DrumHit], w: &[f32], group: &[DrumHit]) -> Option<DrumHit> {
         let from = (h.time.max(0.0) * WAVE_RATE) as usize;
         let near = || hits.iter().skip(hits.partition_point(|o| o.time < h.time - 0.03));
         let mut with = [false; 4];
-        near().take_while(|o| o.time < h.time + 0.03).for_each(|o| with[o.kind.index()] = true);
-        let next = near().map(|o| o.time - h.time).find(|d| *d > 0.06).unwrap_or(1.0);
-        Look { tone: h.centroid.max(1.0).ln(), strength: h.strength, shape: std::array::from_fn(|i| w.get(from + i).copied().unwrap_or(0.0)), with, room: (next / h.kind.length()).min(1.0) as f32 }
+        near().take_while(|o| !d.apart && o.time < h.time + 0.03).for_each(|o| with[o.kind.index()] = true);
+        let next = near().filter(|o| !d.apart || o.kind == h.kind).map(|o| o.time - h.time).find(|d| *d > 0.06).unwrap_or(1.0);
+        // Het laatste stukje voor de volgende klap telt niet mee: daar begint die al.
+        let tail = |i: usize| (d.apart && next > (8 + 3 * i + 4) as f64 / WAVE_RATE).then(|| w[(from + 8 + 3 * i).min(w.len())..(from + 11 + 3 * i).min(w.len())].iter().sum::<f32>() / 3.0);
+        Look {
+            tail: std::array::from_fn(tail),
+            tone: h.centroid.max(1.0).ln(),
+            strength: h.strength,
+            shape: std::array::from_fn(|i| w.get(from + i).copied().unwrap_or(0.0)),
+            with,
+            room: (next / h.kind.length()).min(1.0) as f32,
+        }
     };
     let looks: Vec<Look> = group.iter().map(look).collect();
     let mean = looks.iter().flat_map(|l| l.shape).sum::<f32>() / (looks.len() * 8).max(1) as f32;
@@ -467,7 +539,10 @@ fn typical(hits: &[DrumHit], w: &[f32], group: &[DrumHit]) -> Option<DrumHit> {
     let apart = |a: &Look, b: &Look| {
         let shape = a.shape.iter().zip(&b.shape).map(|(x, y)| (x - y).abs()).sum::<f32>() / 8.0 / mean.max(0.02);
         let with = a.with.iter().zip(&b.with).filter(|(x, y)| x != y).count() as f32;
-        (a.tone - b.tone).abs() * 2.0 + (a.strength - b.strength).abs() * 0.5 + shape + with * 0.5
+        // Is `a` hier al afgekapt door de volgende klap, dan is het op de pad stil.
+        let tail: Vec<f32> = a.tail.iter().zip(&b.tail).filter_map(|(x, y)| Some((x.unwrap_or(0.0) - y.as_ref()?).abs())).collect();
+        let tail = tail.iter().sum::<f32>() / tail.len().max(1) as f32 / mean.max(0.02);
+        (a.tone - b.tone).abs() * 2.0 + (a.strength - b.strength).abs() * 0.5 + shape + tail * 2.0 + with * 0.5
     };
     // Een klap die meteen wordt afgekapt door de volgende klinkt te kort op een pad.
     let cost = |l: &Look| some.iter().map(|o| apart(l, o)).sum::<f32>() / some.len() as f32 + (0.8 - l.room).max(0.0);
@@ -483,15 +558,71 @@ pub(super) fn retune(p: &mut SamplePad, info: &Info) {
     let Some(old) = best_hits(&info.hits, kind, usize::MAX).into_iter().find(|h| group.contains(h)) else { return };
     let same = |(a, b): (f64, f64)| (a - p.start).abs() < 1e-6 && (b - p.end).abs() < 1e-6;
     if same(hit_range(&info.hits, &old, info.duration))
-        && let Some(h) = typical(&info.hits, wave(info, Part::Drums), &group)
+        && let Some(h) = typical(&Heard::of(info), &group)
     {
         (p.start, p.end) = hit_range(&info.hits, &h, info.duration);
     }
 }
 
+/// Het liedje is opnieuw gesplitst: pads die nog precies zo staan als PadPlay ze maakte, krijgen de klank
+/// die er nu gevonden is, van zijn eigen spoor. Zijn er minder verschillende klanken dan toen, dan gaan de
+/// dubbele weg. Wat iemand zelf koos of bijknipte blijft. `true` = er veranderde iets.
+pub fn renew(pads: &mut Vec<SamplePad>, key: &str, info: &Info) -> bool {
+    if !info.apart() || info.before.is_empty() {
+        return false;
+    }
+    let heard = Heard::of(info);
+    let as_made = |p: &SamplePad| {
+        let from_drums = matches!(&p.source, Source::Song { key: k, parts, .. } if k == key && parts[..] == [Part::Drums]);
+        let kind = Cat::of(p).and_then(Cat::kind).filter(|_| from_drums)?;
+        let near = &info.before[info.before.partition_point(|h| h.time < p.start - 0.05)..];
+        let same = |h: &DrumHit| {
+            let (a, b) = hit_range(&info.before, h, info.duration);
+            h.kind == kind && (a - p.start).abs() < 1e-6 && (b - p.end).abs() < 1e-6
+        };
+        near.iter().take_while(|h| h.time < p.start + 0.05).any(same).then_some(kind)
+    };
+    let (mut changed, mut gone) = (false, Vec::new());
+    for kind in DrumKind::ALL {
+        let mine: Vec<usize> = (0..pads.len()).filter(|i| as_made(&pads[*i]) == Some(kind)).collect();
+        // Pads voor de hele soort, en pads met één zelf aangeklikte klap.
+        let (all, one): (Vec<usize>, Vec<usize>) = mine.into_iter().partition(|i| pads[*i].times.len() > 1);
+        let found = variants(&heard, kind, all.len().max(1));
+        for (n, i) in all.iter().enumerate().filter(|_| !found.is_empty()) {
+            let Some((h, times, _)) = found.get(n) else {
+                gone.push(*i);
+                continue;
+            };
+            (pads[*i].start, pads[*i].end) = heard.range(h);
+            pads[*i].times.clone_from(times);
+        }
+        let all = all.into_iter().filter(|_| !found.is_empty());
+        for i in one {
+            let Some(h) = info.hits.iter().filter(|h| h.kind == kind && (h.time - pads[i].start).abs() < 0.05).min_by(|a, b| (a.time - pads[i].start).abs().total_cmp(&(b.time - pads[i].start).abs()))
+            else {
+                continue;
+            };
+            (pads[i].start, pads[i].end) = heard.range(h);
+            pads[i].times = vec![h.time];
+            pads[i].source.set_parts(&[Part::KIT[kind.index()]]);
+            changed = true;
+        }
+        for i in all {
+            pads[i].source.set_parts(&[Part::KIT[kind.index()]]);
+            changed = true;
+        }
+    }
+    let mut i = 0;
+    pads.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
+    });
+    changed
+}
+
 /// Het stuk in gelijke blokjes op de tel, zo klein als er pads zijn.
 fn in_order(s: &Song, grid: Option<&Grid>, c: Cat, (from, to): (f64, f64), n: usize) -> Vec<Found> {
-    let w = wave(s.info, c.part());
+    let w = s.info.wave(c.part());
     let made: Vec<(f64, f64)> = match grid {
         Some(g) => {
             let (a, b) = (g.beat(from), g.beat(to));
@@ -568,11 +699,11 @@ mod tests {
     #[test]
     fn a_drum_pad_sounds_like_most_of_its_moments() {
         let info = kicks_with_snare();
-        let kick = &variants(&info.hits, &info.waves[0], DrumKind::Kick, 4)[0];
+        let kick = &variants(&Heard::of(&info), DrumKind::Kick, 4)[0];
         assert_eq!(kick.1.len(), 20);
         assert_ne!(kick.0.time, 8.0, "niet de ene losse, harde kick");
         assert!(kick.0.time > 5.5, "en niet een die wordt afgekapt: {}", kick.0.time);
-        assert!(variants(&[], &[], DrumKind::Kick, 4).is_empty());
+        assert!(variants(&Heard::mixed(&[], &[], 1.0), DrumKind::Kick, 4).is_empty());
     }
 
     #[test]
@@ -592,6 +723,61 @@ mod tests {
             retune(&mut p, &info);
             assert_eq!(p, keep, "zelf gekozen blijft");
         }
+    }
+
+    /// Elke soort op zijn eigen spoor: 0,3 s klank per klap.
+    fn apart(mut info: Info) -> Info {
+        info.before = info.hits.clone();
+        for kind in DrumKind::ALL {
+            let mut w = vec![0.0f32; (info.duration * WAVE_RATE) as usize];
+            for h in info.hits.iter().filter(|h| h.kind == kind) {
+                let at = (h.time * WAVE_RATE) as usize;
+                (0..15).for_each(|i| w[at + i] = 0.8 * (1.0 - i as f32 / 15.0));
+            }
+            info.waves.push(w);
+        }
+        info
+    }
+
+    #[test]
+    fn on_its_own_track_a_hit_rings_out() {
+        let info = apart(kicks_with_snare());
+        let first = info.hits.iter().find(|h| h.kind == DrumKind::Kick).unwrap();
+        // De hi-hat vlak erna kapt hem niet meer af.
+        assert!(hit_range(&info.hits, first, info.duration).1 < 1.1);
+        let (a, b) = Heard::of(&info).range(first);
+        assert!(a < 1.0 && (b - 1.3).abs() < 0.05, "{a} {b}");
+        assert_eq!(Heard::of(&info).alike(first).len(), 20);
+        // Komt dezelfde soort eerder terug, dan stopt hij daar.
+        let mut quick = info.clone();
+        quick.hits.insert(2, DrumHit { time: 1.15, ..*first });
+        assert!(Heard::of(&quick).range(first).1 < 1.15);
+    }
+
+    #[test]
+    fn after_splitting_again_pads_follow_unless_you_changed_them() {
+        let old = kicks_with_snare();
+        let song = |info: &Info, analysis: &Analysis| lay(&Song { key: "k", path: Path::new("a.mp3"), info, analysis }, &Wish { cats: DRUMS, ..Default::default() });
+        let a = Analysis { duration: 22.0, ..Default::default() };
+        let mut pads = song(&old, &a);
+        assert!(!renew(&mut pads.clone(), "k", &old), "nog niet opnieuw gesplitst");
+        let kick = pads.iter().position(|p| p.cat == Some(Cat::Kick)).unwrap();
+        // Een tweede kick die er nu niet meer is, en een snare die zelf bijgeknipt is.
+        let twin = SamplePad { pad: from_bottom(5, 5), ..pads[kick].clone() };
+        pads.push(twin);
+        let snare = pads.iter().position(|p| p.cat == Some(Cat::Snare)).unwrap();
+        pads[snare].end -= 0.03;
+        pads[kick].gain = 0.5;
+        let (mut new, mine) = (pads.clone(), pads[snare].clone());
+        let info = apart(old);
+        assert!(!renew(&mut new, "ander", &info));
+        assert!(renew(&mut new, "k", &info));
+        assert_eq!(new.len(), pads.len() - 1, "dubbele weg");
+        assert!(new.contains(&mine), "zelf geknipt blijft");
+        let k = new.iter().find(|p| p.cat == Some(Cat::Kick)).unwrap();
+        assert!(matches!(&k.source, Source::Song { parts, .. } if parts[..] == [Part::Kick]));
+        assert!(k.gain == 0.5 && k.pad == pads[kick].pad && k.times.len() == 20 && k.end - k.start > 0.25);
+        assert!(!renew(&mut new, "k", &info), "één keer is genoeg");
     }
 
     #[test]

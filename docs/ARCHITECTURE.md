@@ -9,7 +9,7 @@ onderdelen die je zelf kiest te downloaden (`download.rs`), beide via de `curl` 
 | Map | Wat |
 |---|---|
 | `audio/` | Decoderen (symphonia), resampling, de mixer met lage vertraging (`engine.rs`, cpal), ingebouwde drums, effecten, Ableton-Limiter en EQ Eight voor projecten (`mastering.rs`), de sporenspeler van de Looper (`rack.rs`), instrumenten (`instruments.rs`), live effecten (`perform.rs`) en opnemen via microfoon of line-in (`input.rs`). |
-| `analysis/` | Tempo, tellen, maten, secties, toonsoort en stems van een liedje (eigen DSP, rustfft); splitsen met AI (`demucs.rs`). |
+| `analysis/` | Tempo, tellen, maten, secties, toonsoort en stems van een liedje (eigen DSP, rustfft); splitsen met AI (`split.rs`: SCNet voor drums, bas, zang en rest, daarna DrumSep voor kick, snare, hi-hat en toms). |
 | `song/` | De muziekbibliotheek (SQLite via rusqlite), het automatisch gemaakte padplan (`map.rs`), versies. |
 | `lights/` | Lichteffecten per pad (`fx.rs`), presets, randlicht van de knoppen boven/rechts en het logo (`edge.rs`), de automatische lichtshow (`autoshow.rs`). |
 | `game/` | Spelen: invoer van de Launchpad, timing, looper, opname, scores. |

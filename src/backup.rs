@@ -378,7 +378,7 @@ mod tests {
         put(root, "projects/p1/project.json", "{}");
         put(root, "projects/p1/samples/a.wav", "geluid");
         put(root, "sporen/a/drums.flac", "groot");
-        put(root, "onderdelen/splitsen.onnx", "model");
+        put(root, "onderdelen/splitsen/liedje.onnx", "model");
         put(root, "padplay.lock", "");
         put(root, "maps/half.tmp", "weg");
     }

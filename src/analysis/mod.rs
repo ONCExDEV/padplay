@@ -2,10 +2,10 @@
 // Signaalbewerking leest het duidelijkst met indexlussen over banden en frames.
 #![allow(clippy::needless_range_loop)]
 
-pub mod demucs;
 pub mod dsp;
 pub mod key;
 pub mod sections;
+pub mod split;
 pub mod stems;
 pub mod tempo;
 

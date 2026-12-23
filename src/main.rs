@@ -81,6 +81,7 @@ fn main() {
     crash::watch();
     if !ai {
         update::cleanup();
+        download::remove_old();
     }
     backup::finish_at_start();
     let options = eframe::NativeOptions {

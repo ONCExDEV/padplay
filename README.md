@@ -183,7 +183,7 @@ PadPlay works without them. Get or remove them in Settings → **Onderdelen**; e
 
 | What | Size | For |
 |---|---|---|
-| AI to split songs (Demucs) | 182 MB | clean drums, bass, vocals and the rest |
+| AI to split songs (SCNet and DrumSep) | 288 MB | clean vocals, bass, melody and drums, with kick, snare, hi-hats and toms apart |
 | Instruments and drum kits (GeneralUser GS) | 32 MB | piano, strings, guitar, brass and real drum kits in the Looper |
 
 ## Play modes (off by default)

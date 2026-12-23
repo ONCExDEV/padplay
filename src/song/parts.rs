@@ -1,8 +1,8 @@
 //! De vier sporen van een gesplitst liedje (drums, bas, zang, rest) op schijf. Eén keer splitsen is
 //! genoeg: daarna staan ze klaar als FLAC, zonder verlies en ongeveer half zo groot als WAV.
 
-use crate::analysis::demucs::{self, Split};
 use crate::analysis::key::SongKey;
+use crate::analysis::split::{self, Split};
 use crate::analysis::stems::DrumHit;
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
@@ -17,10 +17,23 @@ pub enum Part {
     Bass,
     Vocals,
     Rest,
+    /// De drums nog eens uit elkaar.
+    Kick,
+    Snare,
+    /// Hi-hats en bekkens.
+    Hats,
+    Toms,
 }
 
 impl Part {
+    /// Samen het hele liedje.
     pub const ALL: [Part; 4] = [Part::Drums, Part::Bass, Part::Vocals, Part::Rest];
+    /// Samen de drums, in de volgorde van `DrumKind`.
+    pub const KIT: [Part; 4] = [Part::Kick, Part::Snare, Part::Hats, Part::Toms];
+
+    pub fn is_drums(self) -> bool {
+        self == Part::Drums || Part::KIT.contains(&self)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -28,6 +41,10 @@ impl Part {
             Part::Bass => "Bas",
             Part::Vocals => "Zang",
             Part::Rest => "Rest",
+            Part::Kick => "Kick",
+            Part::Snare => "Snare",
+            Part::Hats => "Hi-hat",
+            Part::Toms => "Toms",
         }
     }
 
@@ -37,6 +54,10 @@ impl Part {
             Part::Bass => "bas.flac",
             Part::Vocals => "zang.flac",
             Part::Rest => "rest.flac",
+            Part::Kick => "kick.flac",
+            Part::Snare => "snare.flac",
+            Part::Hats => "hihat.flac",
+            Part::Toms => "toms.flac",
         }
     }
 }
@@ -49,8 +70,21 @@ pub struct Info {
     pub duration: f64,
     pub hits: Vec<DrumHit>,
     pub key: Option<SongKey>,
-    /// Golfvorm per spoor (0..1), `WAVE_RATE` waarden per seconde.
+    /// Golfvorm per spoor (0..1), `WAVE_RATE` waarden per seconde: eerst `Part::ALL`, dan `Part::KIT`.
     pub waves: Vec<Vec<f32>>,
+    /// Klappen zoals ze voor het opnieuw splitsen herkend waren; daaraan zie je welke pads nog van toen zijn.
+    pub before: Vec<DrumHit>,
+}
+
+impl Info {
+    /// Staan kick, snare, hi-hat en toms elk op een eigen spoor?
+    pub fn apart(&self) -> bool {
+        self.waves.len() >= 8
+    }
+
+    pub fn wave(&self, p: Part) -> &[f32] {
+        self.waves.get(p as usize).map_or(&[][..], |v| &v[..])
+    }
 }
 
 pub const WAVE_RATE: f64 = 50.0;
@@ -68,6 +102,15 @@ pub fn exists(key: &str) -> bool {
     !key.is_empty() && dir(key).join("info.json").is_file()
 }
 
+/// Gesplitst met de AI van vroeger, die de drums nog bij elkaar liet.
+pub fn dated(key: &str) -> bool {
+    exists(key) && !dir(key).join(Part::Toms.file()).is_file()
+}
+
+fn all_parts() -> impl Iterator<Item = Part> {
+    Part::ALL.into_iter().chain(Part::KIT)
+}
+
 /// De sleutels van alle gesplitste liedjes.
 pub fn all() -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(root()) else { return Vec::new() };
@@ -80,7 +123,7 @@ pub fn info(key: &str) -> Option<Info> {
 
 /// Ruimte op schijf (bytes).
 pub fn size(key: &str) -> u64 {
-    Part::ALL.iter().filter_map(|p| std::fs::metadata(dir(key).join(p.file())).ok()).map(|m| m.len()).sum()
+    all_parts().filter_map(|p| std::fs::metadata(dir(key).join(p.file())).ok()).map(|m| m.len()).sum()
 }
 
 /// De losse sporen van een liedje weghalen. Zonder `info.json` telt het meteen niet meer als gesplitst.
@@ -97,7 +140,7 @@ fn remove_at(root: &Path, key: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     // Eerst de grote bestanden: lukt dat niet, dan blijft het liedje in de lijst staan.
-    for p in Part::ALL {
+    for p in all_parts() {
         match std::fs::remove_file(d.join(p.file())) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -113,14 +156,17 @@ pub fn wave(stereo: &[f32], rate: u32) -> Vec<f32> {
     stereo.chunks(step).map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs())).min(1.0)).collect()
 }
 
-/// Bewaren. Pas als alle vier de sporen geschreven zijn, telt het liedje als gesplitst.
+/// Bewaren. Pas als alle sporen geschreven zijn, telt het liedje als gesplitst.
 pub fn save(key: &str, title: &str, s: &Split) -> anyhow::Result<Info> {
     let d = dir(key);
     std::fs::create_dir_all(&d)?;
+    let before = info(key).map(|i| if i.apart() { i.before } else { i.hits }).unwrap_or_default();
     let _ = std::fs::remove_file(d.join("info.json"));
-    let stems = [(Part::Drums, &s.drums), (Part::Bass, &s.bass), (Part::Vocals, &s.vocals), (Part::Rest, &s.rest)];
+    let [kick, snare, hats, toms] = &s.kit;
+    let stems = [&s.drums, &s.bass, &s.vocals, &s.rest, kick, snare, hats, toms];
+    let stems: Vec<(Part, &Vec<f32>)> = all_parts().zip(stems).collect();
     let written: Vec<anyhow::Result<()>> = std::thread::scope(|sc| {
-        let jobs: Vec<_> = stems.iter().map(|(p, data)| sc.spawn(|| write_flac(&d.join(p.file()), demucs::RATE, data))).collect();
+        let jobs: Vec<_> = stems.iter().map(|(p, data)| sc.spawn(|| write_flac(&d.join(p.file()), split::RATE, data))).collect();
         jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!("schrijven mislukt")))).collect()
     });
     written.into_iter().collect::<anyhow::Result<()>>()?;
@@ -130,10 +176,11 @@ pub fn save(key: &str, title: &str, s: &Split) -> anyhow::Result<Info> {
     }
     let info = Info {
         title: title.to_string(),
-        duration: s.drums.len() as f64 / 2.0 / f64::from(demucs::RATE),
-        hits: crate::analysis::stems::detect_hits(&s.drums, demucs::RATE),
-        key: crate::analysis::key::detect(&tonal, demucs::RATE),
-        waves: stems.iter().map(|(_, data)| wave(data, demucs::RATE)).collect(),
+        duration: s.drums.len() as f64 / 2.0 / f64::from(split::RATE),
+        hits: crate::analysis::stems::kit_hits(&s.kit, split::RATE),
+        key: crate::analysis::key::detect(&tonal, split::RATE),
+        waves: stems.iter().map(|(_, data)| wave(data, split::RATE)).collect(),
+        before,
     };
     util::save_json(&d.join("info.json"), &info)?;
     Ok(info)

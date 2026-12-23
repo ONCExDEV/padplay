@@ -22,6 +22,8 @@ pub const SLOT_SONG: u8 = 0;
 pub const SLOT_MELODY: u8 = 1;
 pub const SLOT_DRUMS: u8 = 2;
 pub const SLOT_CLICK: u8 = 3;
+/// Kick, snare, hi-hat en toms van het liedje, elk apart (vier slots).
+pub const SLOT_KIT: u8 = 4;
 /// Eerste slot voor eigen samples (tot `MAX_SLOTS`).
 pub const SLOT_USER: u8 = 8;
 pub const MAX_SLOTS: usize = 64;
