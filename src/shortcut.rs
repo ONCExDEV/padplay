@@ -118,7 +118,10 @@ mod win {
         let fresh = !icon.is_file();
         std::fs::write(&icon, logo::ico_in(&[16, 20, 24, 32, 40, 48, 64, 128, 256], colors.0, colors.1))?;
         let run = || -> anyhow::Result<()> {
-            let same = |t: &Path| t.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy());
+            // Kort (RUNNER~1) of lang geschreven: het gaat om hetzelfde bestand.
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
+            let mine = real(exe);
+            let same = |t: &Path| real(t) == mine;
             let mut on_desktop = false;
             for dir in std::iter::once(desktop).chain(others.iter().map(PathBuf::as_path)) {
                 let deep = if dir == desktop { 1 } else { 3 };
@@ -174,6 +177,8 @@ mod tests {
         let (exe, other) = (home.join("padplay.exe"), home.join("anders.exe"));
         std::fs::write(&exe, "").unwrap();
         std::fs::write(&other, "").unwrap();
+        // Hetzelfde programma, anders geschreven: Windows bewaart in de snelkoppeling zijn eigen schrijfwijze.
+        let exe = home.join("..").join("app").join("padplay.exe");
         let count = |p: &Path| std::fs::read_dir(p).unwrap().count();
         let (lime, pink) = (([198, 242, 78], [17, 19, 23]), ([255, 120, 200], [17, 19, 23]));
         win::with_com(|| {
