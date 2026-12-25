@@ -2,11 +2,11 @@
 //! thema één accentkleur. Alle kleuren, maten en bouwstenen staan hier; schermen kiezen nooit zelf een kleur.
 //! Kleur hoort verder bij de pads en de lichten, niet bij de bediening.
 
-pub use crate::config::ThemeMode;
+pub use crate::config::{ThemeColors, ThemeMode};
 use crate::device::Rgb;
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 // ---- Thema ----
 
@@ -19,6 +19,7 @@ pub fn resolve(mode: ThemeMode, ctx: &egui::Context) -> ThemeMode {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Palette {
     dark: bool,
     bg: Color32,
@@ -167,8 +168,88 @@ fn index(mode: ThemeMode) -> usize {
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
-fn pal() -> &'static Palette {
-    PALETTES[CURRENT.load(Ordering::Relaxed).min(PALETTES.len() - 1)]
+/// De thema's met jouw eigen kleuren erin.
+static OWN: RwLock<Vec<ThemeColors>> = RwLock::new(Vec::new());
+static NOW: RwLock<Palette> = RwLock::new(NIGHT);
+
+fn pal() -> Palette {
+    *NOW.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Een thema zoals het nu is, met je eigen kleuren.
+fn palette(mode: ThemeMode) -> Palette {
+    let plain = PALETTES[index(mode)];
+    let own = OWN.read().unwrap_or_else(|e| e.into_inner());
+    own.iter().find(|c| index(c.theme) == index(mode)).map_or(*plain, |c| tinted(plain, c))
+}
+
+/// Hoe licht een kleur voor het oog is (0..1, volgens WCAG).
+fn light(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// Contrast volgens WCAG (1 = gelijk, 21 = zwart op wit).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// `c` net zo ver naar `to` tot het klopt; wie een goede kleur koos ziet precies die.
+fn until(c: Color32, to: Color32, ok: impl Fn(Color32) -> bool) -> Color32 {
+    (0..=40).map(|i| c.lerp_to_gamma(to, i as f32 / 40.0)).find(|c| ok(*c)).unwrap_or(to)
+}
+
+/// Een thema met een eigen accent of achtergrond. Alle andere kleuren gaan mee, en tekst blijft leesbaar.
+fn tinted(plain: &Palette, own: &ThemeColors) -> Palette {
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let mut p = *plain;
+    if let Some(back) = own.back.map(rgb) {
+        p.dark = light(back) < 0.3;
+        let (near, far) = if p.dark { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+        let ink = if p.dark { Color32::from_rgb(241, 243, 245) } else { Color32::from_rgb(20, 22, 26) };
+        let step = |c: Color32, t: f32| c.lerp_to_gamma(far, t);
+        // Een lichte achtergrond heeft panelen die nog lichter zijn, een donkere ook.
+        let layers = |bg: Color32| if p.dark { [step(bg, 0.045), step(bg, 0.085)] } else { [bg.lerp_to_gamma(near, 0.8), bg.lerp_to_gamma(near, 0.4)] };
+        p.bg = until(back, near, |c| layers(c).into_iter().chain([c]).all(|x| contrast(ink, x) >= 9.0));
+        [p.panel, p.raised] = layers(p.bg);
+        p.text = ink;
+        (p.hover, p.pressed) = (step(p.raised, 0.05), step(p.raised, 0.11));
+        (p.border, p.border_strong) = (step(p.panel, 0.08), step(p.panel, 0.22));
+        let on_all = |c: Color32, min: f32| [p.bg, p.panel, p.raised].into_iter().all(|b| contrast(c, b) >= min);
+        p.muted = until(p.panel.lerp_to_gamma(ink, 0.6), ink, |c| on_all(c, 4.6));
+        p.faint = until(p.panel.lerp_to_gamma(ink, 0.4), ink, |c| on_all(c, 2.8));
+        p.device = if p.dark { p.bg.lerp_to_gamma(Color32::BLACK, 0.35) } else { plain.device };
+    }
+    let accent = own.accent.map_or(plain.accent, rgb);
+    p.accent = until(accent, if p.dark { Color32::WHITE } else { Color32::BLACK }, |c| [p.bg, p.panel, p.raised].into_iter().all(|b| contrast(c, b) >= 3.0));
+    if p.accent != plain.accent || own.back.is_some() {
+        p.accent_dim = p.panel.lerp_to_gamma(p.accent, if p.dark { 0.17 } else { 0.11 });
+        // Zwart met een vleugje van de kleur; bij een middentint gewoon zwart of wit, wat het best leest.
+        let ink = [p.accent.lerp_to_gamma(Color32::BLACK, 0.88), Color32::BLACK, Color32::WHITE];
+        let best = if contrast(ink[1], p.accent) >= contrast(ink[2], p.accent) { ink[1] } else { ink[2] };
+        p.on_accent = if best == ink[1] && contrast(ink[0], p.accent) >= 4.6 { ink[0] } else { best };
+    }
+    p
+}
+
+/// Je eigen kleuren per thema. `true` = er veranderde iets, dan moet het thema opnieuw gezet worden.
+pub fn own_colors(all: &[ThemeColors]) -> bool {
+    if *OWN.read().unwrap_or_else(|e| e.into_inner()) == *all {
+        return false;
+    }
+    *OWN.write().unwrap_or_else(|e| e.into_inner()) = all.to_vec();
+    true
+}
+
+/// De kleuren van het logo (accent, tegel) bij het thema van nu.
+pub fn logo_colors() -> ([u8; 3], [u8; 3]) {
+    let p = pal();
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    (rgb(p.accent), rgb(if p.dark { p.panel } else { Color32::WHITE }))
 }
 
 pub fn is_dark() -> bool {
@@ -177,7 +258,7 @@ pub fn is_dark() -> bool {
 
 /// De kleuren van een thema voor een voorbeeldje: venster, paneel, tekst, accent.
 pub fn sample(mode: ThemeMode) -> [Color32; 4] {
-    let p = PALETTES[index(mode)];
+    let p = palette(mode);
     [p.bg, p.panel, p.text, p.accent]
 }
 
@@ -422,6 +503,7 @@ pub fn is_set(mode: ThemeMode) -> bool {
 /// Een ander thema (direct, zonder herstart).
 pub fn set(ctx: &egui::Context, mode: ThemeMode) {
     CURRENT.store(index(mode), Ordering::Relaxed);
+    *NOW.write().unwrap_or_else(|e| e.into_inner()) = palette(mode);
     let dark = is_dark();
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = BG();
@@ -1284,31 +1366,37 @@ pub fn paint_cover(p: &egui::Painter, r: egui::Rect, tex: Option<&egui::TextureH
 mod tests {
     use super::*;
 
-    /// Contrast volgens WCAG (1 = gelijk, 21 = zwart op wit).
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let lum = |c: Color32| {
-            let f = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-        };
-        let (a, b) = (lum(a) + 0.05, lum(b) + 0.05);
-        a.max(b) / a.min(b)
+    fn readable(p: &Palette, what: &str) {
+        for back in [p.bg, p.panel, p.raised] {
+            assert!(contrast(p.text, back) >= 7.0, "{what}: tekst");
+            assert!(contrast(p.muted, back) >= 4.5, "{what}: rustige tekst {}", contrast(p.muted, back));
+            assert!(contrast(p.faint, back) >= 2.7, "{what}: kopjes {}", contrast(p.faint, back));
+            assert!(contrast(p.accent, back) >= 3.0, "{what}: accent {}", contrast(p.accent, back));
+        }
+        assert!(contrast(p.on_accent, p.accent) >= 4.5, "{what}: tekst op accent {}", contrast(p.on_accent, p.accent));
     }
 
     #[test]
     fn every_theme_is_easy_to_read() {
         for m in ThemeMode::ALL {
-            let p = PALETTES[index(m)];
-            for back in [p.bg, p.panel, p.raised] {
-                assert!(contrast(p.text, back) >= 7.0, "{m:?}: tekst");
-                assert!(contrast(p.muted, back) >= 4.5, "{m:?}: rustige tekst {}", contrast(p.muted, back));
-                assert!(contrast(p.faint, back) >= 2.7, "{m:?}: kopjes {}", contrast(p.faint, back));
-                assert!(contrast(p.accent, back) >= 3.0, "{m:?}: accent");
-            }
-            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{m:?}: tekst op accent {}", contrast(p.on_accent, p.accent));
+            readable(PALETTES[index(m)], &format!("{m:?}"));
         }
+    }
+
+    #[test]
+    fn any_colour_you_choose_stays_easy_to_read() {
+        let steps = [0u8, 64, 128, 192, 255];
+        let all = || steps.into_iter().flat_map(move |r| steps.into_iter().flat_map(move |g| steps.into_iter().map(move |b| [r, g, b])));
+        for m in [ThemeMode::Night, ThemeMode::Daylight] {
+            for c in all() {
+                let own = |accent, back| tinted(PALETTES[index(m)], &ThemeColors { theme: m, accent, back });
+                readable(&own(Some(c), None), &format!("{m:?} accent {c:?}"));
+                readable(&own(None, Some(c)), &format!("{m:?} achtergrond {c:?}"));
+                readable(&own(Some([255 - c[0], c[1], c[2]]), Some(c)), &format!("{m:?} allebei {c:?}"));
+            }
+        }
+        let p = tinted(&NIGHT, &ThemeColors { theme: ThemeMode::Night, accent: Some([255, 120, 200]), back: None });
+        assert_eq!((p.accent, p.bg), (Color32::from_rgb(255, 120, 200), NIGHT.bg), "een goede kleur blijft precies zoals je hem koos");
     }
 
     #[test]

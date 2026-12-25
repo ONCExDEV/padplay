@@ -1179,11 +1179,18 @@ impl Game {
             Real::Piece(_) if mine && self.song.as_ref().is_some_and(|s| s.cut(k).is_some()) => self.kit_sound(k, vel),
             Real::Piece(i) if mine => self.piece_sound(k, i, vel).map(|o| PlayOpts { choke: Some(o.group), ..o }),
             Real::Piece(_) | Real::InSong => None,
+            Real::Own if !mine && t.is_some_and(|t| self.kit_plays(k, t)) => None,
             Real::Own => self.kit_sound(k, vel),
         };
         if let Some(o) = o {
             self.emit(o);
         }
+    }
+
+    /// Speelt PadPlay rond songtijd `t` zelf al een slag op drumpad `k`, terwijl die drum helemaal uit het liedje is?
+    fn kit_plays(&self, k: usize, t: f64) -> bool {
+        let kit = self.song.as_ref().and_then(|s| s.map.kit.as_ref()).filter(|k| k.whole);
+        kit.is_some_and(|kit| kit.hits.iter().any(|h| h.pad == k && (h.time - t).abs() < crate::song::kit::SNAP))
     }
 
     /// Een slag van de cover (op songtijd `time`) die over `wait` seconden klinkt, gelijk met het liedje.
@@ -3338,7 +3345,7 @@ mod tests {
         let st = loader::compute_stems(&key, &s.buffer, s.rate);
         let own = s.map.kit.take().filter(|k| !k.pads.is_empty());
         let kit = own.unwrap_or_else(|| {
-            let mut kit = Kit { zone: Zone::Free, rest: true, melody_only: true, ..Kit::default() };
+            let mut kit = Kit { zone: Zone::Free, rest: true, whole: true, melody_only: true, ..Kit::default() };
             for (x, kind) in [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat].into_iter().enumerate() {
                 let v = st.heard(s.analysis.duration).main_voice(kind);
                 kit.add_drum(kind, Pad::grid(x as u8, 7), v.as_ref(), &st.hits);
@@ -3350,7 +3357,7 @@ mod tests {
         s.map.kit = Some(kit);
         s.stems = Some(st);
         s.prepare_drums();
-        let gone = s.stems.as_ref().unwrap().with_rest.as_ref().map_or(0, |r| r.0.len());
+        let gone = s.stems.as_ref().unwrap().with_rest.as_ref().map_or(0, |r| r.0.hits.len());
         let (rate, song, back, hits) = (s.rate, s.buffer.clone(), s.backing().unwrap().clone(), s.map.kit.as_ref().unwrap().hits.clone());
         let mut kinds = [0; 3];
         for h in hits.iter().filter(|h| (from..to).contains(&h.time)) {
@@ -3604,6 +3611,21 @@ mod tests {
         assert_eq!(sound(Some(t.0), false), None, "PadPlay speelt hem al");
         assert_eq!(sound(Some(t.1 + 0.02), true), None, "het liedje speelt hem al");
         assert_eq!(sound(Some((t.0 + t.1) / 2.0), true), Some(own));
+
+        // De hele kick eruit: elke druk klinkt hetzelfde, ook waar het liedje hem anders zelf speelde.
+        let s = g.song.as_mut().unwrap();
+        s.map.kit.as_mut().unwrap().whole = true;
+        s.prepare_drums();
+        let whole = &s.stems.as_ref().unwrap().with_rest.as_ref().unwrap().0;
+        assert!(whole.hits.is_empty() && whole.all_of(DrumKind::Kick, 0.0) && !whole.all_of(DrumKind::Snare, 0.0));
+        let mut sound = |at: Option<f64>, mine: bool| {
+            g.play_kit_press(drum, 0.9, at, mine);
+            g.session.as_mut().unwrap().1.pop().map(|e| if let OfflineEvent::Play(_, o) = e { (o.slot, o.start, o.gain) } else { unreachable!() })
+        };
+        assert_eq!((sound(Some(t.0), true), sound(Some(t.1 + 0.02), true)), (Some(own), Some(own)));
+        assert_eq!((sound(Some(t.0), false), sound(Some(t.1 + 0.02), false)), (None, Some(own)), "PadPlay speelt de eerste zelf al");
+        g.song.as_mut().unwrap().map.kit.as_mut().unwrap().whole = false;
+        g.song.as_mut().unwrap().prepare_drums();
 
         // Bij Samples bijgeknipt: overal waar jij of PadPlay hem speelt klinkt dat, en nooit dubbel.
         let made = crate::samples::SamplePad { start: 1.05, end: 1.1, times: vec![1.0], gain: 0.5, ..crate::samples::SamplePad::blank() };

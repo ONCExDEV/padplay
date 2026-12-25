@@ -1,7 +1,7 @@
 //! Drumkit: een vaste zone op de Launchpad (bv. 4×4 linksonder) met drumklanken uit het liedje
 //! zelf of eigen samples, zoals profs dat doen in hun covers.
 
-use crate::analysis::pieces::{CLEAR, nearest};
+use crate::analysis::pieces::{CLEAR, Gone, nearest};
 use crate::analysis::stems::{DrumHit, DrumKind};
 pub use crate::audio::drums::DrumSound;
 use crate::device::{Pad, Rgb};
@@ -280,6 +280,10 @@ pub struct Kit {
     pub auto_drums: bool,
     /// De drums waar geen pad voor is (bv. de hi-hat) blijven in het liedje klinken.
     pub rest: bool,
+    /// Wat jij speelt gaat als geheel uit het liedje, en je pad klinkt altijd hetzelfde. Uit: alleen de
+    /// klappen die je speelt gaan eruit, en je pad speelt precies die klap.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// Opgenomen slagen rechtzetten: op de echte drumslagen van het liedje.
     pub snap: bool,
     /// Pads van het liedje die plaats maakten.
@@ -305,6 +309,7 @@ impl Default for Kit {
             guide_hits: true,
             auto_drums: false,
             rest: false,
+            whole: false,
             snap: true,
             moved: Vec::new(),
             parked: Vec::new(),
@@ -465,6 +470,28 @@ impl Kit {
         out.sort_unstable();
         out.dedup();
         Some(out)
+    }
+
+    /// Wat er uit het liedje gaat. None = alle drums blijven weg.
+    pub fn out(&self, found: &[DrumHit]) -> Option<Gone> {
+        if !self.whole {
+            return self.gone(found).map(|hits| Gone { hits, whole: Vec::new() });
+        }
+        if !(self.melody_only && self.rest) {
+            return None;
+        }
+        let mut whole: Vec<(DrumKind, f64, f64)> = Vec::new();
+        for kind in DrumKind::ALL {
+            let mut mine: Vec<(f64, f64)> = self.pads.iter().filter(|p| p.kind == kind).map(|p| p.span.unwrap_or((0.0, f64::INFINITY))).collect();
+            mine.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (a, b) in mine {
+                match whole.last_mut().filter(|w| w.0 == kind && a <= w.2) {
+                    Some(w) => w.2 = w.2.max(b),
+                    None => whole.push((kind, a, b)),
+                }
+            }
+        }
+        Some(Gone { hits: Vec::new(), whole })
     }
 
     /// Een drum erbij op `pad`, met de klappen van het liedje die erbij horen. Zonder klank uit het

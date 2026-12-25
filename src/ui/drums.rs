@@ -47,7 +47,7 @@ pub struct DrumsState {
     drag: Option<f64>,
     placing: Option<Place>,
     /// De klanken van dit liedje, en van hoeveel klappen ze gemaakt zijn (None = nog niet bekeken).
-    voices: Option<(usize, Vec<Voice>)>,
+    voices: Option<((usize, bool), Vec<Voice>)>,
     /// Deze klank wordt gesleept.
     dragged: Option<usize>,
     /// Waar de Launchpad op het scherm staat, om een klank op te laten vallen.
@@ -196,7 +196,7 @@ impl App {
     pub(super) fn install_own_drums(&mut self, kinds: &[DrumKind]) {
         let Some(s) = &mut self.game.song else { return };
         let Some(found) = s.stems.as_ref().map(|x| x.hits.clone()) else { return };
-        s.map.set_kit(Some(Kit { zone: Zone::Free, rest: true, ..Kit::default() }));
+        s.map.set_kit(Some(Kit { zone: Zone::Free, rest: true, whole: true, ..Kit::default() }));
         // Van rechts naar links gekozen, dus achterstevoren uitdelen: kick, snare, hi-hat.
         let mut spots = s.map.drum_spots(kinds.len());
         spots.sort_by_key(|p| (p.y, p.x));
@@ -224,8 +224,12 @@ impl App {
     fn drum_voices(&mut self) -> Vec<Voice> {
         let Some(s) = &self.game.song else { return Vec::new() };
         let Some(st) = &s.stems else { return Vec::new() };
-        if self.editor.drums.voices.as_ref().is_none_or(|v| v.0 != st.hits.len()) {
-            self.editor.drums.voices = Some((st.hits.len(), st.heard(s.analysis.duration).voices()));
+        let now = (st.hits.len(), self.cfg.sample_all);
+        if self.editor.drums.voices.as_ref().is_none_or(|v| v.0 != now) {
+            self.editor.drums.voices = Some((now, {
+                let heard = st.heard(s.analysis.duration);
+                if self.cfg.sample_all { heard.voices() } else { heard.singles() }
+            }));
         }
         self.editor.drums.voices.as_ref().map(|v| v.1.clone()).unwrap_or_default()
     }
@@ -240,7 +244,7 @@ impl App {
         let found = self.found_hits();
         let Some(s) = &mut self.game.song else { return };
         if s.map.kit.is_none() {
-            s.map.set_kit(Some(Kit { zone: Zone::Free, rest: true, ..Kit::default() }));
+            s.map.set_kit(Some(Kit { zone: Zone::Free, rest: true, whole: true, ..Kit::default() }));
         }
         let Some(kit) = &mut s.map.kit else { return };
         let moved = kit.moved.len();
@@ -478,7 +482,7 @@ impl App {
         let (Some(kit), Some(st)) = (self.heard_kit(), &s.stems) else { return };
         // Tijdens het opnemen verandert het liedje niet onder je vingers.
         let busy = self.rest_job.is_some() || self.editor.rec.as_ref().is_some_and(|r| r.started);
-        let Some(gone) = kit.gone(&st.hits).filter(|g| !busy && st.with_rest.as_ref().is_none_or(|r| r.0 != *g)) else { return };
+        let Some(gone) = kit.out(&st.hits).filter(|g| !busy && st.with_rest.as_ref().is_none_or(|r| r.0 != *g)) else { return };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (st, key, ctx) = (st.clone(), s.key.clone(), self.ctx.clone());
         std::thread::spawn(move || {
@@ -799,6 +803,7 @@ impl App {
         };
         let mut pick = None;
         let mut grab = None;
+        let mut all = self.cfg.sample_all;
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -817,6 +822,8 @@ impl App {
                 None => theme::small_label(t!("De klanken komen uit dit liedje", "The sounds come from this song")),
             };
             ui.add(egui::Label::new(hint).wrap());
+            ui.add_space(8.0);
+            one_or_all(ui, &mut all);
             ui.add_space(8.0);
             for kind in DrumKind::ALL {
                 let mine: Vec<usize> = (0..voices.len()).filter(|i| voices[*i].kind == kind).collect();
@@ -838,6 +845,11 @@ impl App {
                 ui.add_space(6.0);
             }
         });
+        if all != self.cfg.sample_all {
+            self.cfg.sample_all = all;
+            (self.editor.drums.voices, self.editor.drums.placing, self.editor.drums.dragged) = (None, None, None);
+            return;
+        }
         if let Some(i) = pick.or(grab) {
             self.hear_voice(&voices[i]);
         }
@@ -1484,6 +1496,14 @@ impl App {
                 let tip = t!("Elke slag die jij niet speelt, blijft in het liedje klinken", "Every hit you don't play stays in the song");
                 save |= option_row(ui, t!("Andere drums horen", "Hear the other drums"), tip, mixing, |ui| theme::toggle(ui, &mut kit.rest).changed());
                 ui.add_space(4.0);
+                if kit.rest {
+                    let tip = t!(
+                        "Aan: ligt er een kick op een pad, dan gaat elke kick uit het liedje en klinkt je pad altijd hetzelfde\nUit: alleen de klappen die je speelt gaan eruit, en je pad speelt precies die klap van het liedje",
+                        "On: with a kick on a pad, every kick leaves the song and your pad always sounds the same\nOff: only the hits you play leave the song, and your pad plays exactly that hit from the song"
+                    );
+                    save |= option_row(ui, t!("Mijn drums helemaal uit het liedje", "Take my drums out of the song"), tip, mixing, |ui| theme::toggle(ui, &mut kit.whole).changed());
+                    ui.add_space(4.0);
+                }
                 let tips = [
                     t!("Op het Podium sla je ze zelf", "On the Stage you play them yourself"),
                     t!("Geen zin om te drummen? Dan speelt PadPlay je slagen", "Don't feel like drumming? PadPlay plays your hits"),
@@ -1523,6 +1543,17 @@ impl App {
         self.editor.drums.voices = None;
         self.drums_changed();
         self.toast_good(t!("Opnieuw gesplitst met de AI", "Split again with the AI"));
+    }
+}
+
+/// Eén kick voor alles, of elke kick die net iets anders klinkt apart.
+pub(super) fn one_or_all(ui: &mut egui::Ui, all: &mut bool) {
+    let tips = [
+        t!("Eén kick, één snare en één hi-hat. Die spelen elke klap van hun soort", "One kick, one snare and one hi-hat. They play every hit of their kind"),
+        t!("Kicks die net iets anders klinken krijgen elk een eigen pad", "Kicks that sound slightly different each get their own pad"),
+    ];
+    if let Some(i) = theme::segmented(ui, &[t!("Eén per soort", "One of each"), t!("Alle klanken", "All sounds")], usize::from(*all), &tips) {
+        *all = i == 1;
     }
 }
 

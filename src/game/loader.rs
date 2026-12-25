@@ -2,7 +2,7 @@
 //! samplefrequentie van de geluidskaart, de indeling laden en (als er een drumkit is) melodie en
 //! drums scheiden. Draait op een achtergrondthread.
 
-use crate::analysis::pieces::{self, Pieces, nearest};
+use crate::analysis::pieces::{self, Gone, Pieces, nearest};
 use crate::analysis::stems::{self, DrumHit, DrumKind};
 use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
@@ -28,8 +28,8 @@ pub struct Stems {
     pub apart: Option<Arc<Apart>>,
     /// Elke gevonden klap als eigen stukje geluid.
     pub pieces: Pieces,
-    /// Het liedje zonder wat jij speelt: (welke klappen eruit zijn, geluid).
-    pub with_rest: Option<(Vec<usize>, SongBuffer)>,
+    /// Het liedje zonder wat jij speelt: (wat eruit is, geluid).
+    pub with_rest: Option<(Gone, SongBuffer)>,
 }
 
 /// Wat een drumpad op een moment in het liedje speelt.
@@ -69,7 +69,7 @@ impl Stems {
     }
 
     /// Het liedje zonder de klappen die jij speelt.
-    pub fn mix_rest(&self, gone: &[usize]) -> SongBuffer {
+    pub fn mix_rest(&self, gone: &Gone) -> SongBuffer {
         let song: Vec<f32> = self.melody.iter().zip(self.drums.iter().chain(std::iter::repeat(&0.0))).map(|(m, d)| m + d).collect();
         SongBuffer::new(self.pieces.without(&song, &self.hits, gone))
     }
@@ -118,7 +118,11 @@ impl LoadedSong {
         // Een eigen geluid blijft altijd dat geluid.
         let Some(p) = kit.pads.get(k).filter(|p| !p.source.own_buffer()) else { return Real::Own };
         let gone = stems.with_rest.as_ref().filter(|_| kit.rest).map(|r| &r.0);
-        let taken = |i: usize| gone.is_none_or(|g| g.binary_search(&i).is_ok());
+        // Is de hele kick uit het liedje, dan klinkt je pad altijd hetzelfde.
+        if kit.whole && gone.is_none_or(|g| g.all_of(p.kind, t)) {
+            return Real::Own;
+        }
+        let taken = |i: usize| gone.is_none_or(|g| g.hits.binary_search(&i).is_ok());
         if let Some(i) = nearest(&stems.hits, p.kind, t, SNAP, taken) {
             return Real::Piece(i);
         }
@@ -140,7 +144,7 @@ impl LoadedSong {
         }
         let Some(kit) = &self.map.kit else { return };
         if let Some(s) = &mut self.stems {
-            s.with_rest = kit.gone(&s.hits).map(|gone| (gone.clone(), s.mix_rest(&gone)));
+            s.with_rest = kit.out(&s.hits).map(|gone| (gone.clone(), s.mix_rest(&gone)));
         }
         self.load_sounds();
     }
@@ -272,8 +276,8 @@ mod tests {
         };
         let kicks: Vec<usize> = (0..st.hits.len()).filter(|i| st.hits[*i].kind == DrumKind::Kick).collect();
         let at = |x: &SongBuffer| x[(22_050 + 1500) * 2];
-        assert!((at(&st.mix_rest(&kicks)) - 0.1).abs() < 1e-3, "alleen de kick gaat eruit");
-        assert_eq!(st.mix_rest(&[]), st.drums, "niets gespeeld: gewoon het liedje");
+        assert!((at(&st.mix_rest(&Gone { hits: kicks.clone(), ..Gone::default() })) - 0.1).abs() < 1e-3, "alleen de kick gaat eruit");
+        assert_eq!(st.mix_rest(&Gone::default()), st.drums, "niets gespeeld: gewoon het liedje");
         assert!(st.has_own(DrumKind::HiHat, 0.497, 0.6), "ook een zachte hi-hat komt van zijn eigen spoor");
         assert!(!st.has_own(DrumKind::Snare, 0.497, 0.6));
         st.apart = None;

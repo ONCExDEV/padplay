@@ -497,7 +497,7 @@ impl App {
         {
             self.samples.fill = None;
             if self.samples.board.pads.is_empty() {
-                self.samples_lay(&f, Wish::default());
+                self.samples_lay(&f, Wish { cats: self.cfg.sample_kinds, one: !self.cfg.sample_all, ..Wish::default() });
             }
         }
         // Na elke handeling: een stap terug bewaren en opslaan.
@@ -1009,7 +1009,7 @@ impl App {
     pub(super) fn samples_cut(&mut self, p: &SamplePad) -> Option<crate::song::cuts::Cut> {
         let key = p.source.song_key()?;
         let all = self.samples.cuts.entry(key.to_string()).or_insert_with(|| crate::song::cuts::load(key));
-        all.iter().find(|c| c.is_for(p)).cloned()
+        crate::song::cuts::for_sample(all, p).cloned()
     }
 
     /// Deze drum klinkt voortaan ook in de Studio en in elke cover van zijn liedje zoals hier.
@@ -1116,7 +1116,9 @@ impl App {
         let split = f.info.is_some();
         let named = |name: &str| format!("{name} {}", s.board.pads.iter().filter(|p| p.name.starts_with(name)).count() + 1);
         if let Some(o) = &s.one {
-            let p = o.pad(&f, pad, named(o.cat.short()));
+            // Eén kick voor alles heet gewoon Kick.
+            let first = !self.cfg.sample_all && lay::single(o.cat) && !s.board.pads.iter().any(|p| p.cat == Some(o.cat));
+            let p = o.pad(&f, pad, if first { o.cat.name().to_string() } else { named(o.cat.short()) });
             self.samples.board.put(p);
             (self.samples.one, self.samples.sel) = (None, Some(pad));
             return;

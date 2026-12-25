@@ -46,16 +46,22 @@ impl Cut {
         p.loose_drum() == Some(self.kind) && p.moments().iter().any(|t| self.made.moments().iter().any(|m| (m - t).abs() < 1e-6))
     }
 
+    /// Eén klank voor de hele soort ("Kick"): die geldt voor elke kick zonder eigen klank.
+    fn for_all(&self) -> bool {
+        self.name == self.kind.name()
+    }
+
     /// Hoort dit bij deze klank? Eén gewone "Kick" die alles speelt neemt de eerste.
     fn matches(&self, kind: DrumKind, name: &str, tone: Option<f32>) -> bool {
         let close = self.tone.zip(tone).is_some_and(|(a, b)| (a - b).abs() < 1e-3);
-        self.kind == kind && (close || self.name == name || name == kind.name() && self.name.ends_with(" 1"))
+        self.kind == kind && (close || self.name == name || self.for_all() || name == kind.name() && self.name.ends_with(" 1"))
     }
 }
 
 fn find<'a>(cuts: &'a [Cut], kind: DrumKind, name: &str, tone: Option<f32>) -> Option<&'a Cut> {
     // De naam gaat voor: twee klanken kunnen bijna even helder zijn.
-    cuts.iter().find(|c| c.kind == kind && c.name == name).or_else(|| cuts.iter().find(|c| c.matches(kind, name, tone)))
+    let fits = |c: &&Cut| c.matches(kind, name, tone);
+    cuts.iter().find(|c| c.kind == kind && c.name == name).or_else(|| cuts.iter().filter(fits).min_by_key(|c| c.for_all()))
 }
 
 /// De bewaarde klank van deze drumpad; alleen als hij uit het liedje komt.
@@ -65,6 +71,11 @@ pub fn for_pad<'a>(cuts: &'a [Cut], p: &KitPad) -> Option<&'a Cut> {
 
 pub fn for_voice<'a>(cuts: &'a [Cut], v: &Voice) -> Option<&'a Cut> {
     find(cuts, v.kind, &v.name, Some(v.tone))
+}
+
+/// Wat er bewaard is van deze pad bij Samples: het liefst precies hij, en anders wat er het dichtst bij ligt.
+pub fn for_sample<'a>(cuts: &'a [Cut], p: &SamplePad) -> Option<&'a Cut> {
+    cuts.iter().filter(|c| c.is_for(p)).min_by_key(|c| (!c.same(p), c.made.moments().len().abs_diff(p.moments().len())))
 }
 
 fn dir() -> PathBuf {
@@ -109,7 +120,7 @@ fn save_in(dir: &Path, key: &str, mut c: Cut, sound: &[f32], rate: u32) -> anyho
     std::fs::create_dir_all(dir)?;
     // Eerst het geluid, dan pas de lijst: valt de stroom uit, dan is de vorige er nog.
     write_wav(&path, &AudioData { sample_rate: rate, samples: sound.to_vec() })?;
-    let (old, mut keep): (Vec<Cut>, Vec<Cut>) = all.drain(..).partition(|x| x.kind == c.kind && (x.name == c.name || x.is_for(&c.made)));
+    let (old, mut keep): (Vec<Cut>, Vec<Cut>) = all.drain(..).partition(|x| x.kind == c.kind && (x.name == c.name || c.for_all()));
     keep.push(c);
     util::save_json(&list(dir, key), &keep)?;
     old.iter().for_each(|x| drop(std::fs::remove_file(wav(dir, key, x.id))));
@@ -172,6 +183,17 @@ mod tests {
         assert!(!has(kit("Kick 2", DrumKind::Kick, Some(6.0), &stem)));
         assert!(!has(kit("Kick 1", DrumKind::Snare, Some(5.0), &stem)));
         assert!(!has(kit("Kick 1", DrumKind::Kick, Some(5.0), &KitSource::synth(super::super::kit::main_sound(DrumKind::Kick)))));
+    }
+
+    #[test]
+    fn one_kick_goes_for_every_kick() {
+        let cut = |name: &str| Cut::new(&pad(name, vec![1.0], 1.0, 1.1), DrumKind::Kick, None);
+        let kit = |name: &str, kind| KitPad { name: name.into(), kind, source: KitSource::Stem { start: 0.0, end: 1.0 }, ..KitPad::default() };
+        let cuts = [cut(DrumKind::Kick.name()), cut("Kick 2")];
+        let name = |p: KitPad| for_pad(&cuts, &p).map(|c| c.name.clone());
+        assert_eq!(name(kit("Kick 4", DrumKind::Kick)).as_deref(), Some(DrumKind::Kick.name()));
+        assert_eq!(name(kit("Kick 2", DrumKind::Kick)).as_deref(), Some("Kick 2"));
+        assert_eq!(name(kit("Snare 1", DrumKind::Snare)), None);
     }
 
     #[test]

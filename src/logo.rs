@@ -24,20 +24,25 @@ fn cover(fx: f32, fy: f32, cx: f32, cy: f32, side: f32, radius: f32) -> f32 {
 
 /// Het logo als RGBA-pixels (rij voor rij, van boven naar onder), `n` × `n`.
 pub fn rgba(n: u32) -> Vec<u8> {
+    tinted(n, ACCENT, TILE)
+}
+
+/// Het logo in andere kleuren.
+pub fn tinted(n: u32, accent: [u8; 3], tile: [u8; 3]) -> Vec<u8> {
     let s = n as f32;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
         for x in 0..n {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let mut color = TILE.map(f32::from);
+            let mut color = tile.map(f32::from);
             for (px, py, light) in PADS {
                 let a = cover(fx, fy, px * s, py * s, CELL * s, RADIUS * s) * light;
-                for (c, to) in color.iter_mut().zip(ACCENT) {
+                for (c, to) in color.iter_mut().zip(accent) {
                     *c += (f32::from(to) - *c) * a;
                 }
             }
-            let tile = cover(fx, fy, s / 2.0, s / 2.0, s, TILE_RADIUS * s);
-            out.extend_from_slice(&[color[0].round() as u8, color[1].round() as u8, color[2].round() as u8, (tile * 255.0).round() as u8]);
+            let inside = cover(fx, fy, s / 2.0, s / 2.0, s, TILE_RADIUS * s);
+            out.extend_from_slice(&[color[0].round() as u8, color[1].round() as u8, color[2].round() as u8, (inside * 255.0).round() as u8]);
         }
     }
     out
@@ -45,7 +50,11 @@ pub fn rgba(n: u32) -> Vec<u8> {
 
 /// Een Windows-icoonbestand (.ico) met het logo in de gegeven formaten (32-bits, met alfa).
 pub fn ico(sizes: &[u32]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes.iter().map(|&n| dib(n)).collect();
+    ico_in(sizes, ACCENT, TILE)
+}
+
+pub fn ico_in(sizes: &[u32], accent: [u8; 3], tile: [u8; 3]) -> Vec<u8> {
+    let images: Vec<Vec<u8>> = sizes.iter().map(|&n| dib(n, &tinted(n, accent, tile))).collect();
     let mut out = Vec::new();
     out.extend_from_slice(&[0, 0, 1, 0]); // gereserveerd, type 1 = icoon
     out.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
@@ -66,8 +75,7 @@ pub fn ico(sizes: &[u32]) -> Vec<u8> {
 }
 
 /// Eén icoonafbeelding als DIB: BITMAPINFOHEADER, BGRA van onder naar boven, lege AND-masker.
-fn dib(n: u32) -> Vec<u8> {
-    let px = rgba(n);
+fn dib(n: u32, px: &[u8]) -> Vec<u8> {
     let mask_row = n.div_ceil(32) * 4;
     let mut out = Vec::with_capacity((40 + n * n * 4 + mask_row * n) as usize);
     out.extend_from_slice(&40u32.to_le_bytes());

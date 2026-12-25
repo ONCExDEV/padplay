@@ -2,7 +2,7 @@
 //! met een korte uitleg en rechts de bediening, zodat alles onder elkaar op dezelfde plek staat.
 
 use super::App;
-use super::theme::{self, ThemeMode, icon};
+use super::theme::{self, ThemeColors, ThemeMode, icon};
 use crate::audio::engine::{BUFFER_CHOICES, GROUP_LISTEN, PlayOpts, SLOT_NONE, buffer_label};
 use crate::audio::{AudioEngine, engine::output_device_names};
 use crate::device::{LedColor, LinkState, ManualPorts, Model, Pad, Rgb};
@@ -484,7 +484,7 @@ fn paint_sample(p: &egui::Painter, r: Rect, mode: ThemeMode) {
 }
 
 /// Kaart van een thema: het voorbeeld met de naam eronder.
-fn theme_card(ui: &mut egui::Ui, mode: ThemeMode, on: bool, size: Vec2) -> bool {
+fn theme_card(ui: &mut egui::Ui, mode: ThemeMode, on: bool, size: Vec2, own: &mut Vec<ThemeColors>) -> bool {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, mode.name()));
     let fill = if resp.hovered() { theme::HOVER() } else { theme::RAISED() };
@@ -497,9 +497,79 @@ fn theme_card(ui: &mut egui::Ui, mode: ThemeMode, on: bool, size: Vec2) -> bool 
     let font = if on { FontId::new(13.0, theme::semibold()) } else { FontId::proportional(13.0) };
     ui.painter().text(pos2(rect.left() + 14.0, y), Align2::LEFT_CENTER, mode.name(), font, theme::TEXT());
     if on {
-        ui.painter().text(pos2(rect.right() - 20.0, y), Align2::CENTER_CENTER, icon::CHECK, FontId::proportional(13.0), theme::ACCENT());
+        ui.painter().text(pos2(rect.right() - 52.0, y), Align2::CENTER_CENTER, icon::CHECK, FontId::proportional(13.0), theme::ACCENT());
     }
-    resp.clicked() && !on
+    // Eigen kleuren: het palet in de hoek, of rechtsklikken op de kaart.
+    let spot = Rect::from_center_size(pos2(rect.right() - 24.0, y), Vec2::splat(28.0));
+    let brush = ui.scope_builder(egui::UiBuilder::new().max_rect(spot), |ui| theme::icon_button_sized(ui, icon::PALETTE, t!("Kleuren aanpassen", "Change colours"), 28.0, false)).inner;
+    let open = brush.clicked() || resp.secondary_clicked();
+    let toggle = open.then_some(egui::SetOpenCommand::Toggle);
+    egui::Popup::from_response(&brush).open_memory(toggle).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| theme_colors(ui, mode, own));
+    (resp.clicked() || open) && !on
+}
+
+/// De kleuren van één thema kiezen; je ziet het meteen in de hele app.
+fn theme_colors(ui: &mut egui::Ui, mode: ThemeMode, own: &mut Vec<ThemeColors>) {
+    use egui::ecolor::Hsva;
+    ui.set_width(260.0);
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.label(theme::strong(tf!("Kleuren van {}", "Colours of {}", mode.name())));
+    let id = egui::Id::unique(("theme_colors", mode.name()));
+    let mut back: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let tips = [t!("Knoppen, het logo en wat gekozen is", "Buttons, the logo and what is selected"), t!("Het venster; panelen en tekst gaan vanzelf mee", "The window; panels and text follow along")];
+    if let Some(i) = theme::segmented(ui, &[t!("Accent", "Accent"), t!("Achtergrond", "Background")], usize::from(back), &tips) {
+        back = i == 1;
+        ui.data_mut(|d| d.insert_temp(id, back));
+    }
+    let at = own.iter().position(|c| c.theme == mode);
+    let mut c = at.map_or(ThemeColors { theme: mode, accent: None, back: None }, |i| own[i]);
+    let before = c;
+    let slot = if back { &mut c.back } else { &mut c.accent };
+    let [bg, _, _, accent] = theme::sample(mode);
+    let shown = if back { bg } else { accent };
+    let cur = slot.unwrap_or([shown.r(), shown.g(), shown.b()]);
+    // De tint onthouden: bij zwart, wit en grijs is die niet uit de kleur zelf te halen.
+    let key = id.with(back);
+    let kept: Option<Hsva> = ui.data(|d| d.get_temp(key));
+    let mut hsva = kept.filter(|h| h.to_srgb() == cur).unwrap_or_else(|| Hsva::from_srgb(cur));
+    ui.spacing_mut().slider_width = 240.0;
+    if egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::Opaque) {
+        *slot = Some(hsva.to_srgb());
+    }
+    ui.data_mut(|d| d.insert_temp(key, hsva));
+    ui.horizontal(|ui| {
+        let hex = id.with(("hex", back));
+        let [r, g, b] = slot.unwrap_or(cur);
+        let now = format!("#{r:02X}{g:02X}{b:02X}");
+        let mut text: String = ui.data(|d| d.get_temp(hex)).unwrap_or_else(|| now.clone());
+        let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(76.0).char_limit(7)).on_hover_text(t!("Kleurcode, zoals #C6F24E", "Colour code, like #C6F24E"));
+        if field.changed()
+            && let Some(rgb) = parse_hex(&text)
+        {
+            *slot = Some(rgb);
+        }
+        // Tijdens het typen blijft staan wat je typt.
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(hex, text));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(hex));
+        }
+        if slot.is_some() && theme::button(ui, icon::UNDO, t!("Terugzetten", "Reset")).on_hover_text(t!("De kleur die bij dit thema hoort", "The colour that belongs to this theme")).clicked() {
+            *slot = None;
+        }
+    });
+    if c != before {
+        own.retain(|x| x.theme != mode);
+        if c.accent.is_some() || c.back.is_some() {
+            own.push(c);
+        }
+    }
+}
+
+fn parse_hex(t: &str) -> Option<[u8; 3]> {
+    let t = t.trim().trim_start_matches('#');
+    let n = u32::from_str_radix(t, 16).ok().filter(|_| t.len() == 6)?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
 /// "Zoals Windows": een brede kaart met links een halve nacht en een halve dag.
@@ -1139,7 +1209,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 for mode in three {
-                    if theme_card(ui, *mode, self.cfg.theme == *mode, vec2(w, (w * 0.62).round())) {
+                    if theme_card(ui, *mode, self.cfg.theme == *mode, vec2(w, (w * 0.62).round()), &mut self.cfg.theme_colors) {
                         self.cfg.theme = *mode;
                     }
                 }
@@ -1150,6 +1220,25 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.add_space(18.0);
+        let mut shortcut = false;
+        group(ui, "Logo", |ui| {
+            let fits = crate::shortcut::is_current(theme::logo_colors());
+            let about = if fits {
+                t!("De snelkoppeling heeft de kleur van je thema", "The shortcut has your theme's colour")
+            } else {
+                t!("Zet PadPlay in de kleur van je thema op je bureaublad", "Puts PadPlay on your desktop in your theme's colour")
+            };
+            row(ui, t!("Snelkoppeling", "Shortcut"), about, |ui| {
+                let tip = t!("Snelkoppelingen naar PadPlay die je al hebt krijgen ook deze kleur", "Shortcuts to PadPlay that you already have get this colour too");
+                shortcut = theme::button(ui, icon::SAVE, t!("Snelkoppeling bijwerken", "Update shortcut")).on_hover_text(tip).clicked();
+            });
+        });
+        if shortcut {
+            match crate::shortcut::update(theme::logo_colors()) {
+                Ok(()) => self.toast_good(t!("Je snelkoppeling heeft nu de kleur van je thema", "Your shortcut now has your theme's colour")),
+                Err(e) => self.toast_bad(tf!("De snelkoppeling kan niet gemaakt worden: {e:#}", "The shortcut can't be made: {e:#}")),
+            }
+        }
         group(ui, t!("Scherm", "Screen"), |ui| {
             row(ui, t!("Grootte", "Size"), t!("Van alle letters en knoppen", "Of all text and buttons"), |ui| {
                 let opts = [("85%", 0.85f32), ("100%", 1.0), ("115%", 1.15), ("130%", 1.3)];

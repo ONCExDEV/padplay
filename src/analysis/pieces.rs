@@ -20,6 +20,22 @@ pub struct Pieces {
     rate: u32,
 }
 
+/// Wat er uit het liedje gaat omdat jij het speelt.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gone {
+    /// Losse klappen (index in de gevonden klappen).
+    pub hits: Vec<usize>,
+    /// Een hele soort, van waar tot waar (s): ook wat er niet als klap herkend is.
+    pub whole: Vec<(DrumKind, f64, f64)>,
+}
+
+impl Gone {
+    /// Is deze soort hier helemaal uit het liedje?
+    pub fn all_of(&self, kind: DrumKind, t: f64) -> bool {
+        self.whole.iter().any(|(k, a, b)| *k == kind && t >= *a && t < *b)
+    }
+}
+
 impl Pieces {
     pub fn new(kit: [SongBuffer; 4], hits: &[DrumHit], rate: u32) -> Self {
         let mut cuts = vec![(0, 0); hits.len()];
@@ -45,9 +61,20 @@ impl Pieces {
     }
 
     /// `song` zonder deze klappen (index in de gevonden klappen).
-    pub fn without(&self, song: &[f32], hits: &[DrumHit], gone: &[usize]) -> Vec<f32> {
+    pub fn without(&self, song: &[f32], hits: &[DrumHit], gone: &Gone) -> Vec<f32> {
         let mut out = song.to_vec();
-        for &i in gone {
+        let at = |t: f64| (t.max(0.0) * f64::from(self.rate)) as usize;
+        for &(kind, a, b) in &gone.whole {
+            let own = &self.kit[kind.index()];
+            let (a, b) = (at(a), at(b).min(own.len().min(out.len()) / 2));
+            let (Some(own), Some(out)) = (own.get(a * 2..b * 2), out.get_mut(a * 2..b * 2)) else { continue };
+            for (f, (o, k)) in out.as_chunks_mut::<2>().0.iter_mut().zip(own.as_chunks::<2>().0).enumerate() {
+                let g = edge(f, b - a, self.rate);
+                o[0] -= k[0] * g;
+                o[1] -= k[1] * g;
+            }
+        }
+        for &i in gone.hits.iter().filter(|i| hits.get(**i).is_none_or(|h| !gone.all_of(h.kind, h.time))) {
             let (Some(h), (a, b)) = (hits.get(i), self.cut(i)) else { continue };
             let own = self.kit[h.kind.index()].get(a * 2..b * 2).unwrap_or_default().as_chunks::<2>().0;
             let Some(out) = out.get_mut(a * 2..) else { continue };
@@ -164,6 +191,25 @@ mod tests {
 
     const RATE: u32 = 44_100;
 
+    fn only(hits: &[usize]) -> Gone {
+        Gone { hits: hits.to_vec(), ..Gone::default() }
+    }
+
+    #[test]
+    fn a_whole_drum_leaves_the_song_also_where_no_hit_was_found() {
+        let (song, kit, mut hits) = song();
+        // De tweede kick is niet herkend.
+        hits.retain(|h| h.kind != DrumKind::Kick || h.time < 0.9);
+        let want: Vec<f32> = song.iter().zip(&kit[0]).map(|(s, k)| s - k).collect();
+        let p = Pieces::new(kit.map(SongBuffer::new), &hits, RATE);
+        let gone = |a: f64, b: f64| p.without(&song, &hits, &Gone { hits: vec![0], whole: vec![(DrumKind::Kick, a, b)] });
+        assert!(worst(&gone(0.0, f64::INFINITY), &want) < 1e-5);
+        let half = 0.9 * f64::from(RATE);
+        let part = gone(0.0, 0.9);
+        assert!(worst(&part[..(half as usize - 500) * 2], &want) < 1e-5);
+        assert_eq!(part[half as usize * 2..], song[half as usize * 2..], "buiten jouw stuk speelt het liedje zelf");
+    }
+
     /// Een liedje van een toon met kicks op 0,5 en 1,0 s (de tweede zachter) en hi-hats ertussen.
     fn song() -> (Vec<f32>, [Vec<f32>; 4], Vec<DrumHit>) {
         let n = RATE as usize * 2;
@@ -205,10 +251,10 @@ mod tests {
         let (song, kit, hits) = song();
         let p = Pieces::new(kit.map(SongBuffer::new), &hits, RATE);
         let mine: Vec<usize> = (0..hits.len()).filter(|i| hits[*i].kind == DrumKind::Kick).collect();
-        let rest = p.without(&song, &hits, &mine);
+        let rest = p.without(&song, &hits, &only(&mine));
         assert!(worst(&rest, &song) > 0.4, "de kicks zijn eruit");
         let hat = (0.76 * f64::from(RATE)) as usize * 2..(0.9 * f64::from(RATE)) as usize * 2;
-        assert!(rest[hat.start] != 0.0 && p.without(&song, &hits, &[1])[hat.clone()] == song[hat], "wat je niet speelt blijft precies staan");
+        assert!(rest[hat.start] != 0.0 && p.without(&song, &hits, &only(&[1]))[hat.clone()] == song[hat], "wat je niet speelt blijft precies staan");
         let bufs = [(SLOT_MELODY, SongBuffer::new(rest)), (SLOT_KIT, p.kit[0].clone())];
         // De klok zit er hier een paar ms naast: de stukken lopen toch gelijk met het liedje.
         let play = |off: f64| {
@@ -226,7 +272,7 @@ mod tests {
             assert!(worst(&out[1000..], &song[1000..out.len()]) < 1e-4, "{off}");
         }
         // Een klap missen: alleen die ene is stil.
-        let alone = p.without(&song, &hits, &mine[1..]);
+        let alone = p.without(&song, &hits, &only(&mine[1..]));
         let first = 0..(0.95 * f64::from(RATE)) as usize * 2;
         assert_eq!(alone[first.clone()], song[first]);
     }

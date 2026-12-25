@@ -473,6 +473,7 @@ pub fn samples(st: &State, a: &Args) -> anyhow::Result<Out> {
             cut: a.text("cut").map(|c| choose("cut", &c, &[("Sounds", Cut::Sounds), ("Order", Cut::Order)])).transpose()?.unwrap_or_default(),
             area: a.text("area").map(|c| choose("area", &c, &Area::ALL.map(|x| (area_name(x), x)))).transpose()?.unwrap_or_default(),
             range: piece_of(a, &an)?.map(|p| p.1),
+            one: false,
         };
         let pads = lay::lay(&lay::Song { key: &k, path: &t.path, info: &info, analysis: &an }, &wish);
         ensure!(!pads.is_empty(), "none of these sounds are in this piece. Look with rhythm where they are");

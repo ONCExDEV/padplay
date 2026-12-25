@@ -202,11 +202,13 @@ pub struct Wish {
     pub area: Area,
     /// Alleen dit stuk (seconden); None = het hele liedje.
     pub range: Option<(f64, f64)>,
+    /// Eén kick, één snare en één hi-hat, in plaats van elke klank die er net iets anders uitziet.
+    pub one: bool,
 }
 
 impl Default for Wish {
     fn default() -> Self {
-        Self { cats: EVERYTHING, cut: Cut::Sounds, area: Area::Whole, range: None }
+        Self { cats: EVERYTHING, cut: Cut::Sounds, area: Area::Whole, range: None, one: false }
     }
 }
 
@@ -242,8 +244,15 @@ pub fn lay(s: &Song, w: &Wish) -> Vec<SamplePad> {
         cats.dedup();
     }
     let (_, _, aw, ah) = w.area.rect();
+    // Eén per soort houdt het overzichtelijk: de beat krijgt dan hooguit één rij, tenzij je alleen die vraagt.
+    let most = |c: Cat, n: usize| match c {
+        _ if !w.one => n,
+        c if single(c) => 1,
+        Cat::Beat if w.cats != Cat::Beat.bit() => n.min(8),
+        _ => n,
+    };
     let find = |c: Cat, n: usize| match w.cut {
-        Cut::Sounds => sounds(s, grid.as_ref(), c, range, w.range.is_some(), n),
+        Cut::Sounds => sounds(s, grid.as_ref(), c, range, w.range.is_some(), most(c, n)),
         Cut::Order => in_order(s, grid.as_ref(), c, range, n),
     };
     // Eerst tellen wat er is; soorten met meer klanken krijgen de rijen die over zijn.
@@ -263,7 +272,15 @@ pub fn lay(s: &Song, w: &Wish) -> Vec<SamplePad> {
             };
             out.push(SamplePad {
                 pad: from_bottom(x as u8, y as u8),
-                name: f.name.unwrap_or_else(|| if w.cut == Cut::Order && c == Cat::Beat { (i + 1).to_string() } else { format!("{} {}", c.short(), i + 1) }),
+                name: f.name.unwrap_or_else(|| {
+                    if w.one && w.cut == Cut::Sounds && single(c) {
+                        c.name().to_string()
+                    } else if w.cut == Cut::Order && c == Cat::Beat {
+                        (i + 1).to_string()
+                    } else {
+                        format!("{} {}", c.short(), i + 1)
+                    }
+                }),
                 color: c.color(),
                 source: Source::song(s.key, s.path, &[c.own_part(s.info.apart())]),
                 start: f.start,
@@ -305,6 +322,11 @@ fn blocks(wants: &[usize], area: Area) -> Vec<Vec<(usize, usize)>> {
         }
     }
     out
+}
+
+/// Een soort waar je er bijna altijd maar één van nodig hebt. Percussie is juist van alles wat.
+pub fn single(c: Cat) -> bool {
+    matches!(c, Cat::Kick | Cat::Snare | Cat::HiHat)
 }
 
 fn sounds(s: &Song, grid: Option<&Grid>, c: Cat, (from, to): (f64, f64), piece: bool, n: usize) -> Vec<Found> {
@@ -420,6 +442,11 @@ impl<'a> Heard<'a> {
         DrumKind::ALL.into_iter().flat_map(|kind| self.voices_of(kind, most(kind))).collect()
     }
 
+    /// Eén klank per soort: dé kick, dé snare en dé hi-hat. Percussie blijft zoals hij is.
+    pub fn singles(&self) -> Vec<Voice> {
+        DrumKind::ALL.into_iter().flat_map(|kind| if kind == DrumKind::Perc { self.voices_of(kind, 8) } else { self.main_voice(kind).into_iter().collect() }).collect()
+    }
+
     /// De gewoonste klap van deze soort, voor één pad die ze allemaal speelt.
     pub fn main_voice(&self, kind: DrumKind) -> Option<Voice> {
         let v = self.voices_of(kind, 1).into_iter().next()?;
@@ -446,12 +473,22 @@ impl<'a> Heard<'a> {
         let same = |v: &[f64]| times.iter().filter(|t| v.get(v.partition_point(|x| *x < **t - 1e-6)).is_some_and(|x| (x - **t).abs() < 1e-6)).count();
         let count: Vec<usize> = variants(self, kind, most).iter().map(|v| same(&v.1)).collect();
         let i = (0..count.len()).rev().max_by_key(|i| count[*i]).filter(|i| count[*i] > 0)?;
+        // Klinkt hij op de momenten van meer klanken, dan is hij er een voor de hele soort.
+        if count[i] * 10 < count.iter().sum::<usize>() * 9 {
+            return self.main_voice(kind);
+        }
         self.voices_of(kind, most).into_iter().nth(i)
     }
 
     /// Elk moment waarop dezelfde klank klinkt als bij `h`.
-    pub fn alike(&self, h: &DrumHit) -> Vec<f64> {
-        let most = if h.kind == DrumKind::Perc { 8 } else { 4 };
+    pub fn alike(&self, h: &DrumHit, one: bool) -> Vec<f64> {
+        let most = if h.kind == DrumKind::Perc {
+            8
+        } else if one {
+            1
+        } else {
+            4
+        };
         let found = variants(self, h.kind, most).into_iter().map(|v| v.1).find(|t| t.contains(&h.time));
         found.unwrap_or_else(|| vec![h.time])
     }
@@ -786,7 +823,7 @@ mod tests {
         assert!(hit_range(&info.hits, first, info.duration).1 < 1.1);
         let (a, b) = Heard::of(&info).range(first);
         assert!(a < 1.0 && (b - 1.3).abs() < 0.05, "{a} {b}");
-        assert_eq!(Heard::of(&info).alike(first).len(), 20);
+        assert_eq!(Heard::of(&info).alike(first, false).len(), 20);
         // Komt dezelfde soort eerder terug, dan stopt hij daar.
         let mut quick = info.clone();
         quick.hits.insert(2, DrumHit { time: 1.15, ..*first });
@@ -830,11 +867,16 @@ mod tests {
         let kick = pads.iter().find(|p| p.cat == Some(Cat::Kick)).unwrap();
         assert_eq!(kick.times.len(), 16, "vier maten, vier kicks per maat");
         assert!(make(Wish { range: Some((50.0, 60.0)), ..Default::default() }).is_empty());
+        // Eén per soort: dezelfde kick voor elk moment, ook als er meer klanken te vinden zijn.
+        let one = make(Wish { cats: Cat::Kick.bit() | Cat::Snare.bit(), one: true, ..Default::default() });
+        assert_eq!(one.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Kick", "Snare"]);
+        let all = make(Wish { cats: Cat::Kick.bit(), ..Default::default() });
+        assert_eq!(one[0].times.len(), all.iter().map(|p| p.times.len()).sum::<usize>());
     }
 
     #[test]
     fn a_piece_can_be_played_back_in_order() {
-        let pads = make(Wish { cats: Cat::Kick.bit() | Cat::Snare.bit(), cut: Cut::Order, area: Area::Bottom, range: Some((8.0, 12.0)) });
+        let pads = make(Wish { cats: Cat::Kick.bit() | Cat::Snare.bit(), cut: Cut::Order, area: Area::Bottom, range: Some((8.0, 12.0)), one: false });
         assert!(pads.len() > 16 && pads.len() < 32, "stille blokjes blijven leeg: {}", pads.len());
         // Elke rij een halve maat, dus de eerste klap van maat 2 staat onder die van maat 1.
         for p in &pads {

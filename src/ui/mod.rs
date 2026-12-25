@@ -138,7 +138,7 @@ pub struct App {
     analyze_job: Option<AnalyzeJob>,
     kit_job: Option<KitJob>,
     /// De drums die jij niet speelt worden bij de melodie gemengd.
-    rest_job: Option<Receiver<(String, Vec<usize>, crate::audio::SongBuffer)>>,
+    rest_job: Option<Receiver<(String, crate::analysis::pieces::Gone, crate::audio::SongBuffer)>>,
     /// WAV-export op de achtergrond.
     wav_job: Option<Receiver<Result<PathBuf, String>>>,
     toast: Option<(String, ToastKind, f64)>,
@@ -228,6 +228,8 @@ pub struct App {
     /// Nieuwere versie op GitHub (controle bij het opstarten).
     update: updater::UpdateState,
     /// Alleen in het venster van de AI: de bediening van buitenaf.
+    /// De kleuren waarin het venster zijn pictogram nu heeft.
+    logo_sent: Option<([u8; 3], [u8; 3])>,
     remote: Option<remote::Remote>,
 }
 
@@ -237,6 +239,7 @@ impl App {
         crate::i18n::set(cfg.language);
         crate::lights::drawing::register_all(&cfg.drawings);
         theme::load_folds(&cfg.folds);
+        theme::own_colors(&cfg.theme_colors);
         theme::apply(&cc.egui_ctx, theme::resolve(cfg.theme, &cc.egui_ctx));
         let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
@@ -340,6 +343,7 @@ impl App {
             brightness_sent: f32::NAN,
             led_color_sent: None,
             update: updater::UpdateState::start_check(&cc.egui_ctx),
+            logo_sent: None,
             remote: remote::Remote::start(&cc.egui_ctx),
         };
         app.covers.set_art(app.library.tracks.iter().filter_map(|t| t.art.clone().map(|a| (t.path.clone(), a))).collect());
@@ -922,8 +926,13 @@ impl App {
         self.game.settings = self.cfg.game;
         // Thema en taal: direct wisselen bij een andere keuze, het thema ook als Windows wisselt.
         let look = theme::resolve(self.cfg.theme, &self.ctx);
-        if !theme::is_set(look) {
+        if theme::own_colors(&self.cfg.theme_colors) || !theme::is_set(look) {
             theme::set(&self.ctx, look);
+        }
+        if self.logo_sent != Some(theme::logo_colors()) {
+            self.logo_sent = Some(theme::logo_colors());
+            let icon = crate::logo_icon(theme::logo_colors());
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
         }
         crate::i18n::set(self.cfg.language);
         self.game.lights.settings = self.cfg.show;

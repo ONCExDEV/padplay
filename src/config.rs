@@ -103,6 +103,16 @@ impl ThemeMode {
     }
 }
 
+/// Je eigen kleuren in een thema; None = zoals het thema bedoeld is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeColors {
+    pub theme: ThemeMode,
+    #[serde(default)]
+    pub accent: Option<[u8; 3]>,
+    #[serde(default)]
+    pub back: Option<[u8; 3]>,
+}
+
 /// Een eigen map (covers, projecten). Wat erin zit, verwijst naar het nummer; de naam mag dus altijd
 /// veranderen.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -197,6 +207,13 @@ pub fn add_folder(list: &mut Vec<Folder>, name: &str) -> u32 {
 pub struct Config {
     /// Zoals Windows of een van de eigen thema's.
     pub theme: ThemeMode,
+    /// Eigen kleuren per thema.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub theme_colors: Vec<ThemeColors>,
+    /// Wat Samples vanzelf op de pads legt (één bit per soort).
+    pub sample_kinds: u8,
+    /// Elke kick die net iets anders klinkt apart, in plaats van één kick, één snare en één hi-hat.
+    pub sample_all: bool,
     /// Taal van de app. Wie PadPlay al had, houdt Nederlands.
     #[serde(default = "dutch")]
     pub language: Language,
@@ -363,6 +380,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            theme_colors: Vec::new(),
+            sample_kinds: crate::samples::lay::DRUMS,
+            sample_all: false,
             language: Language::System,
             mode: Mode::Song,
             difficulty: Difficulty::Normal,

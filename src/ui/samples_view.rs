@@ -937,7 +937,7 @@ impl App {
                 let hit = info.hits.iter().filter(|h| h.kind == kind && (-0.4 * reach..1.4 * reach).contains(&(t - h.time))).min_by(|a, b| (t - a.time).abs().total_cmp(&(t - b.time).abs()));
                 let Some(h) = hit else { return false };
                 let heard = Heard::of(info);
-                (heard.range(h), heard.alike(h))
+                (heard.range(h), heard.alike(h, !self.cfg.sample_all))
             }
             None => {
                 let on = |p: &&SamplePad| self.samples.is_from_song(p) && p.beat.is_none() && Cat::of(p) == Some(c) && (p.start..p.end).contains(&t);
@@ -1105,6 +1105,21 @@ impl App {
             if let Some(i) = theme::segmented(ui, &[t!("Losse klanken", "Separate sounds"), t!("Op volgorde", "In order")], usize::from(self.samples.cut == Cut::Order), &tips) {
                 self.samples.cut = if i == 1 { Cut::Order } else { Cut::Sounds };
             }
+            // Wat je hierboven koos gaat voor; anders deze soorten.
+            if self.samples.focus == EVERYTHING {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                    for c in Cat::ALL {
+                        let on = c.within(self.cfg.sample_kinds);
+                        if theme::pill(ui, c.name(), on).on_hover_text(c.help()).clicked() && (!on || self.cfg.sample_kinds != c.bit()) {
+                            self.cfg.sample_kinds ^= c.bit();
+                        }
+                    }
+                });
+            }
+            if self.samples.cut == Cut::Sounds {
+                super::drums::one_or_all(ui, &mut self.cfg.sample_all);
+            }
             let areas = Area::ALL.map(Area::name);
             let cur = Area::ALL.iter().position(|a| *a == self.samples.area).unwrap_or(0);
             ui.horizontal(|ui| {
@@ -1123,7 +1138,8 @@ impl App {
             let tip = t!("Wat op die pads lag gaat weg. Ongedaan maken: Ctrl+Z", "Replaces what was on those pads. Undo: Ctrl+Z");
             if button(ui, icon::GRID, &what).on_hover_text(tip).clicked() {
                 let s = &self.samples;
-                let wish = Wish { cats: s.focus, cut: s.cut, area: s.area, range: s.piece };
+                let cats = if s.focus == EVERYTHING { self.cfg.sample_kinds } else { s.focus };
+                let wish = Wish { cats, cut: s.cut, area: s.area, range: s.piece, one: !self.cfg.sample_all };
                 self.samples_lay(f, wish);
             }
         });

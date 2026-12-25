@@ -19,6 +19,7 @@ mod mcp;
 mod mix;
 mod project;
 mod samples;
+mod shortcut;
 mod song;
 mod ui;
 mod update;
@@ -154,8 +155,13 @@ fn attach_console() {}
 
 /// Vensterpictogram: hetzelfde logo als het icoon in de .exe (zie `logo.rs`).
 fn app_icon() -> egui::IconData {
+    logo_icon((logo::ACCENT, logo::TILE))
+}
+
+/// Het logo in de kleuren van je thema, voor het venster en de taakbalk.
+fn logo_icon((accent, tile): ([u8; 3], [u8; 3])) -> egui::IconData {
     let n = 128;
-    egui::IconData { rgba: logo::rgba(n), width: n, height: n }
+    egui::IconData { rgba: logo::tinted(n, accent, tile), width: n, height: n }
 }
 
 /// `padplay --compat-report <map of project…> [--out <map>] [--baseline <json>] [--library <map>] [--no-decode]`
