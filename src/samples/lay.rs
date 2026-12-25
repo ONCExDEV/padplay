@@ -440,6 +440,15 @@ impl<'a> Heard<'a> {
             .collect()
     }
 
+    /// Welke klank van het liedje op deze momenten klinkt.
+    pub fn voice_at(&self, kind: DrumKind, times: &[f64]) -> Option<Voice> {
+        let most = if kind == DrumKind::Perc { 8 } else { 4 };
+        let same = |v: &[f64]| times.iter().filter(|t| v.get(v.partition_point(|x| *x < **t - 1e-6)).is_some_and(|x| (x - **t).abs() < 1e-6)).count();
+        let count: Vec<usize> = variants(self, kind, most).iter().map(|v| same(&v.1)).collect();
+        let i = (0..count.len()).rev().max_by_key(|i| count[*i]).filter(|i| count[*i] > 0)?;
+        self.voices_of(kind, most).into_iter().nth(i)
+    }
+
     /// Elk moment waarop dezelfde klank klinkt als bij `h`.
     pub fn alike(&self, h: &DrumHit) -> Vec<f64> {
         let most = if h.kind == DrumKind::Perc { 8 } else { 4 };

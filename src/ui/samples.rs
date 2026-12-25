@@ -226,6 +226,8 @@ pub struct SamplesState {
     /// De beat die je aan het maken bent.
     pub(super) maker: Option<Maker>,
     pub(super) pads: PadState,
+    /// Per liedje: de klanken die je voor de Studio bewaarde.
+    pub(super) cuts: HashMap<String, Vec<crate::song::cuts::Cut>>,
     tx: Sender<Made>,
     rx: Receiver<Made>,
 }
@@ -275,6 +277,7 @@ impl Default for SamplesState {
             begin: Vec::new(),
             maker: None,
             pads: PadState::default(),
+            cuts: HashMap::new(),
             tx,
             rx,
         }
@@ -997,6 +1000,51 @@ impl App {
                     self.samples_press(p, 127);
                 }
             }
+        }
+    }
+
+    // ---------- een klank bewaren voor de Studio ----------
+
+    /// Wat er voor de Studio bewaard is van deze klank.
+    pub(super) fn samples_cut(&mut self, p: &SamplePad) -> Option<crate::song::cuts::Cut> {
+        let key = p.source.song_key()?;
+        let all = self.samples.cuts.entry(key.to_string()).or_insert_with(|| crate::song::cuts::load(key));
+        all.iter().find(|c| c.is_for(p)).cloned()
+    }
+
+    /// Deze drum klinkt voortaan ook in de Studio en in elke cover van zijn liedje zoals hier.
+    pub(super) fn samples_to_studio(&mut self, p: &SamplePad) {
+        use crate::song::cuts::{self, Cut as Kept};
+        let (Some(key), Some(kind)) = (p.source.song_key().map(str::to_string), p.loose_drum()) else { return };
+        let voice = parts::info(&key).and_then(|i| samples::lay::Heard::of(&i).voice_at(kind, p.moments()));
+        let rate = self.game.audio_rate();
+        let cut = Kept::new(p, kind, voice.as_ref());
+        let name = crate::song::kit::shown_name(&cut.name);
+        match samples::render_as_song(p, &self.deck.sources, rate).and_then(|b| cuts::save(&key, cut, &b, rate)) {
+            Ok(()) => {
+                self.cuts_changed(&key);
+                self.toast_good(tf!("Bewaard · {name} klinkt nu ook zo in de Studio en in je covers", "Saved · {name} now sounds like this in the Studio and in your covers too"));
+            }
+            Err(e) => self.toast_bad(tf!("Deze klank kan niet bewaard worden: {e:#}", "This sound can't be saved: {e:#}")),
+        }
+    }
+
+    /// In de Studio en in covers weer de klank van het liedje zelf.
+    pub(super) fn forget_cut(&mut self, key: &str, id: u32) {
+        match crate::song::cuts::remove(key, id) {
+            Ok(()) => {
+                self.cuts_changed(key);
+                self.toast_good(t!("In de Studio klinkt weer de klank van het liedje", "The Studio plays the song's own sound again"));
+            }
+            Err(e) => self.toast_bad(tf!("Dit kan niet bewaard worden: {e:#}", "This can't be saved: {e:#}")),
+        }
+    }
+
+    fn cuts_changed(&mut self, key: &str) {
+        self.samples.cuts.remove(key);
+        if let Some(s) = self.game.song.as_mut().filter(|s| s.key == key) {
+            s.load_sounds();
+            self.game.refresh_buffers();
         }
     }
 

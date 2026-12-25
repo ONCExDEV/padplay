@@ -575,7 +575,7 @@ impl App {
             s.map = map::generate_with(&s.analysis, s.map.difficulty, style, Some(kit));
             s.map.edited = true;
         }
-        s.samples = game::loader::load_kit_samples(&s.map, s.rate);
+        s.load_sounds();
         map::save(&s.key, &s.map);
         self.game.refresh_buffers();
         self.game.reset();
@@ -1244,7 +1244,7 @@ impl App {
         crate::lights::drawing::register_all(&m.drawings);
         s.map = m;
         map::save(&s.key, &s.map);
-        s.samples = game::loader::load_kit_samples(&s.map, s.rate);
+        s.load_sounds();
         let title = cf.title;
         // Een geïmporteerde cover wordt een eigen versie.
         let m = s.map.clone();

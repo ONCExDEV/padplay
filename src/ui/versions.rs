@@ -73,10 +73,12 @@ impl App {
             } else {
                 map::delete_saved(&s.key, m.difficulty);
             }
-            s.samples = crate::game::loader::load_kit_samples(&m, s.rate);
             need_stems = m.kit.is_some() && s.stems.is_none();
         }
         self.game.set_map(m);
+        if let Some(s) = &mut self.game.song {
+            s.load_sounds();
+        }
         self.game.refresh_buffers();
         let sub = self.editor.sub;
         self.editor = super::editor::EditorState::default();

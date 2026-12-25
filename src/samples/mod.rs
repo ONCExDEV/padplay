@@ -268,6 +268,15 @@ fn lift(kind: DrumKind, peak: f32) -> f32 {
 
 /// Het geluid van een pad.
 pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Result<SongBuffer> {
+    render(p, cache, rate, true)
+}
+
+/// Hetzelfde, maar zo hard als in het liedje: voor tussen de andere klanken van dat liedje.
+pub fn render_as_song(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Result<SongBuffer> {
+    render(p, cache, rate, false)
+}
+
+fn render(p: &SamplePad, cache: &SourceCache, rate: u32, lifted: bool) -> anyhow::Result<SongBuffer> {
     let len = (p.end - p.start).clamp(0.01, MAX_SECS);
     let (src, start) = match &p.beat {
         Some(b) => (SongBuffer::new(render_beat(b, p, len, cache, rate)?), 0.0),
@@ -293,7 +302,7 @@ pub fn render_pad(p: &SamplePad, cache: &SourceCache, rate: u32) -> anyhow::Resu
     if p.reverse {
         out.as_chunks_mut::<2>().0.reverse();
     }
-    if let Some(kind) = p.loose_drum() {
+    if let Some(kind) = p.loose_drum().filter(|_| lifted) {
         let up = lift(kind, out.iter().fold(0.0f32, |m, v| m.max(v.abs())));
         out.iter_mut().for_each(|v| *v *= up);
     }

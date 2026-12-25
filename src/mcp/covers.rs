@@ -477,7 +477,7 @@ pub fn preview(st: &State, a: &Args) -> anyhow::Result<Out> {
     let rate = 1000;
     let buffer = SongBuffer::new(vec![0.0; (an.duration.max(1.0) * f64::from(rate)) as usize * 2]);
     let presses = map.slices.iter().filter(|s| s.start >= from && s.start < from + secs).count();
-    let song = LoadedSong { key: t.key(), track: t.clone(), analysis: an, map, buffer, rate, stems: None, samples: Vec::new() };
+    let song = LoadedSong { key: t.key(), track: t.clone(), analysis: an, map, buffer, rate, stems: None, samples: Vec::new(), cuts: Vec::new() };
     let frames = crate::video::watch(&song, from, secs, 30.0);
     lights::report(
         st,

@@ -232,7 +232,7 @@ impl Stats {
     }
 
     pub fn mean_offset_ms(&self) -> Option<f64> {
-        (self.offset_n > 0).then(|| self.offset_sum / self.offset_n as f64 * 1000.0)
+        (self.offset_n > 0).then_some(self.offset_sum / self.offset_n as f64 * 1000.0)
     }
 }
 
@@ -1176,6 +1176,7 @@ impl Game {
     pub fn play_kit_press(&mut self, k: usize, vel: f32, t: Option<f64>, mine: bool) {
         let real = t.and_then(|t| Some(self.song.as_ref()?.real_hit(k, t))).unwrap_or(Real::Own);
         let o = match real {
+            Real::Piece(_) if mine && self.song.as_ref().is_some_and(|s| s.cut(k).is_some()) => self.kit_sound(k, vel),
             Real::Piece(i) if mine => self.piece_sound(k, i, vel).map(|o| PlayOpts { choke: Some(o.group), ..o }),
             Real::Piece(_) | Real::InSong => None,
             Real::Own => self.kit_sound(k, vel),
@@ -1202,7 +1203,9 @@ impl Game {
     fn kit_hit(&self, k: usize, time: f64, vel: f32) -> Option<(PlayOpts, f64)> {
         let s = self.song.as_ref()?;
         let rate = f64::from(s.rate);
+        let cut = s.cut(k).map(|c| c.lead);
         let (o, shift) = match s.real_hit(k, time) {
+            Real::Piece(_) | Real::Own if cut.is_some() => (self.kit_sound(k, vel)?, cut.unwrap_or(0.0)),
             Real::Piece(i) => {
                 let o = self.piece_sound(k, i, vel)?;
                 (o, o.start as f64 / rate - s.stems.as_ref()?.hits[i].time)
@@ -1234,7 +1237,9 @@ impl Game {
     fn kit_sound(&self, k: usize, vel: f32) -> Option<PlayOpts> {
         let s = self.song.as_ref()?;
         let kp = s.map.kit.as_ref()?.pads.get(k)?;
+        let own = s.cut(k).filter(|_| k + (SLOT_USER as usize) < eng::MAX_SLOTS);
         let mut o = match &kp.source {
+            KitSource::Stem { .. } if own.is_some() => PlayOpts::one_shot(SLOT_USER + k as u8, 0, usize::MAX, GROUP_DRUM),
             KitSource::Stem { start, end } => {
                 let at = |t: f64| (t.max(0.0) * f64::from(s.rate)) as usize;
                 let (st, en) = (at(*start), at(*end));
@@ -1253,7 +1258,11 @@ impl Game {
                 PlayOpts::one_shot(SLOT_USER + k as u8, 0, usize::MAX, GROUP_DRUM)
             }
         };
-        o.gain = kp.gain * (0.65 + 0.35 * vel);
+        o.gain = match own {
+            // Net zo hard als de klap van het liedje waar hij voor in de plaats komt.
+            Some(c) => kp.gain * c.made.gain * (0.65 + 0.35 * vel / 0.9).min(1.0),
+            None => kp.gain * (0.65 + 0.35 * vel),
+        };
         if let Some(g) = kp.choke_group() {
             o.choke = Some(g);
             o.group = g;
@@ -2737,6 +2746,7 @@ pub fn synthetic_song(bpm: f64, bars: usize, rate: u32, difficulty: Difficulty) 
         rate,
         stems: None,
         samples: Vec::new(),
+        cuts: Vec::new(),
     }
 }
 
@@ -3594,6 +3604,20 @@ mod tests {
         assert_eq!(sound(Some(t.0), false), None, "PadPlay speelt hem al");
         assert_eq!(sound(Some(t.1 + 0.02), true), None, "het liedje speelt hem al");
         assert_eq!(sound(Some((t.0 + t.1) / 2.0), true), Some(own));
+
+        // Bij Samples bijgeknipt: overal waar jij of PadPlay hem speelt klinkt dat, en nooit dubbel.
+        let made = crate::samples::SamplePad { start: 1.05, end: 1.1, times: vec![1.0], gain: 0.5, ..crate::samples::SamplePad::blank() };
+        let s = g.song.as_mut().unwrap();
+        s.cuts = vec![crate::song::cuts::Cut { name: s.map.kit.as_ref().unwrap().pads[0].name.clone(), ..crate::song::cuts::Cut::new(&made, DrumKind::Kick, None) }];
+        s.samples = vec![Some(crate::audio::SongBuffer::new(vec![0.1; 200]))];
+        let (o, shift) = g.kit_hit(drum, t.0, 0.9).unwrap();
+        assert_eq!((o.slot, o.start, o.gain, shift), (SLOT_USER, 0, 0.5, 0.0));
+        let mut sound = |at: Option<f64>, mine: bool| {
+            g.play_kit_press(drum, 0.9, at, mine);
+            g.session.as_mut().unwrap().1.pop().map(|e| if let OfflineEvent::Play(_, o) = e { o.slot } else { unreachable!() })
+        };
+        assert_eq!((sound(None, true), sound(Some(t.0), true)), (Some(SLOT_USER), Some(SLOT_USER)));
+        assert_eq!((sound(Some(t.0), false), sound(Some(t.1 + 0.02), true)), (None, None));
     }
 
     /// PadPlay speelt de drums op het Podium elke ronde mee, ook in het laatste stukje.

@@ -78,7 +78,7 @@ pub fn move_data(data: &Path, m: &Moved) {
     if from.is_dir() && !to.exists() {
         let _ = std::fs::rename(&from, &to);
     }
-    for dir in ["maps", "recordings"] {
+    for dir in ["maps", "recordings", "cuts"] {
         let Ok(rd) = std::fs::read_dir(data.join(dir)) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -136,7 +136,10 @@ mod tests {
         save("oud", "Een");
         std::fs::create_dir_all(dir.path().join("maps")).unwrap();
         std::fs::write(dir.path().join("maps/oud-Normal.json"), "{}").unwrap();
+        std::fs::create_dir_all(dir.path().join("cuts")).unwrap();
+        ["oud.json", "oud-1.wav"].iter().for_each(|f| std::fs::write(dir.path().join("cuts").join(f), "").unwrap());
         move_data(dir.path(), &m);
+        assert!(["nieuw.json", "nieuw-1.wav"].iter().all(|f| dir.path().join("cuts").join(f).exists()), "je geknipte klanken gaan mee");
         assert_eq!((names("oud"), names("nieuw")), (None, Some(vec!["Een".to_string()])));
         assert!(dir.path().join("maps/nieuw-Normal.json").exists());
         // Staat er al iets, dan komen ze bij elkaar.

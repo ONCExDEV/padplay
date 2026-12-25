@@ -11,8 +11,8 @@ use crate::analysis::stems::{DrumHit, DrumKind};
 use crate::audio::engine::{Due, GROUP_DRUM, OWNER_KIT, PlayOpts, SLOT_NONE};
 use crate::device::{Frame, Pad, Rgb};
 use crate::download::{self, Extra};
+use crate::game::KIT_AHEAD;
 use crate::game::drumrun::DrumRun;
-use crate::game::{self, KIT_AHEAD};
 use crate::samples::lay::Voice;
 use crate::song::kit::{Kit, MAX_DRUMS, Shown, Zone, shown_name};
 use crate::song::map::{self, MIN_PART};
@@ -405,7 +405,13 @@ impl App {
 
     /// Een klank laten horen voordat hij ergens ligt.
     fn hear_voice(&self, v: &Voice) {
-        let (Some(a), Some(st)) = (&self.game.audio, self.game.song.as_ref().and_then(|s| s.stems.as_ref())) else { return };
+        let (Some(a), Some(s)) = (&self.game.audio, &self.game.song) else { return };
+        // Bijgeknipt bij Samples: dan hoor je hem hier ook zo.
+        if let Some((c, b)) = crate::song::cuts::for_voice(&s.cuts, v).and_then(|c| Some((c, crate::song::cuts::sound(&s.key, c, s.rate)?))) {
+            a.play_buffer(b, PlayOpts { gain: c.made.gain, ..PlayOpts::one_shot(SLOT_NONE, 0, usize::MAX, GROUP_DRUM) });
+            return;
+        }
+        let Some(st) = &s.stems else { return };
         let (start, end) = a.frames(v.start, v.end);
         a.play_buffer(st.drums.clone(), PlayOpts::one_shot(SLOT_NONE, start, end, GROUP_DRUM));
     }
@@ -413,7 +419,7 @@ impl App {
     /// Na een verandering aan de drumpads: geluiden, opslaan en spel.
     fn drums_changed(&mut self) {
         if let Some(s) = &mut self.game.song {
-            s.samples = game::loader::load_kit_samples(&s.map, s.rate);
+            s.load_sounds();
         }
         self.save_map();
         self.game.refresh_buffers();
@@ -1351,6 +1357,8 @@ impl App {
             Add(DrumKind),
             Move(usize),
             Restore(usize),
+            /// Weer de klank van het liedje, in plaats van wat je bij Samples knipte.
+            Uncut(u32),
             Drop(usize),
         }
         let mut act = None;
@@ -1363,6 +1371,7 @@ impl App {
         let mut details = self.editor.drums.details;
         let kit = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref());
         let chosen = self.editor.kit_sel.and_then(|k| Some((k, kit?.pads.get(k)?)));
+        let cut = chosen.and_then(|(k, _)| self.game.song.as_ref()?.cut(k)).map(|c| c.id);
         if let Some((k, d)) = chosen {
             let own = kit.is_some_and(|kit| kit.hits.iter().any(|h| h.pad == k && h.raw.is_some()));
             theme::card(ui, |ui| {
@@ -1377,6 +1386,16 @@ impl App {
                         }
                     });
                 });
+                if let Some(id) = cut {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(theme::small_label(t!("Klinkt zoals je hem bij Samples maakte", "Sounds the way you made it in Samples")).color(theme::ACCENT()));
+                        let tip = t!("Je eigen klank weg, in al je covers van dit liedje", "Removes your own sound, in all your covers of this song");
+                        if theme::button(ui, icon::UNDO, t!("Klank van het liedje", "The song's sound")).on_hover_text(tip).clicked() {
+                            act = Some(Act::Uncut(id));
+                        }
+                    });
+                }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     if theme::pill(ui, if moving(k) { t!("Druk op een pad…", "Press a pad…") } else { t!("Andere pad", "Other pad") }, moving(k))
@@ -1424,6 +1443,11 @@ impl App {
             Some(Act::Add(kind)) => self.add_drum(kind),
             Some(Act::Move(k)) => self.editor.drums.placing = (!moving(k)).then_some(Place::Drum(k)),
             Some(Act::Drop(k)) => self.drop_drum(k),
+            Some(Act::Uncut(id)) => {
+                if let Some(key) = self.game.song.as_ref().map(|s| s.key.clone()) {
+                    self.forget_cut(&key, id);
+                }
+            }
             Some(Act::Restore(k)) => {
                 let found = self.found_hits();
                 if let Some(s) = &mut self.game.song {

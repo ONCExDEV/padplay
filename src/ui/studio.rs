@@ -39,7 +39,7 @@ pub(super) fn rec_color(style: RecordStyle, label_color: Option<Rgb>) -> Rgb {
 /// De drumpads kunnen door ongedaan maken veranderd zijn: hun geluiden opnieuw klaarzetten.
 fn refresh_kit(game: &mut crate::game::Game) {
     if let Some(s) = game.song.as_mut().filter(|s| s.map.kit.is_some()) {
-        s.samples = crate::game::loader::load_kit_samples(&s.map, s.rate);
+        s.load_sounds();
         game.refresh_buffers();
     }
 }
@@ -1131,7 +1131,7 @@ impl App {
             self.start_separation(None, false);
             return;
         }
-        s.samples = crate::game::loader::load_kit_samples(&s.map, s.rate);
+        s.load_sounds();
         self.save_map();
         self.game.refresh_buffers();
     }
@@ -1150,12 +1150,14 @@ impl App {
         let mut resynth = false;
         let mut need_separation = false;
         let mut no_sample = false;
+        let had_cut;
         let mut new_file: Option<std::path::PathBuf> = None;
         let mut new_fx: Option<crate::lights::LightFx> = None;
         let drum_presets: Vec<&presets::Preset> = presets::all().iter().filter(|p| matches!(p.category, Category::Drums | Category::Rings | Category::Lines)).collect();
         {
             let Some(s) = self.game.song.as_mut() else { return };
             let dur = s.analysis.duration;
+            had_cut = s.cut(k).map(|c| c.id);
             let Some(kp) = s.map.kit.as_mut().and_then(|kit| kit.pads.get_mut(k)) else {
                 self.editor.kit_sel = None;
                 return;
@@ -1300,6 +1302,9 @@ impl App {
                             save = true;
                         }
                     }
+                    KitSource::Stem { .. } if had_cut.is_some() => {
+                        ui.label(theme::small_label(t!("Zoals je hem bij Samples maakte", "The way you made it in Samples")));
+                    }
                     KitSource::Stem { start, end } => {
                         ui.label(theme::small_label(tf!("Uit het liedje · {} · {:.0} ms", "From the song · {} · {:.0} ms", fmt_time(*start), (*end - *start) * 1000.0)));
                         ui.horizontal(|ui| {
@@ -1363,12 +1368,20 @@ impl App {
         if new_file.is_some()
             && let Some(s) = self.game.song.as_mut()
         {
-            s.samples = crate::game::loader::load_kit_samples(&s.map, s.rate);
+            s.load_sounds();
             if s.samples.get(k).is_none_or(|x| x.is_none()) {
                 self.toast_bad(t!("Kan dit geluid niet lezen", "This sound can't be read"));
             }
             self.game.refresh_buffers();
             audition = true;
+        }
+        // Een andere naam, soort of bron: hoort er dan een andere bijgeknipte klank bij?
+        if save
+            && let Some(s) = self.game.song.as_mut()
+            && s.map.kit.as_ref().and_then(|kit| crate::song::cuts::for_pad(&s.cuts, kit.pads.get(k)?)).map(|c| c.id) != had_cut
+        {
+            s.load_sounds();
+            self.game.refresh_buffers();
         }
         // Alleen deze ene klank opnieuw berekenen (snel, ook tijdens het schuiven).
         if resynth

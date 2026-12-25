@@ -223,7 +223,7 @@ impl App {
             // Randgrepen en bolletjes tonen bij aanwijzen of als de laag gekozen is.
             if selected || hover.is_some() {
                 let hl = |x: f32| [Pos2::new(x, bar.top() + 3.0), Pos2::new(x, bar.bottom() - 3.0)];
-                let g = hover.map(&grip_at);
+                let g = hover.map(grip_at);
                 let col = |on: bool| if on { Color32::WHITE } else { Color32::from_black_alpha(120) };
                 p.line_segment(hl(bar.left() + 2.5), Stroke::new(2.0, col(g == Some(Grip::Start))));
                 if !latched {

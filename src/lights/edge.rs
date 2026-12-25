@@ -337,7 +337,7 @@ impl EdgeLook {
         }
         let fade = self.fade_out.clamp(0.0, MAX_FADE) as f64;
         let gone = c.now - off_at;
-        (fade > 0.0 && gone < fade).then(|| (start, (1.0 - gone / fade) as f32))
+        (fade > 0.0 && gone < fade).then_some((start, (1.0 - gone / fade) as f32))
     }
 
     /// Kleur van de randknop op plek `slot` (0..17).

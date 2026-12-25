@@ -1,5 +1,6 @@
 //! Liedjes: bibliotheek, de automatische (aanpasbare) indeling op de Launchpad en de drumkit.
 
+pub mod cuts;
 pub mod kit;
 pub mod library;
 pub mod m3u;

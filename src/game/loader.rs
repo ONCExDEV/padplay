@@ -8,6 +8,7 @@ use crate::analysis::{self, Analysis};
 use crate::audio::SongBuffer;
 use crate::audio::resample::resample_stereo;
 use crate::samples::lay::Heard;
+use crate::song::cuts::{self, Cut};
 use crate::song::kit::{KitSource, SNAP};
 use crate::song::parts::{self, Part};
 use crate::song::{Difficulty, LayoutStyle, SongMap, Track, map};
@@ -87,6 +88,8 @@ pub struct LoadedSong {
     pub stems: Option<Stems>,
     /// Eigen samples per kitpad (zelfde volgorde als `map.kit.pads`).
     pub samples: Vec<Option<SongBuffer>>,
+    /// Klanken van dit liedje die je bij Samples bijknipte; hun geluid staat in `samples`.
+    pub cuts: Vec<Cut>,
 }
 
 impl LoadedSong {
@@ -96,6 +99,17 @@ impl LoadedSong {
         let (stems, kit) = (self.stems.as_ref()?, self.map.kit.as_ref().filter(|k| k.melody_only)?);
         // Verandert er net iets aan je drums, dan klinkt tot het nieuwe klaar is nog wat er was.
         Some(stems.with_rest.as_ref().filter(|_| kit.rest).map_or(&stems.melody, |r| &r.1))
+    }
+
+    /// De bijgeknipte klank waarmee drumpad `k` speelt.
+    pub fn cut(&self, k: usize) -> Option<&Cut> {
+        cuts::for_pad(&self.cuts, self.map.kit.as_ref()?.pads.get(k)?).filter(|_| self.samples.get(k).is_some_and(Option::is_some))
+    }
+
+    /// De eigen geluiden van de drumpads klaarzetten.
+    pub fn load_sounds(&mut self) {
+        self.cuts = cuts::load(&self.key);
+        self.samples = load_kit_samples(&self.map, &self.cuts, &self.key, self.rate);
     }
 
     /// Wat drumpad `k` rond songtijd `t` hoort te spelen.
@@ -113,6 +127,7 @@ impl LoadedSong {
 
     /// Alles klaarzetten wat de drums van deze cover nodig hebben.
     pub(super) fn prepare_drums(&mut self) {
+        self.cuts = cuts::load(&self.key);
         let Some(kit) = &self.map.kit else { return };
         if self.stems.is_none() && kit.needs_stems() {
             self.stems = Some(compute_stems(&self.key, &self.buffer, self.rate));
@@ -127,7 +142,7 @@ impl LoadedSong {
         if let Some(s) = &mut self.stems {
             s.with_rest = kit.gone(&s.hits).map(|gone| (gone.clone(), s.mix_rest(&gone)));
         }
-        self.samples = load_kit_samples(&self.map, self.rate);
+        self.load_sounds();
     }
 }
 
@@ -149,7 +164,7 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
     track.bpm = Some(analysis.bpm as f32);
     // De echte lengte (tags zitten er bij VBR-mp3's soms flink naast).
     track.duration = analysis.duration;
-    let mut s = LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems: None, samples: Vec::new() };
+    let mut s = LoadedSong { track, key, analysis, map, buffer: SongBuffer::new(samples), rate, stems: None, samples: Vec::new(), cuts: Vec::new() };
     // Scheiden (traag) alleen als de melodie zonder drums moet of een pad uit het drumdeel speelt.
     s.prepare_drums();
     Ok(s)
@@ -204,14 +219,14 @@ pub fn load_sample(path: &Path, rate: u32) -> Option<SongBuffer> {
     Some(SongBuffer::new(s))
 }
 
-pub fn load_kit_samples(map: &SongMap, rate: u32) -> Vec<Option<SongBuffer>> {
+fn load_kit_samples(map: &SongMap, cuts: &[Cut], key: &str, rate: u32) -> Vec<Option<SongBuffer>> {
     let Some(kit) = &map.kit else { return Vec::new() };
     kit.pads
         .iter()
         .map(|p| match &p.source {
             KitSource::File { path } => load_sample(path, rate),
             KitSource::Synth { sound, tune, decay } => Some(SongBuffer::new(sound.render(rate, *tune, *decay))),
-            KitSource::Stem { .. } => None,
+            KitSource::Stem { .. } => cuts::for_pad(cuts, p).and_then(|c| cuts::sound(key, c, rate)),
         })
         .collect()
 }

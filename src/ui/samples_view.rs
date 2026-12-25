@@ -1331,6 +1331,30 @@ impl App {
             });
         }
 
+        // Een losse drum uit een liedje: zo ook in de Studio.
+        let (mut keep, mut forget) = (false, None);
+        if p.loose_drum().is_some() {
+            let kept = self.samples_cut(&p);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                if kept.as_ref().is_some_and(|c| c.same(&p)) {
+                    ui.label(theme::small_label(t!("Klinkt ook zo in de Studio", "Sounds like this in the Studio too")).color(theme::ACCENT()));
+                } else {
+                    let tip = t!(
+                        "Deze drum klinkt dan in de Studio en in al je covers van dit liedje precies zoals hier.\nMet volume op 100% is hij daar zo hard als in het liedje",
+                        "This drum then sounds exactly like this in the Studio and in all your covers of this song.\nAt 100% volume it is as loud there as in the song"
+                    );
+                    keep = theme::button(ui, icon::SAVE, t!("Opslaan voor Studio", "Save for Studio")).on_hover_text(tip).clicked();
+                }
+                if let Some(c) = kept {
+                    let tip = t!("In de Studio weer de klank van het liedje zelf. Deze pad blijft zoals hij is", "The song's own sound in the Studio again. This pad stays as it is");
+                    if theme::button(ui, icon::UNDO, t!("Studio terugzetten", "Reset Studio")).on_hover_text(tip).clicked() {
+                        forget = Some(c.id);
+                    }
+                }
+            });
+        }
+
         let extra = p.pitch != 0.0 || p.reverse;
         theme::fold(ui, "samples_pad_more", t!("Meer", "More"), if extra { t!("aangepast", "changed") } else { "" }, false, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -1362,6 +1386,11 @@ impl App {
             }
         }
 
+        if keep {
+            self.samples_to_studio(&p);
+        } else if let (Some(id), Some(key)) = (forget, p.source.song_key()) {
+            self.forget_cut(key, id);
+        }
         // Een druk hierboven kan de pad intussen vervangen hebben; dan niet terugzetten.
         if p != old
             && let Some(q) = self.samples.board.at(pad).map(|i| &mut self.samples.board.pads[i]).filter(|q| **q == old)
