@@ -27,10 +27,15 @@ impl App {
     pub(super) fn play_view(&mut self, ui: &mut egui::Ui) {
         let now = self.now();
         if self.game.song.is_none() && self.load_job.is_none() {
-            theme::empty_state(ui, icon::GAME, "Nog geen liedje geladen", "Dubbelklik een liedje in de bibliotheek, of sleep er een in dit venster.");
+            theme::empty_state(
+                ui,
+                icon::GAME,
+                t!("Nog geen liedje geladen", "No song loaded yet"),
+                t!("Dubbelklik een liedje in de bibliotheek, of sleep er een in dit venster.", "Double-click a song in Music, or drag one onto this window."),
+            );
             ui.add_space(14.0);
             ui.vertical_centered(|ui| {
-                if theme::primary_button(ui, icon::LIBRARY, "Naar de bibliotheek").clicked() {
+                if theme::primary_button(ui, icon::LIBRARY, t!("Naar de bibliotheek", "Go to Music")).clicked() {
                     self.tab = super::Tab::Library;
                 }
             });
@@ -70,13 +75,14 @@ impl App {
                     if self.game.song.is_none() {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().color(theme::MUTED()));
-                            ui.label(theme::dim("Liedje wordt geladen en geanalyseerd…"));
+                            ui.label(theme::dim(t!("Liedje wordt geladen en geanalyseerd…", "Loading and analysing the song…")));
                         });
                         return;
                     }
                     // Inspector met tabs: wat er nu gebeurt (Sessie of Looper) en de Opties.
                     let jam = self.game.mode == Mode::Free;
-                    let tabs: &[&str] = if jam { &["Looper", "Sessie", "Opties"] } else { &["Sessie", "Opties"] };
+                    let (session, options) = (t!("Sessie", "Session"), t!("Opties", "Options"));
+                    let tabs: &[&str] = if jam { &["Looper", session, options] } else { &[session, options] };
                     let id = egui::Id::unique("play_inspector_tab");
                     let mut tab: usize = ui.data_mut(|d| *d.get_persisted_mut_or_default::<usize>(id.with(jam)));
                     tab = tab.min(tabs.len() - 1);
@@ -86,9 +92,9 @@ impl App {
                     }
                     theme::hairline(ui);
                     ui.add_space(12.0);
-                    egui::ScrollArea::vertical().id_salt(("play_side", tabs[tab])).max_height(pad_size - 20.0).auto_shrink([false, true]).show(ui, |ui| match tabs[tab] {
-                        "Looper" => self.looper_card(ui, now),
-                        "Sessie" => {
+                    egui::ScrollArea::vertical().id_salt(("play_side", jam, tab)).max_height(pad_size - 20.0).auto_shrink([false, true]).show(ui, |ui| match tab + usize::from(!jam) {
+                        0 => self.looper_card(ui, now),
+                        1 => {
                             self.session_panel(ui, now);
                         }
                         _ => self.play_options(ui, now),
@@ -105,7 +111,7 @@ impl App {
         let action = p.top_index().map(|i| self.game.buttons.top(jam)[i as usize]).or_else(|| p.right_index().map(|i| self.game.buttons.right(jam)[i as usize]));
         if let Some(a) = action {
             let vu = p.right_index().is_some() && self.cfg.show.vu_meter && matches!(self.game.mode, Mode::Rhythm | Mode::Follow);
-            let what = if vu { "volumemeter".to_string() } else { a.name() };
+            let what = if vu { t!("volumemeter", "volume meter").to_string() } else { a.name() };
             return format!("{}: {}", pad_view::edge_name(p), what);
         }
         if p.is_grid() {
@@ -175,15 +181,18 @@ impl App {
         // Alles wat je speelt opnemen en als WAV bewaren.
         let rec = self.game.session_running();
         let mut toggle = false;
-        theme::prop_row(ui, "Opnemen", |ui| {
+        theme::prop_row(ui, t!("Opnemen", "Record"), |ui| {
             if self.wav_job.is_some() {
                 ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
-                ui.label(theme::small_label("WAV wordt gemaakt…"));
+                ui.label(theme::small_label(t!("WAV wordt gemaakt…", "Making the WAV…")));
             } else if let Some(t0) = rec {
                 if theme::record_button(ui, &format!("Stop · {}", fmt_time(now - t0)), true, now).clicked() {
                     toggle = true;
                 }
-            } else if theme::button(ui, icon::RECORD, "Mijn spel opnemen").on_hover_text("Alles wat je speelt opnemen en als WAV bewaren").clicked() {
+            } else if theme::button(ui, icon::RECORD, t!("Mijn spel opnemen", "Record my playing"))
+                .on_hover_text(t!("Alles wat je speelt opnemen en als WAV bewaren", "Record everything you play and save it as WAV"))
+                .clicked()
+            {
                 toggle = true;
             }
         });
@@ -205,10 +214,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let playing = self.game.running && !self.game.paused;
-                if theme::round_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { "Pauze (spatie)" } else { "Start (spatie)" }, 38.0).clicked() {
+                if theme::round_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { t!("Pauze (spatie)", "Pause (space)") } else { t!("Start (spatie)", "Start (space)") }, 38.0)
+                    .clicked()
+                {
                     self.game.toggle_pause(now);
                 }
-                if theme::icon_button(ui, icon::RESTART, "Opnieuw (R)").clicked() {
+                if theme::icon_button(ui, icon::RESTART, t!("Opnieuw (R)", "Restart (R)")).clicked() {
                     self.game.start(now);
                 }
                 if theme::icon_button(ui, icon::STOP, "Stop (Esc)").clicked() {
@@ -216,7 +227,15 @@ impl App {
                 }
                 if let Some(p) = self.current_path.clone() {
                     let fav = self.cfg.is_favorite(&p);
-                    if theme::icon_button_sized(ui, if fav { icon::HEART_FILL } else { icon::HEART }, if fav { "Uit favorieten" } else { "Aan favorieten toevoegen" }, 32.0, fav).clicked() {
+                    if theme::icon_button_sized(
+                        ui,
+                        if fav { icon::HEART_FILL } else { icon::HEART },
+                        if fav { t!("Uit favorieten", "Remove from favourites") } else { t!("Aan favorieten toevoegen", "Add to favourites") },
+                        32.0,
+                        fav,
+                    )
+                    .clicked()
+                    {
                         self.cfg.toggle_favorite(&p);
                         self.filter_dirty = true;
                     }
@@ -255,8 +274,8 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             if !browser_visible {
                 let mut chosen = None;
-                opt_row(ui, "Modus", |ui| {
-                    egui::ComboBox::from_id_salt("play_mode").width(160.0).selected_text(self.game.mode.name()).show_ui(ui, |ui| {
+                opt_row(ui, t!("Modus", "Mode"), |ui| {
+                    egui::ComboBox::from_id_salt("play_mode").icon(theme::caret).width(160.0).selected_text(self.game.mode.name()).show_ui(ui, |ui| {
                         for m in Mode::ALL {
                             if ui.selectable_label(self.game.mode == m, m.name()).clicked() {
                                 chosen = Some(m);
@@ -270,7 +289,7 @@ impl App {
                 }
             }
             if !browser_visible {
-                opt_row(ui, "Niveau", |ui| {
+                opt_row(ui, t!("Niveau", "Level"), |ui| {
                     let names: Vec<&str> = Difficulty::ALL.iter().map(|d| d.name()).collect();
                     let tips: Vec<&str> = Difficulty::ALL.iter().map(|d| d.slice_description()).collect();
                     let cur = Difficulty::ALL.iter().position(|d| *d == self.game.difficulty).unwrap_or(0);
@@ -280,12 +299,12 @@ impl App {
                 });
             }
             if self.game.mode != Mode::Free {
-                opt_row(ui, "Hulp op de Launchpad", |ui| {
-                    theme::toggle(ui, &mut self.cfg.game.pad_hints).on_hover_text("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.");
+                opt_row(ui, t!("Hulp op de Launchpad", "Help on the Launchpad"), |ui| {
+                    theme::toggle(ui, &mut self.cfg.game.pad_hints).on_hover_text(t!("Je Launchpad blijft donker; alleen de pad die eraan komt wordt steeds feller. Druk als hij het felst is.", "Your Launchpad stays dark; only the next pad gets brighter and brighter. Press when it is brightest."));
                 });
                 opt_row(ui, "Demo", |ui| {
                     let mut demo = self.game.autoplay;
-                    if theme::toggle(ui, &mut demo).on_hover_text("De computer speelt het voor").changed() {
+                    if theme::toggle(ui, &mut demo).on_hover_text(t!("De computer speelt het voor", "The computer plays it for you")).changed() {
                         self.game.autoplay = demo;
                         if demo && !self.game.running {
                             self.game.start(now);
@@ -297,13 +316,13 @@ impl App {
                     && !browser_visible
                 {
                     let secs: Vec<(usize, String)> =
-                        s.analysis.sections.iter().enumerate().map(|(i, sec)| (i, format!("{} · {}", sec.name, fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0))))).collect();
+                        s.analysis.sections.iter().enumerate().map(|(i, sec)| (i, format!("{} · {}", super::deck::section_label(&sec.name), fmt_time(s.analysis.bars.get(sec.start_bar).copied().unwrap_or(0.0))))).collect();
                     let mut pick: Option<Option<usize>> = None;
                     let cur = self.game.section;
-                    let cur_name = cur.and_then(|c| secs.iter().find(|(i, _)| *i == c)).map(|(_, n)| n.clone()).unwrap_or_else(|| "Hele liedje".into());
-                    opt_row(ui, "Oefenen", |ui| {
-                        egui::ComboBox::from_id_salt("start_from").width(180.0).selected_text(cur_name).show_ui(ui, |ui| {
-                            if ui.selectable_label(cur.is_none(), "Hele liedje").clicked() {
+                    let cur_name = cur.and_then(|c| secs.iter().find(|(i, _)| *i == c)).map(|(_, n)| n.clone()).unwrap_or_else(|| t!("Hele liedje", "Whole song").into());
+                    opt_row(ui, t!("Oefenen", "Practise"), |ui| {
+                        egui::ComboBox::from_id_salt("start_from").icon(theme::caret).width(180.0).selected_text(cur_name).show_ui(ui, |ui| {
+                            if ui.selectable_label(cur.is_none(), t!("Hele liedje", "Whole song")).clicked() {
                                 pick = Some(None);
                             }
                             for (i, name) in &secs {
@@ -324,8 +343,8 @@ impl App {
                     }
                 }
                 if self.game.section.is_some() {
-                    opt_row(ui, "Deel herhalen", |ui| {
-                        theme::toggle(ui, &mut self.game.loop_section).on_hover_text("Na het deel meteen weer vanaf het begin ervan");
+                    opt_row(ui, t!("Deel herhalen", "Repeat part"), |ui| {
+                        theme::toggle(ui, &mut self.game.loop_section).on_hover_text(t!("Na het deel meteen weer vanaf het begin ervan", "After the part, straight back to its start"));
                     });
                 }
             }
@@ -334,18 +353,18 @@ impl App {
                 let pads = s.map.groups.iter().filter(|g| g.placed() && g.lights.iter().any(|l| l.lights_edges())).count();
                 let own = s.map.edge.looks.len();
                 let text = match (own, pads) {
-                    (0, 0) => "Geen in deze cover".to_string(),
-                    (0, p) => format!("{p} {} met randlicht", if p == 1 { "pad" } else { "pads" }),
-                    (o, 0) => format!("{o} randknoppen"),
-                    (o, p) => format!("{o} randknoppen · {p} pads"),
+                    (0, 0) => t!("Geen in deze cover", "None in this cover").to_string(),
+                    (0, p) => tf!("{} met randlicht", "{} with edge light", crate::i18n::count(p, "pad", "pads")),
+                    (o, 0) => tf!("{o} randknoppen", "{o} edge buttons"),
+                    (o, p) => tf!("{o} randknoppen · {p} pads", "{o} edge buttons · {p} pads"),
                 };
                 let mut open_studio = false;
-                opt_row(ui, "Randlicht", |ui| {
-                    if own == 0 && pads == 0 && theme::button(ui, icon::EDIT, "Maken").on_hover_text("Naar Studio › Licht: kies randknoppen en geef ze een look, of zet bij een laag 'Ook op de randknoppen' aan").clicked() {
+                opt_row(ui, t!("Randlicht", "Edge light"), |ui| {
+                    if own == 0 && pads == 0 && theme::button(ui, icon::EDIT, t!("Maken", "Create")).on_hover_text(t!("Naar Studio › Licht: kies randknoppen en geef ze een look, of zet bij een laag 'Ook op de randknoppen' aan", "Go to Studio › Lights: choose edge buttons and give them a look, or turn on 'Also on the edge buttons' for a layer")).clicked() {
                         open_studio = true;
                     }
                     ui.label(theme::small_label(text)).on_hover_text(
-                        "Wat jij voor de rand gemaakt hebt (randknoppen in de Studio, lagen met de vorm Rand, 'Ook op de randknoppen' of tekeningen met randlicht) brandt tijdens het spelen op je Launchpad",
+                        t!("Wat jij voor de rand gemaakt hebt (randknoppen in de Studio, lagen met de vorm Rand, 'Ook op de randknoppen' of tekeningen met randlicht) brandt tijdens het spelen op je Launchpad", "What you made for the edge (edge buttons in the Studio, layers with the Edge shape, 'Also on the edge buttons' or drawings with edge light) lights up on your Launchpad while you play"),
                     );
                 });
                 if open_studio {
@@ -357,14 +376,14 @@ impl App {
             if let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut())
                 && self.game.mode != Mode::Rhythm
             {
-                opt_row(ui, "Ik speel de drums", |ui| {
+                opt_row(ui, t!("Ik speel de drums", "I play the drums"), |ui| {
                     let mut me = !kit.auto_drums;
-                    if theme::toggle(ui, &mut me).on_hover_text("Uit = de computer speelt de drums mee").changed() {
+                    if theme::toggle(ui, &mut me).on_hover_text(t!("Uit = de computer speelt de drums mee", "Off = the computer plays the drums along")).changed() {
                         kit.auto_drums = !me;
                         changed = true;
                     }
                 });
-                opt_row(ui, "Drums aanwijzen", |ui| {
+                opt_row(ui, t!("Drums aanwijzen", "Show the drum hits"), |ui| {
                     if theme::toggle(ui, &mut kit.guide_hits).changed() {
                         changed = true;
                     }
@@ -383,7 +402,7 @@ impl App {
             ui.horizontal(|ui| {
                 let stat = |ui: &mut egui::Ui, label: &str, value: String| {
                     ui.vertical(|ui| {
-                        ui.label(theme::overline(label));
+                        ui.label(theme::small_label(label));
                         ui.label(RichText::new(value).size(28.0).family(theme::semibold()).color(theme::TEXT()));
                     });
                 };
@@ -391,7 +410,7 @@ impl App {
                 ui.add_space(18.0);
                 stat(ui, "Combo", format!("{}×", g.stats.combo));
                 ui.add_space(18.0);
-                stat(ui, "Nauwkeurig", format!("{:.0}%", g.stats.accuracy() * 100.0));
+                stat(ui, t!("Nauwkeurig", "Accuracy"), format!("{:.0}%", g.stats.accuracy() * 100.0));
                 // Laatste oordeel.
                 if let Some((j, t)) = g.last_judgement {
                     let age = (now - t) as f32;
@@ -407,10 +426,12 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 for j in Judgement::ALL {
+                    theme::room_for(ui, 76.0);
                     theme::dot_label(ui, theme::led(j.color()).gamma_multiply(0.8), format!("{} {}", cap(j.name()), g.stats.counts[j as usize]));
                 }
                 if matches!(g.mode, Mode::Song | Mode::Follow) {
-                    theme::dot_label(ui, theme::FAINT(), format!("Fout {}", g.stats.wrong));
+                    theme::room_for(ui, 76.0);
+                    theme::dot_label(ui, theme::FAINT(), tf!("Fout {}", "Wrong {}", g.stats.wrong));
                 }
             });
             if let Some(s) = &g.song {
@@ -418,20 +439,20 @@ impl App {
                     let (hit, miss) = g.drum_stats;
                     let pct = if hit + miss > 0 { hit as f32 / (hit + miss) as f32 * 100.0 } else { 0.0 };
                     ui.add_space(4.0);
-                    theme::dot_label(ui, theme::WARN, format!("Drums: {hit} raak · {miss} gemist · {pct:.0}%"));
+                    theme::dot_label(ui, theme::WARN, tf!("Drums: {hit} raak · {miss} gemist · {pct:.0}%", "Drums: {hit} hit · {miss} missed · {pct:.0}%"));
                 }
                 let (done, total) = match g.mode {
                     Mode::Song | Mode::Follow => (g.cursor, s.map.slices.len()),
                     Mode::Rhythm => (g.targets.iter().filter(|t| t.judged.is_some()).count(), g.targets.len()),
                     Mode::Free => (0, 0),
                 };
-                if total > 0 {
+                if total > 0 && done > 0 {
                     ui.add_space(8.0);
                     ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_height(4.0).fill(theme::ACCENT()));
                 }
                 if let Some(best) = self.scores.get(&s.key, g.mode, g.difficulty) {
                     ui.add_space(4.0);
-                    ui.label(theme::small_label(format!("Beste: {} · {} · max combo {}", best.score, best.grade, best.max_combo)));
+                    ui.label(theme::small_label(tf!("Beste: {} · {} · max combo {}", "Best: {} · {} · max combo {}", best.score, best.grade, best.max_combo)));
                 }
             }
         });
@@ -443,7 +464,13 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(theme::strong(theme::icon_text(icon::LOOP, "Looper")).size(15.0));
-                theme::info(ui, "Op de Launchpad: knoppen rechts = loop 1–4, dempen en metronoom (aan te passen in Instellingen → Knoppen)");
+                theme::info(
+                    ui,
+                    t!(
+                        "Op de Launchpad: knoppen rechts = loop 1–4, dempen en metronoom (aan te passen in Instellingen → Knoppen)",
+                        "On the Launchpad: buttons on the right = loop 1–4, mute and metronome (change them in Settings → Buttons)"
+                    ),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Maatteller: vier tellen.
                     let phase = self.game.looper.bar_phase(now);
@@ -465,11 +492,11 @@ impl App {
                 ui.horizontal(|ui| {
                     // Grote knop met de toestand.
                     let (icon_s, col, tip) = match state {
-                        LoopState::Empty => (icon::RECORD, theme::REC, "Opnemen (start direct of op de volgende maat)"),
-                        LoopState::Armed => (icon::RECORD, theme::WARN, "Wacht op de maat… klik om te annuleren"),
-                        LoopState::Recording => (icon::STOP, theme::REC, "Stop opnemen: de loop speelt meteen"),
-                        LoopState::Playing => (icon::VOLUME, theme::ACCENT(), "Dempen"),
-                        LoopState::Muted => (icon::PLAY, theme::MUTED(), "Weer aan"),
+                        LoopState::Empty => (icon::RECORD, theme::REC, t!("Opnemen (start direct of op de volgende maat)", "Record (starts right away or on the next bar)")),
+                        LoopState::Armed => (icon::RECORD, theme::WARN, t!("Wacht op de maat… klik om te annuleren", "Waiting for the bar… click to cancel")),
+                        LoopState::Recording => (icon::STOP, theme::REC, t!("Stop opnemen: de loop speelt meteen", "Stop recording: the loop plays right away")),
+                        LoopState::Playing => (icon::VOLUME, theme::ACCENT(), t!("Dempen", "Mute")),
+                        LoopState::Muted => (icon::PLAY, theme::MUTED(), t!("Weer aan", "Turn back on")),
                     };
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                     let blink = matches!(state, LoopState::Armed | LoopState::Recording) && ((now * 4.0).sin() > 0.0);
@@ -499,17 +526,19 @@ impl App {
                         ui.add_space(2.0);
                         ui.label(theme::strong(format!("Loop {}", i + 1)));
                         let desc = match state {
-                            LoopState::Empty => "Leeg".to_string(),
-                            LoopState::Armed => "Klaar om op te nemen".to_string(),
-                            LoopState::Recording => format!("Opnemen… {n} drukken"),
-                            LoopState::Playing => format!("{bars} maat{} · {n} drukken", if bars == 1 { "" } else { "en" }),
-                            LoopState::Muted => "Gedempt".to_string(),
+                            LoopState::Empty => t!("Leeg", "Empty").to_string(),
+                            LoopState::Armed => t!("Klaar om op te nemen", "Ready to record").to_string(),
+                            LoopState::Recording => tf!("Opnemen… {}", "Recording… {}", crate::i18n::count(n, t!("druk", "press"), t!("drukken", "presses"))),
+                            LoopState::Playing => {
+                                format!("{} · {}", crate::i18n::count(bars as usize, t!("maat", "bar"), t!("maten", "bars")), crate::i18n::count(n, t!("druk", "press"), t!("drukken", "presses")))
+                            }
+                            LoopState::Muted => t!("Gedempt", "Muted").to_string(),
                         };
                         ui.label(theme::small_label(desc));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(state != LoopState::Empty, |ui| {
-                            if theme::icon_button_sized(ui, icon::DELETE, "Loop wissen", 28.0, false).clicked() {
+                            if theme::icon_button_sized(ui, icon::DELETE, t!("Loop wissen", "Clear loop"), 28.0, false).clicked() {
                                 self.game.looper.clear(i);
                             }
                         });
@@ -520,15 +549,15 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let met = self.game.looper.metronome;
-                if theme::pill(ui, &theme::icon_text(icon::METRONOME, "Metronoom"), met).clicked() {
+                if theme::pill(ui, &theme::icon_text(icon::METRONOME, t!("Metronoom", "Metronome")), met).clicked() {
                     self.game.looper.toggle_metronome(now);
                 }
                 let any = self.game.looper.tracks.iter().any(|t| t.state != LoopState::Empty);
                 ui.add_enabled_ui(any, |ui| {
-                    if theme::button(ui, icon::VOLUME, "Alles dempen").clicked() {
+                    if theme::button(ui, icon::VOLUME, t!("Alles dempen", "Mute all")).clicked() {
                         self.game.looper.toggle_all();
                     }
-                    if theme::button(ui, icon::DELETE, "Alles wissen").clicked() {
+                    if theme::button(ui, icon::DELETE, t!("Alles wissen", "Clear all")).clicked() {
                         self.game.looper.clear_all();
                         if let Some(a) = &self.game.audio {
                             a.stop_all();
@@ -538,7 +567,7 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(theme::overline("Op de maat leggen"));
+                ui.label(theme::small_label(t!("Op de maat leggen", "Snap to the beat")));
                 let names: Vec<&str> = Quantize::ALL.iter().map(|q| q.name()).collect();
                 let cur = Quantize::ALL.iter().position(|q| *q == self.game.looper.quantize).unwrap_or(0);
                 if let Some(i) = theme::segmented(ui, &names, cur, &[]) {
@@ -549,13 +578,13 @@ impl App {
             if any_empty {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(theme::overline("Tempo"));
+                    ui.label(theme::small_label("Tempo"));
                     let mut bpm = self.game.looper.bpm;
                     if ui.add(egui::DragValue::new(&mut bpm).range(40.0..=260.0).speed(0.5).suffix(" BPM")).changed() {
                         self.game.looper.set_tempo(bpm);
                     }
                     if let Some(s) = &self.game.song
-                        && ui.small_button("Liedje").on_hover_text("Tempo van het liedje").clicked()
+                        && ui.small_button(t!("Liedje", "Song")).on_hover_text(t!("Tempo van het liedje", "Tempo of the song")).clicked()
                     {
                         self.game.looper.set_tempo(s.analysis.bpm);
                     }
@@ -568,7 +597,7 @@ impl App {
         let g = &self.game;
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(theme::overline("Resultaat"));
+            ui.label(theme::small_label(t!("Resultaat", "Result")));
             if g.stats.total() > 0 {
                 ui.horizontal(|ui| {
                     let grade = g.stats.grade();
@@ -576,41 +605,41 @@ impl App {
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.add_space(10.0);
-                        ui.label(theme::strong(format!("{} punten", g.stats.score)).size(18.0));
-                        ui.label(theme::dim(format!("{:.1}% nauwkeurig · max combo {}", g.stats.accuracy() * 100.0, g.stats.max_combo)));
+                        ui.label(theme::strong(tf!("{} punten", "{} points", g.stats.score)).size(18.0));
+                        ui.label(theme::dim(tf!("{:.1}% nauwkeurig · max combo {}", "{:.1}% accurate · max combo {}", g.stats.accuracy() * 100.0, g.stats.max_combo)));
                         if self.new_record {
-                            ui.label(RichText::new(theme::icon_text(icon::TROPHY, "Nieuw record")).color(theme::WARN));
+                            ui.label(RichText::new(theme::icon_text(icon::TROPHY, t!("Nieuw record", "New record"))).color(theme::WARN));
                         }
                     });
                 });
                 if let Some(ms) = g.stats.mean_offset_ms() {
                     let hint = if ms < -25.0 {
-                        format!("Je drukte gemiddeld {:.0} ms te vroeg.", -ms)
+                        tf!("Je drukte gemiddeld {:.0} ms te vroeg.", "On average you pressed {:.0} ms early.", -ms)
                     } else if ms > 25.0 {
-                        format!("Je drukte gemiddeld {ms:.0} ms te laat.")
+                        tf!("Je drukte gemiddeld {ms:.0} ms te laat.", "On average you pressed {ms:.0} ms late.")
                     } else {
-                        "Je timing zat netjes in het midden.".into()
+                        t!("Je timing zat netjes in het midden.", "Your timing was right on.").into()
                     };
                     ui.label(theme::small_label(hint));
                 }
                 let (hit, miss) = g.drum_stats;
                 if hit + miss > 0 {
-                    ui.label(theme::small_label(format!("Drums: {hit} van de {} geraakt.", hit + miss)));
+                    ui.label(theme::small_label(tf!("Drums: {hit} van de {} geraakt.", "Drums: hit {hit} of {}.", hit + miss)));
                 }
             } else if g.autoplay {
-                ui.label(theme::dim("Demo afgelopen."));
+                ui.label(theme::dim(t!("Demo afgelopen.", "Demo finished.")));
             } else {
-                ui.label(theme::dim("Liedje afgelopen."));
+                ui.label(theme::dim(t!("Liedje afgelopen.", "Song finished.")));
             }
         });
         let now = self.now();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if theme::primary_button(ui, icon::RESTART, "Nog een keer").clicked() {
+            if theme::primary_button(ui, icon::RESTART, t!("Nog een keer", "Play again")).clicked() {
                 self.game.autoplay = false;
                 self.game.start(now);
             }
-            if theme::button(ui, icon::NEXT, "Volgend liedje").clicked() {
+            if theme::button(ui, icon::NEXT, t!("Volgend liedje", "Next song")).clicked() {
                 self.next_song(1, false);
             }
         });
@@ -744,7 +773,13 @@ impl App {
                 let lp = &g.looper;
                 let rows: Vec<(usize, f32, LoopState)> = lp.tracks.iter().enumerate().filter(|(_, t)| t.state != LoopState::Empty).map(|(i, t)| (i, t.progress(now), t.state)).collect();
                 if rows.is_empty() {
-                    p.text(lane.center(), Align2::CENTER_CENTER, "Speel vrij · loops met de knoppen rechts", FontId::proportional(12.5), theme::FAINT());
+                    p.text(
+                        lane.center(),
+                        Align2::CENTER_CENTER,
+                        t!("Speel vrij · loops met de knoppen rechts", "Play freely · loops with the buttons on the right"),
+                        FontId::proportional(12.5),
+                        theme::FAINT(),
+                    );
                 } else {
                     let h = (lane.height() - 8.0) / 4.0;
                     for (i, prog, state) in rows {

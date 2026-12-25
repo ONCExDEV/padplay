@@ -38,9 +38,9 @@ impl Part {
     pub fn name(self) -> &'static str {
         match self {
             Part::Drums => "Drums",
-            Part::Bass => "Bas",
-            Part::Vocals => "Zang",
-            Part::Rest => "Rest",
+            Part::Bass => t!("Bas", "Bass"),
+            Part::Vocals => t!("Zang", "Vocals"),
+            Part::Rest => t!("Rest", "Other"),
             Part::Kick => "Kick",
             Part::Snare => "Snare",
             Part::Hats => "Hi-hat",
@@ -133,7 +133,7 @@ pub fn remove(key: &str) -> anyhow::Result<()> {
 
 fn remove_at(root: &Path, key: &str) -> anyhow::Result<()> {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(anyhow!("ongeldig liedje"));
+        return Err(anyhow!(t!("ongeldig liedje", "invalid song")));
     }
     let d = root.join(key);
     if !d.is_dir() {
@@ -167,7 +167,7 @@ pub fn save(key: &str, title: &str, s: &Split) -> anyhow::Result<Info> {
     let stems: Vec<(Part, &Vec<f32>)> = all_parts().zip(stems).collect();
     let written: Vec<anyhow::Result<()>> = std::thread::scope(|sc| {
         let jobs: Vec<_> = stems.iter().map(|(p, data)| sc.spawn(|| write_flac(&d.join(p.file()), split::RATE, data))).collect();
-        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!("schrijven mislukt")))).collect()
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!(t!("schrijven mislukt", "writing failed"))))).collect()
     });
     written.into_iter().collect::<anyhow::Result<()>>()?;
     let mut tonal = s.rest.clone();
@@ -196,7 +196,7 @@ pub fn load(key: &str, part: Part, rate: u32) -> anyhow::Result<SongBuffer> {
 pub fn load_many(key: &str, parts: &[Part], rate: u32) -> anyhow::Result<Vec<SongBuffer>> {
     std::thread::scope(|s| {
         let jobs: Vec<_> = parts.iter().map(|p| s.spawn(|| load(key, *p, rate))).collect();
-        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!("laden mislukt")))).collect()
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow!(t!("laden mislukt", "loading failed"))))).collect()
     })
 }
 
@@ -205,11 +205,11 @@ pub fn write_flac(path: &Path, rate: u32, stereo: &[f32]) -> anyhow::Result<()> 
     use flacenc::component::BitRepr;
     use flacenc::error::Verify;
     let samples: Vec<i32> = stereo.iter().map(|x| (x.clamp(-1.0, 1.0) * 32767.0).round() as i32).collect();
-    let config = flacenc::config::Encoder::default().into_verified().map_err(|_| anyhow!("FLAC-instellingen"))?;
+    let config = flacenc::config::Encoder::default().into_verified().map_err(|_| anyhow!(t!("FLAC-instellingen", "FLAC settings")))?;
     let source = flacenc::source::MemSource::from_samples(&samples, 2, 16, rate as usize);
     let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size).map_err(|e| anyhow!("FLAC: {e:?}"))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).map_err(|_| anyhow!("FLAC schrijven"))?;
+    stream.write(&mut sink).map_err(|_| anyhow!(t!("FLAC schrijven", "writing FLAC")))?;
     // De kortere laatste frame telt volgens het formaat niet mee voor de kleinste blokgrootte; met
     // het verkeerde getal hier weigeren lezers het bestand.
     let mut bytes = sink.as_slice().to_vec();
@@ -217,7 +217,7 @@ pub fn write_flac(path: &Path, rate: u32, stereo: &[f32]) -> anyhow::Result<()> 
         min_block.copy_from_slice(&(config.block_size as u16).to_be_bytes());
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).context("kan niet naar de schijf schrijven")?;
+    std::fs::write(&tmp, bytes).context(t!("kan niet naar de schijf schrijven", "cannot write to the disk"))?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

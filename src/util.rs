@@ -76,7 +76,7 @@ pub fn save_json<T: serde::Serialize>(path: &Path, value: &T) -> anyhow::Result<
     use std::io::Write;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if !may_write(path) {
-        anyhow::bail!("dit hoort niet bij de map van de AI");
+        anyhow::bail!(t!("dit hoort niet bij de map van de AI", "this is not part of the AI's folder"));
     }
     let bytes = serde_json::to_vec(value)?;
     if let Some(parent) = path.parent() {
@@ -137,7 +137,7 @@ pub fn load_kept<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> Opt
         Err(e) => {
             // Even bezet of geen toegang: niet doen alsof er niets was.
             if with(&UNREADABLE, |s| s.insert(path.to_path_buf())) {
-                problem(format!("{what}: het bestand is nu niet te lezen ({e})"));
+                problem(tf!("{what}: het bestand is nu niet te lezen ({e})", "{what}: the file cannot be read right now ({e})"));
             }
             return None;
         }
@@ -148,8 +148,8 @@ pub fn load_kept<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> Opt
     }
     let fixed = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(mend);
     if with(&UNREADABLE, |s| s.insert(path.to_path_buf())) {
-        let rest = if fixed.is_some() { "de rest is behouden" } else { "PadPlay begint daar opnieuw" };
-        problem(format!("{what}: een deel was beschadigd; {rest}. Het oude bestand blijft bewaard"));
+        let rest = if fixed.is_some() { t!("de rest is behouden", "the rest was kept") } else { t!("PadPlay begint daar opnieuw", "PadPlay starts fresh there") };
+        problem(tf!("{what}: een deel was beschadigd; {rest}. Het oude bestand blijft bewaard", "{what}: part of the file was damaged; {rest}. The old file is still there"));
     }
     fixed
 }
@@ -163,7 +163,7 @@ pub fn save_kept<T: serde::Serialize>(path: &Path, value: &T, what: &str) -> boo
         }
         Err(e) => {
             if with(&UNSAVED, |s| s.insert(path.to_path_buf())) {
-                problem(format!("{what} bewaren lukt niet: {e}"));
+                problem(tf!("{what} bewaren lukt niet: {e}", "Cannot save {what}: {e}"));
             }
             false
         }

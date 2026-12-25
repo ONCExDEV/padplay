@@ -17,8 +17,12 @@ use std::time::Duration;
 /// Langer opnemen past niet goed in het geheugen (en in geen enkele app waar je het deelt).
 const MAX_SECS: f64 = 15.0 * 60.0;
 
-/// Hoeveel van een cover: naam en lengte in seconden.
-const LENGTHS: [(&str, f64); 3] = [("Heel liedje", f64::INFINITY), ("1 minuut", 60.0), ("30 seconden", 30.0)];
+/// Hoeveel van een cover, in seconden.
+const LENGTHS: [f64; 3] = [f64::INFINITY, 60.0, 30.0];
+
+fn length_name(i: usize) -> &'static str {
+    [t!("Heel liedje", "Whole song"), t!("1 minuut", "1 minute"), t!("30 seconden", "30 seconds")][i]
+}
 
 /// Een opname die nu loopt.
 struct Recording {
@@ -120,7 +124,7 @@ impl App {
             return;
         }
         if self.video.job.is_some() {
-            self.toast_bad("Er wordt nog een video gemaakt. Wacht tot die klaar is");
+            self.toast_bad(t!("Er wordt nog een video gemaakt. Wacht tot die klaar is", "A video is still being made. Wait until it's done"));
             return;
         }
         // Onder de titel hoort de artiest, niet hoe je cover toevallig heet.
@@ -130,7 +134,7 @@ impl App {
         };
         let now = self.now();
         let Some(a) = &self.game.audio else {
-            self.toast_bad("Er is geen geluid, dus opnemen kan nu niet");
+            self.toast_bad(t!("Er is geen geluid, dus opnemen kan nu niet", "There is no sound, so you can't record right now"));
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -153,7 +157,7 @@ impl App {
         let sound = r.sound.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
         let mut take = Take { frames: r.frames, secs: now - r.start, sound, rate: r.rate };
         if !take.trim() {
-            self.toast_bad("Er is niets gespeeld, dus er is niets opgenomen");
+            self.toast_bad(t!("Er is niets gespeeld, dus er is niets opgenomen", "Nothing was played, so nothing was recorded"));
             return;
         }
         self.video_open(Source::Take(Arc::new(take)), r.name);
@@ -179,7 +183,7 @@ impl App {
             return;
         }
         let Some(track) = self.library.find(path).and_then(|i| self.library.tracks.get(i)).cloned() else {
-            self.toast_bad("Dit liedje staat niet meer in de bibliotheek");
+            self.toast_bad(t!("Dit liedje staat niet meer in de bibliotheek", "This song is no longer in your library"));
             return;
         };
         self.player_pause();
@@ -218,7 +222,7 @@ impl App {
             match r {
                 Ok(()) if self.video.hidden => {
                     self.video.dialog = None;
-                    self.toast_good(format!("Video bewaard: {file}"));
+                    self.toast_good(tf!("Video bewaard: {file}", "Video saved: {file}"));
                 }
                 Ok(()) => {
                     if let Some(d) = &mut self.video.dialog {
@@ -228,19 +232,19 @@ impl App {
                 Err(_) if job.cancelled() => self.video.hidden = false,
                 Err(e) => {
                     self.video.hidden = false;
-                    self.toast_bad(format!("Video maken mislukt: {e:#}"));
+                    self.toast_bad(tf!("Video maken mislukt: {e:#}", "Couldn't make the video: {e:#}"));
                 }
             }
         }
         let Some(d) = &mut self.video.dialog else { return };
         if let Source::Loading(rx) = &d.source
-            && let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into()))
+            && let Some(r) = super::answer(rx, || Err(t!("onverwacht gestopt", "stopped unexpectedly").into()))
         {
             match r {
                 Ok(s) => d.source = Source::Cover(Box::new(s)),
                 Err(e) => {
                     self.video.dialog = None;
-                    self.toast_bad(format!("Dit liedje kan niet geopend worden: {e}"));
+                    self.toast_bad(tf!("Dit liedje kan niet geopend worden: {e}", "This song can't be opened: {e}"));
                     return;
                 }
             }
@@ -257,7 +261,11 @@ impl App {
             return;
         }
         let Some(f) = self.video.job.as_ref().map(Job::progress) else { return };
-        if ui.add(egui::Button::new(theme::small_label(format!("Video {:.0}%", f * 100.0))).frame(false)).on_hover_text("De video wordt gemaakt. Klik om te kijken of te stoppen").clicked() {
+        if ui
+            .add(egui::Button::new(theme::small_label(format!("Video {:.0}%", f * 100.0))).frame(false))
+            .on_hover_text(t!("De video wordt gemaakt. Klik om te kijken of te stoppen", "Making the video. Click to view or stop it"))
+            .clicked()
+        {
             self.video.hidden = false;
         }
     }
@@ -297,16 +305,21 @@ impl App {
         let resp = theme::modal(ctx, "padplay_video").show(ctx, |ui| {
             ui.set_width(620.0);
             ui.horizontal(|ui| {
-                ui.label(theme::title(if d.done.is_some() { "Video bewaard" } else { "Als video bewaren" }));
+                ui.label(theme::title(if d.done.is_some() { t!("Video bewaard", "Video saved") } else { t!("Als video bewaren", "Save as video") }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = theme::icon_button(ui, icon::CLOSE, if busy.is_some() { "Sluiten: de video wordt op de achtergrond afgemaakt" } else { "Sluiten (Esc)" }).clicked();
+                    close = theme::icon_button(
+                        ui,
+                        icon::CLOSE,
+                        if busy.is_some() { t!("Sluiten: de video wordt op de achtergrond afgemaakt", "Close: the video keeps going in the background") } else { t!("Sluiten (Esc)", "Close (Esc)") },
+                    )
+                    .clicked();
                 });
             });
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             ui.horizontal_top(|ui| {
                 // Vaste plek voor het voorbeeld, zodat niets verspringt.
                 let (area, _) = ui.allocate_exact_size(Vec2::new(290.0, 320.0), Sense::hover());
-                ui.painter().rect_filled(area, CornerRadius::same(10), theme::BG());
+                ui.painter().rect_filled(area, CornerRadius::same(theme::CARD_RADIUS), theme::BG());
                 let (w, h) = d.format.size();
                 let k = ((area.width() - 20.0) / w as f32).min((area.height() - 20.0) / h as f32);
                 let r = Rect::from_center_size(area.center(), Vec2::new(w as f32 * k, h as f32 * k));
@@ -316,67 +329,68 @@ impl App {
                 {
                     ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
                     if let Some(p) = &d.done {
                         ui.label(theme::strong(p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
                         ui.add_space(2.0);
                         ui.label(theme::small_label(p.parent().map(|f| f.display().to_string()).unwrap_or_default()));
                         ui.add_space(14.0);
-                        if theme::primary_button(ui, icon::PLAY, "Bekijken").clicked() {
+                        if theme::primary_button(ui, icon::PLAY, t!("Bekijken", "Watch")).clicked() {
                             super::dialog::show_folder(p);
                         }
                         ui.add_space(4.0);
-                        if theme::button(ui, icon::FOLDER, "In map tonen").clicked() {
+                        if theme::button(ui, icon::FOLDER, t!("In map tonen", "Show in folder")).clicked() {
                             super::dialog::reveal(p);
                         }
                         return;
                     }
                     if let Some(f) = busy {
-                        ui.label(theme::strong(format!("Video maken… {:.0}%", f * 100.0)));
+                        ui.label(theme::strong(tf!("Video maken… {:.0}%", "Making the video… {:.0}%", f * 100.0)));
                         ui.add_space(8.0);
                         theme::progress_bar(ui, ui.available_width(), f, theme::ACCENT());
                         ui.add_space(10.0);
-                        ui.add(egui::Label::new(theme::small_label("Je kunt dit venster sluiten en gewoon verder spelen.")).wrap());
+                        ui.add(egui::Label::new(theme::small_label(t!("Je kunt dit venster sluiten en gewoon verder spelen.", "You can close this window and keep playing."))).wrap());
                         ui.add_space(14.0);
-                        cancel = theme::button(ui, icon::STOP, "Stoppen").clicked();
+                        cancel = theme::button(ui, icon::STOP, t!("Stoppen", "Stop")).clicked();
                         return;
                     }
-                    ui.label(theme::overline("Vorm"));
+                    ui.label(theme::small_label(t!("Vorm", "Shape")));
                     if let Some(i) = theme::segmented(ui, &Format::ALL.map(Format::name), Format::ALL.iter().position(|f| *f == d.format).unwrap_or(0), &Format::ALL.map(Format::hint)) {
                         d.format = Format::ALL[i];
                     }
                     if let Source::Cover(s) = &d.source {
                         let (a, b) = s.map.played_span(s.analysis.duration);
                         let whole = b - a;
-                        let fits: Vec<&str> = LENGTHS.iter().filter(|l| l.1.is_infinite() || l.1 < whole - 5.0).map(|l| l.0).collect();
+                        let fits: Vec<usize> = (0..LENGTHS.len()).filter(|i| LENGTHS[*i].is_infinite() || LENGTHS[*i] < whole - 5.0).collect();
                         if fits.len() > 1 {
                             ui.add_space(12.0);
-                            ui.label(theme::overline("Lengte"));
-                            let cur = fits.iter().position(|n| *n == LENGTHS[d.length].0).unwrap_or(0);
-                            if let Some(i) = theme::segmented(ui, &fits, cur, &["", "Begint bij het refrein", "Begint bij het refrein"]) {
-                                d.length = LENGTHS.iter().position(|l| l.0 == fits[i]).unwrap_or(0);
+                            ui.label(theme::small_label(t!("Lengte", "Length")));
+                            let chorus = t!("Begint bij het refrein", "Starts at the chorus");
+                            let cur = fits.iter().position(|i| *i == d.length).unwrap_or(0);
+                            if let Some(i) = theme::segmented(ui, &fits.iter().map(|i| length_name(*i)).collect::<Vec<_>>(), cur, &["", chorus, chorus]) {
+                                d.length = fits[i];
                             }
                         }
                     }
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         theme::toggle(ui, &mut d.titled);
-                        ui.label("Titel erbij");
+                        ui.label(t!("Titel erbij", "Show title"));
                     });
                     if d.titled {
                         ui.add_space(4.0);
-                        for (text, hint) in [(&mut d.title, "Titel"), (&mut d.sub, "Regel eronder")] {
+                        for (text, hint) in [(&mut d.title, t!("Titel", "Title")), (&mut d.sub, t!("Regel eronder", "Line below"))] {
                             ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6)));
                         }
                     }
                     ui.add_space(16.0);
                     let ready = !matches!(d.source, Source::Loading(_));
-                    save = ui.add_enabled_ui(ready, |ui| theme::primary_button(ui, icon::SAVE, "Bewaren")).inner.clicked();
+                    save = ui.add_enabled_ui(ready, |ui| theme::primary_button(ui, icon::SAVE, t!("Bewaren", "Save"))).inner.clicked();
                     let note = match &d.source {
-                        Source::Loading(_) => "Liedje laden…".to_string(),
-                        Source::Take(t) => format!("Opname van {}", crate::util::fmt_time(t.secs)),
-                        Source::Cover(_) => "Elke pad precies op tijd gespeeld".to_string(),
+                        Source::Loading(_) => t!("Liedje laden…", "Loading the song…").to_string(),
+                        Source::Take(t) => tf!("Opname van {}", "Recording of {}", crate::util::fmt_time(t.secs)),
+                        Source::Cover(_) => t!("Elke pad precies op tijd gespeeld", "Every pad played exactly on time").to_string(),
                     };
                     ui.add_space(4.0);
                     ui.label(theme::small_label(note));
@@ -394,7 +408,7 @@ impl App {
             } else {
                 if let (Source::Take(t), None) = (&d.source, &d.done) {
                     self.video.dropped = Some((t.clone(), (d.title.clone(), d.sub.clone())));
-                    self.toast_undo("Opname niet bewaard", super::shell::Undo::Video);
+                    self.toast_undo(t!("Opname niet bewaard", "Recording not saved"), super::shell::Undo::Video);
                 }
                 return;
             }
@@ -403,14 +417,14 @@ impl App {
             let what = match &d.source {
                 Source::Take(t) => Some(What::Take(t.clone())),
                 Source::Cover(s) => {
-                    let (a, b) = part(s, LENGTHS[d.length].1);
+                    let (a, b) = part(s, LENGTHS[d.length]);
                     Some(What::Cover(s.clone(), a, b))
                 }
                 Source::Loading(_) => None,
             };
             let name = if d.title.trim().is_empty() { "PadPlay" } else { d.title.trim() };
             if let Some(what) = what
-                && let Some(path) = super::dialog::save("Video bewaren", &format!("{}.mp4", super::safe_file_name(name)), &[("Video", "mp4")])
+                && let Some(path) = super::dialog::save(t!("Video bewaren", "Save video"), &format!("{}.mp4", super::safe_file_name(name)), &[("Video", "mp4")])
             {
                 let title = d.titled.then(|| (d.title.trim().to_string(), d.sub.trim().to_string()));
                 let wake = self.ctx.clone();

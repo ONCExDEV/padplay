@@ -6,6 +6,7 @@ pub mod drawing;
 pub mod edge;
 pub mod fx;
 pub mod library;
+pub mod names;
 // In de patronen is `i` steeds een lampje op het raster, in meer lijsten tegelijk.
 #[allow(clippy::needless_range_loop)]
 pub mod pattern;

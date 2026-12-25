@@ -18,43 +18,63 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Str
 use std::time::Instant;
 
 /// Families van de 128 instrumenten, acht per stuk.
-const FAMILIES: [&str; 16] =
-    ["Piano", "Klokjes", "Orgel", "Gitaar", "Bas", "Strijkers", "Ensemble", "Koper", "Riet", "Fluit", "Synth-lead", "Synth-pad", "Synth-effecten", "Wereld", "Slagwerk", "Geluiden"];
+fn families() -> [&'static str; 16] {
+    [
+        "Piano",
+        t!("Klokjes", "Bells"),
+        t!("Orgel", "Organ"),
+        t!("Gitaar", "Guitar"),
+        t!("Bas", "Bass"),
+        t!("Strijkers", "Strings"),
+        "Ensemble",
+        t!("Koper", "Brass"),
+        t!("Riet", "Reeds"),
+        t!("Fluit", "Flutes"),
+        "Synth-lead",
+        "Synth-pad",
+        t!("Synth-effecten", "Synth effects"),
+        t!("Wereld", "World"),
+        t!("Slagwerk", "Percussion"),
+        t!("Geluiden", "Sound effects"),
+    ]
+}
 
 /// Wat je van een liedje kunt gebruiken: (naam, sporen, elk apart).
-const PIECES: [(&str, &[Part], bool); 7] = [
-    ("Hele liedje", &[], false),
-    ("Drums", &[Part::Drums], false),
-    ("Bas", &[Part::Bass], false),
-    ("Zang", &[Part::Vocals], false),
-    ("Rest", &[Part::Rest], false),
-    ("Zonder zang", &[Part::Drums, Part::Bass, Part::Rest], false),
-    ("Alle sporen los", &[], true),
-];
+fn pieces() -> [(&'static str, &'static [Part], bool); 7] {
+    [
+        (t!("Hele liedje", "Whole song"), &[], false),
+        ("Drums", &[Part::Drums], false),
+        (t!("Bas", "Bass"), &[Part::Bass], false),
+        (t!("Zang", "Vocals"), &[Part::Vocals], false),
+        ("Rest", &[Part::Rest], false),
+        (t!("Zonder zang", "No vocals"), &[Part::Drums, Part::Bass, Part::Rest], false),
+        (t!("Alle sporen los", "All parts separately"), &[], true),
+    ]
+}
 
 impl App {
     pub(super) fn looper_view(&mut self, ui: &mut egui::Ui) {
         let n = self.looper.session.lanes.len();
-        let mut sub = if n == 1 { "1 spoor".to_string() } else { format!("{n} sporen") };
+        let mut sub = crate::i18n::count(n, t!("spoor", "track"), t!("sporen", "tracks"));
         if let Some(k) = self.looper.session.key {
-            sub.push_str(&format!(" · {}", k.name()));
+            sub.push_str(&format!(" · {}", deck::tone_label(k)));
         }
         let title = self.looper.session.name.clone();
         theme::toolbar(ui, &title, &sub, |ui| {
             let (undo, redo) = (self.looper.history.can_undo(), self.looper.history.can_redo());
-            if ui.add_enabled_ui(redo, |ui| theme::icon_button_sized(ui, icon::REDO, "Opnieuw (Ctrl+Y)", theme::CONTROL_H, false)).inner.clicked() {
+            if ui.add_enabled_ui(redo, |ui| theme::icon_button_sized(ui, icon::REDO, t!("Opnieuw (Ctrl+Y)", "Redo (Ctrl+Y)"), theme::CONTROL_H, false)).inner.clicked() {
                 self.looper_undo(true);
             }
-            if ui.add_enabled_ui(undo, |ui| theme::icon_button_sized(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)", theme::CONTROL_H, false)).inner.clicked() {
+            if ui.add_enabled_ui(undo, |ui| theme::icon_button_sized(ui, icon::UNDO, t!("Ongedaan maken (Ctrl+Z)", "Undo (Ctrl+Z)"), theme::CONTROL_H, false)).inner.clicked() {
                 self.looper_undo(false);
             }
             match self.looper.exporting() {
                 Some(f) => {
                     theme::progress_bar(ui, 90.0, f, theme::ACCENT());
-                    ui.label(theme::small_label("Bewaren…"));
+                    ui.label(theme::small_label(t!("Bewaren…", "Saving…")));
                 }
                 None => {
-                    if theme::button(ui, icon::EXPORT, "Bewaren als geluid").on_hover_text("De tijdlijn als WAV of FLAC").clicked() {
+                    if theme::button(ui, icon::EXPORT, t!("Bewaren als geluid", "Save as audio")).on_hover_text(t!("De tijdlijn als WAV of FLAC", "The timeline as WAV or FLAC")).clicked() {
                         self.looper_export();
                     }
                 }
@@ -77,22 +97,38 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let sel = usize::from(self.looper.view == View::Timeline);
-            if let Some(i) = theme::segmented(ui, &["Loopen", "Tijdlijn"], sel, &["Vakjes opnemen en starten, met je Launchpad en keyboard", "Alles onder elkaar zetten, zoals in een videobewerker"]) {
+            if let Some(i) = theme::segmented(
+                ui,
+                &[t!("Loopen", "Loop"), t!("Tijdlijn", "Timeline")],
+                sel,
+                &[
+                    t!("Vakjes opnemen en starten, met je Launchpad en keyboard", "Record and start boxes, with your Launchpad and keyboard"),
+                    t!("Alles onder elkaar zetten, zoals in een videobewerker", "Lay everything out, like in a video editor"),
+                ],
+            ) {
                 self.looper_stop();
                 self.looper.view = if i == 1 { View::Timeline } else { View::Loops };
             }
             ui.add_space(4.0);
-            if play_button(ui, self.looper.playing, if self.looper.playing { "Stop (spatie)" } else { "Afspelen (spatie)" }) {
+            if play_button(ui, self.looper.playing, if self.looper.playing { t!("Stop (spatie)", "Stop (space)") } else { t!("Afspelen (spatie)", "Play (space)") }) {
                 self.looper_play();
             }
             let t = self.now();
             match self.looper.view {
                 View::Timeline => {
                     let on = self.looper.line_recording().is_some();
-                    if record(ui, on, t, "Opnemen wat je speelt op het gekozen spoor (R)") {
+                    if record(ui, on, t, t!("Opnemen wat je speelt op het gekozen spoor (R)", "Record what you play on the chosen track (R)")) {
                         self.looper_record_line();
                     }
-                    if theme::icon_button_sized(ui, icon::LOOP, "Het gekozen stuk herhalen (L). Sleep over de maten om het te kiezen.", theme::CONTROL_H, self.looper.line.looping).clicked() {
+                    if theme::icon_button_sized(
+                        ui,
+                        icon::LOOP,
+                        t!("Het gekozen stuk herhalen (L). Sleep over de maten om het te kiezen.", "Repeat the chosen piece (L). Drag over the bars to choose it."),
+                        theme::CONTROL_H,
+                        self.looper.line.looping,
+                    )
+                    .clicked()
+                    {
                         if self.looper.session.region.is_none() {
                             let end = (self.looper.session.length() / BAR).ceil().max(1.0) * BAR;
                             self.looper.session.region = Some((0.0, end.min(4.0 * BAR)));
@@ -102,13 +138,13 @@ impl App {
                 }
                 View::Loops => {
                     let on = self.looper.live.logging();
-                    if record(ui, on, t, "Wat je nu loopt op de tijdlijn zetten") {
+                    if record(ui, on, t, t!("Wat je nu loopt op de tijdlijn zetten", "Put what you are looping on the timeline")) {
                         let now = self.looper_now();
                         self.looper_log(now);
                     }
                 }
             }
-            if theme::icon_button_sized(ui, icon::METRONOME, "Metronoom", theme::CONTROL_H, self.looper.click).clicked() {
+            if theme::icon_button_sized(ui, icon::METRONOME, t!("Metronoom", "Metronome"), theme::CONTROL_H, self.looper.click).clicked() {
                 self.looper.click ^= true;
             }
             let mut bpm = self.looper.bpm_edit.unwrap_or(self.looper.session.bpm as f32);
@@ -131,7 +167,7 @@ impl App {
                 ui.painter().text(r.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, text, FontId::monospace(13.0), theme::TEXT());
             }
             if self.looper_busy() || self.looper.awaits() {
-                ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED())).on_hover_text("Geluid klaarzetten");
+                ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED())).on_hover_text(t!("Geluid klaarzetten", "Preparing sound"));
             }
             self.looper_incoming_status(ui);
         });
@@ -176,14 +212,14 @@ impl App {
             let y = left.top() + head + gap + SLOTS as f32 * (h + gap);
             let l = &mut self.looper.session.lanes[x];
             let b = |k: f32| Rect::from_min_size(pos2(cx + k * 27.0, y), Vec2::new(23.0, 22.0));
-            if letter_button(ui, b(0.0), "M", l.mute, theme::WARN, "Dempen") {
+            if letter_button(ui, b(0.0), "M", l.mute, theme::WARN, t!("Dempen", "Mute")) {
                 l.mute ^= true;
             }
-            if letter_button(ui, b(1.0), "S", l.solo, theme::ACCENT(), "Alleen dit spoor") {
+            if letter_button(ui, b(1.0), "S", l.solo, theme::ACCENT(), t!("Alleen dit spoor", "Only this track")) {
                 l.solo ^= true;
             }
             let on = self.looper.live.lanes.get(x).is_some_and(|l| l.playing.is_some() || l.next.is_some());
-            if on && w > 84.0 && theme::icon_at(ui, b(2.0), icon::STOP, 11.0, "Dit spoor stil op de volgende maat").clicked() {
+            if on && w > 84.0 && theme::icon_at(ui, b(2.0), icon::STOP, 11.0, t!("Dit spoor stil op de volgende maat", "Silence this track on the next bar")).clicked() {
                 self.looper_stop_lane(x);
             }
         }
@@ -192,8 +228,8 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with("add_lane"), Sense::click());
             let c = if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
             ui.painter().rect(r, CornerRadius::same(6), if resp.hovered() { theme::HOVER() } else { Color32::TRANSPARENT }, Stroke::new(1.0, theme::BORDER()), StrokeKind::Inside);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, if w > 70.0 { theme::icon_text(icon::ADD, "Spoor") } else { icon::ADD.into() }, FontId::proportional(12.5), c);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Spoor toevoegen"));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, if w > 70.0 { theme::icon_text(icon::ADD, t!("Spoor", "Track")) } else { icon::ADD.into() }, FontId::proportional(12.5), c);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Spoor toevoegen", "Add track")));
             if resp.clicked() {
                 self.looper_add_lane();
             }
@@ -210,12 +246,14 @@ impl App {
     fn loops_hint(&self) -> &'static str {
         let s = &self.looper;
         match &s.live.rec {
-            Some(r) if r.from.is_none() && r.audio => "Opnemen… Klik nog eens op het vakje als de loop klaar is.",
-            Some(r) if r.free => "Speel maar. Klik nog eens op het vakje als de loop klaar is: dat bepaalt het tempo.",
-            Some(r) if r.to.is_some() => "Nog even: de loop sluit op de maat.",
-            Some(_) => "Opnemen… Klik nog eens op het vakje om te sluiten.",
-            None if !s.session.has_loops() => "Klik op een leeg vakje en speel iets. Klik nog eens en het blijft doorgaan.",
-            None => "Klik op een vakje om te starten of te stoppen. Rechts klikken voor meer.",
+            Some(r) if r.from.is_none() && r.audio => t!("Opnemen… Klik nog eens op het vakje als de loop klaar is.", "Recording… Click the box again when the loop is done."),
+            Some(r) if r.free => t!("Speel maar. Klik nog eens op het vakje als de loop klaar is: dat bepaalt het tempo.", "Go ahead. Click the box again when the loop is done: that sets the tempo."),
+            Some(r) if r.to.is_some() => t!("Nog even: de loop sluit op de maat.", "Almost: the loop closes on the bar."),
+            Some(_) => t!("Opnemen… Klik nog eens op het vakje om te sluiten.", "Recording… Click the box again to close it."),
+            None if !s.session.has_loops() => {
+                t!("Klik op een leeg vakje en speel iets. Klik nog eens en het blijft doorgaan.", "Click an empty box and play something. Click again and it keeps going.")
+            }
+            None => t!("Klik op een vakje om te starten of te stoppen. Rechts klikken voor meer.", "Click a box to start or stop. Right-click for more."),
         }
     }
 
@@ -278,11 +316,11 @@ impl App {
             let a = if wait { 0.25 + 0.2 * ((t * 5.0).sin() as f32).abs() } else { 0.85 };
             p.rect_filled(r, round, theme::REC.gamma_multiply(a));
             let text = match (x.from, x.to, beat) {
-                (None, _, _) if x.audio => "Opnemen".to_string(),
-                (None, _, _) => "Speel…".into(),
+                (None, _, _) if x.audio => t!("Opnemen", "Record").to_string(),
+                (None, _, _) => t!("Speel…", "Play…").into(),
                 (Some(f), _, Some(b)) if b < f => format!("{:.0}", (f - b).ceil()),
-                (Some(f), _, Some(b)) => format!("{} {}", ((b - f) / BAR) as i64 + 1, if b - f < BAR { "maat" } else { "maten" }),
-                _ => "Opnemen".into(),
+                (Some(f), _, Some(b)) => format!("{} {}", ((b - f) / BAR) as i64 + 1, if b - f < BAR { t!("maat", "bar") } else { t!("maten", "bars") }),
+                _ => t!("Opnemen", "Record").into(),
             };
             p.text(r.center(), Align2::CENTER_CENTER, text, FontId::new(12.5, theme::semibold()), if wait { theme::TEXT() } else { Color32::WHITE });
         } else if let Some(c) = l.slot(slot) {
@@ -316,7 +354,7 @@ impl App {
         let line = if playing.is_some() { color } else { theme::BORDER() };
         p.rect_stroke(r, round, Stroke::new(if playing.is_some() { 1.5 } else { 1.0 }, line), StrokeKind::Inside);
         let filled = l.slot(slot).is_some();
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, playing.is_some(), format!("Loop {} van spoor {}", slot + 1, lane + 1)));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, playing.is_some(), tf!("Loop {} van spoor {}", "Loop {} of track {}", slot + 1, lane + 1)));
         // Op het indrukken, niet pas bij het loslaten: anders valt de loop te laat.
         if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
             self.looper_press_slot(lane, slot, Instant::now());
@@ -353,7 +391,7 @@ impl App {
     fn slot_menu(&mut self, ui: &mut egui::Ui, lane: usize, slot: usize) {
         let Some(c) = self.looper.session.lanes.get(lane).and_then(|l| l.slot(slot)).cloned() else {
             let notes = self.looper.session.lanes.get(lane).is_some_and(|l| l.sound != Sound::Input);
-            if notes && ui.button(theme::icon_text(icon::EDIT, "Noten tekenen")).clicked() {
+            if notes && ui.button(theme::icon_text(icon::EDIT, t!("Noten tekenen", "Draw notes"))).clicked() {
                 let pat = mix::Pattern { period: BAR, ..Default::default() };
                 self.looper.session.set_slot(lane, slot, Some(Clip::new(format!("Loop {}", slot + 1), 0.0, BAR, Content::Notes(pat))));
                 self.looper_edit_notes(Target::Slot(lane, slot));
@@ -361,10 +399,10 @@ impl App {
             return;
         };
         if c.notes().is_some() {
-            if ui.button(theme::icon_text(icon::EDIT, "Noten bewerken")).clicked() {
+            if ui.button(theme::icon_text(icon::EDIT, t!("Noten bewerken", "Edit notes"))).clicked() {
                 self.looper_edit_notes(Target::Slot(lane, slot));
             }
-            if ui.button(theme::icon_text(icon::GRID, "Strak op de maat")).clicked() {
+            if ui.button(theme::icon_text(icon::GRID, t!("Strak op de maat", "Tighten to the beat"))).clicked() {
                 let mut c = c.clone();
                 if let Content::Notes(p) = &mut c.content {
                     p.quantize(0.25);
@@ -372,15 +410,15 @@ impl App {
                 self.looper.session.set_slot(lane, slot, Some(c));
             }
         }
-        if ui.button(theme::icon_text(icon::COPY, "Naar de tijdlijn")).clicked() {
+        if ui.button(theme::icon_text(icon::COPY, t!("Naar de tijdlijn", "To the timeline"))).clicked() {
             let at = (self.looper.session.length() / BAR).ceil() * BAR;
             let mut c = c.clone();
             c.start = at;
             c.len = c.period().max(BAR);
             self.looper.session.place(lane, c);
-            self.toast_good("Staat achteraan op de tijdlijn");
+            self.toast_good(t!("Staat achteraan op de tijdlijn", "Added at the end of the timeline"));
         }
-        if ui.button(theme::icon_text(icon::DELETE, "Wissen")).clicked() {
+        if ui.button(theme::icon_text(icon::DELETE, t!("Wissen", "Clear"))).clicked() {
             self.looper_clear_slot(lane, slot);
         }
     }
@@ -398,7 +436,7 @@ impl App {
         });
         ui.add_space(6.0);
         let label = library::fit(ui, &sound.name(), &FontId::proportional(13.0), w - 50.0);
-        if theme::wide_button(ui, sound_icon(&sound), &label, w).on_hover_text("Ander geluid kiezen").clicked() {
+        if theme::wide_button(ui, sound_icon(&sound), &label, w).on_hover_text(t!("Ander geluid kiezen", "Choose another sound")).clicked() {
             self.looper.browser_page = 1;
             self.cfg.browser_hidden = false;
         }
@@ -411,14 +449,14 @@ impl App {
         let l = &mut self.looper.session.lanes[i];
         theme::row(ui, "Volume", |ui| {
             ui.spacing_mut().slider_width = 108.0;
-            let r = ui.add(egui::Slider::new(&mut l.gain, 0.0..=1.4).show_value(false).trailing_fill(true)).on_hover_text("Dubbelklik voor gewoon volume");
+            let r = ui.add(egui::Slider::new(&mut l.gain, 0.0..=1.4).show_value(false).trailing_fill(true)).on_hover_text(t!("Dubbelklik voor gewoon volume", "Double-click for normal volume"));
             if r.double_clicked() {
                 l.gain = 1.0;
             }
         });
         // Wat het keyboard zelf speelt, gaat niet door de effecten van PadPlay.
         if sound != Sound::Keyboard {
-            for (name, v, off) in [("Galm", &mut l.fx.reverb, 0.0), ("Echo", &mut l.fx.delay, 0.0), ("Helderheid", &mut l.fx.tone, 1.0f32)] {
+            for (name, v, off) in [(t!("Galm", "Reverb"), &mut l.fx.reverb, 0.0), ("Echo", &mut l.fx.delay, 0.0), (t!("Helderheid", "Brightness"), &mut l.fx.tone, 1.0f32)] {
                 theme::row(ui, name, |ui| {
                     ui.spacing_mut().slider_width = 108.0;
                     let r = ui.add(egui::Slider::new(v, 0.0..=1.0).show_value(false).trailing_fill(true));
@@ -434,8 +472,12 @@ impl App {
         const PAGES: [Page; 3] = [Page::Loops, Page::Notes, Page::Effects];
         let page = PAGES.iter().position(|p| *p == self.looper.page).unwrap_or(0);
         ui.horizontal(|ui| {
-            let tips = ["De pads starten en stoppen loops", "De pads spelen het gekozen spoor", "Elke kolom een effect over alles, hoger is sterker. Vasthouden = aan"];
-            if let Some(k) = theme::segmented(ui, &["Loops", "Spelen", "Effecten"], page, &tips) {
+            let tips = [
+                t!("De pads starten en stoppen loops", "The pads start and stop loops"),
+                t!("De pads spelen het gekozen spoor", "The pads play the chosen track"),
+                t!("Elke kolom een effect over alles, hoger is sterker. Vasthouden = aan", "Each column is an effect on everything, higher is stronger. Hold = on"),
+            ];
+            if let Some(k) = theme::segmented(ui, &["Loops", t!("Spelen", "Play"), t!("Effecten", "Effects")], page, &tips) {
                 self.looper.page = PAGES[k];
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.keys_badge(ui));
@@ -463,8 +505,12 @@ impl App {
     fn keys_badge(&mut self, ui: &mut egui::Ui) {
         let names = self.looper.keys.as_ref().map(|k| k.connected()).unwrap_or_default();
         let (col, text, tip) = match names.first() {
-            Some(n) => (theme::GOOD, n.clone(), "Je keyboard speelt het gekozen spoor"),
-            None => (theme::FAINT(), "Geen keyboard".to_string(), "Sluit je keyboard aan via USB. De pads van je Launchpad werken ook."),
+            Some(n) => (theme::GOOD, n.clone(), t!("Je keyboard speelt het gekozen spoor", "Your keyboard plays the chosen track")),
+            None => (
+                theme::FAINT(),
+                t!("Geen keyboard", "No keyboard").to_string(),
+                t!("Sluit je keyboard aan via USB. De pads van je Launchpad werken ook.", "Connect your keyboard with USB. The pads of your Launchpad work too."),
+            ),
         };
         let font = FontId::proportional(11.5);
         // Past de naam niet, dan alleen de stip; de uitleg noemt hem.
@@ -479,10 +525,10 @@ impl App {
 
     fn input_controls(&mut self, ui: &mut egui::Ui) {
         let level = self.looper.input.as_ref().map_or(0.0, |i| i.level());
-        theme::row(ui, "Niveau", |ui| {
+        theme::row(ui, t!("Niveau", "Level"), |ui| {
             theme::progress_bar(ui, 120.0, level.clamp(0.0, 1.0), if level > 0.95 { theme::BAD } else { theme::GOOD });
         });
-        let now = self.looper.input.as_ref().map(|i| i.device_name.clone()).or_else(|| self.cfg.input_device.clone()).unwrap_or_else(|| "Standaard".into());
+        let now = self.looper.input.as_ref().map(|i| i.device_name.clone()).or_else(|| self.cfg.input_device.clone()).unwrap_or_else(|| t!("Standaard", "Default").into());
         let w = ui.available_width();
         let shown = library::fit(ui, &now, &FontId::proportional(13.0), w - 40.0);
         let mut pick = None;
@@ -512,7 +558,7 @@ impl App {
             }
             None => {
                 let w = ui.available_width();
-                if theme::wide_button(ui, icon::IMPORT, &format!("Downloaden ({})", download::fmt_size(Extra::Instruments.size())), w).on_hover_text(Extra::Instruments.what()).clicked() {
+                if theme::wide_button(ui, icon::IMPORT, &tf!("Downloaden ({})", "Download ({})", download::fmt_size(Extra::Instruments.size())), w).on_hover_text(Extra::Instruments.what()).clicked() {
                     self.download_extra(Extra::Instruments);
                 }
             }
@@ -536,7 +582,7 @@ impl App {
     // ---------- browserkolom ----------
 
     pub(super) fn looper_browser(&mut self, ui: &mut egui::Ui) {
-        if let Some(i) = theme::split_tabs(ui, &["Sessies", "Geluid", "Liedjes"], self.looper.browser_page) {
+        if let Some(i) = theme::split_tabs(ui, &[t!("Sessies", "Sessions"), t!("Geluid", "Sound"), t!("Liedjes", "Songs")], self.looper.browser_page) {
             self.looper.browser_page = i;
         }
         ui.add_space(8.0);
@@ -548,7 +594,7 @@ impl App {
     }
 
     fn sessions_browser(&mut self, ui: &mut egui::Ui) {
-        if theme::browser_heading_action(ui, "Sessies", icon::ADD, "Nieuwe sessie") {
+        if theme::browser_heading_action(ui, t!("Sessies", "Sessions"), icon::ADD, t!("Nieuwe sessie", "New session")) {
             self.looper_new();
         }
         let Some(rows) = self.looper.list.take() else { return };
@@ -575,13 +621,13 @@ impl App {
                     open = Some(r.id.clone());
                 }
                 resp.context_menu(|ui| {
-                    if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
+                    if ui.button(theme::icon_text(icon::EDIT, t!("Naam wijzigen", "Rename"))).clicked() {
                         self.looper.naming = Some((r.id.clone(), r.name.clone(), true));
                     }
-                    if ui.button(theme::icon_text(icon::COPY, "Kopie maken")).clicked() {
+                    if ui.button(theme::icon_text(icon::COPY, t!("Kopie maken", "Duplicate"))).clicked() {
                         copy = Some(r.id.clone());
                     }
-                    if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
+                    if ui.button(theme::icon_text(icon::DELETE, t!("Verwijderen", "Delete"))).clicked() {
                         delete = Some((r.id.clone(), r.name.clone()));
                     }
                 });
@@ -595,17 +641,17 @@ impl App {
         }
         if let Some(mut s) = copy.and_then(|id| mix::load(&id)) {
             s.id = mix::new_id();
-            s.name = format!("{} (kopie)", s.name);
+            s.name = tf!("{} (kopie)", "{} (copy)", s.name);
             let id = s.id.clone();
             match mix::save(&s) {
                 Ok(()) => self.looper_open(&id),
-                Err(e) => self.toast_bad(format!("Kopie maken lukte niet: {e:#}")),
+                Err(e) => self.toast_bad(tf!("Kopie maken lukte niet: {e:#}", "Couldn't make a copy: {e:#}")),
             }
             self.looper_refresh();
         }
         if let Some((id, name)) = delete {
             self.looper_delete(&id);
-            self.toast_undo(format!("Sessie '{name}' verwijderd"), Undo::Session(id));
+            self.toast_undo(tf!("Sessie '{name}' verwijderd", "Session '{name}' deleted"), Undo::Session(id));
         }
     }
 
@@ -616,10 +662,10 @@ impl App {
         let now = l.sound.clone();
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            theme::dot_label(ui, theme::led(l.color), format!("Geluid van {}", library::fit(ui, &l.name, &FontId::proportional(12.5), 110.0)));
+            theme::dot_label(ui, theme::led(l.color), tf!("Geluid van {}", "Sound of {}", library::fit(ui, &l.name, &FontId::proportional(12.5), 110.0)));
         });
         ui.add_space(4.0);
-        theme::search_field(ui, &mut self.looper.sound_search, "Zoek een geluid");
+        theme::search_field(ui, &mut self.looper.sound_search, t!("Zoek een geluid", "Search sounds"));
         ui.add_space(4.0);
         let q = self.looper.sound_search.to_lowercase();
         let ok = |n: &str| q.is_empty() || n.to_lowercase().contains(&q);
@@ -643,18 +689,18 @@ impl App {
                 row(ui, Sound::Synth(s));
             }
             let Some(bank) = self.looper.bank.clone() else {
-                theme::browser_heading(ui, "Meer instrumenten");
+                theme::browser_heading(ui, t!("Meer instrumenten", "More instruments"));
                 get = true;
                 return;
             };
             let font = |p: &crate::audio::instruments::FontPreset| Sound::Font { bank: p.bank, patch: p.patch, name: p.name.clone() };
             if !q.is_empty() {
-                theme::browser_heading(ui, "Instrumenten");
+                theme::browser_heading(ui, t!("Instrumenten", "Instruments"));
                 bank.presets.iter().for_each(|p| row(ui, font(p)));
                 return;
             }
-            theme::fold(ui, "font_kits", "Drumstellen", "", false, |ui| bank.presets.iter().filter(|p| p.is_kit()).for_each(|p| row(ui, font(p))));
-            for (f, name) in FAMILIES.iter().enumerate() {
+            theme::fold(ui, "font_kits", t!("Drumstellen", "Drum kits"), "", false, |ui| bank.presets.iter().filter(|p| p.is_kit()).for_each(|p| row(ui, font(p))));
+            for (f, name) in families().iter().enumerate() {
                 theme::fold(ui, ("font", f), name, "", false, |ui| {
                     bank.presets.iter().filter(|p| !p.is_kit() && p.patch as usize / 8 == f).for_each(|p| row(ui, font(p)));
                 });
@@ -662,37 +708,43 @@ impl App {
         });
         if get {
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ui.min_rect().with_min_y(ui.min_rect().bottom() - 78.0)).id_salt("get_font"));
-            c.add(egui::Label::new(theme::small_label("128 instrumenten en echte drumstellen")).wrap());
+            c.add(egui::Label::new(theme::small_label(t!("128 instrumenten en echte drumstellen", "128 instruments and real drum kits"))).wrap());
             self.instrument_download(&mut c);
         }
         if let Some(s) = pick {
             let l = &mut self.looper.session.lanes[lane];
             // Een spoor dat nog zijn standaardnaam heeft, heet naar zijn geluid.
-            let named = ["Piano", "Drums", "Bas", "Keyboard"].contains(&l.name.as_str()) || l.name == l.sound.name();
+            let named = ["Piano", "Drums", "Bas", "Bass", "Keyboard"].contains(&l.name.as_str()) || l.name == l.sound.name();
             if named {
                 l.name = if s == Sound::Keyboard {
                     "Keyboard".into()
                 } else if s == Sound::Input {
-                    "Opname".into()
+                    t!("Opname", "Recording").into()
                 } else {
                     s.name()
                 };
             }
             if s == Sound::Keyboard && !self.looper.keys.as_ref().is_some_and(|k| k.can_play()) {
-                self.toast_info("Sluit je keyboard aan via USB. Wat je opneemt, speelt het keyboard dan zelf terug.");
+                self.toast_info(t!(
+                    "Sluit je keyboard aan via USB. Wat je opneemt, speelt het keyboard dan zelf terug.",
+                    "Connect your keyboard with USB. It then plays back what you record by itself."
+                ));
             }
             self.looper.session.lanes[lane].sound = s;
         }
     }
 
     fn songs_browser(&mut self, ui: &mut egui::Ui) {
-        if theme::browser_row(ui, icon::LINK, "Twee liedjes mixen", None, false).on_hover_text("Bijvoorbeeld de drums van het ene onder de zang van het andere").clicked() {
+        if theme::browser_row(ui, icon::LINK, t!("Twee liedjes mixen", "Mix two songs"), None, false)
+            .on_hover_text(t!("Bijvoorbeeld de drums van het ene onder de zang van het andere", "For example the drums of one under the vocals of the other"))
+            .clicked()
+        {
             self.open_blend();
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(theme::small_label("Sleep naar de tijdlijn, of klik en kies wat je wilt gebruiken.")).wrap());
+            ui.add(egui::Label::new(theme::small_label(t!("Sleep naar de tijdlijn, of klik en kies wat je wilt gebruiken.", "Drag it to the timeline, or click and choose what to use."))).wrap());
         });
         ui.add_space(6.0);
         let (i, menu) = match self.song_shelf(ui, None, true) {
@@ -731,11 +783,12 @@ impl App {
     fn song_pieces(&mut self, ui: &mut egui::Ui, path: &std::path::Path, title: &str) -> bool {
         let split = self.deck.is_split(&crate::util::file_key(path));
         let mut done = false;
-        for (k, (name, parts, apart)) in PIECES.into_iter().enumerate() {
+        for (k, (name, parts, apart)) in pieces().into_iter().enumerate() {
             if k == 1 {
                 ui.separator();
                 if !split {
-                    ui.label(theme::small_label("Splitst het liedje eerst")).on_hover_text("Dat duurt ongeveer een minuut en hoeft maar één keer");
+                    ui.label(theme::small_label(t!("Splitst het liedje eerst", "Splits the song first")))
+                        .on_hover_text(t!("Dat duurt ongeveer een minuut en hoeft maar één keer", "This takes about a minute and is only needed once"));
                 }
             }
             if ui.add(egui::Button::new(name).min_size(Vec2::new(ui.available_width(), 0.0)).frame_when_inactive(false)).clicked() {
@@ -786,22 +839,22 @@ fn record(ui: &mut egui::Ui, on: bool, t: f64, tip: &str) -> bool {
 fn pad_tip(p: Pad, page: Page) -> Option<&'static str> {
     if let Some(i) = p.top_index() {
         return Some(match i {
-            0 => "Octaaf hoger",
-            1 => "Octaaf lager",
-            2 => "Ongedaan maken",
-            3 => "Erbij spelen: wat je speelt komt in de lopende loop",
-            4 => "Loops, en nog eens voor de effecten",
-            5 => "Drums spelen",
-            6 => "Toetsen spelen",
-            _ => "Afspelen of stoppen",
+            0 => t!("Octaaf hoger", "Octave up"),
+            1 => t!("Octaaf lager", "Octave down"),
+            2 => t!("Ongedaan maken", "Undo"),
+            3 => t!("Erbij spelen: wat je speelt komt in de lopende loop", "Overdub: what you play goes into the running loop"),
+            4 => t!("Loops, en nog eens voor de effecten", "Loops, and again for the effects"),
+            5 => t!("Drums spelen", "Play drums"),
+            6 => t!("Toetsen spelen", "Play keys"),
+            _ => t!("Afspelen of stoppen", "Play or stop"),
         });
     }
     if let Some(i) = p.right_index() {
         return match i {
-            7 => Some("Alles stoppen"),
+            7 => Some(t!("Alles stoppen", "Stop everything")),
             i if (i as usize) >= SLOTS => None,
-            _ if page != Page::Notes => Some("Deze hele rij starten"),
-            _ => Some("Loop van dit spoor opnemen, starten of stoppen"),
+            _ if page != Page::Notes => Some(t!("Deze hele rij starten", "Start this whole row")),
+            _ => Some(t!("Loop van dit spoor opnemen, starten of stoppen", "Record, start or stop a loop of this track")),
         };
     }
     let (col, row) = p.grid_pos()?;
@@ -809,9 +862,9 @@ fn pad_tip(p: Pad, page: Page) -> Option<&'static str> {
         return crate::audio::perform::Effect::ALL.get(col as usize).map(|e| e.what());
     }
     match (page, row) {
-        (Page::Loops, 6) => Some("Spoor kiezen"),
-        (Page::Loops, 7) => Some("Spoor dempen"),
-        (Page::Loops, _) => Some("Loop opnemen, starten of stoppen"),
+        (Page::Loops, 6) => Some(t!("Spoor kiezen", "Choose track")),
+        (Page::Loops, 7) => Some(t!("Spoor dempen", "Mute track")),
+        (Page::Loops, _) => Some(t!("Loop opnemen, starten of stoppen", "Record, start or stop a loop")),
         _ => None,
     }
 }

@@ -3,7 +3,7 @@
 use super::{App, theme, theme::icon};
 use crate::update::{self, Release};
 use crossbeam_channel::{Receiver, bounded};
-use eframe::egui::{self, Margin};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Margin, Sense, Vec2};
 
 enum Msg {
     Checked(Result<Option<Release>, String>),
@@ -44,7 +44,7 @@ impl App {
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
-                self.update.error = Some(format!("Kan de eigen locatie niet bepalen: {e}"));
+                self.update.error = Some(tf!("Kan de eigen locatie niet bepalen: {e}", "Cannot find PadPlay's own location: {e}"));
                 return;
             }
         };
@@ -64,12 +64,12 @@ impl App {
                 self.update.downloading = true;
                 self.update.error = None;
             }
-            Err(e) => self.update.error = Some(format!("Kan de download niet starten: {e}")),
+            Err(e) => self.update.error = Some(tf!("Kan de download niet starten: {e}", "Cannot start the download: {e}")),
         }
     }
 
     fn poll_update(&mut self) {
-        let Some(msg) = self.update.job.as_ref().and_then(|rx| super::answer(rx, || Msg::Failed("onverwacht gestopt".into()))) else { return };
+        let Some(msg) = self.update.job.as_ref().and_then(|rx| super::answer(rx, || Msg::Failed(t!("onverwacht gestopt", "stopped unexpectedly").into()))) else { return };
         self.update.job = None;
         match msg {
             // Een mislukte controle (geen internet) stoort niet; alleen een gevonden update telt.
@@ -81,12 +81,15 @@ impl App {
                     // Netjes afsluiten (instellingen en bibliotheek worden bewaard); de nieuwe
                     // versie wacht tot deze dicht is.
                     Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    Err(e) => self.update.error = Some(format!("Bijgewerkt, maar opnieuw starten lukte niet ({e}); start PadPlay zelf opnieuw")),
+                    Err(e) => {
+                        self.update.error =
+                            Some(tf!("Bijgewerkt, maar opnieuw starten lukte niet ({e}); start PadPlay zelf opnieuw", "Updated, but restarting failed ({e}); please start PadPlay again yourself"))
+                    }
                 }
             }
             Msg::Failed(e) => {
                 self.update.downloading = false;
-                self.update.error = Some(format!("Update mislukt: {e}"));
+                self.update.error = Some(tf!("Update mislukt: {e}", "Update failed: {e}"));
             }
         }
     }
@@ -98,29 +101,39 @@ impl App {
         if self.update.dismissed && !self.update.downloading && self.update.error.is_none() {
             return;
         }
-        let mut install = false;
-        let mut later = false;
-        egui::Panel::top("update_bar").frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 0 })).show(ui, |ui| {
-            egui::Frame::new().fill(theme::RAISED()).stroke(egui::Stroke::new(1.0, theme::ACCENT())).corner_radius(8.0).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+        let (mut install, mut later) = (false, false);
+        let gap = theme::GAP as i8;
+        egui::Panel::top("update_bar").show_separator_line(false).frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: gap, right: gap, top: gap, bottom: 0 })).show(ui, |ui| {
+            theme::panel_frame(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(theme::strong(format!("Update beschikbaar: {}", release.tag)));
-                        let detail = match &self.update.error {
-                            Some(e) => e.clone(),
-                            None if self.update.downloading => "Downloaden en controleren…".to_string(),
-                            None => format!("Je hebt versie {}. PadPlay downloadt de nieuwe versie van GitHub en start opnieuw.", update::current()),
-                        };
-                        ui.label(theme::dim(detail));
-                    });
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    let (back, front) = if self.update.error.is_some() { (theme::RAISED(), theme::BAD) } else { (theme::ACCENT_DIM(), theme::ACCENT()) };
+                    ui.painter().rect_filled(tile, CornerRadius::same(10), back);
+                    ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::IMPORT, FontId::proportional(16.0), front);
+                    // Eerst de knoppen, dan krijgt de tekst wat er overblijft.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if self.update.downloading {
-                            ui.spinner();
+                            ui.add(egui::Spinner::new().size(18.0).color(theme::ACCENT()));
                         } else {
-                            let text = if self.update.error.is_some() { "Opnieuw proberen" } else { "Bijwerken en herstarten" };
+                            let text = if self.update.error.is_some() { t!("Opnieuw proberen", "Try again") } else { t!("Bijwerken", "Update") };
                             install = theme::primary_button(ui, icon::RESTART, text).clicked();
-                            later = theme::button(ui, icon::STOP, "Later").clicked();
+                            later = theme::button(ui, icon::HISTORY, t!("Later", "Later")).clicked();
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(theme::strong(tf!("PadPlay {} is er", "PadPlay {} is out", release.tag.trim_start_matches('v'))));
+                                let detail = match &self.update.error {
+                                    Some(e) => e.clone(),
+                                    None if self.update.downloading => t!("Downloaden en controleren…", "Downloading and checking…").to_string(),
+                                    None => tf!("Je hebt nu {}. PadPlay start daarna opnieuw.", "You now have {}. PadPlay restarts afterwards.", update::current()),
+                                };
+                                ui.add(egui::Label::new(theme::dim(&detail).size(12.5)).truncate()).on_hover_text(detail);
+                            });
+                        });
                     });
                 });
             });

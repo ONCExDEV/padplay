@@ -69,7 +69,7 @@ impl Pane {
             p.rect_filled(btn, egui::CornerRadius::same(6), theme::HOVER());
         }
         p.text(btn.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(12.0), col);
-        toggle.clone().on_hover_text(if open { "Paneel inklappen" } else { "Paneel uitklappen" });
+        toggle.clone().on_hover_text(if open { t!("Paneel inklappen", "Collapse panel") } else { t!("Paneel uitklappen", "Expand panel") });
         if toggle.clicked() {
             cfg.set_pane(self.id, cfg.pane_width(self.id), !open);
             cfg.save();

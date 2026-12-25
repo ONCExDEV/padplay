@@ -25,34 +25,34 @@ fn is_junk(name: &str) -> bool {
 
 /// Pak `zip` uit in `dest` (moet een nieuwe, lege map zijn). `progress` krijgt 0..1.
 pub fn extract_zip(zip: &Path, dest: &Path, limits: &Limits, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> anyhow::Result<Extracted> {
-    let file = std::fs::File::open(zip).with_context(|| format!("kan {} niet openen", zip.display()))?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).context("dit is geen geldig ZIP-bestand")?;
+    let file = std::fs::File::open(zip).with_context(|| tf!("kan {} niet openen", "cannot open {}", zip.display()))?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).context(t!("dit is geen geldig ZIP-bestand", "this is not a valid ZIP file"))?;
     if archive.len() > limits.max_archive_entries {
-        bail!("de ZIP bevat {} bestanden (maximaal {})", archive.len(), limits.max_archive_entries);
+        bail!(tf!("de ZIP bevat {} bestanden (maximaal {})", "the ZIP has {} files (at most {} allowed)", archive.len(), limits.max_archive_entries));
     }
     std::fs::create_dir_all(dest)?;
     let mut out = Extracted::default();
     let n = archive.len();
     for i in 0..n {
         if cancel.load(Ordering::Relaxed) {
-            bail!("geannuleerd");
+            bail!(super::importer::CANCELLED);
         }
         progress(i as f32 / n.max(1) as f32);
-        let mut entry = archive.by_index(i).with_context(|| format!("onderdeel {i} van de ZIP is beschadigd"))?;
+        let mut entry = archive.by_index(i).with_context(|| tf!("onderdeel {i} van de ZIP is beschadigd", "item {i} in the ZIP is damaged"))?;
         let name = entry.name().map(|n| n.into_owned()).unwrap_or_else(|_| format!("#{i}"));
         if is_junk(&name) {
             continue;
         }
         if entry.is_symlink() {
-            out.skipped.push(format!("{name}: snelkoppeling overgeslagen"));
+            out.skipped.push(tf!("{name}: snelkoppeling overgeslagen", "{name}: shortcut skipped"));
             continue;
         }
         let Some(rel) = entry.enclosed_name() else {
-            out.skipped.push(format!("{name}: pad buiten de projectmap geweigerd"));
+            out.skipped.push(tf!("{name}: pad buiten de projectmap geweigerd", "{name}: path outside the project folder refused"));
             continue;
         };
         if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            out.skipped.push(format!("{name}: onveilig pad geweigerd"));
+            out.skipped.push(tf!("{name}: onveilig pad geweigerd", "{name}: unsafe path refused"));
             continue;
         }
         let target = dest.join(&rel);
@@ -62,29 +62,29 @@ pub fn extract_zip(zip: &Path, dest: &Path, limits: &Limits, cancel: &AtomicBool
         }
         let declared = entry.size();
         if declared > limits.max_file_bytes {
-            bail!("{name} is groter dan {} MB", limits.max_file_bytes / 1_000_000);
+            bail!(tf!("{name} is groter dan {} MB", "{name} is larger than {} MB", limits.max_file_bytes / 1_000_000));
         }
         let packed = entry.compressed_size().max(1);
         if declared > 50_000_000 && declared / packed > limits.max_ratio {
-            bail!("{name} pakt verdacht sterk uit (mogelijk een zip-bom); import gestopt");
+            bail!(tf!("{name} pakt verdacht sterk uit (mogelijk een zip-bom); import gestopt", "{name} expands suspiciously (possibly a zip bomb); import stopped"));
         }
         if out.bytes + declared > limits.max_unpacked_bytes {
-            bail!("het project wordt uitgepakt groter dan {} MB", limits.max_unpacked_bytes / 1_000_000);
+            bail!(tf!("het project wordt uitgepakt groter dan {} MB", "the unpacked project is larger than {} MB", limits.max_unpacked_bytes / 1_000_000));
         }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
         if target.exists() {
-            out.skipped.push(format!("{name}: dubbele naam overgeslagen"));
+            out.skipped.push(tf!("{name}: dubbele naam overgeslagen", "{name}: duplicate name skipped"));
             continue;
         }
-        let mut f = std::fs::File::create_new(&target).with_context(|| format!("kan {} niet schrijven", target.display()))?;
+        let mut f = std::fs::File::create_new(&target).with_context(|| tf!("kan {} niet schrijven", "cannot write {}", target.display()))?;
         // Niet vertrouwen op de opgegeven grootte: hooguit `declared` bytes lezen.
         let mut limited = (&mut entry).take(declared + 1);
         let mut buf = vec![0u8; 64 * 1024];
         let mut written = 0u64;
         loop {
-            let k = limited.read(&mut buf).with_context(|| format!("{name} is beschadigd"))?;
+            let k = limited.read(&mut buf).with_context(|| tf!("{name} is beschadigd", "{name} is damaged"))?;
             if k == 0 {
                 break;
             }
@@ -92,7 +92,7 @@ pub fn extract_zip(zip: &Path, dest: &Path, limits: &Limits, cancel: &AtomicBool
             if written > declared {
                 drop(f);
                 let _ = std::fs::remove_file(&target);
-                bail!("{name} is groter dan opgegeven (beschadigd of zip-bom)");
+                bail!(tf!("{name} is groter dan opgegeven (beschadigd of zip-bom)", "{name} is larger than stated (damaged or a zip bomb)"));
             }
             f.write_all(&buf[..k])?;
         }

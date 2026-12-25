@@ -3,6 +3,7 @@
 use crate::device::{LedColor, ManualPorts, Model};
 use crate::game::record::RecQuantize;
 use crate::game::{ButtonMap, GameSettings, IdleStyle, Mode, Quantize};
+use crate::i18n::Language;
 use crate::lights::fx::LightFx;
 use crate::lights::presets::{LightFavorite, UserPreset};
 use crate::lights::{LayerOrder, ShowSettings};
@@ -29,12 +30,12 @@ impl LibrarySort {
 
     pub fn name(self) -> &'static str {
         match self {
-            LibrarySort::Title => "Titel",
-            LibrarySort::Artist => "Artiest",
+            LibrarySort::Title => t!("Titel", "Title"),
+            LibrarySort::Artist => t!("Artiest", "Artist"),
             LibrarySort::Bpm => "Tempo",
-            LibrarySort::Duration => "Duur",
-            LibrarySort::Added => "Nieuwste",
-            LibrarySort::Played => "Meest gespeeld",
+            LibrarySort::Duration => t!("Duur", "Length"),
+            LibrarySort::Added => t!("Nieuwste", "Newest"),
+            LibrarySort::Played => t!("Meest gespeeld", "Most played"),
         }
     }
 }
@@ -57,13 +58,17 @@ impl LibraryFilter {
 
     pub fn name(self) -> &'static str {
         match self {
-            LibraryFilter::All => "Alle liedjes",
-            LibraryFilter::Favorites => "Favorieten",
-            LibraryFilter::Recent => "Onlangs gespeeld",
-            LibraryFilter::Edited => "Bewerkt",
-            LibraryFilter::Unnamed => "Zonder naam",
+            LibraryFilter::All => t!("Alle liedjes", "All songs"),
+            LibraryFilter::Favorites => t!("Favorieten", "Favourites"),
+            LibraryFilter::Recent => t!("Onlangs gespeeld", "Recently played"),
+            LibraryFilter::Edited => t!("Bewerkt", "Edited"),
+            LibraryFilter::Unnamed => t!("Zonder naam", "Unnamed"),
         }
     }
+}
+
+fn dutch() -> Language {
+    Language::Dutch
 }
 
 /// Thema van de app.
@@ -72,18 +77,28 @@ pub enum ThemeMode {
     /// Volgt Windows (licht of donker).
     #[default]
     System,
-    Light,
-    Dark,
+    #[serde(alias = "Dark")]
+    Night,
+    Graphite,
+    Ocean,
+    Ember,
+    #[serde(alias = "Light")]
+    Daylight,
+    Sand,
 }
 
 impl ThemeMode {
-    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+    pub const ALL: [ThemeMode; 7] = [ThemeMode::System, ThemeMode::Night, ThemeMode::Graphite, ThemeMode::Ocean, ThemeMode::Ember, ThemeMode::Daylight, ThemeMode::Sand];
 
     pub fn name(self) -> &'static str {
         match self {
-            ThemeMode::System => "Systeem",
-            ThemeMode::Light => "Licht",
-            ThemeMode::Dark => "Donker",
+            ThemeMode::System => t!("Zoals Windows", "Same as Windows"),
+            ThemeMode::Night => t!("Nacht", "Night"),
+            ThemeMode::Graphite => t!("Grafiet", "Graphite"),
+            ThemeMode::Ocean => t!("Oceaan", "Ocean"),
+            ThemeMode::Ember => t!("Gloed", "Ember"),
+            ThemeMode::Daylight => t!("Dag", "Daylight"),
+            ThemeMode::Sand => t!("Zand", "Sand"),
         }
     }
 }
@@ -120,9 +135,9 @@ impl CoverSort {
 
     pub fn name(self) -> &'static str {
         match self {
-            CoverSort::Newest => "Nieuwste",
-            CoverSort::Name => "Naam",
-            CoverSort::Song => "Liedje",
+            CoverSort::Newest => t!("Nieuwste", "Newest"),
+            CoverSort::Name => t!("Naam", "Name"),
+            CoverSort::Song => t!("Liedje", "Song"),
         }
     }
 }
@@ -141,8 +156,8 @@ impl ProjectSort {
 
     pub fn name(self) -> &'static str {
         match self {
-            ProjectSort::Newest => "Nieuwste",
-            ProjectSort::Name => "Naam",
+            ProjectSort::Newest => t!("Nieuwste", "Newest"),
+            ProjectSort::Name => t!("Naam", "Name"),
             ProjectSort::Bpm => "Tempo",
         }
     }
@@ -180,8 +195,11 @@ pub fn add_folder(list: &mut Vec<Folder>, name: &str) -> u32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Licht, donker of zoals Windows.
+    /// Zoals Windows of een van de eigen thema's.
     pub theme: ThemeMode,
+    /// Taal van de app. Wie PadPlay al had, houdt Nederlands.
+    #[serde(default = "dutch")]
+    pub language: Language,
     pub mode: Mode,
     pub difficulty: Difficulty,
     pub game: GameSettings,
@@ -236,6 +254,8 @@ pub struct Config {
     pub loop_quantize: Quantize,
     /// Opnemen in de Studio: drukken op de tel leggen.
     pub rec_quantize: RecQuantize,
+    /// Opnames gelijk zetten met het liedje. None = nog nooit gekozen.
+    pub rec_even: Option<bool>,
     /// Eén maat aftellen voor het opnemen.
     pub rec_count_in: bool,
     /// Linkermenu ingeklapt (alleen pictogrammen), voor meer ruimte.
@@ -343,6 +363,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            language: Language::System,
             mode: Mode::Song,
             difficulty: Difficulty::Normal,
             game: GameSettings::default(),
@@ -374,6 +395,7 @@ impl Default for Config {
             show_covers: true,
             loop_quantize: Quantize::default(),
             rec_quantize: RecQuantize::default(),
+            rec_even: None,
             rec_count_in: true,
             rec_start_on_pad: false,
             rec_together: crate::game::record::TOGETHER,
@@ -454,12 +476,23 @@ impl Config {
         util::data_dir().join("config.json")
     }
 
+    /// Alleen de taal uit het bestand, vóór al het andere: dan staan ook de eerste meldingen goed.
+    pub fn first_language(json: Option<&[u8]>) -> Language {
+        #[derive(Deserialize)]
+        struct Only {
+            #[serde(default)]
+            language: serde_json::Value,
+        }
+        let Some(json) = json else { return Language::System };
+        serde_json::from_slice::<Only>(json).ok().and_then(|o| serde_json::from_value(o.language).ok()).unwrap_or(Language::Dutch)
+    }
+
     pub fn load() -> Self {
-        util::load_kept(&Self::path(), "Instellingen").unwrap_or_default()
+        util::load_kept(&Self::path(), t!("Instellingen", "Settings")).unwrap_or_default()
     }
 
     pub fn save(&self) {
-        util::save_kept(&Self::path(), self, "Instellingen");
+        util::save_kept(&Self::path(), self, t!("Instellingen", "Settings"));
     }
 
     pub fn is_favorite(&self, p: &PathBuf) -> bool {
@@ -576,6 +609,29 @@ mod tests {
             c.set_stage_brightness(set);
             assert_eq!(c.stage_brightness, got);
         }
+    }
+
+    #[test]
+    fn who_already_had_padplay_keeps_dutch_and_the_dark_theme() {
+        let old = r#"{"theme":"Dark","volume":0.8}"#;
+        let c: Config = serde_json::from_str(old).unwrap();
+        assert_eq!((c.language, c.theme), (Language::Dutch, ThemeMode::Night));
+        assert_eq!(Config::first_language(Some(old.as_bytes())), Language::Dutch);
+        // Nieuw op deze computer: zoals Windows.
+        assert_eq!(Config::first_language(None), Language::System);
+        assert_eq!(Config::first_language(Some(br#"{"language":"English"}"#)), Language::English);
+        assert_eq!(Config::default().language, Language::System);
+    }
+
+    #[test]
+    fn a_value_from_a_newer_version_does_not_wipe_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"theme":"Sterrenstof","language":"Klingon","volume":0.4,"cover_folders":[{"id":7,"name":"Feest"}],"nieuw_ding":[1,2]}"#).unwrap();
+        let c: Config = util::load_kept(&path, "Test").unwrap();
+        assert_eq!((c.volume, c.cover_folders[0].name.as_str()), (0.4, "Feest"));
+        assert_eq!((c.language, c.theme), (Language::Dutch, ThemeMode::System), "alleen deze twee gaan terug naar het begin");
+        assert_eq!(Config::first_language(std::fs::read(&path).ok().as_deref()), Language::Dutch);
     }
 
     #[test]

@@ -22,8 +22,17 @@ pub struct Covers {
     /// Kleur die bij het hoesje past (voor de muziekbalken op de Launchpad).
     tints: HashMap<PathBuf, Rgb>,
     tx: Sender<PathBuf>,
-    rx: Receiver<(PathBuf, Option<egui::ColorImage>)>,
+    rx: Receiver<(PathBuf, Option<Picture>)>,
     art: ArtMap,
+    /// Wazige kleurvlakken, als plaatje en (alleen voor het laatst gevraagde) als textuur.
+    soft: HashMap<PathBuf, egui::ColorImage>,
+    soft_tex: Option<(PathBuf, egui::TextureHandle)>,
+}
+
+/// Het hoesje, en een heel wazige versie ervan voor als achtergrond.
+struct Picture {
+    cover: egui::ColorImage,
+    soft: egui::ColorImage,
 }
 
 impl Covers {
@@ -36,7 +45,7 @@ impl Covers {
             std::thread::spawn(move || {
                 while let Ok(p) = jobs.recv() {
                     let extra = art.read().ok().and_then(|m| m.get(&p).cloned());
-                    let img = read_cover(&p, extra.as_deref());
+                    let img = read_cover(&p, extra.as_deref()).map(|cover| Picture { soft: soften(&cover), cover });
                     if done.send((p, img)).is_err() {
                         break;
                     }
@@ -44,7 +53,7 @@ impl Covers {
                 }
             });
         }
-        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tints: HashMap::new(), tx, rx, art }
+        Self { textures: HashMap::new(), pending: HashSet::new(), order: Vec::new(), tints: HashMap::new(), tx, rx, art, soft: HashMap::new(), soft_tex: None }
     }
 
     /// Losse hoesjes bijwerken; liedjes zonder hoesje worden opnieuw geprobeerd.
@@ -76,18 +85,30 @@ impl Covers {
         self.tints.get(path).copied()
     }
 
+    /// Een wazig vlak in de kleuren van het hoesje, als dat al ingelezen is.
+    pub fn backdrop(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+        if self.soft_tex.as_ref().is_none_or(|t| t.0 != path) {
+            let img = self.soft.get(path)?.clone();
+            self.soft_tex = Some((path.to_path_buf(), ctx.load_texture("backdrop", img, egui::TextureOptions::LINEAR)));
+        }
+        self.soft_tex.as_ref().map(|t| t.1.clone())
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok((p, img)) = self.rx.try_recv() {
             self.pending.remove(&p);
-            if let Some(i) = &img {
-                self.tints.insert(p.clone(), tint(i));
-            }
+            let img = img.map(|i| {
+                self.tints.insert(p.clone(), tint(&i.cover));
+                self.soft.insert(p.clone(), i.soft);
+                i.cover
+            });
             let tex = img.map(|i| ctx.load_texture(format!("cover:{}", p.display()), i, egui::TextureOptions::LINEAR));
             self.textures.insert(p.clone(), tex);
             self.order.push(p);
             if self.order.len() > MAX_TEXTURES {
                 let old = self.order.remove(0);
                 self.textures.remove(&old);
+                self.soft.remove(&old);
             }
         }
     }
@@ -111,6 +132,15 @@ fn tint(img: &egui::ColorImage) -> Rgb {
     let c = egui::Color32::from_rgb((b[0] / b[3]) as u8, (b[1] / b[3]) as u8, (b[2] / b[3]) as u8);
     let h = egui::ecolor::Hsva::from(c);
     Rgb::hsv(h.h, h.s.max(0.75), 1.0)
+}
+
+/// Terug naar een paar kleurvlakken en die vloeiend uitgerekt: dat oogt als een heel wazig hoesje.
+fn soften(img: &egui::ColorImage) -> egui::ColorImage {
+    let [w, h] = img.resolution();
+    let Some(full) = image::RgbaImage::from_raw(w as u32, h as u32, img.as_raw().to_vec()) else { return img.clone() };
+    let few = image::imageops::thumbnail(&full, 6, 6);
+    let out = image::imageops::resize(&few, 48, 48, image::imageops::FilterType::Gaussian);
+    egui::ColorImage::from_rgba_unmultiplied([48, 48], out.as_raw())
 }
 
 /// Eerste afbeelding uit de tags, anders het losse hoesje, anders cover.jpg / folder.jpg in dezelfde map.
@@ -155,5 +185,8 @@ mod tests {
         assert!(red.r > 200 && red.g < 90 && red.b < 90, "{red:?}");
         assert_eq!(tint(&img(egui::Color32::from_gray(120))), Rgb::WHITE);
         assert_eq!(tint(&img(egui::Color32::BLACK)), Rgb::WHITE);
+        // De wazige achtergrond houdt dezelfde kleur.
+        let soft = soften(&img(egui::Color32::from_rgb(180, 40, 30)));
+        assert_eq!((soft.resolution(), soft.pixels()[0]), ([48, 48], egui::Color32::from_rgb(180, 40, 30)));
     }
 }

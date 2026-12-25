@@ -2,7 +2,7 @@
 //! rechterkant slepen maakt hem langer, rechts klikken haalt hem weg.
 
 use super::theme::{self, icon};
-use super::timeline::SNAPS;
+use super::timeline::{SNAPS, snap_name};
 use super::{App, library};
 use crate::audio::instruments::{self, Sound};
 use crate::mix::{BAR, Clip, Content, Note, Pattern, Session};
@@ -96,22 +96,25 @@ impl App {
         let mut heard = None;
         let resp = theme::modal(ctx, "padplay_notes").show(ctx, |ui| {
             ui.set_width(w);
-            theme::toolbar(ui, &clip.name, &format!("{} noten", pat.notes.len()), |ui| {
-                if theme::primary_button(ui, icon::CHECK, "Klaar").clicked() {
+            theme::toolbar(ui, &clip.name, &crate::i18n::count(pat.notes.len(), t!("noot", "note"), t!("noten", "notes")), |ui| {
+                if theme::primary_button(ui, icon::CHECK, t!("Klaar", "Done")).clicked() {
                     close = true;
                 }
-                if theme::button(ui, icon::GRID, "Strak op de maat").on_hover_text("Alle noten naar de dichtstbijzijnde streep").clicked() {
-                    pat.quantize(SNAPS[e.snap].1.max(0.25));
+                if theme::button(ui, icon::GRID, t!("Strak op de maat", "Tighten to the beat"))
+                    .on_hover_text(t!("Alle noten naar de dichtstbijzijnde streep", "Move all notes to the nearest line"))
+                    .clicked()
+                {
+                    pat.quantize(SNAPS[e.snap].max(0.25));
                 }
-                theme::dropdown(ui, "notes_snap", SNAPS[e.snap].0, 100.0, |ui| {
-                    for (i, (n, _)) in SNAPS.iter().enumerate() {
-                        if ui.selectable_label(i == e.snap, *n).clicked() {
+                theme::dropdown(ui, "notes_snap", snap_name(e.snap), 100.0, |ui| {
+                    for i in 0..SNAPS.len() {
+                        if ui.selectable_label(i == e.snap, snap_name(i)).clicked() {
                             e.snap = i;
                             ui.close();
                         }
                     }
                 });
-                for (ic, up, tip) in [(icon::UP, 12, "Een octaaf hoger"), (icon::DOWN, -12, "Een octaaf lager")] {
+                for (ic, up, tip) in [(icon::UP, 12, t!("Een octaaf hoger", "One octave up")), (icon::DOWN, -12, t!("Een octaaf lager", "One octave down"))] {
                     if !sound.is_drum() && theme::icon_button_sized(ui, ic, tip, theme::CONTROL_H, false).clicked() {
                         pat.transpose(up);
                     }
@@ -123,24 +126,24 @@ impl App {
             heard = notes_grid(ui, area, &mut e, &mut pat, &rows, color, head);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if super::deck::play_button(ui, self.looper.playing, "Afspelen of stoppen (spatie)") {
+                if super::deck::play_button(ui, self.looper.playing, t!("Afspelen of stoppen (spatie)", "Play or stop (space)")) {
                     self.looper_play();
                 }
                 if let Some(n) = e.sel.and_then(|i| pat.notes.get_mut(i)) {
                     let mut v = f32::from(n.vel);
-                    ui.label(theme::small_label("Aanslag"));
+                    ui.label(theme::small_label(t!("Aanslag", "Velocity")));
                     if theme::number(ui, &mut v, 1.0..=127.0, 0, "") {
                         n.vel = v as u8;
                     }
                 } else {
-                    ui.label(theme::small_label("Klik om een noot te zetten · sleep om te verplaatsen · rechts klikken haalt weg"));
+                    ui.label(theme::small_label(t!("Klik om een noot te zetten · sleep om te verplaatsen · rechts klikken haalt weg", "Click to place a note · drag to move · right-click removes")));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut bars = (pat.period / BAR) as f32;
                     if theme::number(ui, &mut bars, 1.0..=32.0, 0, "") {
                         pat.period = f64::from(bars.round()) * BAR;
                     }
-                    ui.label(theme::small_label("Maten"));
+                    ui.label(theme::small_label(t!("Maten", "Bars")));
                 });
             });
         });
@@ -242,7 +245,7 @@ fn notes_grid(ui: &mut egui::Ui, area: Rect, e: &mut NotesEdit, pat: &mut Patter
         q.vline(x(b.rem_euclid(period)), area.y_range(), Stroke::new(1.5, theme::TEXT()));
     }
     let hit = |at: Pos2| pat.notes.iter().enumerate().rev().find_map(|(i, n)| rect_of(n).filter(|r| r.contains(at)).map(|r| (i, r.right() - at.x < (r.width() * 0.35).min(7.0))));
-    let snap = SNAPS[e.snap].1;
+    let snap = SNAPS[e.snap];
     let to = |b: f64, down: bool| {
         if snap <= 0.0 {
             b

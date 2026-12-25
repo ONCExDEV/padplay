@@ -135,7 +135,7 @@ impl Job {
         match self.done.try_recv() {
             Ok(r) => Some(r),
             Err(crossbeam_channel::TryRecvError::Empty) => None,
-            Err(_) => Some(Err(anyhow::anyhow!("het maken van de video stopte onverwacht"))),
+            Err(_) => Some(Err(anyhow::anyhow!(t!("het maken van de video stopte onverwacht", "making the video stopped unexpectedly")))),
         }
     }
 }
@@ -243,7 +243,7 @@ fn make(wish: &Wish, path: &Path, tell: &mut dyn FnMut(f32) -> bool) -> anyhow::
             (Box::new(shown), s, (to - from).max(0.0))
         }
     };
-    anyhow::ensure!(secs > 0.2, "er is nog niets om te bewaren");
+    anyhow::ensure!(secs > 0.2, "{}", t!("er is nog niets om te bewaren", "there is nothing to save yet"));
     let title = wish.title.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
     let mut painter = Painter::new(wish.format, title, wish.fonts.clone());
     let mut out = Encoder::new(path, painter.w, painter.h)?;

@@ -1,7 +1,7 @@
 //! Instellingen › Back-up: met één klik bewaren, en terugzetten.
 
 use super::App;
-use super::settings::{group, row, switch};
+use super::settings::{confirm, group, hero, progress, row, switch};
 use super::theme::{self, icon};
 use crate::backup::{self, Manifest, Moment};
 use crossbeam_channel::{Receiver, bounded};
@@ -47,7 +47,10 @@ fn default_dir() -> PathBuf {
     if let Some(home) = crate::util::ai_home() {
         return home.join(backup::AUTO);
     }
-    directories::UserDirs::new().and_then(|d| d.document_dir().map(Path::to_path_buf)).unwrap_or_else(crate::util::data_dir).join("PadPlay back-ups")
+    let base = directories::UserDirs::new().and_then(|d| d.document_dir().map(Path::to_path_buf)).unwrap_or_else(crate::util::data_dir);
+    // Staat er al een map (ook uit de andere taal), dan blijft het die.
+    let names = ["PadPlay back-ups", "PadPlay backups"].map(|n| base.join(n));
+    names.iter().find(|d| d.is_dir()).cloned().unwrap_or_else(|| names[usize::from(crate::i18n::english())].clone())
 }
 
 impl App {
@@ -84,7 +87,7 @@ impl App {
 
     pub(super) fn backup_now(&mut self) {
         if self.backup.job.is_none() {
-            self.toast_info("Back-up wordt gemaakt…");
+            self.toast_info(t!("Back-up wordt gemaakt…", "Making a backup…"));
             self.backup_save();
         }
     }
@@ -95,11 +98,11 @@ impl App {
             let r = match rx.try_recv() {
                 Ok(r) => r,
                 Err(crossbeam_channel::TryRecvError::Empty) => return,
-                Err(_) => Err(anyhow::anyhow!("onverwacht gestopt")),
+                Err(_) => Err(anyhow::anyhow!(t!("onverwacht gestopt", "stopped unexpectedly"))),
             };
             self.backup.auto = None;
             if let Err(e) = r {
-                self.toast_bad(format!("De automatische back-up is niet gelukt: {e:#}"));
+                self.toast_bad(tf!("De automatische back-up is niet gelukt: {e:#}", "The automatic backup failed: {e:#}"));
             }
             return;
         }
@@ -125,125 +128,120 @@ impl App {
         if !self.backup.told {
             self.backup.told = true;
             match backup::outcome() {
-                Some(Ok(())) => self.toast_good("Je back-up staat terug"),
-                Some(Err(e)) => self.toast_bad(format!("Terugzetten is niet gelukt, alles is nog zoals het was: {e}")),
+                Some(Ok(())) => self.toast_good(t!("Je back-up staat terug", "Your backup has been restored")),
+                Some(Err(e)) => self.toast_bad(tf!("Terugzetten is niet gelukt, alles is nog zoals het was: {e}", "Restoring failed, everything is still as it was: {e}")),
                 None => {}
             }
             if crate::crash::take_news() {
-                self.toast_bad("PadPlay is de vorige keer vastgelopen. Je werk is bewaard; het rapport staat bij Instellingen › Back-up");
+                self.toast_bad(t!(
+                    "PadPlay is de vorige keer vastgelopen. Je werk is bewaard; het rapport staat bij Instellingen › Back-up",
+                    "PadPlay crashed last time. Your work is saved; the report is in Settings › Backup"
+                ));
             }
         }
         let Some(job) = &self.backup.job else { return };
-        let Some(r) = super::answer(&job.rx, || Err(anyhow::anyhow!("onverwacht gestopt"))) else { return };
+        let Some(r) = super::answer(&job.rx, || Err(anyhow::anyhow!(t!("onverwacht gestopt", "stopped unexpectedly")))) else { return };
         let (saving, stopped) = (job.saving, job.stop.load(Ordering::Relaxed));
         self.backup.job = None;
         match r {
             Ok(Done::Saved(path, m)) => {
                 self.cfg.last_backup = Some(m.when);
-                self.toast_good(format!("Back-up bewaard: {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+                self.toast_good(tf!("Back-up bewaard: {}", "Backup saved: {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
             }
             Ok(Done::Ready) => {
                 let start = std::env::current_exe().map_err(Into::into).and_then(|exe| crate::update::relaunch(&exe));
                 match start {
                     Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    Err(_) => self.toast_info("Sluit PadPlay en start het opnieuw. Dan staat je back-up terug"),
+                    Err(_) => self.toast_info(t!("Sluit PadPlay en start het opnieuw. Dan staat je back-up terug", "Close PadPlay and start it again. Then your backup is back")),
                 }
             }
-            Err(_) if stopped => self.toast_info("Gestopt"),
-            Err(e) if saving => self.toast_bad(format!("Back-up maken mislukt: {e:#}")),
-            Err(e) => self.toast_bad(format!("Terugzetten kan niet: {e:#}")),
+            Err(_) if stopped => self.toast_info(t!("Gestopt", "Stopped")),
+            Err(e) if saving => self.toast_bad(tf!("Back-up maken mislukt: {e:#}", "Making the backup failed: {e:#}")),
+            Err(e) => self.toast_bad(tf!("Terugzetten kan niet: {e:#}", "Cannot restore: {e:#}")),
         }
     }
 
     pub(super) fn backup_settings(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::Label::new(theme::small_label("Al je covers, tekeningen, samples, looper-sessies, projecten, afspeellijsten en instellingen in één bestand.")).wrap());
-        ui.add_space(14.0);
         let mut save = false;
-        match &self.backup.job {
+        let about = t!(
+            "Je covers, lichten, samples, projecten, lijsten en instellingen in één bestand. Je muziek zelf blijft in je muziekmap.",
+            "Your covers, lights, samples, projects, playlists and settings in one file. Your music itself stays in your music folder."
+        );
+        let done = self.cfg.last_backup.as_ref();
+        let title = match (&self.backup.job, done) {
+            (Some(j), _) if j.saving => t!("Back-up maken…", "Making a backup…").to_string(),
+            (Some(_), _) => t!("Back-up controleren…", "Checking the backup…").to_string(),
+            (None, Some(w)) => tf!("Laatste back-up: {}", "Last backup: {}", backup::shown_when(w)),
+            (None, None) => t!("Nog geen back-up", "No backup yet").to_string(),
+        };
+        hero(ui, icon::SAVE, if done.is_some() { theme::GOOD } else { theme::MUTED() }, &title, about, |ui| match &self.backup.job {
             Some(job) => {
-                let f = f32::from_bits(job.progress.load(Ordering::Relaxed));
-                ui.horizontal(|ui| {
-                    ui.set_min_height(34.0);
-                    theme::progress_bar(ui, 180.0, f, theme::ACCENT());
-                    ui.label(theme::small_label(format!("{} {:.0}%", if job.saving { "Bewaren…" } else { "Controleren…" }, f * 100.0)));
-                    if theme::icon_button_sized(ui, icon::CLOSE, "Stoppen", 26.0, false).clicked() {
-                        job.stop.store(true, Ordering::Relaxed);
-                    }
-                });
+                if progress(ui, f32::from_bits(job.progress.load(Ordering::Relaxed))) {
+                    job.stop.store(true, Ordering::Relaxed);
+                }
             }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(34.0);
-                    save = theme::primary_button(ui, icon::SAVE, "Back-up maken").clicked();
-                    let last = self.cfg.last_backup.as_ref().map_or("Nog geen back-up gemaakt".to_string(), |w| format!("Laatste: {w}"));
-                    ui.label(theme::small_label(last));
-                });
-            }
-        }
+            None => save = theme::primary_button(ui, icon::SAVE, t!("Back-up maken", "Back up now")).clicked(),
+        });
         if save {
             self.backup_save();
         }
-        ui.add_space(20.0);
         let dir = self.cfg.backup_dir.clone().unwrap_or_else(default_dir);
-        group(ui, "Bewaren", |ui| {
-            switch(
-                ui,
-                "Elke dag vanzelf",
-                "Een kleine back-up zonder projecten, op dagen dat je PadPlay gebruikt. De laatste zeven blijven staan. Heb je zelf geen map gekozen, dan komen ze bij de gegevens van PadPlay",
-                &mut self.cfg.backup_auto,
-            );
+        let open = |ui: &mut egui::Ui, dir: &Path| {
+            if theme::button(ui, icon::EYE, t!("Openen", "Open")).clicked() {
+                super::dialog::show_folder(dir);
+            }
+        };
+        group(ui, t!("Bewaren", "Saving"), |ui| {
+            let help = t!("Een kleine back-up zonder projecten. De laatste zeven blijven staan", "A small backup without projects. The last seven are kept");
+            switch(ui, t!("Elke dag vanzelf", "Every day by itself"), help, &mut self.cfg.backup_auto);
             if self.cfg.backup_auto && self.cfg.backup_dir.is_none() {
                 let auto = crate::util::data_dir().join(backup::AUTO);
                 if auto.is_dir() {
-                    row(ui, "Automatische back-ups", "Kies hieronder een eigen map om ze ergens anders te bewaren", |ui| {
-                        if theme::button(ui, icon::EYE, "Openen").clicked() {
-                            super::dialog::show_folder(&auto);
-                        }
-                    });
+                    let help = t!("Bij de gegevens van PadPlay, tot je zelf een map kiest", "With PadPlay's own data, until you choose a folder");
+                    row(ui, t!("Automatische back-ups", "Automatic backups"), help, |ui| open(ui, &auto));
                 }
             }
-            row(ui, "Map", "Kies bijvoorbeeld een map die ook online bewaard wordt, of een usb-stick", |ui| {
-                if theme::button(ui, icon::FOLDER, "Kiezen").clicked()
-                    && let Some(d) = super::dialog::folder("Map voor back-ups", None)
+            row(ui, t!("Map", "Folder"), &dir.display().to_string(), |ui| {
+                if theme::button(ui, icon::FOLDER, t!("Kiezen", "Choose"))
+                    .on_hover_text(t!("Bijvoorbeeld een map die ook online bewaard wordt, of een usb-stick", "For example a folder that is also stored online, or a USB stick"))
+                    .clicked()
+                    && let Some(d) = super::dialog::folder(t!("Map voor back-ups", "Folder for backups"), None)
                 {
                     self.cfg.backup_dir = Some(d);
                 }
-                if dir.is_dir() && theme::button(ui, icon::EYE, "Openen").clicked() {
-                    super::dialog::show_folder(&dir);
+                if dir.is_dir() {
+                    open(ui, &dir);
                 }
-                ui.add(egui::Label::new(theme::small_label(dir.display().to_string())).truncate());
             });
-            switch(ui, "Projecten meenemen", "Geïmporteerde Launchpad-projecten met hun klanken. Dat maakt de back-up veel groter", &mut self.cfg.backup_projects);
+            let help = t!("Geïmporteerde projecten met hun klanken. Dat maakt de back-up veel groter", "Imported projects with their sounds. This makes the backup much bigger");
+            switch(ui, t!("Projecten meenemen", "Include projects"), help, &mut self.cfg.backup_projects);
         });
         let idle = self.backup.job.is_none();
         let mut pick = false;
-        group(ui, "Terugzetten", |ui| {
-            row(ui, "Back-up terugzetten", "Vervangt wat er nu staat. PadPlay start daarna opnieuw", |ui| {
-                pick = ui.add_enabled_ui(idle, |ui| theme::button(ui, icon::HISTORY, "Kies bestand")).inner.clicked();
+        group(ui, t!("Terugzetten", "Restoring"), |ui| {
+            let help = t!("Komt in plaats van wat er nu staat. PadPlay start daarna opnieuw", "Replaces what is there now. PadPlay restarts afterwards");
+            row(ui, t!("Back-up terugzetten", "Restore a backup"), help, |ui| {
+                pick = ui.add_enabled_ui(idle, |ui| theme::button(ui, icon::HISTORY, t!("Bestand kiezen", "Choose file"))).inner.clicked();
             });
             if backup::can_undo(&crate::util::data_dir()) {
-                row(ui, "Laatste keer terugdraaien", "Terug naar hoe alles was vóór je een back-up terugzette", |ui| {
-                    if ui.add_enabled_ui(idle, |ui| theme::button(ui, icon::UNDO, "Terugdraaien")).inner.clicked() {
+                let help = t!("Terug naar hoe alles was vóór je een back-up terugzette", "Back to how everything was before you restored a backup");
+                row(ui, t!("Laatste keer terugdraaien", "Undo the last restore"), help, |ui| {
+                    if ui.add_enabled_ui(idle, |ui| theme::button(ui, icon::UNDO, t!("Terugdraaien", "Undo"))).inner.clicked() {
                         self.backup.ask = Some((None, Manifest::default()));
                     }
                 });
             }
         });
-        ui.add(egui::Label::new(theme::small_label("Je muziek zelf zit er niet in: die blijft in je muziekmap. Gesplitste liedjes en downloads zijn zo weer gemaakt.")).wrap());
         if crate::crash::any() {
-            ui.add_space(20.0);
-            group(ui, "Vastgelopen", |ui| {
-                row(ui, "Rapporten", "Wat er misging. Ze blijven op deze computer; stuur er een mee als je een fout meldt", |ui| {
-                    if theme::button(ui, icon::FOLDER, "Openen").clicked() {
-                        super::dialog::show_folder(&crate::crash::dir());
-                    }
-                });
+            group(ui, t!("Vastgelopen", "Crashes"), |ui| {
+                let help = t!("Ze blijven op deze computer. Stuur er een mee als je een fout meldt", "They stay on this computer. Attach one when you report a problem");
+                row(ui, t!("Rapporten", "Reports"), help, |ui| open(ui, &crate::crash::dir()));
             });
         }
         if pick && let Some(zip) = ask_open(&dir) {
             match backup::read_manifest(&zip) {
                 Ok(m) => self.backup.ask = Some((Some(zip), m)),
-                Err(e) => self.toast_bad(format!("Terugzetten kan niet: {e:#}")),
+                Err(e) => self.toast_bad(tf!("Terugzetten kan niet: {e:#}", "Cannot restore: {e:#}")),
             }
         }
         let ctx = ui.ctx().clone();
@@ -252,31 +250,21 @@ impl App {
 
     fn backup_confirm(&mut self, ctx: &egui::Context) {
         let Some((zip, m)) = &self.backup.ask else { return };
-        let (mut yes, mut no) = (false, false);
-        let resp = theme::modal(ctx, "padplay_backup").show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(theme::title(if zip.is_some() { "Back-up terugzetten?" } else { "Terugdraaien?" }));
-            ui.add_space(8.0);
-            if zip.is_some() {
-                let covers = if m.covers == 1 { "1 cover".to_string() } else { format!("{} covers", m.covers) };
-                let projects = match m.projects {
-                    Some(1) => " en 1 project".to_string(),
-                    Some(n) if n > 0 => format!(" en {n} projecten"),
-                    _ => String::new(),
-                };
-                ui.label(theme::strong(&m.when));
-                ui.label(format!("{covers}{projects}"));
-                ui.add_space(8.0);
-                ui.add(egui::Label::new(theme::small_label("Dit komt in plaats van wat er nu staat. Je kunt het daarna nog terugdraaien. PadPlay start opnieuw.")).wrap());
-            } else {
-                ui.add(egui::Label::new(theme::small_label("Alles wordt weer zoals vóór het terugzetten. PadPlay start opnieuw.")).wrap());
+        let (title, lines, button) = if zip.is_some() {
+            let mut what = crate::i18n::count(m.covers, "cover", "covers");
+            if let Some(n) = m.projects.filter(|n| *n > 0) {
+                what = format!("{what} · {}", crate::i18n::count(n, t!("project", "project"), t!("projecten", "projects")));
             }
-            ui.add_space(16.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                yes = theme::primary_button(ui, icon::CHECK, if zip.is_some() { "Terugzetten" } else { "Terugdraaien" }).clicked();
-                no = theme::button(ui, icon::CLOSE, "Annuleren").clicked();
-            });
-        });
+            let info = t!(
+                "Dit komt in plaats van wat er nu staat. Je kunt het daarna nog terugdraaien. PadPlay start opnieuw.",
+                "This replaces what is there now. You can still undo it afterwards. PadPlay restarts."
+            );
+            (t!("Back-up terugzetten?", "Restore this backup?"), vec![format!("{}\n{what}", backup::shown_when(&m.when)), info.to_string()], t!("Terugzetten", "Restore"))
+        } else {
+            let info = t!("Alles wordt weer zoals vóór het terugzetten. PadPlay start opnieuw.", "Everything goes back to how it was before restoring. PadPlay restarts.");
+            (t!("Terugdraaien?", "Undo the restore?"), vec![info.to_string()], t!("Terugdraaien", "Undo"))
+        };
+        let Some(yes) = confirm(ctx, "padplay_backup", title, &lines, (icon::CHECK, button)) else { return };
         if yes {
             let zip = zip.clone();
             self.backup.ask = None;
@@ -288,14 +276,14 @@ impl App {
                 }
                 Ok(Done::Ready)
             });
-        } else if no || resp.should_close() {
+        } else {
             self.backup.ask = None;
         }
     }
 }
 
 fn ask_open(dir: &Path) -> Option<PathBuf> {
-    super::dialog::open_from("Back-up kiezen", &[("Back-up van PadPlay", &["zip"])], Some(dir))
+    super::dialog::open_from(t!("Back-up kiezen", "Choose a backup"), &[(t!("Back-up van PadPlay", "PadPlay backup"), &["zip"])], Some(dir))
 }
 
 #[cfg(test)]

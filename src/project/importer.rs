@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Foutmelding van een import die je zelf afbreekt: om te herkennen, niet om te tonen.
+pub const CANCELLED: &str = "geannuleerd";
+
 pub enum Msg {
     Step(String, f32),
     Done(Result<Outcome, String>),
@@ -151,11 +154,11 @@ pub fn find_apollo(base: &Path) -> Option<PathBuf> {
 /// Een Apollo-bestand importeren (alleen licht; geen bijbehorende bestanden).
 fn run_apollo(file: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     let ImportContext { library, limits, cancel, tx, refresh } = *ctx;
-    step(tx, "Apollo-project lezen…", 0.4);
+    step(tx, t!("Apollo-project lezen…", "Reading Apollo project…"), 0.4);
     if std::fs::metadata(file)?.len() > limits.max_xml_bytes {
-        bail!("het Apollo-project is te groot");
+        bail!(t!("het Apollo-project is te groot", "the Apollo project is too large"));
     }
-    let bytes = std::fs::read(file).context("kan het Apollo-project niet lezen")?;
+    let bytes = std::fs::read(file).context(t!("kan het Apollo-project niet lezen", "cannot read the Apollo project"))?;
     let id = format!("{:016x}", crate::util::fnv1a(&bytes));
     check_identity(refresh, &id)?;
     std::fs::create_dir_all(library)?;
@@ -167,15 +170,15 @@ fn run_apollo(file: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Re
         return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
     }
     if cancel.load(Ordering::Relaxed) {
-        bail!("geannuleerd");
+        bail!(CANCELLED);
     }
-    step(tx, "Ketens doorrekenen…", 0.55);
+    step(tx, t!("Ketens doorrekenen…", "Calculating chains…"), 0.55);
     let name = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let mut project = super::apollo_play::convert(&bytes, &name)?.project;
     if cancel.load(Ordering::Relaxed) {
-        bail!("geannuleerd");
+        bail!(CANCELLED);
     }
-    step(tx, "Opslaan…", 0.95);
+    step(tx, t!("Opslaan…", "Saving…"), 0.95);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = TempDir(library.join(format!(".import-{}-{nanos}", std::process::id())));
     let stage = tmp.0.join("project");
@@ -185,12 +188,12 @@ fn run_apollo(file: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Re
     project.meta.source_path = std::path::absolute(source).ok();
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.converter = CONVERTER_VERSION;
-    project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
+    project.validate().map_err(|e| anyhow::anyhow!(tf!("het omgezette project klopt niet: {e}", "the converted project is not right: {e}")))?;
     store::write(&stage, &project)?;
     check_cancel(cancel)?;
     let backup = library.join(format!(".backup-{id}-{nanos}"));
     publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
-    step(tx, "Klaar", 1.0);
+    step(tx, t!("Klaar", "Done"), 1.0);
     Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
 }
 
@@ -200,22 +203,22 @@ fn copy_assets(assets: &[ableton::Asset], stage: &Path, limits: &Limits, cancel:
     let mut bytes_copied = 0u64;
     for (i, a) in assets.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            bail!("geannuleerd");
+            bail!(CANCELLED);
         }
-        step(tx, &format!("Samples kopiëren ({}/{})…", i + 1, assets.len()), 0.6 + 0.35 * i as f32 / total as f32);
+        step(tx, &tf!("Samples kopiëren ({}/{})…", "Copying samples ({}/{})…", i + 1, assets.len()), 0.6 + 0.35 * i as f32 / total as f32);
         let len = std::fs::metadata(&a.source).map(|m| m.len()).unwrap_or(0);
         if len > limits.max_file_bytes {
-            bail!("{} is te groot", a.source.display());
+            bail!(tf!("{} is te groot", "{} is too large", a.source.display()));
         }
         bytes_copied += len;
         if bytes_copied > limits.max_unpacked_bytes {
-            bail!("de samples zijn samen te groot");
+            bail!(t!("de samples zijn samen te groot", "the samples together are too large"));
         }
-        let dest = super::archive::resolve_inside(stage, &a.dest).context("ongeldig doelpad")?;
+        let dest = super::archive::resolve_inside(stage, &a.dest).context(t!("ongeldig doelpad", "invalid target path"))?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::copy(&a.source, &dest).with_context(|| format!("kan {} niet kopiëren", a.source.display()))?;
+        std::fs::copy(&a.source, &dest).with_context(|| tf!("kan {} niet kopiëren", "cannot copy {}", a.source.display()))?;
     }
     Ok(bytes_copied)
 }
@@ -223,7 +226,7 @@ fn copy_assets(assets: &[ableton::Asset], stage: &Path, limits: &Limits, cancel:
 /// Een UniPack (map `dir` met info en keySound) importeren.
 fn run_unipack(dir: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     let ImportContext { library, limits, cancel, tx, refresh } = *ctx;
-    step(tx, "UniPack lezen…", 0.42);
+    step(tx, t!("UniPack lezen…", "Reading UniPack…"), 0.42);
     let uni = super::unipack::convert(dir, limits)?;
     let id = format!("{:016x}", uni.identity);
     check_identity(refresh, &id)?;
@@ -236,14 +239,14 @@ fn run_unipack(dir: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Re
         return Ok(Outcome { id, title: s.meta.title, status: s.status, already: true, kept_previous: Vec::new() });
     }
     if cancel.load(Ordering::Relaxed) {
-        bail!("geannuleerd");
+        bail!(CANCELLED);
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = TempDir(library.join(format!(".import-{}-{nanos}", std::process::id())));
     let stage = tmp.0.join("project");
     std::fs::create_dir_all(&stage)?;
     let bytes_copied = copy_assets(&uni.conv.assets, &stage, limits, cancel, tx)?;
-    step(tx, "Opslaan…", 0.97);
+    step(tx, t!("Opslaan…", "Saving…"), 0.97);
     let mut project = uni.conv.project;
     project.id = id.clone();
     project.meta.source_file = source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -251,12 +254,12 @@ fn run_unipack(dir: &Path, source: &Path, ctx: &ImportContext<'_>) -> anyhow::Re
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.asset_bytes = bytes_copied;
     project.meta.converter = CONVERTER_VERSION;
-    project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
+    project.validate().map_err(|e| anyhow::anyhow!(tf!("het omgezette project klopt niet: {e}", "the converted project is not right: {e}")))?;
     store::write(&stage, &project)?;
     check_cancel(cancel)?;
     let backup = library.join(format!(".backup-{id}-{nanos}"));
     publish(&stage, &existing, &backup, &|a, b| std::fs::rename(a, b))?;
-    step(tx, "Klaar", 1.0);
+    step(tx, t!("Klaar", "Done"), 1.0);
     Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
 }
 
@@ -286,9 +289,9 @@ pub fn start(request: Request) -> ImportJob {
         let _ = progress.send(Msg::Done(result.map_err(|e| format!("{e:#}"))));
     });
     if let Err(e) = spawned {
-        let _ = tx.send(Msg::Done(Err(format!("Kan de import niet starten: {e}"))));
+        let _ = tx.send(Msg::Done(Err(tf!("Kan de import niet starten: {e}", "Could not start the import: {e}"))));
     }
-    ImportJob { rx, cancel, request, step: "Voorbereiden…".into(), frac: 0.0 }
+    ImportJob { rx, cancel, request, step: t!("Voorbereiden…", "Preparing…").into(), frac: 0.0 }
 }
 
 fn step(tx: &Sender<Msg>, text: &str, frac: f32) {
@@ -310,21 +313,21 @@ struct ImportContext<'a> {
 
 fn check_cancel(cancel: &AtomicBool) -> anyhow::Result<()> {
     if cancel.load(Ordering::Relaxed) {
-        bail!("geannuleerd");
+        bail!(CANCELLED);
     }
     Ok(())
 }
 
 fn check_identity(expected: Option<&str>, actual: &str) -> anyhow::Result<()> {
     if expected.is_some_and(|id| id != actual) {
-        bail!("de bron hoort bij een ander of gewijzigd project. Importeer die bron afzonderlijk");
+        bail!(t!("de bron hoort bij een ander of gewijzigd project. Importeer die bron afzonderlijk", "the source belongs to another or changed project. Import that source separately"));
     }
     Ok(())
 }
 
 fn use_cached(summary: &store::Summary, refresh: Option<&str>) -> anyhow::Result<bool> {
     if refresh.is_some() && summary.meta.converter > CONVERTER_VERSION {
-        bail!("dit project is omgezet met een nieuwere PadPlay");
+        bail!(t!("dit project is omgezet met een nieuwere PadPlay", "this project was converted with a newer PadPlay"));
     }
     Ok(refresh.is_none() && summary.meta.converter >= CONVERTER_VERSION)
 }
@@ -337,7 +340,7 @@ fn refresh_project(project: &store::Summary, search: Option<&Path>, library: &Pa
     }
     let name = &project.meta.source_file;
     if let Some(dir) = search {
-        step(tx, "Oorspronkelijk project zoeken…", 0.01);
+        step(tx, t!("Oorspronkelijk project zoeken…", "Finding the original project…"), 0.01);
         let mut last_error = None;
         let entries = walkdir::WalkDir::new(dir).max_depth(6).follow_links(false);
         for entry in entries.into_iter().take(50_000).filter_map(Result::ok) {
@@ -354,7 +357,7 @@ fn refresh_project(project: &store::Summary, search: Option<&Path>, library: &Pa
             return Err(e);
         }
     }
-    bail!("oorspronkelijke bron ‘{name}’ niet gevonden. De bestaande versie is behouden");
+    bail!(tf!("oorspronkelijke bron ‘{name}’ niet gevonden. De bestaande versie is behouden", "original source ‘{name}’ not found. The existing version was kept"));
 }
 
 fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
@@ -362,10 +365,19 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     check_cancel(cancel)?;
     let kind = detect(path);
     match kind {
-        Detected::MidiFile => bail!("Een los MIDI-bestand is een lichtbestand zonder geluid. Sleep het hele project (ZIP, map of .als) erin."),
-        Detected::MaxDevice => bail!("Dit is een Max for Live-device, geen project. PadPlay voert geen devices uit; sleep het project zelf erin."),
+        Detected::MidiFile => bail!(t!(
+            "Een los MIDI-bestand is een lichtbestand zonder geluid. Sleep het hele project (ZIP, map of .als) erin.",
+            "A single MIDI file is a light file without sound. Drop the whole project (ZIP, folder or .als) here."
+        )),
+        Detected::MaxDevice => bail!(t!(
+            "Dit is een Max for Live-device, geen project. PadPlay voert geen devices uit; sleep het project zelf erin.",
+            "This is a Max for Live device, not a project. Drop the project itself here."
+        )),
         Detected::Apollo => return run_apollo(path, path, ctx),
-        Detected::Other => bail!("Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, UniPack, map, .als of .approj)."),
+        Detected::Other => bail!(t!(
+            "Dit bestand wordt niet herkend als Launchpad-project (verwacht: ZIP, UniPack, map, .als of .approj).",
+            "This is not recognised as a Launchpad project (expected: ZIP, UniPack, folder, .als or .approj)."
+        )),
         _ => {}
     }
     std::fs::create_dir_all(library)?;
@@ -377,15 +389,15 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     // 1. Bronmap bepalen.
     let search_base = match kind {
         Detected::Zip => {
-            step(tx, "ZIP veilig uitpakken…", 0.02);
+            step(tx, t!("ZIP veilig uitpakken…", "Unpacking the ZIP…"), 0.02);
             let out = tmp.0.join("src");
-            let ex = extract_zip(path, &out, limits, cancel, &mut |f| step(tx, "ZIP veilig uitpakken…", 0.02 + f * 0.38))?;
+            let ex = extract_zip(path, &out, limits, cancel, &mut |f| step(tx, t!("ZIP veilig uitpakken…", "Unpacking the ZIP…"), 0.02 + f * 0.38))?;
             if ex.files == 0 {
-                bail!("de ZIP is leeg");
+                bail!(t!("de ZIP is leeg", "the ZIP is empty"));
             }
             out
         }
-        Detected::Als => path.parent().context("ongeldig pad")?.to_path_buf(),
+        Detected::Als => path.parent().context(t!("ongeldig pad", "invalid path"))?.to_path_buf(),
         _ => path.to_path_buf(),
     };
     check()?;
@@ -400,20 +412,23 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
                 }
                 match find_apollo(&search_base) {
                     Some(ap) => return run_apollo(&ap, path, ctx),
-                    None => bail!("geen Ableton Live Set (.als), UniPack (info + keySound) of Apollo-project (.approj) gevonden in het project"),
+                    None => bail!(t!(
+                        "geen Ableton Live Set (.als), UniPack (info + keySound) of Apollo-project (.approj) gevonden in het project",
+                        "no Ableton Live Set (.als), UniPack (info + keySound) or Apollo project (.approj) found in the project"
+                    )),
                 }
             }
         }
     };
-    let project_dir = als.parent().context("ongeldig pad")?.to_path_buf();
+    let project_dir = als.parent().context(t!("ongeldig pad", "invalid path"))?.to_path_buf();
 
     // 2. Live Set lezen.
-    step(tx, "Live Set lezen…", 0.42);
+    step(tx, t!("Live Set lezen…", "Reading Live Set…"), 0.42);
     let size = std::fs::metadata(&als)?.len();
     if size > limits.max_xml_bytes {
-        bail!("de Live Set is te groot");
+        bail!(t!("de Live Set is te groot", "the Live Set is too large"));
     }
-    let bytes = std::fs::read(&als).context("kan de Live Set niet lezen")?;
+    let bytes = std::fs::read(&als).context(t!("kan de Live Set niet lezen", "cannot read the Live Set"))?;
     // De hash van de Set is de identiteit (de map in de bibliotheek); of het eerdere resultaat
     // nog klopt, bepaalt de vingerafdruk hieronder.
     let id = format!("{:016x}", crate::util::fnv1a(&bytes));
@@ -426,7 +441,7 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     check()?;
 
     // 3. Omzetten.
-    step(tx, "Project omzetten…", 0.55);
+    step(tx, t!("Project omzetten…", "Converting project…"), 0.55);
     let resolver = Resolver::new(&project_dir);
     let conv = ableton::convert(&doc, &resolver, limits, &als_name)?;
     drop(doc);
@@ -434,7 +449,7 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
 
     // Eerder resultaat alleen hergebruiken als Set, converter en alle opgezochte bestanden
     // (gevonden, ontbrekend, inhoud) precies overeenkomen.
-    step(tx, "Bronbestanden controleren…", 0.58);
+    step(tx, t!("Bronbestanden controleren…", "Checking source files…"), 0.58);
     let fingerprint = Fingerprint::build(&bytes, CONVERTER_VERSION, &resolver, cancel)?;
     drop(bytes);
     let existing = library.join(&id);
@@ -468,7 +483,7 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     let bytes_copied = copy_assets(&conv.assets, &stage, limits, cancel, tx)?;
 
     // 5. Opslaan.
-    step(tx, "Opslaan…", 0.97);
+    step(tx, t!("Opslaan…", "Saving…"), 0.97);
     let mut project = conv.project;
     project.id = id.clone();
     project.meta.source_file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -476,7 +491,7 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     project.meta.imported_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     project.meta.asset_bytes = bytes_copied;
     project.meta.converter = CONVERTER_VERSION;
-    project.validate().map_err(|e| anyhow::anyhow!("het omgezette project klopt niet: {e}"))?;
+    project.validate().map_err(|e| anyhow::anyhow!(tf!("het omgezette project klopt niet: {e}", "the converted project is not right: {e}")))?;
     store::write(&stage, &project)?;
     fingerprint.save(&stage)?;
     check()?;
@@ -484,7 +499,7 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
     // mislukte terugzetactie blijft bestaan. De bibliotheek toont alleen mappen met een hex-ID.
     let backup = library.join(format!(".backup-{id}-{nanos}"));
     publish(&stage, &library.join(&id), &backup, &|a, b| std::fs::rename(a, b))?;
-    step(tx, "Klaar", 1.0);
+    step(tx, t!("Klaar", "Done"), 1.0);
     Ok(Outcome { id, title: project.meta.title.clone(), status: project.report.status, already: false, kept_previous: Vec::new() })
 }
 
@@ -494,13 +509,19 @@ fn run_source(path: &Path, ctx: &ImportContext<'_>) -> anyhow::Result<Outcome> {
 fn publish(stage: &Path, final_dir: &Path, backup: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> anyhow::Result<()> {
     let had_previous = final_dir.exists();
     if had_previous {
-        rename(final_dir, backup).map_err(|e| anyhow::anyhow!("de vorige versie kan niet veilig opzij gezet worden ({e}); er is niets veranderd"))?;
+        rename(final_dir, backup).map_err(|e| {
+            anyhow::anyhow!(tf!("de vorige versie kan niet veilig opzij gezet worden ({e}); er is niets veranderd", "the previous version could not be set aside safely ({e}); nothing was changed"))
+        })?;
     }
     if let Err(e) = rename(stage, final_dir) {
         if had_previous && let Err(e2) = rename(backup, final_dir) {
-            bail!("kan het project niet opslaan ({e}) en de vorige versie niet terugzetten ({e2}). De vorige versie staat veilig in {}", backup.display());
+            bail!(tf!(
+                "kan het project niet opslaan ({e}) en de vorige versie niet terugzetten ({e2}). De vorige versie staat veilig in {}",
+                "cannot save the project ({e}) or restore the previous version ({e2}). The previous version is safe in {}",
+                backup.display()
+            ));
         }
-        bail!("kan het project niet opslaan ({e}); de vorige versie is ongewijzigd");
+        bail!(tf!("kan het project niet opslaan ({e}); de vorige versie is ongewijzigd", "cannot save the project ({e}); the previous version is unchanged"));
     }
     if had_previous {
         let _ = std::fs::remove_dir_all(backup);

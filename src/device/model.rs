@@ -40,7 +40,7 @@ impl Model {
 
     pub fn name(self) -> &'static str {
         match self {
-            Model::Mk1 => "Launchpad (origineel)",
+            Model::Mk1 => t!("Launchpad (origineel)", "Launchpad (original)"),
             Model::S => "Launchpad S",
             Model::Mini => "Launchpad Mini (MK1/MK2)",
             Model::Mk2 => "Launchpad MK2",

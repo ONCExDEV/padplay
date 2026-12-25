@@ -224,9 +224,9 @@ fn unroll(evs: &[Ev], len: u64, repeats: u64) -> (Vec<LightEvent>, bool) {
 
 fn read_limited(path: &Path, limits: &Limits) -> anyhow::Result<Vec<u8>> {
     if std::fs::metadata(path)?.len() > limits.max_midi_bytes {
-        bail!("{} is te groot", path.display());
+        bail!(tf!("{} is te groot", "{} is too large", path.display()));
     }
-    std::fs::read(path).with_context(|| format!("kan {} niet lezen", path.display()))
+    std::fs::read(path).with_context(|| tf!("kan {} niet lezen", "cannot read {}", path.display()))
 }
 
 /// Alle bestanden onder `dir` op relatief pad in kleine letters ("a/b.wav").
@@ -264,7 +264,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
     };
 
     // ---- info ----
-    let info_path = child(dir, "info").context("geen info-bestand in de UniPack")?;
+    let info_path = child(dir, "info").context(t!("geen info-bestand in de UniPack", "no info file in the UniPack"))?;
     let info_text = read_text(&info_path, &mut ident)?;
     let mut info: HashMap<String, String> = HashMap::new();
     for line in info_text.lines() {
@@ -290,7 +290,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
     let (mut sound_lines, mut looped_sounds, mut repeat_sounds, mut wormholes, mut bad_lines) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
     // ---- keySound ----
-    let key_sound = child(dir, "keysound").context("geen keySound-bestand in de UniPack")?;
+    let key_sound = child(dir, "keysound").context(t!("geen keySound-bestand in de UniPack", "no keySound file in the UniPack"))?;
     let ks = read_text(&key_sound, &mut ident)?;
     for line in ks.lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -388,7 +388,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
             std::fs::read_dir(&led_dir)?.filter_map(|e| e.ok()).filter(|e| e.path().is_file()).map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path())).collect();
         files.sort();
         if files.len() > limits.max_light_clips {
-            bail!("te veel lichtbestanden ({})", files.len());
+            bail!(tf!("te veel lichtbestanden ({})", "too many light files ({})", files.len()));
         }
         for (name, path) in files {
             let w: Vec<&str> = name.split_whitespace().collect();
@@ -449,7 +449,7 @@ pub fn convert(dir: &Path, limits: &Limits) -> anyhow::Result<UniConverted> {
         project.bindings.push(Binding { page, note, choke: 0, press, release: Vec::new() });
     }
     if project.bindings.len() > limits.max_bindings {
-        bail!("te veel knoppen ({})", project.bindings.len());
+        bail!(tf!("te veel knoppen ({})", "too many buttons ({})", project.bindings.len()));
     }
 
     // ---- pagina's ----

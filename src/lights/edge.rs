@@ -81,19 +81,19 @@ impl EdgeAnim {
 
     pub fn name(self) -> &'static str {
         match self {
-            EdgeAnim::Steady => "Vast",
-            EdgeAnim::Breathe => "Ademen",
-            EdgeAnim::Beat => "Op de tel",
-            EdgeAnim::Bar => "Op de maat",
-            EdgeAnim::Blink => "Knipperen",
-            EdgeAnim::Cycle => "Kleur per tel",
-            EdgeAnim::Flow => "Kleurstroom",
-            EdgeAnim::Rainbow => "Regenboog",
-            EdgeAnim::Wave => "Golf",
-            EdgeAnim::Chase => "Looplicht",
-            EdgeAnim::Sparkle => "Twinkelen",
+            EdgeAnim::Steady => t!("Vast", "Steady"),
+            EdgeAnim::Breathe => t!("Ademen", "Breathe"),
+            EdgeAnim::Beat => t!("Op de tel", "On the beat"),
+            EdgeAnim::Bar => t!("Op de maat", "On the bar"),
+            EdgeAnim::Blink => t!("Knipperen", "Blink"),
+            EdgeAnim::Cycle => t!("Kleur per tel", "Colour per beat"),
+            EdgeAnim::Flow => t!("Kleurstroom", "Colour flow"),
+            EdgeAnim::Rainbow => t!("Regenboog", "Rainbow"),
+            EdgeAnim::Wave => t!("Golf", "Wave"),
+            EdgeAnim::Chase => t!("Looplicht", "Chase"),
+            EdgeAnim::Sparkle => t!("Twinkelen", "Twinkle"),
             EdgeAnim::Volume => "Volume",
-            EdgeAnim::Section => "Kleur van het deel",
+            EdgeAnim::Section => t!("Kleur van het deel", "Colour of the part"),
             EdgeAnim::Press => "Bij indrukken",
             EdgeAnim::Drawn => "Getekend",
         }
@@ -101,21 +101,24 @@ impl EdgeAnim {
 
     pub fn hint(self) -> &'static str {
         match self {
-            EdgeAnim::Steady => "Brandt steeds. Met meer kleuren krijgt elke knop een kleur uit de lijst.",
-            EdgeAnim::Breathe => "Rustig feller en zwakker worden.",
-            EdgeAnim::Beat => "Flitst op elke tel en dooft dan uit; elke tel de volgende kleur.",
-            EdgeAnim::Bar => "Flitst op de eerste tel van elke maat.",
-            EdgeAnim::Blink => "Aan en uit op de tel.",
-            EdgeAnim::Cycle => "Springt elke tel naar de volgende kleur uit de lijst.",
-            EdgeAnim::Flow => "Kleuren lopen langzaam in elkaar over, langs de rand.",
-            EdgeAnim::Rainbow => "Alle kleuren van de regenboog lopen rond.",
-            EdgeAnim::Wave => "Een golf van licht loopt rond over de randknoppen.",
-            EdgeAnim::Chase => "Eén lichtje met een staart loopt rond over de randknoppen.",
-            EdgeAnim::Sparkle => "Knoppen lichten willekeurig op.",
-            EdgeAnim::Volume => "Feller naarmate de muziek harder is.",
-            EdgeAnim::Section => "De kleur van het deel van het liedje (refrein, couplet...), kloppend op de tel.",
-            EdgeAnim::Press => "Licht op als je de knop indrukt en dooft dan uit.",
-            EdgeAnim::Drawn => "Een getekende randanimatie: elke knop speelt zijn eigen plek uit de tekening, steeds opnieuw. Snelheid 1 = zoals getekend.",
+            EdgeAnim::Steady => t!("Brandt steeds. Met meer kleuren krijgt elke knop een kleur uit de lijst.", "Always on. With more colours, each button gets one from the list."),
+            EdgeAnim::Breathe => t!("Rustig feller en zwakker worden.", "Slowly gets brighter and dimmer."),
+            EdgeAnim::Beat => t!("Flitst op elke tel en dooft dan uit; elke tel de volgende kleur.", "Flashes on every beat and fades out; the next colour on every beat."),
+            EdgeAnim::Bar => t!("Flitst op de eerste tel van elke maat.", "Flashes on the first beat of every bar."),
+            EdgeAnim::Blink => t!("Aan en uit op de tel.", "On and off with the beat."),
+            EdgeAnim::Cycle => t!("Springt elke tel naar de volgende kleur uit de lijst.", "Jumps to the next colour in the list on every beat."),
+            EdgeAnim::Flow => t!("Kleuren lopen langzaam in elkaar over, langs de rand.", "Colours slowly blend into each other along the edge."),
+            EdgeAnim::Rainbow => t!("Alle kleuren van de regenboog lopen rond.", "Every colour of the rainbow runs around the edge."),
+            EdgeAnim::Wave => t!("Een golf van licht loopt rond over de randknoppen.", "A wave of light runs around the edge buttons."),
+            EdgeAnim::Chase => t!("Eén lichtje met een staart loopt rond over de randknoppen.", "One light with a tail runs around the edge buttons."),
+            EdgeAnim::Sparkle => t!("Knoppen lichten willekeurig op.", "Buttons light up at random."),
+            EdgeAnim::Volume => t!("Feller naarmate de muziek harder is.", "Brighter as the music gets louder."),
+            EdgeAnim::Section => t!("De kleur van het deel van het liedje (refrein, couplet...), kloppend op de tel.", "The colour of the part of the song (chorus, verse...), pulsing with the beat."),
+            EdgeAnim::Press => t!("Licht op als je de knop indrukt en dooft dan uit.", "Lights up when you press the button, then fades out."),
+            EdgeAnim::Drawn => t!(
+                "Een getekende randanimatie: elke knop speelt zijn eigen plek uit de tekening, steeds opnieuw. Snelheid 1 = zoals getekend.",
+                "A drawn edge animation: each button plays its own spot from the drawing, over and over. Speed 1 = as drawn."
+            ),
         }
     }
 
@@ -189,17 +192,23 @@ impl EdgeStay {
 
     pub fn name(self) -> &'static str {
         match self {
-            EdgeStay::Always => "Altijd",
-            EdgeStay::Seconds => "Seconden na een druk",
-            EdgeStay::UntilNext => "Tot de volgende pad",
+            EdgeStay::Always => t!("Altijd", "Always"),
+            EdgeStay::Seconds => t!("Seconden na een druk", "Seconds after a press"),
+            EdgeStay::UntilNext => t!("Tot de volgende pad", "Until the next pad"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            EdgeStay::Always => "Het randlicht brandt steeds.",
-            EdgeStay::Seconds => "Een druk op een startpad zet het randlicht aan; het blijft het gekozen aantal seconden.",
-            EdgeStay::UntilNext => "Een druk op een startpad zet het randlicht aan; het blijft tot je een andere pad indrukt.",
+            EdgeStay::Always => t!("Het randlicht brandt steeds.", "The edge lights are always on."),
+            EdgeStay::Seconds => t!(
+                "Een druk op een startpad zet het randlicht aan; het blijft het gekozen aantal seconden.",
+                "Pressing a start pad turns the edge lights on; they stay on for the chosen number of seconds."
+            ),
+            EdgeStay::UntilNext => t!(
+                "Een druk op een startpad zet het randlicht aan; het blijft tot je een andere pad indrukt.",
+                "Pressing a start pad turns the edge lights on; they stay on until you press another pad."
+            ),
         }
     }
 }

@@ -25,7 +25,7 @@ impl App {
             let m = s.map.clone();
             self.versions.add(name.clone(), m);
             self.versions.active = None;
-            self.toast_info(format!("Je aanpassingen staan bewaard als '{name}'"));
+            self.toast_info(tf!("Je aanpassingen staan bewaard als '{name}'", "Your changes are saved as '{name}'"));
         }
     }
 
@@ -42,7 +42,7 @@ impl App {
             let m = s.map.clone();
             self.versions.add(name.clone(), m);
             self.editor.history.renamed(&s.key, self.versions.active);
-            self.toast_good(format!("Bewaard als '{name}' · elke aanpassing wordt vanzelf bewaard"));
+            self.toast_good(tf!("Bewaard als '{name}' · elke aanpassing wordt vanzelf bewaard", "Saved as '{name}' · every change saves itself"));
         }
         self.save_versions();
     }
@@ -59,7 +59,7 @@ impl App {
         {
             self.save_versions();
         }
-        self.toast_good(format!("Alles is bewaard in '{name}'"));
+        self.toast_good(tf!("Alles is bewaard in '{name}'", "Everything is saved in '{name}'"));
     }
 
     /// Een indeling als de huidige zetten (spel, stukgrootte, opslag, drumgeluiden).
@@ -130,7 +130,7 @@ impl App {
             map::save(&s.key, &s.map);
         }
         self.save_versions();
-        self.toast_good(format!("Bewaard als '{name}'"));
+        self.toast_good(tf!("Bewaard als '{name}'", "Saved as '{name}'"));
     }
 
     /// Nieuwe versie vanaf een lege Launchpad: naar Opnemen, klaar om vanaf het begin in te spelen.
@@ -158,7 +158,7 @@ impl App {
         self.versions.add(name.clone(), m.clone());
         self.apply_map(m);
         self.save_versions();
-        self.toast_good(format!("Nieuwe cover '{name}'"));
+        self.toast_good(tf!("Nieuwe cover '{name}'", "New cover '{name}'"));
     }
 
     /// Nieuwe versie: dezelfde stukjes, kleuren en lichten, maar de pads in een willekeurige volgorde.
@@ -168,11 +168,12 @@ impl App {
         let mut m = s.map.clone();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
         m.shuffle_pads(seed);
-        let name = format!("Verrassing {}", self.versions.list.iter().filter(|v| v.name.starts_with("Verrassing")).count() + 1);
+        let base = t!("Verrassing", "Surprise");
+        let name = format!("{base} {}", self.versions.list.iter().filter(|v| v.name.starts_with(base)).count() + 1);
         self.versions.add(name.clone(), m.clone());
         self.apply_map(m);
         self.save_versions();
-        self.toast_good(format!("Nieuwe cover '{name}'"));
+        self.toast_good(tf!("Nieuwe cover '{name}'", "New cover '{name}'"));
     }
 
     /// Naam van wat er nu gespeeld wordt: de PadPlay-cover, een eigen cover of "niet bewaard".
@@ -180,8 +181,8 @@ impl App {
         let edited = self.game.song.as_ref().is_some_and(|s| s.map.edited);
         match self.versions.active.and_then(|i| self.versions.list.get(i)) {
             Some(v) => crate::song::versions::display_name(&v.name),
-            None if edited => "Niet bewaard".into(),
-            None => "PadPlay-cover".into(),
+            None if edited => t!("Niet bewaard", "Not saved").into(),
+            None => auto_name().into(),
         }
     }
 
@@ -204,106 +205,113 @@ impl App {
         let current = self.current_cover_name();
         // De knop: klein label "Cover", de naam en een pijltje; een stip als er iets niet bewaard is.
         let font = egui::FontId::new(12.5, theme::semibold());
-        let galley = ui.painter().layout_no_wrap(current.clone(), font, theme::TEXT());
+        let label = ui.painter().layout_no_wrap("Cover".into(), egui::FontId::proportional(11.5), theme::MUTED());
+        let galley = ui.painter().layout_no_wrap(current.clone(), font.clone(), theme::TEXT());
+        let extra = label.size().x + 50.0;
         // Ruimte voor het liedje ernaast vrijhouden; een lange naam wordt afgekapt.
-        let w = (galley.size().x + 74.0).min((ui.available_width() - if ui.available_width() > 236.0 { 126.0 } else { 6.0 }).clamp(110.0, 220.0));
-        let (rect, btn) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
-        let fill = if btn.hovered() { theme::HOVER() } else { theme::RAISED() };
+        let w = (galley.size().x + extra).min((ui.available_width() - if ui.available_width() > 236.0 { 126.0 } else { 6.0 }).clamp(110.0, 220.0));
+        let (rect, btn) = ui.allocate_exact_size(egui::vec2(w, theme::CONTROL_H), egui::Sense::click());
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&btn));
+        let shown = super::library::fit(ui, &current, &font, w - extra + 1.0);
         let p = ui.painter();
-        p.rect_filled(rect, egui::CornerRadius::same(theme::PILL), fill);
-        p.rect_stroke(rect, egui::CornerRadius::same(theme::PILL), egui::Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
-        p.text(egui::pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, "Cover", egui::FontId::proportional(11.0), theme::FAINT());
-        let clip = egui::Rect::from_min_max(egui::pos2(rect.left() + 48.0, rect.top()), egui::pos2(rect.right() - 22.0, rect.bottom()));
-        p.with_clip_rect(clip).galley(egui::pos2(clip.left(), rect.center().y - galley.size().y / 2.0), galley, theme::TEXT());
-        p.text(egui::pos2(rect.right() - 11.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::CHEVRON_DOWN, egui::FontId::proportional(10.0), theme::MUTED());
+        p.rect(rect, egui::CornerRadius::same(theme::PILL), if btn.hovered() || open { theme::HOVER() } else { theme::RAISED() }, egui::Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
+        let x = rect.left() + 12.0 + label.size().x + 8.0;
+        p.galley(egui::pos2(rect.left() + 12.0, rect.center().y - label.size().y / 2.0), label, theme::MUTED());
+        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT());
+        p.text(egui::pos2(rect.right() - 14.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::CHEVRON_DOWN, egui::FontId::proportional(9.0), theme::MUTED());
         if unsaved {
-            p.circle_filled(egui::pos2(rect.right() - 3.0, rect.top() + 3.0), 3.5, theme::WARN);
+            p.circle_filled(egui::pos2(rect.right() - 4.0, rect.top() + 4.0), 3.5, theme::WARN);
         }
-        let btn = btn.on_hover_text("Een cover is jouw indeling van dit liedje: welk stukje op welke pad, met kleuren en lichten");
-        egui::Popup::menu(&btn).show(|ui| {
-            ui.set_min_width(260.0);
-            ui.label(theme::overline("Covers van dit liedje"));
-            if check_row(ui, "PadPlay-cover", self.versions.active.is_none() && !edited).on_hover_text("Automatisch ingedeeld door PadPlay").clicked() {
+        btn.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Cover: {current}")));
+        let btn = if open {
+            btn
+        } else {
+            btn.on_hover_text(t!(
+                "Een cover is jouw indeling van dit liedje: welk stukje op welke pad, met kleuren en lichten",
+                "A cover is your version of this song: which slice goes on which pad, with colours and lights"
+            ))
+        };
+        // Blijft open na een klik erin: een naam wijzig je op de plek zelf.
+        egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(272.0);
+            ui.label(theme::overline(t!("Covers van dit liedje", "Covers of this song")));
+            ui.add_space(2.0);
+            let (r, _) = check_row(ui, auto_name(), self.versions.active.is_none() && !edited, false);
+            if r.on_hover_text(t!("Automatisch ingedeeld door PadPlay", "Laid out automatically by PadPlay")).clicked() {
                 pick = Some(None);
                 ui.close();
             }
-            for (i, name) in names.iter().enumerate() {
-                if let Some((ri, text)) = &mut self.version_rename
-                    && *ri == i
-                {
-                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                    r.request_focus();
-                    if r.lost_focus() {
-                        rename_done = Some((i, text.clone()));
+            // Bij heel veel covers schuift de lijst, zodat "Nieuwe cover" in beeld blijft.
+            egui::ScrollArea::vertical().id_salt("cover_picker").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    if let Some((ri, text)) = &mut self.version_rename
+                        && *ri == i
+                    {
+                        let mut fresh = rename_fresh(ui.ctx(), i);
+                        match theme::name_field(ui, "", text, &mut fresh) {
+                            theme::Naming::Busy => {}
+                            theme::Naming::Done => rename_done = Some((i, text.clone())),
+                            theme::Naming::Cancel => rename_done = Some((i, String::new())),
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                let on = self.versions.active == Some(i);
-                let r = check_row(ui, name, on);
-                if r.clicked() {
-                    if !on {
-                        pick = Some(Some(i));
-                    }
-                    ui.close();
-                }
-                r.context_menu(|ui| {
-                    if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
-                        self.version_rename = Some((i, name.clone()));
+                    let on = self.versions.active == Some(i);
+                    let (r, more) = check_row(ui, name, on, true);
+                    if r.clicked() {
+                        if !on {
+                            pick = Some(Some(i));
+                        }
                         ui.close();
                     }
-                    if ui.button(theme::icon_text(icon::COPY, "Dupliceren")).clicked() {
-                        dup = Some(i);
-                        ui.close();
+                    let edit = |ui: &mut egui::Ui| {
+                        if ui.button(theme::icon_text(icon::EDIT, t!("Naam wijzigen", "Rename"))).clicked() {
+                            self.version_rename = Some((i, name.clone()));
+                            ui.close();
+                        }
+                        let tip = t!("Verder werken in een kopie; deze cover blijft zoals hij is (Ctrl+Shift+S)", "Carry on in a copy; this cover stays as it is (Ctrl+Shift+S)");
+                        if ui.button(theme::icon_text(icon::COPY, t!("Dupliceren", "Duplicate"))).on_hover_text(tip).clicked() {
+                            dup = Some(i);
+                            ui.close();
+                        }
+                        if ui.button(theme::icon_text(icon::DELETE, t!("Verwijderen", "Delete"))).clicked() {
+                            delete = Some(i);
+                            ui.close();
+                        }
+                    };
+                    if let Some(m) = more {
+                        egui::containers::menu::SubMenu::new().show(ui, &m, edit);
                     }
-                    if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
-                        delete = Some(i);
-                        ui.close();
-                    }
-                });
-            }
-            if unsaved {
-                ui.add_space(2.0);
-                if ui.button(theme::icon_text(icon::SAVE, "Aanpassingen bewaren als cover")).clicked() {
-                    save = true;
-                    ui.close();
                 }
+            });
+            if unsaved && ui.button(theme::icon_text(icon::SAVE, t!("Aanpassingen bewaren als cover", "Save changes as a cover"))).clicked() {
+                save = true;
+                ui.close();
             }
             ui.separator();
-            if let Some(i) = self.versions.active {
-                let name = names.get(i).cloned().unwrap_or_default();
-                if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
-                    self.version_rename = Some((i, name));
-                }
-                if ui.button(theme::icon_text(icon::COPY, "Dupliceren  (Ctrl+Shift+S)")).on_hover_text("Verder werken in een kopie; deze cover blijft zoals hij is").clicked() {
-                    dup = Some(i);
-                    ui.close();
-                }
-                if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
-                    delete = Some(i);
-                    ui.close();
-                }
-                ui.separator();
-            }
-            ui.label(theme::overline("Nieuwe cover"));
-            if ui.button(theme::icon_text(icon::GRID, "Lege Launchpad")).on_hover_text("Alle stukjes liggen klaar; jij zet ze op de pads").clicked() {
-                new_empty = true;
-                ui.close();
-            }
-            if ui.button(theme::icon_text(icon::RECORD, "Leeg inspelen")).on_hover_text("Lege Launchpad, live inspelen vanaf het begin").clicked() {
-                new_blank = true;
-                ui.close();
-            }
-            if ui.button(theme::icon_text(icon::DICE, "Verrassing")).on_hover_text("Deze cover, maar de pads in een willekeurige volgorde").clicked() {
-                new_shuffle = true;
-                ui.close();
-            }
-            ui.menu_button(theme::icon_text(icon::BOLT, "Automatisch in een stijl"), |ui| {
-                for st in LayoutStyle::ALL {
-                    if ui.button(st.name()).on_hover_text(st.description()).clicked() {
-                        new_auto = Some(st);
+            ui.menu_button(theme::icon_text(icon::ADD, t!("Nieuwe cover", "New cover")), |ui| {
+                let item = |ui: &mut egui::Ui, ic: &str, text: &str, tip: &str| {
+                    let hit = ui.button(theme::icon_text(ic, text)).on_hover_text(tip).clicked();
+                    if hit {
                         ui.close();
                     }
-                }
+                    hit
+                };
+                new_empty = item(ui, icon::GRID, t!("Lege Launchpad", "Empty Launchpad"), t!("Alle stukjes liggen klaar; jij zet ze op de pads", "All slices are ready; you put them on the pads"));
+                new_blank = item(
+                    ui,
+                    icon::RECORD,
+                    t!("Zelf inspelen", "Record it yourself"),
+                    t!("Lege Launchpad: speel het liedje live in, vanaf het begin", "Empty Launchpad: play the song live, from the start"),
+                );
+                new_shuffle = item(ui, icon::DICE, t!("Verrassing", "Surprise"), t!("Deze cover, maar de pads in een willekeurige volgorde", "This cover, but with the pads in a random order"));
+                ui.menu_button(theme::icon_text(icon::BOLT, t!("Automatisch in een stijl", "Automatic, in a style")), |ui| {
+                    for st in LayoutStyle::ALL {
+                        if ui.button(st.name()).on_hover_text(st.description()).clicked() {
+                            new_auto = Some(st);
+                            ui.close();
+                        }
+                    }
+                });
             });
         });
         if let Some((i, text)) = rename_done {
@@ -325,7 +333,7 @@ impl App {
             let name = self.versions.list.get(i).map(|v| crate::song::versions::display_name(&v.name)).unwrap_or_default();
             self.delete_cover(i);
             let key = self.game.song.as_ref().map(|s| s.key.clone()).unwrap_or_default();
-            self.toast_undo(format!("'{name}' verwijderd"), super::shell::Undo::Covers(vec![key]));
+            self.toast_undo(tf!("'{name}' verwijderd", "'{name}' deleted"), super::shell::Undo::Covers(vec![key]));
         }
         if let Some(p) = pick {
             self.activate_version(p);
@@ -345,22 +353,37 @@ impl App {
     }
 }
 
-/// Menuregel met een vinkje als hij gekozen is.
-fn check_row(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    let w = ui.available_width().max(200.0);
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, egui::CornerRadius::same(4), theme::HOVER());
+/// Hoe de automatische indeling heet; alleen om te tonen, hij wordt nergens bewaard.
+fn auto_name() -> &'static str {
+    t!("PadPlay-cover", "PadPlay cover")
+}
+
+/// Is het naamveld van cover `i` net open? Dan staat de hele naam geselecteerd.
+fn rename_fresh(ctx: &egui::Context, i: usize) -> bool {
+    let id = egui::Id::unique("cover_picker_rename");
+    let pass = ctx.cumulative_pass_nr();
+    let last = ctx.data_mut(|d| d.get_temp::<(usize, u64)>(id).filter(|l| l.0 == i).map(|l| l.1));
+    ctx.data_mut(|d| d.insert_temp(id, (i, pass)));
+    last.is_none_or(|l| pass > l + 1)
+}
+
+/// Menuregel met een vinkje als hij gekozen is. `more` = met een knop "…" ernaast.
+fn check_row(ui: &mut egui::Ui, text: &str, on: bool, more: bool) -> (egui::Response, Option<egui::Response>) {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
+    let over = ui.rect_contains_pointer(r);
+    if on || over {
+        ui.painter().rect_filled(r, egui::CornerRadius::same(theme::PILL), if on { theme::PRESSED() } else { theme::HOVER() });
     }
     if on {
-        ui.painter().text(egui::pos2(r.left() + 12.0, r.center().y), egui::Align2::CENTER_CENTER, icon::CHECK, egui::FontId::proportional(12.0), theme::ACCENT());
+        ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, icon::CHECK, egui::FontId::proportional(12.0), theme::ACCENT());
     }
-    ui.painter().text(
-        egui::pos2(r.left() + 26.0, r.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(13.0),
-        if on { theme::TEXT() } else { theme::TEXT().gamma_multiply(0.85) },
-    );
-    resp
+    let font = if on { egui::FontId::new(13.0, theme::semibold()) } else { egui::FontId::proportional(13.0) };
+    let shown = super::library::fit(ui, text, &font, r.width() - if more { 66.0 } else { 38.0 });
+    ui.painter().text(egui::pos2(r.left() + 30.0, r.center().y), egui::Align2::LEFT_CENTER, shown, font, theme::TEXT());
+    let dots = more.then(|| {
+        let spot = egui::Rect::from_center_size(egui::pos2(r.right() - 17.0, r.center().y), egui::Vec2::splat(24.0));
+        theme::icon_at(ui, spot, icon::MORE, 12.0, t!("Naam, dupliceren, verwijderen", "Rename, duplicate, delete"))
+    });
+    (resp, dots)
 }

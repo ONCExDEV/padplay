@@ -83,6 +83,7 @@ impl Category {
         Category::Themes,
     ];
 
+    /// De vaste naam (ook voor zoeken en de MCP-server); op het scherm staat `label`.
     pub fn name(self) -> &'static str {
         match self {
             Category::Waves => "Golven",
@@ -133,18 +134,29 @@ pub struct Preset {
     pub extra: Vec<Preset>,
     /// Waar je op kunt zoeken, in kleine letters.
     search: String,
+    /// Hetzelfde in het Engels, pas gemaakt als er in het Engels gezocht wordt.
+    search_english: OnceLock<String>,
 }
 
 impl Preset {
     /// Een patroon uit de grote lijst.
     pub(super) fn pattern(name: String, category: Category, fx: LightFx, pad_color: bool, words: &str) -> Self {
         let search = format!("{name} {} {words}", category.name()).to_lowercase();
-        Self { name, category, fx, pad_color, pad_color2: false, extra: Vec::new(), search }
+        Self { name, category, fx, pad_color, pad_color2: false, extra: Vec::new(), search, search_english: OnceLock::new() }
     }
 
     /// Komt elk woord van de (al klein geschreven) zoekvraag voor?
     pub fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|w| self.search.contains(w))
+    }
+
+    /// Zoeken op het scherm: in een Engelse app vinden de Engelse én de Nederlandse woorden hem.
+    pub fn matches_shown(&self, query: &str) -> bool {
+        if !crate::i18n::english() {
+            return self.matches(query);
+        }
+        let english = self.search_english.get_or_init(|| super::names::search_words(self, &self.search));
+        query.split_whitespace().all(|w| english.contains(w) || self.search.contains(w))
     }
 
     /// The effect for a pad with colour `pad`.
@@ -184,7 +196,7 @@ pub struct LightFavorite {
 struct B(Preset);
 
 fn p(name: impl Into<String>, category: Category, shape: Shape) -> B {
-    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false, extra: Vec::new(), search: String::new() })
+    B(Preset { name: name.into(), category, fx: LightFx::new(shape, Rgb::CYAN), pad_color: true, pad_color2: false, extra: Vec::new(), search: String::new(), search_english: OnceLock::new() })
 }
 
 /// Een laag voor een combinatie (naam en categorie komen van de combinatie).

@@ -73,13 +73,17 @@ impl App {
                 None => p.source.song_key().and_then(Grid::of_song),
             };
             let Some(bars) = grid.and_then(|g| whole_bars(&g, (p.start, p.end))) else {
-                self.toast_info(format!("Een beat maak je van 1 tot {MAX_BARS} hele maten. Trek de randen van dit stuk op de maat"));
+                self.toast_info(tf!(
+                    "Een beat maak je van 1 tot {MAX_BARS} hele maten. Trek de randen van dit stuk op de maat",
+                    "A beat is made from 1 to {MAX_BARS} whole bars. Drag the edges of this piece onto the beat"
+                ));
                 return;
             };
             let Some(spot) = self.samples.board.free_for(Cat::Beat) else {
-                self.toast_info("Alle pads zijn bezet. Haal er eerst een leeg");
+                self.toast_info(t!("Alle pads zijn bezet. Haal er eerst een leeg", "All pads are taken. Clear one first"));
                 return;
             };
+            // Bewaard in het Nederlands; `SamplePad::shown` zet hem om.
             let name = |n: usize| format!("Mijn beat {n}");
             let n = (1..).find(|n| self.samples.board.pads.iter().all(|q| q.name != name(*n))).unwrap_or(1);
             let beat = Beat::of(&info, (p.start, p.end), bars);
@@ -117,7 +121,7 @@ impl App {
         }
         self.samples.sel = Some(m.pad);
         if m.from.is_some() {
-            self.toast_good(format!("{} ligt op je Launchpad", self.samples.board.pads[i].name));
+            self.toast_good(tf!("{} ligt op je Launchpad", "{} is on your Launchpad", self.samples.board.pads[i].shown()));
         }
     }
 
@@ -252,19 +256,21 @@ impl App {
         let Some(i) = self.samples.board.at(pad) else { return };
         let p = &self.samples.board.pads[i];
         let Some(b) = &p.beat else { return };
-        let (name, bars, same, empty) = (p.name.clone(), b.bars(), b.as_in_song(), (0..4).all(|k| !b.sounds(k)));
+        let (name, bars, same, empty) = (p.shown(), b.bars(), b.as_in_song(), (0..4).all(|k| !b.sounds(k)));
         let bpm = match &p.source {
             Source::Song { path, .. } => self.deck.known(path).and_then(|f| f.grid.as_ref().map(|g| format!("{:.0} BPM", g.bpm))),
             Source::File { .. } => None,
         };
         let mut done = false;
         theme::toolbar(ui, &name, &bpm.unwrap_or_default(), |ui| {
-            done = theme::header_button(ui, icon::CHECK, "Klaar").on_hover_text("Terug naar je pads (Esc). Je beat is al bewaard").clicked();
+            done = theme::header_button(ui, icon::CHECK, t!("Klaar", "Done"))
+                .on_hover_text(t!("Terug naar je pads (Esc). Je beat is al bewaard", "Back to your pads (Esc). Your beat is already saved"))
+                .clicked();
             let (undo, redo) = (!self.samples.back.is_empty(), !self.samples.forward.is_empty());
-            if ui.add_enabled_ui(redo, |ui| theme::icon_button_sized(ui, icon::REDO, "Opnieuw (Ctrl+Y)", theme::CONTROL_H, false)).inner.clicked() {
+            if ui.add_enabled_ui(redo, |ui| theme::icon_button_sized(ui, icon::REDO, t!("Opnieuw (Ctrl+Y)", "Redo (Ctrl+Y)"), theme::CONTROL_H, false)).inner.clicked() {
                 self.samples_undo(true);
             }
-            if ui.add_enabled_ui(undo, |ui| theme::icon_button_sized(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)", theme::CONTROL_H, false)).inner.clicked() {
+            if ui.add_enabled_ui(undo, |ui| theme::icon_button_sized(ui, icon::UNDO, t!("Ongedaan maken (Ctrl+Z)", "Undo (Ctrl+Z)"), theme::CONTROL_H, false)).inner.clicked() {
                 self.samples_undo(false);
             }
         });
@@ -272,12 +278,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let plays = self.maker_plays();
-            if deck::play_button(ui, plays, if plays { "Stop (spatie)" } else { "Afspelen (spatie)" }) {
+            if deck::play_button_sized(ui, plays, if plays { t!("Stop (spatie)", "Stop (space)") } else { t!("Afspelen (spatie)", "Play (space)") }, 40.0) {
                 self.maker_play();
             }
             if bars > 1 {
                 ui.add_space(8.0);
-                ui.label(theme::small_label("Maat"));
+                ui.label(theme::small_label(t!("Maat", "Bar")));
                 for k in 0..bars {
                     if theme::pill(ui, &(k + 1).to_string(), k == page).clicked()
                         && let Some(m) = &mut self.samples.maker
@@ -287,10 +293,10 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled_ui(!empty, |ui| theme::button(ui, icon::CLOSE, "Alles uit")).inner.clicked() {
+                if ui.add_enabled_ui(!empty, |ui| theme::button(ui, icon::CLOSE, t!("Alles uit", "All off"))).inner.clicked() {
                     self.maker_edit(Beat::clear);
                 }
-                if ui.add_enabled_ui(!same, |ui| theme::button(ui, icon::MUSIC, "Zoals in het liedje")).inner.clicked() {
+                if ui.add_enabled_ui(!same, |ui| theme::button(ui, icon::MUSIC, t!("Zoals in het liedje", "As in the song"))).inner.clicked() {
                     self.maker_edit(Beat::restore);
                 }
             });
@@ -306,8 +312,11 @@ impl App {
         });
         ui.add_space(8.0);
         ui.add(
-            egui::Label::new(theme::small_label("Druk op een vakje: aan of uit. Op de Launchpad heeft elke drum twee rijen: boven tel 1 en 2, onder tel 3 en 4. User = afspelen, Keys = klaar."))
-                .truncate(),
+            egui::Label::new(theme::small_label(t!(
+                "Druk op een vakje: aan of uit. Op de Launchpad heeft elke drum twee rijen: boven tel 1 en 2, onder tel 3 en 4. User = afspelen, Keys = klaar.",
+                "Press a box to turn it on or off. On the Launchpad every drum has two rows: beats 1 and 2 on top, 3 and 4 below. User = play, Keys = done."
+            )))
+            .truncate(),
         );
         if done {
             self.maker_close();
@@ -352,7 +361,7 @@ impl App {
         let now = self.maker_now();
         let p = ui.painter_at(all.expand2(Vec2::new(0.0, 24.0)));
         for beat in 0..4 {
-            p.text(pos2(cell(3, beat * 4).left() + 2.0, area.top() - 6.0), Align2::LEFT_BOTTOM, format!("tel {}", beat + 1), FontId::proportional(10.5), theme::FAINT());
+            p.text(pos2(cell(3, beat * 4).left() + 2.0, area.top() - 6.0), Align2::LEFT_BOTTOM, tf!("tel {}", "beat {}", beat + 1), FontId::proportional(10.5), theme::FAINT());
         }
         for (lane, cat) in LANES.into_iter().enumerate() {
             let there = b.lanes[lane].voice.is_some();
@@ -417,7 +426,7 @@ impl App {
         p.circle_filled(pos2(r.left() + 10.0, r.center().y), 4.0, theme::led(cat.color()).gamma_multiply(if there { 1.0 } else { 0.3 }));
         p.text(pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, cat.name(), FontId::proportional(12.0), if there { theme::TEXT() } else { theme::FAINT() });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, there, cat.name()));
-        if resp.on_hover_text(if there { "Klik om hem te horen" } else { "Deze drum klinkt niet in dit liedje" }).clicked() && there {
+        if resp.on_hover_text(if there { t!("Klik om hem te horen", "Click to hear it") } else { t!("Deze drum klinkt niet in dit liedje", "This drum isn't in this song") }).clicked() && there {
             self.maker_listen(lane, None);
         }
     }

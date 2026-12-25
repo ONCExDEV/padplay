@@ -60,10 +60,10 @@ impl Difficulty {
 
     pub fn name(self) -> &'static str {
         match self {
-            Difficulty::Easy => "Makkelijk",
-            Difficulty::Normal => "Normaal",
-            Difficulty::Hard => "Moeilijk",
-            Difficulty::Expert => "Expert",
+            Difficulty::Easy => t!("Makkelijk", "Easy"),
+            Difficulty::Normal => t!("Normaal", "Normal"),
+            Difficulty::Hard => t!("Moeilijk", "Hard"),
+            Difficulty::Expert => t!("Expert", "Expert"),
         }
     }
 
@@ -79,10 +79,10 @@ impl Difficulty {
 
     pub fn slice_description(self) -> &'static str {
         match self {
-            Difficulty::Easy => "1 maat per knop",
-            Difficulty::Normal => "halve maat per knop",
-            Difficulty::Hard => "1 tel per knop",
-            Difficulty::Expert => "tel + accenten",
+            Difficulty::Easy => t!("1 maat per knop", "1 bar per button"),
+            Difficulty::Normal => t!("halve maat per knop", "half a bar per button"),
+            Difficulty::Hard => t!("1 tel per knop", "1 beat per button"),
+            Difficulty::Expert => t!("tel + accenten", "beat + accents"),
         }
     }
 
@@ -116,19 +116,19 @@ impl LayoutStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            LayoutStyle::Patterns => "Patronen",
-            LayoutStyle::Halves => "Twee helften",
-            LayoutStyle::Rows => "Rijen",
-            LayoutStyle::Scatter => "Uitdaging",
+            LayoutStyle::Patterns => t!("Patronen", "Patterns"),
+            LayoutStyle::Halves => t!("Twee helften", "Two halves"),
+            LayoutStyle::Rows => t!("Rijen", "Rows"),
+            LayoutStyle::Scatter => t!("Uitdaging", "Challenge"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            LayoutStyle::Patterns => "Elke maat vormt een herkenbaar vormpje; herhalingen gebruiken dezelfde pads",
-            LayoutStyle::Halves => "Delen afwisselend links en rechts, zoals couplet links en refrein rechts",
-            LayoutStyle::Rows => "Rij na rij, van links naar rechts",
-            LayoutStyle::Scatter => "Verspreid over de hele grid, vast per liedje",
+            LayoutStyle::Patterns => t!("Elke maat vormt een herkenbaar vormpje; herhalingen gebruiken dezelfde pads", "Each bar makes a recognisable shape; repeats use the same pads"),
+            LayoutStyle::Halves => t!("Delen afwisselend links en rechts, zoals couplet links en refrein rechts", "Parts alternate left and right, like verse on the left and chorus on the right"),
+            LayoutStyle::Rows => t!("Rij na rij, van links naar rechts", "Row by row, from left to right"),
+            LayoutStyle::Scatter => t!("Verspreid over de hele grid, vast per liedje", "Spread across the whole grid, fixed for each song"),
         }
     }
 }
@@ -247,10 +247,10 @@ impl PadAnim {
 
     pub fn name(self) -> &'static str {
         match self {
-            PadAnim::Steady => "Vast",
-            PadAnim::Pulse => "Pulseren",
-            PadAnim::Blink => "Knipperen",
-            PadAnim::Rainbow => "Regenboog",
+            PadAnim::Steady => t!("Vast", "Steady"),
+            PadAnim::Pulse => t!("Pulseren", "Pulse"),
+            PadAnim::Blink => t!("Knipperen", "Blink"),
+            PadAnim::Rainbow => t!("Regenboog", "Rainbow"),
         }
     }
 }
@@ -737,7 +737,7 @@ impl SongMap {
         }
         let dropped = before - self.slices.len();
         if dropped > 0 {
-            notes.push(format!("{dropped} stukje(s) met een ongeldige groep of tijd verwijderd"));
+            notes.push(tf!("{dropped} stukje(s) met een ongeldige groep of tijd verwijderd", "{dropped} slice(s) with an invalid group or time removed"));
         }
         self.slices.sort_by(|a, b| a.start.total_cmp(&b.start));
         for s in &mut self.slices {
@@ -752,7 +752,7 @@ impl SongMap {
             }
         }
         if moved > 0 {
-            notes.push(format!("{moved} pad(s) op een ongeldige plek staan nu nog niet geplaatst"));
+            notes.push(tf!("{moved} pad(s) op een ongeldige plek staan nu nog niet geplaatst", "{moved} pad(s) in an invalid place are now unplaced"));
         }
         let max_label = self.groups.iter().map(|g| g.label).max().unwrap_or(0);
         if self.label_colors.len() <= max_label {
@@ -762,7 +762,7 @@ impl SongMap {
         self.pages = self.pages.clamp(1, MAX_PAGES).max(used_pages);
         if self.part.is_some_and(|(a, b)| !(a.is_finite() && b.is_finite() && a >= 0.0 && b - a >= MIN_PART)) {
             self.part = None;
-            notes.push("Het gekozen deel klopte niet: het hele liedje speelt".to_string());
+            notes.push(t!("Het gekozen deel klopte niet: het hele liedje speelt", "The chosen part was not valid: the whole song plays").to_string());
         }
         if let Some(kit) = &mut self.kit {
             let n = kit.pads.len();
@@ -773,7 +773,7 @@ impl SongMap {
             let fits = kit.sets.windows(2).all(|w| (w[0].to - w[1].from).abs() < 1e-6) && kit.sets.iter().all(|s| s.from.is_finite() && s.to.is_finite() && s.to > s.from);
             if !fits {
                 kit.sets.clear();
-                notes.push("De drumsets klopten niet: alle drums staan nu in één set".to_string());
+                notes.push(t!("De drumsets klopten niet: alle drums staan nu in één set", "The drum sets were not valid: all drums are now in one set").to_string());
             }
             let last = kit.sets.len().saturating_sub(1);
             for p in &mut kit.pads {
@@ -781,7 +781,7 @@ impl SongMap {
                 p.span = p.span.filter(|(a, b)| a.is_finite() && b.is_finite() && b > a);
             }
             if kit.hits.len() != before {
-                notes.push(format!("{} drumslag(en) naar een niet-bestaande kitpad verwijderd", before - kit.hits.len()));
+                notes.push(tf!("{} drumslag(en) naar een niet-bestaande kitpad verwijderd", "{} drum hit(s) on a pad that does not exist removed", before - kit.hits.len()));
             }
             let before = kit.pads.len();
             if before > 0 {
@@ -807,19 +807,19 @@ impl SongMap {
                             h.pad != usize::MAX
                         });
                     }
-                    notes.push(format!("{} kitpad(s) buiten het speelveld verwijderd", before - k));
+                    notes.push(tf!("{} kitpad(s) buiten het speelveld verwijderd", "{} drum pad(s) outside the grid removed", before - k));
                 }
             }
             for p in &kit.pads {
                 if let super::kit::KitSource::File { path } = &p.source
                     && !path.is_file()
                 {
-                    notes.push(format!("Geluid voor kitpad '{}' ontbreekt: {}", p.name, path.display()));
+                    notes.push(tf!("Geluid voor kitpad '{}' ontbreekt: {}", "Sound for drum pad '{}' is missing: {}", p.name, path.display()));
                 }
                 if let super::kit::KitSource::Stem { start, end } = &p.source
                     && !(start.is_finite() && end.is_finite() && end > start)
                 {
-                    notes.push(format!("Kitpad '{}' verwijst naar een ongeldig stuk van het liedje", p.name));
+                    notes.push(tf!("Kitpad '{}' verwijst naar een ongeldig stuk van het liedje", "Drum pad '{}' refers to an invalid section of the song", p.name));
                 }
             }
         }
@@ -1941,8 +1941,8 @@ impl CoverFile {
         use std::{fs::File, io, path::Path};
         use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-        let extension = audio_path.extension().and_then(|ext| ext.to_str()).context("Het audiobestand heeft geen geldige extensie")?;
-        let mut audio = File::open(audio_path).context("Het originele audiobestand kan niet worden geopend")?;
+        let extension = audio_path.extension().and_then(|ext| ext.to_str()).context(t!("Het audiobestand heeft geen geldige extensie", "The audio file has no valid extension"))?;
+        let mut audio = File::open(audio_path).context(t!("Het originele audiobestand kan niet worden geopend", "The original audio file cannot be opened"))?;
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         let mut zip = ZipWriter::new(temporary.as_file_mut());
@@ -1950,7 +1950,7 @@ impl CoverFile {
         serde_json::to_writer(&mut zip, self)?;
         let audio_options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(audio.metadata()?.len() >= u32::MAX as u64);
         zip.start_file(format!("{name}.{extension}"), audio_options)?;
-        io::copy(&mut audio, &mut zip).context("Het originele audiobestand kan niet worden gekopieerd")?;
+        io::copy(&mut audio, &mut zip).context(t!("Het originele audiobestand kan niet worden gekopieerd", "The original audio file cannot be copied"))?;
         zip.finish()?;
         temporary.persist(path)?;
         Ok(())
@@ -2004,25 +2004,25 @@ pub fn open_cover_zip(path: &std::path::Path, dest: &std::path::Path) -> anyhow:
     use anyhow::{Context, bail};
     use std::io::Read;
 
-    let file = std::fs::File::open(path).context("Het ZIP-bestand kan niet worden geopend")?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).context("Dit is geen geldig ZIP-bestand")?;
-    let Some((cover_i, audio_i)) = cover_zip_entries(&mut zip) else { bail!("Dit ZIP-bestand is geen PadPlay-cover met liedje") };
+    let file = std::fs::File::open(path).context(t!("Het ZIP-bestand kan niet worden geopend", "The ZIP file cannot be opened"))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).context(t!("Dit is geen geldig ZIP-bestand", "This is not a valid ZIP file"))?;
+    let Some((cover_i, audio_i)) = cover_zip_entries(&mut zip) else { bail!(t!("Dit ZIP-bestand is geen PadPlay-cover met liedje", "This ZIP file is not a PadPlay cover with a song")) };
     let cover: CoverFile = {
         let entry = zip.by_index(cover_i)?;
         if entry.size() > MAX_COVER_BYTES {
-            bail!("Het coverbestand in de ZIP is te groot");
+            bail!(t!("Het coverbestand in de ZIP is te groot", "The cover file in the ZIP is too large"));
         }
         let mut text = Vec::new();
         entry.take(MAX_COVER_BYTES + 1).read_to_end(&mut text)?;
-        serde_json::from_slice(&text).context("Het coverbestand in de ZIP is beschadigd")?
+        serde_json::from_slice(&text).context(t!("Het coverbestand in de ZIP is beschadigd", "The cover file in the ZIP is damaged"))?
     };
     let mut entry = zip.by_index(audio_i)?;
     let size = entry.size();
     if size > MAX_COVER_AUDIO_BYTES {
-        bail!("Het liedje in de ZIP is te groot");
+        bail!(t!("Het liedje in de ZIP is te groot", "The song in the ZIP is too large"));
     }
-    let name = entry.enclosed_name().and_then(|n| n.file_name().map(std::ffi::OsStr::to_os_string)).context("Ongeldige bestandsnaam in de ZIP")?;
-    std::fs::create_dir_all(dest).context("De muziekmap kan niet worden aangemaakt")?;
+    let name = entry.enclosed_name().and_then(|n| n.file_name().map(std::ffi::OsStr::to_os_string)).context(t!("Ongeldige bestandsnaam in de ZIP", "Invalid file name in the ZIP"))?;
+    std::fs::create_dir_all(dest).context(t!("De muziekmap kan niet worden aangemaakt", "The music folder cannot be created"))?;
     let wanted = dest.join(&name);
     // Hetzelfde liedje staat er al (zelfde naam en grootte): niet nog eens neerzetten.
     if std::fs::metadata(&wanted).is_ok_and(|m| m.len() == size) {
@@ -2030,11 +2030,14 @@ pub fn open_cover_zip(path: &std::path::Path, dest: &std::path::Path) -> anyhow:
     }
     let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = wanted.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let target = (1..1000).map(|n| if n == 1 { wanted.clone() } else { dest.join(format!("{stem} ({n}).{ext}")) }).find(|p| !p.exists()).context("Geen vrije bestandsnaam in de muziekmap")?;
+    let target = (1..1000)
+        .map(|n| if n == 1 { wanted.clone() } else { dest.join(format!("{stem} ({n}).{ext}")) })
+        .find(|p| !p.exists())
+        .context(t!("Geen vrije bestandsnaam in de muziekmap", "No free file name in the music folder"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(dest)?;
-    let copied = std::io::copy(&mut (&mut entry).take(MAX_COVER_AUDIO_BYTES + 1), temporary.as_file_mut()).context("Het liedje kan niet worden uitgepakt")?;
+    let copied = std::io::copy(&mut (&mut entry).take(MAX_COVER_AUDIO_BYTES + 1), temporary.as_file_mut()).context(t!("Het liedje kan niet worden uitgepakt", "The song cannot be unpacked"))?;
     if copied != size {
-        bail!("Het liedje in de ZIP is beschadigd");
+        bail!(t!("Het liedje in de ZIP is beschadigd", "The song in the ZIP is damaged"));
     }
     temporary.persist_noclobber(&target)?;
     Ok((cover, target))
@@ -2204,7 +2207,7 @@ mod tests {
             zone: Zone::default(),
             melody_only: false,
             pads: Vec::new(),
-            hits: vec![crate::song::kit::KitHit { time: 1.0, pad: 999, strength: 1.0, raw: None }],
+            hits: vec![crate::song::kit::KitHit { time: 1.0, pad: 999, strength: 1.0, raw: None, free: false }],
             guide_hits: false,
             auto_drums: false,
             ..Default::default()

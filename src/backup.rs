@@ -36,6 +36,17 @@ pub struct Manifest {
     pub projects: Option<usize>,
 }
 
+const MONTHS: [&str; 12] = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
+const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// Een bewaarde datum in de taal van de app.
+pub fn shown_when(when: &str) -> String {
+    if !crate::i18n::english() {
+        return when.to_string();
+    }
+    when.split(' ').map(|w| MONTHS.iter().position(|m| *m == w).map_or(w, |i| MONTHS_EN[i])).collect::<Vec<_>>().join(" ")
+}
+
 /// Datum en tijd op deze computer.
 #[derive(Clone, Copy, Debug)]
 pub struct Moment {
@@ -58,13 +69,13 @@ impl Moment {
         Self { year: 2000, month: 1, day: 1, hour: 0, minute: 0 }
     }
 
+    /// Zo staat het in back-ups en instellingen (altijd Nederlands); tonen gaat met `shown_when`.
     pub fn text(&self) -> String {
-        const MONTHS: [&str; 12] = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
         format!("{} {} {}, {:02}:{:02}", self.day, MONTHS[usize::from(self.month.clamp(1, 12)) - 1], self.year, self.hour, self.minute)
     }
 
     pub fn file_name(&self) -> String {
-        format!("PadPlay back-up {}-{:02}-{:02} {:02}.{:02}.zip", self.year, self.month, self.day, self.hour, self.minute)
+        tf!("PadPlay back-up {}-{:02}-{:02} {:02}.{:02}.zip", "PadPlay backup {}-{:02}-{:02} {:02}.{:02}.zip", self.year, self.month, self.day, self.hour, self.minute)
     }
 }
 
@@ -138,7 +149,7 @@ fn count(root: &Path) -> (usize, usize) {
 
 /// Alles uit `root` in `to` bewaren. `tell` krijgt de voortgang (0..1); `false` = stoppen.
 pub fn save(root: &Path, to: &Path, projects: bool, tell: &mut dyn FnMut(f32) -> bool) -> anyhow::Result<Manifest> {
-    ensure!(util::may_write(to), "de AI bewaart alleen in zijn eigen map");
+    ensure!(util::may_write(to), t!("de AI bewaart alleen in zijn eigen map", "the AI only saves in its own folder"));
     let part = to.with_extension("zip.part");
     let r = write(root, &part, projects, tell).and_then(|m| {
         // Pas een echte back-up als hij ook weer te lezen is.
@@ -161,9 +172,9 @@ fn write(root: &Path, to: &Path, projects: bool, tell: &mut dyn FnMut(f32) -> bo
     let (covers, n) = count(root);
     let manifest = Manifest { format: FORMAT, app: env!("CARGO_PKG_VERSION").into(), when: Moment::now().text(), covers, projects: projects.then_some(n) };
     if let Some(dir) = to.parent() {
-        fs::create_dir_all(dir).context("de map kan niet gemaakt worden")?;
+        fs::create_dir_all(dir).context(t!("de map kan niet gemaakt worden", "cannot create the folder"))?;
     }
-    let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(to).context("hier kan niets bewaard worden")?));
+    let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(to).context(t!("hier kan niets bewaard worden", "cannot save here"))?));
     let small = zip::write::SimpleFileOptions::default();
     // Geluid en plaatjes zijn al zo klein als ze worden.
     let plain = small.compression_method(zip::CompressionMethod::Stored);
@@ -193,18 +204,18 @@ fn write(root: &Path, to: &Path, projects: bool, tell: &mut dyn FnMut(f32) -> bo
 }
 
 fn open(zip: &Path) -> anyhow::Result<zip::ZipArchive<BufReader<File>>> {
-    zip::ZipArchive::new(BufReader::new(File::open(zip)?)).context("dit bestand is geen back-up of is beschadigd")
+    zip::ZipArchive::new(BufReader::new(File::open(zip)?)).context(t!("dit bestand is geen back-up of is beschadigd", "this file is not a backup or is damaged"))
 }
 
 /// Wat zit erin? Meteen de controle of dit echt een back-up van PadPlay is.
 pub fn read_manifest(zip: &Path) -> anyhow::Result<Manifest> {
     let mut z = open(zip)?;
-    let Ok(f) = z.by_name(MANIFEST) else { bail!("dit is geen back-up van PadPlay") };
+    let Ok(f) = z.by_name(MANIFEST) else { bail!(t!("dit is geen back-up van PadPlay", "this is not a PadPlay backup")) };
     let mut text = Vec::new();
     f.take(1 << 20).read_to_end(&mut text)?;
-    let m: Manifest = serde_json::from_slice(&text).context("deze back-up is beschadigd")?;
-    ensure!(m.format >= 1, "deze back-up is beschadigd");
-    ensure!(m.format <= FORMAT, "deze back-up komt uit een nieuwere PadPlay. Werk PadPlay eerst bij");
+    let m: Manifest = serde_json::from_slice(&text).context(t!("deze back-up is beschadigd", "this backup is damaged"))?;
+    ensure!(m.format >= 1, t!("deze back-up is beschadigd", "this backup is damaged"));
+    ensure!(m.format <= FORMAT, t!("deze back-up komt uit een nieuwere PadPlay. Werk PadPlay eerst bij", "this backup comes from a newer PadPlay. Update PadPlay first"));
     Ok(m)
 }
 
@@ -229,12 +240,12 @@ fn unpack(stage: &Path, zip: &Path, tell: &mut dyn FnMut(f32) -> bool) -> anyhow
     let mut buf = vec![0u8; 1 << 18];
     for i in 0..z.len() {
         let mut f = z.by_index(i)?;
-        let label = f.name().context("deze back-up is beschadigd")?.into_owned();
+        let label = f.name().context(t!("deze back-up is beschadigd", "this backup is damaged"))?.into_owned();
         if label == MANIFEST || f.is_dir() {
             continue;
         }
         // Geen paden die buiten de map uitkomen.
-        let name = f.enclosed_name().with_context(|| format!("vreemd bestand in de back-up: {label}"))?;
+        let name = f.enclosed_name().with_context(|| tf!("vreemd bestand in de back-up: {label}", "unexpected file in the backup: {label}"))?;
         let top = name.components().next().map(|c| c.as_os_str().to_os_string()).unwrap_or_default();
         if KEEP.iter().any(|k| top.eq_ignore_ascii_case(k)) {
             continue;
@@ -246,11 +257,11 @@ fn unpack(stage: &Path, zip: &Path, tell: &mut dyn FnMut(f32) -> bool) -> anyhow
         let mut out = BufWriter::new(File::create(&to)?);
         loop {
             // Aan het eind van elk bestand controleert de ZIP zelf of alles klopt.
-            let n = f.read(&mut buf).context("deze back-up is beschadigd")?;
+            let n = f.read(&mut buf).context(t!("deze back-up is beschadigd", "this backup is damaged"))?;
             if n == 0 {
                 break;
             }
-            out.write_all(&buf[..n]).context("er is te weinig ruimte op de schijf")?;
+            out.write_all(&buf[..n]).context(t!("er is te weinig ruimte op de schijf", "there is not enough space on the disk"))?;
             done += n as u64;
             ensure!(tell((done as f64 / total as f64).min(1.0) as f32), "gestopt");
         }
@@ -274,7 +285,7 @@ pub fn can_undo(root: &Path) -> bool {
 /// Klaarzetten wat er stond vóór de laatste keer terugzetten.
 pub fn prepare_undo(root: &Path) -> anyhow::Result<()> {
     let (stage, prev) = (root.join(STAGE), root.join(PREVIOUS));
-    let plan: Plan = util::load_json(&prev.join("plan.json")).context("er is niets om terug te draaien")?;
+    let plan: Plan = util::load_json(&prev.join("plan.json")).context(t!("er is niets om terug te draaien", "there is nothing to undo"))?;
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir_all(&stage)?;
     fs::rename(prev.join("data"), stage.join("nieuw"))?;
@@ -301,7 +312,7 @@ fn move_all(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> anyhow::Resu
             for m in moved {
                 let _ = fs::rename(to.join(&m), from.join(&m));
             }
-            return Err(e).with_context(|| format!("{} is nog in gebruik", n.to_string_lossy()));
+            return Err(e).with_context(|| tf!("{} is nog in gebruik", "{} is still in use", n.to_string_lossy()));
         }
         moved.push(n);
     }
@@ -360,6 +371,15 @@ pub fn outcome() -> Option<&'static Result<(), String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_are_stored_in_dutch_and_shown_in_the_chosen_language() {
+        let when = Moment { year: 2026, month: 3, day: 5, hour: 9, minute: 7 }.text();
+        assert_eq!((when.as_str(), shown_when(&when).as_str()), ("5 maart 2026, 09:07", "5 maart 2026, 09:07"));
+        crate::i18n::set(crate::i18n::Language::English);
+        assert_eq!(shown_when(&when), "5 March 2026, 09:07");
+        assert_eq!(Moment { year: 2026, month: 3, day: 5, hour: 9, minute: 7 }.text(), when);
+    }
 
     fn put(root: &Path, name: &str, text: &str) {
         let p = root.join(name);

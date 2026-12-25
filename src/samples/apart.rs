@@ -64,11 +64,11 @@ impl Board {
         let whole = self.pads[i].clone();
         let kinds: Vec<Cat> = KINDS.into_iter().filter(|c| sounds(&whole, *c, info)).collect();
         match kinds[..] {
-            [] => return Err("In deze beat klinkt niets om uit elkaar te halen".into()),
-            [one] => return Err(format!("In deze beat klinkt alleen de {}", one.name().to_lowercase())),
+            [] => return Err(t!("In deze beat klinkt niets om uit elkaar te halen", "There is nothing in this beat to take apart").into()),
+            [one] => return Err(tf!("In deze beat klinkt alleen de {}", "This beat only has the {}", one.name().to_lowercase())),
             _ => {}
         }
-        let spots = self.spots(&kinds).ok_or_else(|| format!("Er zijn {} lege pads nodig. Haal eerst iets van de Launchpad", kinds.len()))?;
+        let spots = self.spots(&kinds).ok_or_else(|| tf!("Er zijn {} lege pads nodig. Haal eerst iets van de Launchpad", "You need {} empty pads. Clear some pads first", kinds.len()))?;
         let set = self.pads.iter().map(|p| p.set).max().unwrap_or(0) + 1;
         self.pads[i].set = set;
         let tag = tag(&whole.name);

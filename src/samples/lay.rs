@@ -48,11 +48,11 @@ impl Cat {
             Cat::Kick => "Kick",
             Cat::Snare => "Snare",
             Cat::HiHat => "Hi-hat",
-            Cat::Perc => "Percussie",
+            Cat::Perc => t!("Percussie", "Percussion"),
             Cat::Beat => "Beat",
-            Cat::Bass => "Bas",
-            Cat::Melody => "Melodie",
-            Cat::Vocals => "Zang",
+            Cat::Bass => t!("Bas", "Bass"),
+            Cat::Melody => t!("Melodie", "Melody"),
+            Cat::Vocals => t!("Zang", "Vocals"),
         }
     }
 
@@ -62,20 +62,21 @@ impl Cat {
             Cat::HiHat => "Hat",
             Cat::Perc => "Perc",
             Cat::Melody => "Mel",
+            Cat::Vocals => t!("Zang", "Vocal"),
             c => c.name(),
         }
     }
 
     pub fn help(self) -> &'static str {
         match self {
-            Cat::Kick => "De lage dreun, meestal op de tel",
-            Cat::Snare => "De harde klap, meestal op tel 2 en 4",
-            Cat::HiHat => "Het hoge tikken dat het tempo voelbaar maakt",
-            Cat::Perc => "Toms, bekkens en andere drums",
-            Cat::Beat => "Hele maten van de drums, om te herhalen",
-            Cat::Bass => "De lage tonen",
-            Cat::Melody => "Alles wat geen drums, bas of zang is",
-            Cat::Vocals => "De stem, zin voor zin",
+            Cat::Kick => t!("De lage dreun, meestal op de tel", "The low thump, usually on the beat"),
+            Cat::Snare => t!("De harde klap, meestal op tel 2 en 4", "The hard crack, usually on beats 2 and 4"),
+            Cat::HiHat => t!("Het hoge tikken dat het tempo voelbaar maakt", "The high ticking that keeps time"),
+            Cat::Perc => t!("Toms, bekkens en andere drums", "Toms, cymbals and other drums"),
+            Cat::Beat => t!("Hele maten van de drums, om te herhalen", "Whole bars of drums, made to repeat"),
+            Cat::Bass => t!("De lage tonen", "The low notes"),
+            Cat::Melody => t!("Alles wat geen drums, bas of zang is", "Everything that isn't drums, bass or vocals"),
+            Cat::Vocals => t!("De stem, zin voor zin", "The voice, line by line"),
         }
     }
 
@@ -114,7 +115,8 @@ impl Cat {
         }
     }
 
-    /// De soort van een pad; borden van vroeger hebben het niet opgeschreven.
+    /// De soort van een pad; borden van vroeger hebben het niet opgeschreven. De namen van de drums beginnen
+    /// in elke taal hetzelfde.
     pub fn of(p: &SamplePad) -> Option<Cat> {
         if p.cat.is_some() {
             return p.cat;
@@ -160,11 +162,11 @@ impl Area {
 
     pub fn name(self) -> &'static str {
         match self {
-            Area::Whole => "Overal",
-            Area::Left => "Links",
-            Area::Right => "Rechts",
-            Area::Bottom => "Onder",
-            Area::Top => "Boven",
+            Area::Whole => t!("Overal", "All pads"),
+            Area::Left => t!("Links", "Left"),
+            Area::Right => t!("Rechts", "Right"),
+            Area::Bottom => t!("Onder", "Bottom"),
+            Area::Top => t!("Boven", "Top"),
         }
     }
 
@@ -360,7 +362,7 @@ fn sounds(s: &Song, grid: Option<&Grid>, c: Cat, (from, to): (f64, f64), piece: 
     let mut found: Vec<Found> = found.into_iter().map(|x| x.1).collect();
     found.sort_by(|x, y| x.times[0].total_cmp(&y.times[0]));
     if long && !found.is_empty() && found.len() < n {
-        found.push(Found { name: Some("Hele beat".into()), ..Found::once(time(a), time(b)) });
+        found.push(Found { name: Some(t!("Hele beat", "Whole beat").into()), ..Found::once(time(a), time(b)) });
     }
     whole(found)
 }

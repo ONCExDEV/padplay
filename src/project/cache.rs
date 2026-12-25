@@ -57,7 +57,7 @@ impl Fingerprint {
         let mut assets = Vec::new();
         for (reference, lookup) in resolver.lookups() {
             if cancel.load(Ordering::Relaxed) {
-                anyhow::bail!("geannuleerd");
+                anyhow::bail!(super::importer::CANCELLED);
             }
             let resolution = match lookup.found {
                 None => Resolution::Missing,
@@ -111,7 +111,7 @@ impl Fingerprint {
 }
 
 fn sha256_file(p: &Path) -> anyhow::Result<(u64, String)> {
-    let mut f = std::fs::File::open(p).map_err(|e| anyhow::anyhow!("kan {} niet lezen: {e}", p.display()))?;
+    let mut f = std::fs::File::open(p).map_err(|e| anyhow::anyhow!(tf!("kan {} niet lezen: {e}", "cannot read {}: {e}", p.display())))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     let mut total = 0u64;

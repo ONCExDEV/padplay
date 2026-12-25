@@ -3728,10 +3728,10 @@ fn arrangement_notes(track: Node<'_>) -> (Vec<TimelineNote>, Option<f64>) {
 pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) -> anyhow::Result<Converted> {
     let root = doc.root();
     if root.tag() != "Ableton" {
-        anyhow::bail!("dit is geen Ableton Live Set");
+        anyhow::bail!(t!("dit is geen Ableton Live Set", "this is not an Ableton Live Set"));
     }
     let creator = root.attr("Creator").unwrap_or("Ableton Live").to_string();
-    let Some(live) = root.child("LiveSet") else { anyhow::bail!("de Live Set is leeg") };
+    let Some(live) = root.child("LiveSet") else { anyhow::bail!(t!("de Live Set is leeg", "the Live Set is empty")) };
     let mut b = Builder {
         limits,
         resolver,
@@ -4922,7 +4922,7 @@ pub fn convert(doc: &Doc, resolver: &Resolver, limits: &Limits, als_name: &str) 
     let mut bindings: Vec<Binding> = b.bindings.drain().map(|(_, v)| v).filter(|v| v.page < n_pages).collect();
     bindings.sort_by_key(|x| (x.page, x.note));
     if bindings.len() + b.project.page_groups.iter().map(|g| g.bindings.len()).sum::<usize>() > limits.max_bindings {
-        anyhow::bail!("het project heeft meer dan {} pads met acties", limits.max_bindings);
+        anyhow::bail!(tf!("het project heeft meer dan {} pads met acties", "the project has more than {} pads with actions", limits.max_bindings));
     }
     b.project.bindings = bindings;
     // Lege pads die toch iets doen (bijv. alleen licht) zijn niet leeg.

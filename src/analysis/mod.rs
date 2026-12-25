@@ -275,6 +275,23 @@ impl Analysis {
     }
 }
 
+impl Section {
+    /// Naam voor op het scherm. In de bewaarde analyse staat hij altijd in het Nederlands.
+    pub fn shown(&self) -> String {
+        match self.name.as_str() {
+            "Refrein" => t!("Refrein", "Chorus").into(),
+            "Couplet" => t!("Couplet", "Verse").into(),
+            "Thema" => t!("Thema", "Theme").into(),
+            "Brug" => t!("Brug", "Bridge").into(),
+            "Liedje" => t!("Liedje", "Song").into(),
+            name => match name.strip_prefix("Deel ") {
+                Some(letter) => tf!("Deel {letter}", "Part {letter}"),
+                None => name.into(),
+            },
+        }
+    }
+}
+
 fn pick_onsets(f: &dsp::Features) -> Vec<(f64, f32)> {
     let o = &f.onset;
     let n = o.len();

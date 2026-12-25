@@ -27,7 +27,10 @@ impl Session {
                     CoUninitialize();
                 }
                 std::mem::forget(s);
-                return Err(anyhow!("Windows kan hier geen video maken. Installeer het 'Media Feature Pack' via Optionele onderdelen ({e})"));
+                return Err(anyhow!(tf!(
+                    "Windows kan hier geen video maken. Installeer het 'Media Feature Pack' via Optionele onderdelen ({e})",
+                    "Windows can't make a video here. Install the 'Media Feature Pack' in Optional features ({e})"
+                )));
             }
             Ok(s)
         }
@@ -71,12 +74,12 @@ impl Encoder {
         let (writer, video, audio) = unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 4)?;
-            let attrs = attrs.context("geen instellingen")?;
+            let attrs = attrs.context(t!("geen instellingen", "no settings"))?;
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             // De inhoudsopgave blijft achteraan: met `MF_MPEG4SINK_MOOV_BEFORE_MDAT` schuift Windows het
             // bestand over zichzelf heen en is het beeld stuk.
-            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs).context("het bestand kon niet gemaakt worden")?;
+            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs).context(t!("het bestand kon niet gemaakt worden", "the file couldn't be created"))?;
 
             let pair = |a: u32, b: u32| (u64::from(a) << 32) | u64::from(b);
             let picture = |sub: &GUID| -> windows::core::Result<IMFMediaType> {
@@ -103,7 +106,7 @@ impl Encoder {
             let video = writer.AddStream(&out)?;
             let input = picture(&MFVideoFormat_NV12)?;
             set(&input, &[(MF_MT_DEFAULT_STRIDE, w as u32)])?;
-            writer.SetInputMediaType(video, &input, None).context("Windows kan dit beeld niet coderen")?;
+            writer.SetInputMediaType(video, &input, None).context(t!("Windows kan dit beeld niet coderen", "Windows can't encode this picture"))?;
 
             let sound = |sub: &GUID, bytes: u32| -> windows::core::Result<IMFMediaType> {
                 let t = MFCreateMediaType()?;
@@ -115,7 +118,7 @@ impl Encoder {
             let audio = writer.AddStream(&sound(&MFAudioFormat_AAC, 24_000)?)?;
             let pcm = sound(&MFAudioFormat_PCM, RATE * 4)?;
             set(&pcm, &[(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)])?;
-            writer.SetInputMediaType(audio, &pcm, None).context("Windows kan dit geluid niet coderen")?;
+            writer.SetInputMediaType(audio, &pcm, None).context(t!("Windows kan dit geluid niet coderen", "Windows can't encode this sound"))?;
             writer.BeginWriting()?;
             (writer, video, audio)
         };
@@ -165,6 +168,6 @@ impl Encoder {
 
     pub fn finish(self) -> anyhow::Result<()> {
         // SAFETY: de schrijver is begonnen (`BeginWriting`) en wordt hierna niet meer gebruikt.
-        unsafe { self.writer.Finalize() }.context("de video kon niet afgemaakt worden")
+        unsafe { self.writer.Finalize() }.context(t!("de video kon niet afgemaakt worden", "the video couldn't be finished"))
     }
 }

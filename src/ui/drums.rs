@@ -1,5 +1,6 @@
-//! Studio › Drums: de kick, snare en hi-hat van het liedje zelf spelen, op de pads die je kiest.
-//! Boven het liedje met het deel dat speelt, links de Launchpad, rechts per drum een rij met slagen.
+//! Studio › Drums: kiezen welke kick, snare en hi-hat van het liedje je zelf speelt, en op welke pads.
+//! Boven het liedje met je drumsets, links de Launchpad, rechts de klanken of de tijdlijn met slagen.
+//! Inspelen doe je bij Opnemen, samen met de pads (zie `studio` en `take`).
 
 use super::App;
 use super::pad_view::{self, PadOptions};
@@ -10,13 +11,13 @@ use crate::analysis::stems::{DrumHit, DrumKind};
 use crate::audio::engine::{Due, GROUP_DRUM, OWNER_KIT, PlayOpts, SLOT_NONE};
 use crate::device::{Frame, Pad, Rgb};
 use crate::download::{self, Extra};
-use crate::game::drumrun::{DrumRun, Hit};
+use crate::game::drumrun::DrumRun;
 use crate::game::{self, KIT_AHEAD};
 use crate::samples::lay::Voice;
-use crate::song::kit::{Kit, MAX_DRUMS, Shown, Zone};
+use crate::song::kit::{Kit, MAX_DRUMS, Shown, Zone, shown_name};
 use crate::song::map::{self, MIN_PART};
 use crate::util::fmt_time;
-use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant};
 
 /// Zoveel seconden laten de rijen zien.
@@ -55,8 +56,6 @@ pub struct DrumsState {
     stretch: Option<(usize, bool, f64)>,
     /// Rechts de tijdlijn in plaats van de klanken.
     timeline: bool,
-    /// Na het opnemen is een drum korter gemaakt.
-    fitted: bool,
     /// De losse drums van een gesplitst liedje worden stil ingelezen.
     pub peek: bool,
     /// Welke drums je straks zelf speelt (beginscherm).
@@ -65,7 +64,6 @@ pub struct DrumsState {
     pub want: Option<Vec<DrumKind>>,
     /// Geluid en licht van de gekozen drum tonen.
     details: bool,
-    last_beat: Option<i64>,
     /// Stukjes van de cover die al opgelicht zijn.
     lit: usize,
     /// De wissel naar deze drumset verslepen, en waar hij nu staat.
@@ -85,21 +83,14 @@ impl Default for DrumsState {
             pads_at: None,
             stretch: None,
             timeline: false,
-            fitted: false,
             peek: false,
             pick: [true; 3],
             want: None,
             details: false,
-            last_beat: None,
             lit: 0,
             set_drag: None,
         }
     }
-}
-
-/// Waar een opname begon: daar sta je na afloop weer.
-fn run_start(run: Option<&DrumRun>) -> f64 {
-    run.map_or(0.0, |r| if r.looped { r.from } else { r.begun })
 }
 
 /// Een stuk dat je aanwijst, op hele maten. Korter dan een halve maat = niets gekozen.
@@ -107,13 +98,6 @@ fn whole_bars(a: &crate::analysis::Analysis, x: f64, y: f64) -> Option<(f64, f64
     let near = |t: f64| a.bars.iter().copied().chain([a.duration]).min_by(|p, q| (p - t).abs().total_cmp(&(q - t).abs())).unwrap_or(t);
     let (from, to) = (near(x.min(y)), near(x.max(y)));
     (to - from >= MIN_PART).then_some((from, to))
-}
-
-impl DrumsState {
-    /// Werd een drum bij de laatste opname korter gemaakt? Eén keer te vragen.
-    pub(super) fn take_fitted(&mut self) -> bool {
-        std::mem::take(&mut self.fitted)
-    }
 }
 
 /// Van–tot na het verslepen van één kant, op hele maten en minstens één maat lang. Helemaal van begin
@@ -128,9 +112,9 @@ fn stretched(a: &crate::analysis::Analysis, (from, to): (f64, f64), end: bool, t
 }
 
 impl App {
-    /// Wordt er in de Studio opgenomen (pads of drums)?
+    /// Wordt er in de Studio opgenomen?
     pub(super) fn studio_recording(&self) -> bool {
-        self.editor.rec.is_some() || self.editor.drums.run.as_ref().is_some_and(|r| r.recording)
+        self.editor.rec.is_some()
     }
 
     /// Alles wat in de Studio loopt netjes stoppen.
@@ -139,6 +123,7 @@ impl App {
             self.stop_recording(now);
         }
         self.drums_stop(now);
+        self.take_stop_play();
     }
 
     // ---------- welk deel speelt ----------
@@ -147,18 +132,22 @@ impl App {
     pub(super) fn part_menu(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.game.song else { return };
         let a = &s.analysis;
-        let spans: Vec<(String, (f64, f64))> =
-            a.sections.iter().map(|x| (x.name.clone(), (a.bars.get(x.start_bar).copied().unwrap_or(0.0), a.bar_end(x.end_bar.saturating_sub(1))))).filter(|x| x.1.1 - x.1.0 >= MIN_PART).collect();
+        let spans: Vec<(String, (f64, f64))> = a
+            .sections
+            .iter()
+            .map(|x| (super::deck::section_label(&x.name), (a.bars.get(x.start_bar).copied().unwrap_or(0.0), a.bar_end(x.end_bar.saturating_sub(1)))))
+            .filter(|x| x.1.1 - x.1.0 >= MIN_PART)
+            .collect();
         let now = s.map.part;
         let same = |p: (f64, f64)| now.is_some_and(|n| (n.0 - p.0).abs() < 0.01 && (n.1 - p.1).abs() < 0.01);
         let time = |p: (f64, f64)| format!("{} – {}", fmt_time(p.0), fmt_time(p.1));
         let text = match now {
-            None => "Hele liedje".to_string(),
+            None => t!("Hele liedje", "Whole song").to_string(),
             Some(p) => spans.iter().find(|x| same(x.1)).map_or_else(|| time(p), |x| format!("{} · {}", x.0, fmt_time(x.1.0))),
         };
         let mut pick: Option<Option<(f64, f64)>> = None;
-        let r = egui::ComboBox::from_id_salt("cover_part").width(150.0).height(320.0).selected_text(text).show_ui(ui, |ui| {
-            if ui.selectable_label(now.is_none(), "Hele liedje").clicked() {
+        let r = egui::ComboBox::from_id_salt("cover_part").icon(theme::caret).width(150.0).height(320.0).selected_text(text).show_ui(ui, |ui| {
+            if ui.selectable_label(now.is_none(), t!("Hele liedje", "Whole song")).clicked() {
                 pick = Some(None);
             }
             for (name, span) in &spans {
@@ -167,7 +156,10 @@ impl App {
                 }
             }
         });
-        r.response.on_hover_text("Welk deel van het liedje deze cover speelt, ook op het Podium en in een video.\nBij Drums sleep je over de golfvorm voor een eigen stuk.");
+        r.response.on_hover_text(t!(
+            "Welk deel van het liedje deze cover speelt, ook op het Podium en in een video.\nBij Drums sleep je over de golfvorm voor een eigen stuk.",
+            "Which part of the song this cover plays, also on the Stage and in a video.\nIn Drums you can drag across the waveform to pick your own part."
+        ));
         if let Some(p) = pick {
             self.set_part(p);
         }
@@ -222,9 +214,9 @@ impl App {
             return;
         }
         if n == 0 {
-            self.toast_info("Geen duidelijke drums gevonden · speel ze zelf in met Drums opnemen");
+            self.toast_info(t!("Geen duidelijke drums gevonden · speel ze zelf in bij Opnemen", "No clear drums found · play them yourself in Record"));
         } else {
-            self.toast_good("Je drums staan klaar · sleep ze naar de pads die jij wilt");
+            self.toast_good(t!("Je drums staan klaar · sleep ze naar de pads die jij wilt", "Your drums are ready · drag them to the pads you like"));
         }
     }
 
@@ -263,9 +255,9 @@ impl App {
         self.drums_changed();
         self.game.play_kit_sound(k, 0.9);
         if let Some(gone) = gone {
-            self.toast_info(format!("{} ligt nu op de plek van {gone} · Ctrl+Z zet het terug", v.name));
+            self.toast_info(tf!("{} ligt nu op de plek van {} · Ctrl+Z zet het terug", "{} now takes the place of {} · Ctrl+Z puts it back", shown_name(&v.name), shown_name(&gone)));
         } else if away {
-            self.toast_info("Het stukje dat hier stond, verhuisde naar een vrije pad");
+            self.toast_info(t!("Het stukje dat hier stond, verhuisde naar een vrije pad", "The slice that was here moved to a free pad"));
         }
     }
 
@@ -273,7 +265,7 @@ impl App {
     fn drums_full(&mut self, pad: Pad) -> bool {
         let full = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).is_some_and(|k| k.pads.len() >= MAX_DRUMS && k.pad_at(pad).is_none());
         if full {
-            self.toast_info(format!("Een cover heeft hooguit {MAX_DRUMS} drums"));
+            self.toast_info(tf!("Een cover heeft hooguit {} drums", "A cover can have up to {} drums", MAX_DRUMS));
         }
         full
     }
@@ -293,7 +285,6 @@ impl App {
         let set = match &self.editor.drums.run {
             None => kit.set_at(self.editor.drums.cursor),
             Some(r) if !r.started => kit.set_at(r.begun),
-            Some(r) if r.recording => kit.set_at(r.time(now)),
             Some(r) => kit.set_ahead(r.time(now)),
         };
         if set != std::mem::replace(&mut kit.shown, Shown(set)).0 {
@@ -315,7 +306,7 @@ impl App {
         let t = if cursor < end && end < range.1 - 1.0 { end } else { cursor };
         let t = s.analysis.bars.iter().copied().min_by(|p, q| (p - t).abs().total_cmp(&(q - t).abs())).unwrap_or(t);
         let Some(new) = kit.split_set(t, dur, &found) else {
-            self.toast_info("Klik eerst in het liedje waar je nieuwe drums moeten beginnen");
+            self.toast_info(t!("Klik eerst in het liedje waar je nieuwe drums moeten beginnen", "First click in the song where your new drums should start"));
             return;
         };
         let name = kit.sets[new].name.clone();
@@ -324,7 +315,7 @@ impl App {
         (d.cursor, d.view, d.timeline, d.placing) = (t, None, false, None);
         self.editor.kit_sel = None;
         self.drums_changed();
-        self.toast_good(format!("{name} begint op {} · kies er nieuwe drums voor", fmt_time(t)));
+        self.toast_good(tf!("{} begint op {} · kies er nieuwe drums voor", "{} starts at {} · pick new drums for it", shown_name(&name), fmt_time(t)));
     }
 
     /// Naar een andere set: je gaat naar zijn begin in het liedje.
@@ -334,7 +325,7 @@ impl App {
         self.drums_stop(now);
         (self.editor.drums.cursor, self.editor.drums.view) = (from, None);
         if playing {
-            self.drums_start(false, now);
+            self.drums_start(now);
         }
     }
 
@@ -348,7 +339,7 @@ impl App {
         s.map.give_back();
         (self.editor.kit_sel, self.editor.drums.placing) = (None, None);
         self.drums_changed();
-        self.toast_info(format!("{name} weggehaald · Ctrl+Z maakt het ongedaan"));
+        self.toast_info(tf!("{} weggehaald · Ctrl+Z maakt het ongedaan", "{} removed · Ctrl+Z undoes it", shown_name(&name)));
     }
 
     /// De drumsets onder het liedje: klik = die set, sleep de grens = eerder of later wisselen.
@@ -356,7 +347,6 @@ impl App {
         const H: f32 = 26.0;
         let Some(s) = &self.game.song else { return };
         let Some(kit) = s.map.kit.as_ref().filter(|k| k.sets.len() > 1) else { return };
-        let busy = self.editor.drums.run.as_ref().is_some_and(|r| r.recording);
         let dur = s.analysis.duration.max(0.01);
         ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
@@ -370,21 +360,21 @@ impl App {
         for (i, set) in kit.sets.iter().enumerate() {
             let r = Rect::from_min_max(Pos2::new(x_of(edges[i]) + 1.0, lane.top()), Pos2::new(x_of(edges[i + 1]) - 1.0, lane.bottom()));
             let on = kit.shown.0 == i;
-            let resp = ui.interact(r, ui.scope_id().with(("drum_set", i)), if busy { Sense::hover() } else { Sense::click() });
+            let resp = ui.interact(r, ui.scope_id().with(("drum_set", i)), Sense::click());
             p.rect_filled(r, 4.0, if on { theme::ACCENT().gamma_multiply(0.2) } else { theme::line(if resp.hovered() { 0.12 } else { 0.07 }) });
             if on {
                 p.rect_stroke(r, 4.0, Stroke::new(1.0, theme::ACCENT()), StrokeKind::Inside);
             }
             let n = kit.pads.iter().filter(|p| p.set == i).count();
             let color = if on { theme::TEXT() } else { theme::MUTED() };
-            ui.painter_at(r.shrink(2.0)).text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &set.name, FontId::proportional(12.0), color);
+            ui.painter_at(r.shrink(2.0)).text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, shown_name(&set.name), FontId::proportional(12.0), color);
             if resp.clicked() {
                 choose = Some(i);
             }
-            resp.on_hover_text(format!("{} · {} – {} · {n} {}", set.name, fmt_time(edges[i]), fmt_time(edges[i + 1]), if n == 1 { "drum" } else { "drums" }));
+            resp.on_hover_text(format!("{} · {} – {} · {}", shown_name(&set.name), fmt_time(edges[i]), fmt_time(edges[i + 1]), crate::i18n::count(n, "drum", "drums")));
         }
-        for i in (1..kit.sets.len()).filter(|_| !busy) {
-            let grip = Rect::from_center_size(Pos2::new(x_of(edges[i]), lane.center().y), Vec2::new(10.0, H));
+        for (i, &edge) in edges.iter().enumerate().take(kit.sets.len()).skip(1) {
+            let grip = Rect::from_center_size(Pos2::new(x_of(edge), lane.center().y), Vec2::new(10.0, H));
             let resp = ui.interact(grip, ui.scope_id().with(("drum_set_edge", i)), Sense::drag());
             if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
                 let t = f64::from(((pos.x - lane.left()) / lane.width().max(1.0)).clamp(0.0, 1.0)) * dur;
@@ -398,7 +388,7 @@ impl App {
                 p.rect_filled(Rect::from_center_size(grip.center(), Vec2::new(3.0, H)), 1.5, theme::TEXT());
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
-            resp.on_hover_text("Sleep: hier wisselen de drums");
+            resp.on_hover_text(t!("Sleep: hier wisselen de drums", "Drag: the drums change here"));
         }
         self.editor.drums.set_drag = drag;
         if let Some((i, t)) = change {
@@ -436,7 +426,7 @@ impl App {
         let voice = s.stems.as_ref().and_then(|x| x.heard(s.analysis.duration).main_voice(kind));
         let Some(pad) = s.map.drum_spots(1).first().copied() else { return };
         if s.map.kit.as_ref().is_some_and(|k| k.pads.len() >= MAX_DRUMS) {
-            self.toast_info(format!("Een cover heeft hooguit {MAX_DRUMS} drums"));
+            self.toast_info(tf!("Een cover heeft hooguit {} drums", "A cover can have up to {} drums", MAX_DRUMS));
             return;
         }
         let k = s.map.kit.as_mut().map(|kit| kit.add_drum(kind, pad, voice.as_ref(), &found));
@@ -455,7 +445,7 @@ impl App {
         self.editor.kit_sel = None;
         self.editor.drums.placing = None;
         self.drums_changed();
-        self.toast_info("Drum weggehaald · Ctrl+Z maakt het ongedaan");
+        self.toast_info(t!("Drum weggehaald · Ctrl+Z maakt het ongedaan", "Drum removed · Ctrl+Z undoes it"));
     }
 
     pub(super) fn move_drum(&mut self, k: usize, pad: Pad) {
@@ -478,9 +468,10 @@ impl App {
             }
         }
         let Some(s) = &self.game.song else { return };
-        let (Some(kit), Some(st)) = (&s.map.kit, &s.stems) else { return };
+        // Bij het nakijken telt wat je net speelde al mee: dan hoor je de cover zoals hij wordt.
+        let (Some(kit), Some(st)) = (self.heard_kit(), &s.stems) else { return };
         // Tijdens het opnemen verandert het liedje niet onder je vingers.
-        let busy = self.rest_job.is_some() || self.editor.drums.run.as_ref().is_some_and(|r| r.recording && !r.looped);
+        let busy = self.rest_job.is_some() || self.editor.rec.as_ref().is_some_and(|r| r.started);
         let Some(gone) = kit.gone(&st.hits).filter(|g| !busy && st.with_rest.as_ref().is_none_or(|r| r.0 != *g)) else { return };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (st, key, ctx) = (st.clone(), s.key.clone(), self.ctx.clone());
@@ -492,91 +483,32 @@ impl App {
         self.rest_job = Some(rx);
     }
 
-    // ---------- opnemen en afspelen ----------
+    // ---------- afspelen ----------
 
-    fn found_hits(&self) -> Vec<DrumHit> {
+    pub(super) fn found_hits(&self) -> Vec<DrumHit> {
         self.game.song.as_ref().and_then(|s| s.stems.as_ref()).map(|x| x.hits.clone()).unwrap_or_default()
     }
 
-    /// Gespeelde slagen in de cover zetten. Geeft hoeveel. `whole` = in één keer doorgespeeld: waar je
-    /// aan het begin of het eind niet drumde, doet het liedje het zelf.
-    pub(super) fn keep_hits(&mut self, hits: &[Hit], span: (f64, f64), whole: bool) -> usize {
-        if hits.is_empty() {
-            return 0;
-        }
-        let found = self.found_hits();
-        let Some(s) = &mut self.game.song else { return 0 };
-        let Some(kit) = &mut s.map.kit else { return 0 };
-        let fitted = if whole && kit.zone == Zone::Free { kit.fit_spans(hits, span, &s.analysis) } else { Vec::new() };
-        let n = kit.record(hits, span);
-        kit.settle(&found, &s.analysis);
-        self.editor.drums.fitted = !fitted.is_empty();
-        self.save_map();
-        n
-    }
-
-    fn drums_start(&mut self, recording: bool, now: f64) {
+    fn drums_start(&mut self, now: f64) {
         let Some(s) = &self.game.song else { return };
-        let span = s.map.played_span(s.analysis.duration);
-        let looped = s.map.part.is_some();
-        let count_in = if recording && self.cfg.rec_count_in { s.analysis.beat_period() * 4.0 } else { 0.0 };
-        let begin = self.editor.drums.cursor;
-        let starts: Vec<f64> = s.map.slices.iter().map(|x| x.start).collect();
+        let run = DrumRun::new(s.map.played_span(s.analysis.duration), self.editor.drums.cursor, s.map.part.is_some(), now);
+        let lit = s.map.slices.partition_point(|x| x.start < run.ahead - 0.01);
         self.game.stop();
-        if let Some(a) = &self.game.audio {
-            a.stop_all();
-        }
+        self.rec_silence();
         self.editor.fx_engine.clear();
         let d = &mut self.editor.drums;
-        let run = if recording && self.cfg.rec_start_on_pad {
-            DrumRun::on_first_pad(span, if looped { span.0 } else { begin }, looped)
-        } else {
-            DrumRun::new(span, if recording && looped { span.0 } else { begin }, looped, recording, now, count_in)
-        };
-        (d.placing, d.last_beat, d.drag) = (None, None, None);
-        d.lit = starts.partition_point(|x| *x < run.ahead - 0.01);
-        d.run = Some(run);
+        (d.placing, d.drag, d.lit, d.run) = (None, None, lit, Some(run));
     }
 
-    /// Stoppen; wat je speelde staat meteen in de cover.
     pub(super) fn drums_stop(&mut self, now: f64) {
         let Some(run) = self.editor.drums.run.take() else { return };
-        if let Some(a) = &self.game.audio {
-            a.cancel_owner(OWNER_KIT);
-            a.stop_all();
-        }
+        self.rec_silence();
         self.editor.fx_engine.clear();
-        if !run.recording {
-            self.editor.drums.cursor = run.time(now).clamp(run.from, run.to);
-            return;
-        }
-        self.editor.drums.cursor = if run.looped { run.from } else { run.begun };
-        self.editor.drums.timeline = true;
-        let stop = run.time(now).clamp(run.from, run.to);
-        // In de eerste ronde gestopt: wat erna komt blijft zoals het liedje het speelt.
-        let end = if run.round == 0 { stop } else { run.to };
-        if run.started {
-            self.keep_hits(&run.played, (run.first(), end), !run.looped);
-        }
-        self.game.reset();
-        if run.total > 0 {
-            let what = if self.editor.drums.take_fitted() { "waar je niet drumde, speelt het liedje zelf" } else { "Ctrl+Z maakt het ongedaan" };
-            self.toast_good(format!("{} opgenomen · {what}", if run.total == 1 { "1 slag".into() } else { format!("{} slagen", run.total) }));
-        } else if run.started {
-            self.toast_info("Geen slagen opgenomen");
-        }
-    }
-
-    /// Verkeerd geslagen: de laatste klap van deze ronde weg.
-    pub(super) fn drums_back(&mut self) {
-        if let Some(run) = &mut self.editor.drums.run {
-            let text = if run.undo().is_some() { "Laatste slag weg" } else { "Nog geen slag in deze ronde" };
-            self.toast_info(text);
-        }
+        self.editor.drums.cursor = run.time(now).clamp(run.from, run.to);
     }
 
     /// Het liedje (zonder de drums die jij speelt) vanaf `from`, over `wait` seconden.
-    fn play_backing(&self, from: f64, to: f64, wait: f64) {
+    pub(super) fn play_backing(&self, from: f64, to: f64, wait: f64) {
         let slot = self.game.melody_slot();
         if let Some(a) = &self.game.audio {
             let (x, y) = a.frames(from, to);
@@ -603,15 +535,20 @@ impl App {
     }
 
     /// Drumslagen van de cover laten meeklinken rond songtijd `t`; geeft tot waar het nu klaarstaat.
-    /// `mute` = deze drum speel je nu zelf; `own` = alleen wat je zelf opnam.
-    pub(super) fn sound_hits(&mut self, t: f64, ahead: f64, to: f64, own: bool, mute: &dyn Fn(usize) -> bool) -> f64 {
+    /// `mute` = deze drum speel je nu zelf.
+    pub(super) fn sound_hits(&mut self, t: f64, ahead: f64, to: f64, mute: &dyn Fn(usize) -> bool) -> f64 {
         let until = (t + KIT_AHEAD).min(to);
         // Gesprongen: niet alles ertussen alsnog spelen.
         let from = if ahead < t - 0.25 || ahead > until + 0.5 { t } else { ahead };
-        let due: Vec<(usize, f64, f32, f64)> = match self.game.song.as_ref().filter(|s| s.backing().is_some()).and_then(|s| s.map.kit.as_ref()) {
-            Some(kit) => kit.hits.iter().filter(|h| h.time >= from && h.time < until && (!own || h.raw.is_some()) && !mute(h.pad)).map(|h| (h.pad, h.time, h.velocity(), h.time - t)).collect(),
-            None => Vec::new(),
-        };
+        // Speelt het liedje zijn eigen drums nog, dan klinken er alleen de slagen bij die jij speelde.
+        let own = self.game.song.as_ref().is_some_and(|s| s.backing().is_none());
+        let due: Vec<(usize, f64, f32, f64)> = self
+            .heard_kit()
+            .iter()
+            .flat_map(|kit| &kit.hits)
+            .filter(|h| h.time >= from && h.time < until && !mute(h.pad) && (!own || h.raw.is_some()))
+            .map(|h| (h.pad, h.time, h.velocity(), h.time - t))
+            .collect();
         for (k, time, vel, wait) in due {
             self.game.play_kit_hit_in(k, time, vel, wait);
         }
@@ -619,21 +556,10 @@ impl App {
     }
 
     fn drums_tick(&mut self, now: f64) {
-        let Some(s) = &self.game.song else { return };
-        let beat = s.analysis.beat_period().max(0.1);
         let Some(mut run) = self.editor.drums.run.take() else { return };
-        if !run.started && !run.wait_pad {
-            let left = ((now - run.play_at) / beat).floor() as i64;
-            if left < 0 && run.recording && self.editor.drums.last_beat != Some(left) {
-                self.editor.drums.last_beat = Some(left);
-                if let Some(a) = &self.game.audio {
-                    a.click(left == -4);
-                }
-            }
-            if run.time(now) >= run.ahead {
-                run.started = true;
-                self.play_backing(run.ahead, run.to, 0.0);
-            }
+        if !run.started && run.time(now) >= run.ahead {
+            run.started = true;
+            self.play_backing(run.ahead, run.to, 0.0);
         }
         if run.started {
             let t = run.time(now);
@@ -642,27 +568,20 @@ impl App {
                 run.queued = true;
                 self.play_backing(run.from, run.to, (run.to - t).max(0.0));
             }
-            let first = run.first();
-            if let Some(done) = run.wrap(now) {
-                if run.recording {
-                    self.keep_hits(&done, (first, run.to), !run.looped);
-                }
+            if run.wrap(now) {
                 self.editor.drums.lit = self.game.song.as_ref().map_or(0, |s| s.map.slices.partition_point(|x| x.end <= run.from + 0.01));
                 if !run.looped {
-                    // Aan het eind van het liedje.
-                    run.played.clear();
+                    // Aan het eind van het liedje: terug naar waar je begon.
+                    let back = run.begun;
                     self.editor.drums.run = Some(run);
-                    let back = run_start(self.editor.drums.run.as_ref());
                     self.drums_stop(now);
                     self.editor.drums.cursor = back;
                     return;
                 }
             }
             let t = run.time(now);
-            run.ahead = self.sound_hits(t, run.ahead, run.to, run.recording, &|k| run.plays(k));
-            if !run.recording {
-                self.light_cover(t, now);
-            }
+            run.ahead = self.sound_hits(t, run.ahead, run.to, &|_| false);
+            self.light_cover(t, now);
         }
         self.editor.drums.run = Some(run);
     }
@@ -708,23 +627,11 @@ impl App {
         };
         let vel = f32::from(velocity.max(1)) / 127.0;
         // Eerst het geluid, dan de rest. Bij het afspelen slaat PadPlay de drums al.
-        let run = self.editor.drums.run.as_ref();
-        let t = run.and_then(|r| r.song_time(now));
-        self.game.play_kit_press(k, vel, t, run.is_none_or(|r| r.recording));
-        // Opnemen gaat zonder lichteffecten.
-        if self.editor.drums.run.as_ref().is_none_or(|r| !r.recording) {
-            self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
-        }
-        let mut begins = None;
-        if let Some(run) = &mut self.editor.drums.run {
-            if run.press(now, k, vel) {
-                begins = Some((run.begun, run.to));
-            }
-        } else {
+        let t = self.editor.drums.run.as_ref().map(|r| r.time(now));
+        self.game.play_kit_press(k, vel, t, t.is_none());
+        self.editor.fx_engine.trigger_layers(&layers, pad, now, 1.0);
+        if t.is_none() {
             self.editor.kit_sel = Some(k);
-        }
-        if let Some((from, to)) = begins {
-            self.play_backing(from, to, 0.0);
         }
     }
 
@@ -742,8 +649,8 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.add(egui::Spinner::new().size(24.0).color(theme::ACCENT()));
                 ui.add_space(10.0);
-                ui.label(theme::strong("Drums worden uit het liedje gehaald…"));
-                ui.label(theme::small_label("Dat hoeft maar één keer per liedje"));
+                ui.label(theme::strong(t!("Drums worden uit het liedje gehaald…", "Taking the drums out of the song…")));
+                ui.label(theme::small_label(t!("Dat hoeft maar één keer per liedje", "This only happens once per song")));
             });
             return;
         }
@@ -764,20 +671,20 @@ impl App {
         for ev in events.into_iter().filter(|e| e.pressed) {
             self.drums_press(ev.pad, ev.velocity, now);
         }
-        // Altijd een eigen vak, ook als het leeg is: anders krijgt de opnameknop die na je eerste drum
+        // Altijd een eigen vak, ook als het leeg is: anders krijgt de knop die na je eerste drum
         // verschijnt het nummer van de Launchpad, en telt het loslaten van de muis als een klik erop.
         ui.scope(|ui| {
             let Some(free) = free else { return };
             self.drums_header(ui, free, now);
             ui.add_space(10.0);
-            self.drums_overview(ui, free, now);
+            self.drums_overview(ui, now);
             self.drums_sets(ui, now);
             ui.add_space(12.0);
         });
         let avail = ui.available_size();
         let grid = (avail.y - 24.0).min(avail.x * 0.42).clamp(190.0, 520.0);
         let frame = self.drums_screen(now);
-        let names: Vec<(Pad, String)> = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).map(|k| k.shown_pads().map(|(_, p)| (p.pad, p.name.clone())).collect()).unwrap_or_default();
+        let names: Vec<(Pad, String)> = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).map(|k| k.shown_pads().map(|(_, p)| (p.pad, shown_name(&p.name))).collect()).unwrap_or_default();
         let name = |p: Pad| names.iter().find(|n| n.0 == p).map(|n| n.1.clone());
         let chosen: Vec<Pad> =
             self.editor.kit_sel.filter(|_| self.editor.drums.run.is_none()).and_then(|k| self.game.song.as_ref()?.map.kit.as_ref()?.pads.get(k).map(|p| p.pad)).into_iter().collect();
@@ -808,9 +715,12 @@ impl App {
                     if free && !running {
                         if let Some(i) = theme::segmented(
                             ui,
-                            &["Klanken", "Tijdlijn"],
+                            &[t!("Klanken", "Sounds"), t!("Tijdlijn", "Timeline")],
                             usize::from(self.editor.drums.timeline),
-                            &["Kies welke drums je speelt, en op welke pads", "Wanneer elke drum klinkt, en van waar tot waar"],
+                            &[
+                                t!("Kies welke drums je speelt, en op welke pads", "Choose which drums you play, and on which pads"),
+                                t!("Wanneer elke drum klinkt, en van waar tot waar", "When each drum sounds, and from where to where"),
+                            ],
                         ) {
                             self.editor.drums.timeline = i == 1;
                         }
@@ -830,6 +740,9 @@ impl App {
                     ui.add_space(12.0);
                     if free {
                         self.drums_card(ui);
+                        if self.editor.drums.timeline {
+                            self.drums_options(ui);
+                        }
                         if self.editor.kit_sel.is_some() && self.editor.drums.details {
                             ui.add_space(12.0);
                             self.kit_pad_editor(ui, now);
@@ -883,15 +796,19 @@ impl App {
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(theme::strong("Klanken uit het liedje"));
+                ui.label(theme::strong(t!("Kies een klank en dan een pad", "Pick a sound, then a pad")));
                 theme::info(
                     ui,
-                    "Dezelfde klanken als bij Samples.\nElke klap van het liedje hoort bij de pad die er het meest op lijkt. Leg je één kick neer, dan speelt die alle kicks. Leg je er meer neer, dan worden ze verdeeld.",
+                    t!(
+                        "Dezelfde klanken als bij Samples. Slepen naar een pad kan ook.\nElke slag van het liedje hoort bij de pad die er het meest op lijkt. Leg je één kick neer, dan speelt die alle kicks. Leg je er meer neer, dan worden ze verdeeld.",
+                        "The same sounds as in Samples. You can also drag them to a pad.\nEvery hit in the song belongs to the pad that sounds most like it. Put down one kick and it plays all kicks. Put down more and they are shared out."
+                    ),
                 );
             });
             let hint = match armed.and_then(|i| voices.get(i)) {
-                Some(v) => RichText::new(format!("{} · klik nu op een pad, of druk hem in op je Launchpad", v.name)).size(12.5).color(theme::ACCENT()),
-                None => theme::small_label("Klik een klank aan en dan een pad, of sleep hem erheen"),
+                Some(v) => theme::small_label(tf!("{} · klik nu op een pad, of druk hem in op je Launchpad", "{} · now click a pad, or press it on your Launchpad", shown_name(&v.name)))
+                    .color(theme::ACCENT()),
+                None => theme::small_label(t!("De klanken komen uit dit liedje", "The sounds come from this song")),
             };
             ui.add(egui::Label::new(hint).wrap());
             ui.add_space(8.0);
@@ -931,7 +848,7 @@ impl App {
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drum_drag")));
             let r = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), Vec2::new(74.0, 26.0));
             p.rect_filled(r, 6.0, theme::led(v.color));
-            p.text(r.center(), Align2::CENTER_CENTER, &v.name, FontId::new(12.5, theme::semibold()), Color32::from_black_alpha(210));
+            p.text(r.center(), Align2::CENTER_CENTER, shown_name(&v.name), FontId::new(12.5, theme::semibold()), Color32::from_black_alpha(210));
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
     }
@@ -939,16 +856,13 @@ impl App {
     /// Per drum een balk onder het liedje: van waar tot waar jij hem speelt.
     fn drums_spans(&mut self, ui: &mut egui::Ui) {
         const H: f32 = 22.0;
-        if self.editor.drums.run.as_ref().is_some_and(|r| r.recording) {
-            return;
-        }
         let mut change: Option<(usize, Option<(f64, f64)>)> = None;
         let mut stretch = self.editor.drums.stretch;
         {
             let Some(s) = &self.game.song else { return };
             let Some(kit) = s.map.kit.as_ref().filter(|k| k.shown_pads().next().is_some()) else { return };
             let dur = s.analysis.duration.max(0.01);
-            ui.label(theme::small_label("Sleep aan een uiteinde: van waar tot waar jij deze drum speelt"));
+            ui.label(theme::small_label(t!("Sleep aan een uiteinde: van waar tot waar jij deze drum speelt", "Drag an end: from where to where you play this drum")));
             ui.add_space(4.0);
             for (k, d) in kit.shown_pads() {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
@@ -996,7 +910,8 @@ impl App {
                 for x in [bar.left() + 1.5, bar.right() - 1.5] {
                     p.rect_filled(Rect::from_center_size(Pos2::new(x, bar.center().y), Vec2::new(3.0, bar.height())), 1.5, c);
                 }
-                let text = if shown == (0.0, dur) { d.name.clone() } else { format!("{} · {} – {}", d.name, fmt_time(shown.0), fmt_time(shown.1)) };
+                let name = shown_name(&d.name);
+                let text = if shown == (0.0, dur) { name } else { format!("{name} · {} – {}", fmt_time(shown.0), fmt_time(shown.1)) };
                 let g = p.layout_no_wrap(text, FontId::proportional(11.5), theme::TEXT());
                 // Past de naam niet in de balk, dan staat hij ernaast.
                 let inside = g.size().x + 20.0 < bar.width();
@@ -1009,7 +924,10 @@ impl App {
                 {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 }
-                resp.on_hover_text("Sleep aan een uiteinde: van waar tot waar jij deze drum speelt.\nDaarbuiten speelt het liedje hem zelf. Dubbelklik = zo lang mogelijk");
+                resp.on_hover_text(t!(
+                    "Sleep aan een uiteinde: van waar tot waar jij deze drum speelt.\nDaarbuiten speelt het liedje hem zelf. Dubbelklik = zo lang mogelijk",
+                    "Drag an end: from where to where you play this drum.\nOutside it the song plays it itself. Double-click = as long as possible"
+                ));
             }
         }
         ui.add_space(8.0);
@@ -1033,45 +951,73 @@ impl App {
         let split = self.game.song.as_ref().is_some_and(|s| s.stems.is_some());
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(theme::strong(if split { "Of laat het klaarzetten" } else { "Speel de drums van dit liedje zelf" }).size(if split { 14.0 } else { 17.0 }));
-            ui.add(egui::Label::new(theme::dim("Kies wat jij speelt; daarna sleep je het naar je eigen pads. De rest van het liedje klinkt gewoon door.")).wrap());
-            ui.add_space(14.0);
+            ui.label(theme::strong(if split { t!("Of laat ze klaarzetten", "Or have them set up for you") } else { t!("Speel de drums van dit liedje zelf", "Play the drums of this song yourself") }));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(theme::dim(t!("Kies wat jij speelt. De rest van het liedje klinkt gewoon door.", "Choose what you play. The rest of the song keeps playing."))).wrap());
+            ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 let kinds = [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat];
                 for (on, k) in self.editor.drums.pick.iter_mut().zip(kinds) {
-                    if theme::pill(ui, k.name(), *on).clicked() {
+                    if theme::pill(ui, &shown_name(k.name()), *on).clicked() {
                         *on = !*on;
                     }
                 }
-                ui.add_space(10.0);
-                if !split && theme::button(ui, icon::GRID, "Klanken zelf kiezen").on_hover_text("Haalt alle drumklanken uit het liedje; jij legt ze één voor één op je pads").clicked() {
-                    go = Some(Vec::new());
-                }
-                let chosen: Vec<DrumKind> = kinds.into_iter().zip(self.editor.drums.pick).filter(|x| x.1).map(|x| x.0).collect();
+            });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                let chosen: Vec<DrumKind> = kinds_on(self.editor.drums.pick);
                 ui.add_enabled_ui(!chosen.is_empty(), |ui| {
-                    if theme::primary_button(ui, icon::DRUM, "Klaarzetten").on_hover_text("Haalt deze drums uit het liedje en legt ze op je pads (de eerste keer duurt dat even)").clicked() {
+                    let r = theme::primary_button(ui, icon::DRUM, t!("Op mijn pads zetten", "Put them on my pads"));
+                    let tip = t!(
+                        "Haalt deze drums uit het liedje en legt ze op je pads (de eerste keer duurt dat even)",
+                        "Takes these drums out of the song and puts them on your pads (the first time takes a moment)"
+                    );
+                    if r.on_hover_text(tip).clicked() {
                         go = Some(chosen);
                     }
                 });
+                if !split {
+                    let r = theme::button(ui, icon::GRID, t!("Klanken zelf kiezen", "Choose the sounds myself"));
+                    let tip = t!("Haalt alle drumklanken uit het liedje; jij legt ze één voor één op je pads", "Takes all drum sounds out of the song; you put them on your pads one by one");
+                    if r.on_hover_text(tip).clicked() {
+                        go = Some(Vec::new());
+                    }
+                }
             });
             self.split_hint(ui);
         });
         ui.add_space(12.0);
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(theme::strong(t!("Of een hele drumkit", "Or a whole drum kit")));
+                theme::info(
+                    ui,
+                    t!(
+                        "Een vast blok van 16 of 32 drumpads met ingebouwde klanken: kick, snare, hi-hats, toms, bekkens en meer.",
+                        "A fixed block of 16 or 32 drum pads with built-in sounds: kick, snare, hi-hats, toms, cymbals and more."
+                    ),
+                );
+            });
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(theme::strong("Of een hele drumkit"));
-                theme::info(ui, "Een vast blok van 16 of 32 drumpads met ingebouwde klanken: kick, snare, hi-hats, toms, bekkens en meer.");
-                ui.add_space(8.0);
-                egui::ComboBox::from_id_salt("kit_zone_new").width(170.0).selected_text(self.cfg.kit_zone.name()).show_ui(ui, |ui| {
+                theme::dropdown(ui, "kit_zone_new", self.cfg.kit_zone.name(), 170.0, |ui| {
                     for z in Zone::ALL {
-                        ui.selectable_value(&mut self.cfg.kit_zone, z, z.name());
+                        if ui.selectable_label(self.cfg.kit_zone == z, z.name()).clicked() {
+                            self.cfg.kit_zone = z;
+                            ui.close();
+                        }
                     }
                 });
-                if theme::button(ui, icon::DRUM, "Drumkit maken").on_hover_text("Het liedje speelt gewoon, jij drumt erbij").clicked() {
+                if theme::button(ui, icon::DRUM, t!("Drumkit maken", "Make a drum kit"))
+                    .on_hover_text(t!("Het liedje speelt gewoon, jij drumt erbij", "The song plays as usual and you drum along"))
+                    .clicked()
+                {
                     whole = Some(false);
                 }
-                if theme::button(ui, icon::SYNC, "Zonder de drums van het liedje").on_hover_text("De drums van het liedje gaan eruit; de drumpads lichten op wanneer er een klap komt").clicked() {
+                let r = theme::button(ui, icon::SYNC, t!("Zonder de drums van het liedje", "Without the song's drums"));
+                let tip = t!("De drums van het liedje gaan eruit; de drumpads lichten op wanneer er een slag komt", "The song's own drums are taken out; the drum pads light up when a hit is coming");
+                if r.on_hover_text(tip).clicked() {
                     whole = Some(true);
                 }
             });
@@ -1093,8 +1039,11 @@ impl App {
         let split = s.stems.is_some();
         if Extra::Split.ready() {
             if split
-                && theme::button(ui, icon::SYNC, "Schoner splitsen met de AI")
-                    .on_hover_text("Kick, snare en hi-hat komen dan echt los. Duurt ongeveer een minuut. Je slagen en pads blijven.")
+                && theme::button(ui, icon::SYNC, t!("Schoner splitsen met de AI", "Split more cleanly with the AI"))
+                    .on_hover_text(t!(
+                        "Kick, snare en hi-hat komen dan echt los. Duurt ongeveer een minuut. Je slagen en pads blijven.",
+                        "Kick, snare and hi-hat then come apart properly. Takes about a minute. Your hits and pads stay."
+                    ))
                     .clicked()
             {
                 self.start_separation(None, true);
@@ -1105,83 +1054,81 @@ impl App {
         ui.horizontal_wrapped(|ui| match self.extras.downloading(Extra::Split) {
             Some(f) => {
                 theme::progress_bar(ui, 180.0, f, theme::ACCENT());
-                ui.label(theme::small_label(format!("AI downloaden… {:.0}%", f * 100.0)));
+                ui.label(theme::small_label(tf!("AI downloaden… {:.0}%", "Downloading AI… {:.0}%", f * 100.0)));
             }
             None => {
-                ui.label(theme::small_label("Met de AI gaan de drums er veel schoner uit."));
-                if theme::button(ui, icon::IMPORT, &format!("AI downloaden · {}", download::fmt_size(Extra::Split.size()))).clicked() {
+                ui.label(theme::small_label(t!("Met de AI gaan de drums er veel schoner uit.", "With the AI the drums come out much cleaner.")));
+                if theme::button(ui, icon::IMPORT, &tf!("AI downloaden · {}", "Download AI · {}", download::fmt_size(Extra::Split.size()))).clicked() {
                     self.download_extra(Extra::Split);
                 }
             }
         });
     }
 
+    /// Horen, door naar Opnemen, en de drumsets.
     fn drums_header(&mut self, ui: &mut egui::Ui, free: bool, now: f64) {
-        let (mut rec, mut play, mut snap, mut remove) = (false, false, false, false);
-        let info = self.editor.drums.run.as_ref().map(|r| (r.recording, r.round, r.total, r.looped));
-        let has_hits = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).is_some_and(|k| !k.hits.is_empty());
-        let snapping = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()).is_some_and(|k| k.snap);
-        theme::card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                if info.is_none_or(|i| i.0) && theme::record_button(ui, if info.is_some() { "Stop" } else { "Drums opnemen" }, info.is_some(), now).clicked() {
-                    rec = true;
-                }
-                if let Some((true, round, total, looped)) = info {
-                    if looped {
-                        theme::chip(ui, theme::REC, &format!("Ronde {} · het deel herhaalt", round + 1));
-                    }
-                    ui.label(theme::dim(format!("{total} slagen")));
-                    ui.label(theme::small_label("Backspace = laatste slag weg"));
-                    return;
-                }
-                let playing = info.is_some();
-                if (has_hits || playing) && theme::button(ui, if playing { icon::STOP } else { icon::PLAY }, if playing { "Stop" } else { "Afspelen" }).on_hover_text("Het liedje met jouw drums horen (spatie)").clicked() {
-                    play = true;
-                }
-                if playing {
-                    return;
-                }
-                ui.add_space(10.0);
-                if theme::pill(ui, "Aftellen", self.cfg.rec_count_in && !self.cfg.rec_start_on_pad).on_hover_text("Eén maat tikken voordat het liedje begint").clicked() {
-                    self.cfg.rec_count_in = !self.cfg.rec_count_in || self.cfg.rec_start_on_pad;
-                    self.cfg.rec_start_on_pad = false;
-                }
-                if theme::pill(ui, "Start bij eerste pad", self.cfg.rec_start_on_pad).on_hover_text("Het liedje wacht, en begint bij je eerste klap. Die telt meteen mee").clicked() {
-                    self.cfg.rec_start_on_pad = !self.cfg.rec_start_on_pad;
-                }
-                ui.add_space(10.0);
-                if theme::pill(ui, "Rechtzetten", snapping).on_hover_text("Aan: je slagen komen op de echte drumslagen van het liedje\nUit: precies wanneer jij drukte").clicked() {
-                    snap = true;
-                }
-                theme::info(ui, "Speel één drum tegelijk als je wilt: kies een deel, dan herhaalt het en neem je er elke ronde iets bij op.\nEen drum die je opnieuw speelt, vervangt wat er stond. De andere blijven.");
-                if free {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        remove = theme::button(ui, icon::DELETE, "Drums weg").on_hover_text("Het liedje speelt weer gewoon met zijn eigen drums; je pads gaan terug naar hun plek").clicked();
-                    });
+        #[derive(PartialEq)]
+        enum Act {
+            Play,
+            Record,
+            NewSet,
+            DropSet,
+            Remove,
+        }
+        let mut act = None;
+        let playing = self.editor.drums.run.is_some();
+        let Some(kit) = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref()) else { return };
+        let (has_hits, several, filled) = (!kit.hits.is_empty(), kit.sets.len() > 1, kit.shown_pads().next().is_some());
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(has_hits || playing, |ui| {
+                let text = if playing { t!("Stop", "Stop") } else { t!("Afspelen", "Play") };
+                if theme::button(ui, if playing { icon::STOP } else { icon::PLAY }, text)
+                    .on_hover_text(t!("Het liedje met jouw drums horen (spatie)", "Hear the song with your drums (space)"))
+                    .clicked()
+                {
+                    act = Some(Act::Play);
                 }
             });
+            ui.add_enabled_ui(filled, |ui| {
+                let r = theme::primary_button(ui, icon::RECORD, t!("Naar Opnemen", "Go to Record"));
+                if r.on_hover_text(t!("Speel je drums daar in, samen met je pads", "Play your drums there, together with your pads")).clicked() {
+                    act = Some(Act::Record);
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !free || playing {
+                    return;
+                }
+                let more = theme::icon_button_sized(ui, icon::MORE, t!("Meer", "More"), theme::CONTROL_H, false);
+                egui::Popup::menu(&more).show(|ui| {
+                    if several && ui.button(theme::icon_text(icon::DELETE, t!("Deze drumset weg", "Remove this drum set"))).on_hover_text(t!("Met je slagen erop", "With your hits on it")).clicked() {
+                        act = Some(Act::DropSet);
+                        ui.close();
+                    }
+                    let tip = t!("Het liedje speelt weer gewoon met zijn eigen drums; je pads gaan terug naar hun plek", "The song plays its own drums again; your pads go back to where they were");
+                    if ui.button(theme::icon_text(icon::DELETE, t!("Alle drums weg", "Remove all drums"))).on_hover_text(tip).clicked() {
+                        act = Some(Act::Remove);
+                        ui.close();
+                    }
+                });
+                ui.add_enabled_ui(filled, |ui| {
+                    let tip = t!(
+                        "Verderop in het liedje andere drums spelen, op dezelfde of andere pads.\nDe set begint waar je in het liedje klikte, of na je laatste drums",
+                        "Play different drums further on in the song, on the same or other pads.\nThe set starts where you clicked in the song, or after your last drums"
+                    );
+                    if theme::button(ui, icon::ADD, t!("Nieuwe drumset", "New drum set")).on_hover_text(tip).clicked() {
+                        act = Some(Act::NewSet);
+                    }
+                });
+            });
         });
-        if rec || play {
-            if self.editor.drums.run.is_some() {
-                self.drums_stop(now);
-            } else {
-                self.drums_start(rec, now);
-            }
-        }
-        if snap {
-            let found = self.found_hits();
-            if let Some(s) = &mut self.game.song
-                && let Some(kit) = &mut s.map.kit
-            {
-                kit.snap = !kit.snap;
-                kit.settle(&found, &s.analysis);
-            }
-            self.save_map();
-            self.game.reset();
-        }
-        if remove {
-            self.remove_kit();
+        match act {
+            Some(Act::Play) => self.drums_space(now),
+            Some(Act::Record) => self.set_studio_tab(super::editor::StudioTab::Record),
+            Some(Act::NewSet) => self.new_set(),
+            Some(Act::DropSet) => self.drop_set(),
+            Some(Act::Remove) => self.remove_kit(),
+            None => {}
         }
     }
 
@@ -1190,27 +1137,21 @@ impl App {
         if self.editor.drums.run.is_some() {
             self.drums_stop(now);
         } else if self.game.song.as_ref().is_some_and(|s| s.map.kit.is_some()) {
-            self.drums_start(false, now);
+            self.drums_start(now);
         }
     }
 
     /// Het hele liedje; slepen kiest het deel dat speelt.
-    fn drums_overview(&mut self, ui: &mut egui::Ui, free: bool, now: f64) {
+    fn drums_overview(&mut self, ui: &mut egui::Ui, now: f64) {
         let Some(s) = &self.game.song else { return };
         let dur = s.analysis.duration;
         let run = self.editor.drums.run.as_ref();
-        let recording = run.is_some_and(|r| r.recording);
-        let cursor = run.map_or(self.editor.drums.cursor, |r| if r.wait_pad { r.begun } else { r.time(now).clamp(r.from, r.to) });
+        let cursor = run.map_or(self.editor.drums.cursor, |r| r.time(now).clamp(r.from, r.to));
         let (first, last) = s.map.played_span(dur);
         let cursor = cursor.clamp(first, last);
         let drag = self.editor.drums.drag;
         let mut range = s.map.part;
-        // (drumset erbij, deze drumset weg)
-        let mut sets = (false, false);
-        let (several, filled) = s.map.kit.as_ref().map_or((false, false), |k| (k.sets.len() > 1, k.shown_pads().next().is_some()));
-        let idle = run.is_none();
         let (resp, x_range) = {
-            let sense = if recording { Sense::hover() } else { Sense::click_and_drag() };
             let pos = ui.input(|i| i.pointer.latest_pos());
             let left = ui.cursor().min.x + 12.0;
             let width = (ui.available_width() - 24.0).max(1.0);
@@ -1218,34 +1159,15 @@ impl App {
             if let (Some(a), Some(p)) = (drag, pos) {
                 range = whole_bars(&s.analysis, a, at(p.x)).or(range);
             }
+            let time = format!("{} / {}", fmt_precise(cursor), fmt_precise(dur));
             let text = match range {
-                Some((a, b)) => format!("{} / {} · dit deel speelt: {} – {}", fmt_precise(cursor), fmt_precise(dur), fmt_time(a), fmt_time(b)),
-                None => format!("{} / {} · sleep over het liedje om een deel te kiezen", fmt_precise(cursor), fmt_precise(dur)),
+                Some((a, b)) => tf!("{} · dit deel speelt: {} – {}", "{} · this part plays: {} – {}", time, fmt_time(a), fmt_time(b)),
+                None => tf!("{} · sleep over het liedje om een deel te kiezen", "{} · drag across the song to pick a part", time),
             };
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(theme::dim(text));
-                if !(free && idle) {
-                    return;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(filled, |ui| {
-                        sets.0 = theme::button(ui, icon::ADD, "Nieuwe drumset")
-                            .on_hover_text("Verderop in het liedje andere drums spelen, op dezelfde of andere pads.\nDe set begint waar je in het liedje klikte, of na je laatste drums")
-                            .clicked();
-                    });
-                    if several {
-                        sets.1 = theme::icon_button(ui, icon::DELETE, "Deze drumset weg, met je slagen erop").clicked();
-                    }
-                });
-            });
-            (overview(ui, &s.analysis, cursor, range, &[], recording, sense), (left, width))
+            ui.add(egui::Label::new(theme::small_label(text)).truncate());
+            (overview(ui, &s.analysis, cursor, range, &[], false, Sense::click_and_drag()), (left, width))
         };
         let at = |x: f32| f64::from(((x - x_range.0) / x_range.1).clamp(0.0, 1.0)) * dur;
-        if sets.0 {
-            self.new_set();
-        } else if sets.1 {
-            self.drop_set();
-        }
         if resp.drag_started()
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
@@ -1263,7 +1185,7 @@ impl App {
             self.editor.drums.cursor = at(p.x);
             self.editor.drums.view = None;
             if playing {
-                self.drums_start(false, now);
+                self.drums_start(now);
             }
         }
     }
@@ -1278,7 +1200,7 @@ impl App {
         for (_, g) in s.map.groups_on_page(page) {
             frame.set(g.pad, g.color.scale(0.12));
         }
-        let run = self.editor.drums.run.as_ref().filter(|r| r.started || !r.wait_pad);
+        let run = self.editor.drums.run.as_ref();
         let placing = self.editor.drums.placing;
         for (k, p) in kit.shown_pads() {
             let mut level = if placing == Some(Place::Drum(k)) { 0.3 + 0.7 * (0.5 + 0.5 * (now * 6.0).sin() as f32) } else { 0.28 };
@@ -1299,15 +1221,6 @@ impl App {
         for p in 0..s.map.pages {
             frame.set(Pad::right(p), if p == page { Rgb::new(90, 90, 100) } else { Rgb::new(30, 30, 36) });
         }
-        // Opnemen: geen lichten, alleen wit waar je al gedrukt hebt.
-        if let Some(run) = self.editor.drums.run.as_ref().filter(|r| r.recording) {
-            let mut marks = Frame::default();
-            for (_, p) in kit.shown_pads().filter(|(k, _)| run.pressed(*k)) {
-                marks.set(p.pad, REC_LIGHT);
-            }
-            self.studio_frame = Some(marks.clone());
-            return marks;
-        }
         self.studio_frame = Some(self.studio_device(&frame, page, false, &extra, now));
         frame
     }
@@ -1324,7 +1237,7 @@ impl App {
         }
         let (first, last) = s.map.played_span(s.analysis.duration);
         let run = self.editor.drums.run.as_ref();
-        let t = run.map_or(self.editor.drums.cursor, |r| if r.wait_pad { r.begun } else { r.time(now).clamp(r.from, r.to) });
+        let t = run.map_or(self.editor.drums.cursor, |r| r.time(now).clamp(r.from, r.to));
         let (mut a, len) = self.editor.drums.view.unwrap_or(((t - VIEW * 0.1).clamp(first, (last - VIEW).max(first)), VIEW));
         let len = len.min((last - first).max(2.0));
         if run.is_some() && (t < a || t > a + len * 0.92) {
@@ -1334,7 +1247,6 @@ impl App {
         let (v0, v1) = (a, a + len);
         let mut view = Some((a, len));
         let busy = run.is_some();
-        let played: Vec<Hit> = run.map(|r| r.played.clone()).unwrap_or_default();
 
         let h = ROW * rows.len() as f32 + 20.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
@@ -1355,7 +1267,7 @@ impl App {
                 p.rect_filled(Rect::from_min_max(Pos2::new(rect.left() + 4.0, r.top()), Pos2::new(lane.left() - 6.0, r.bottom())), 4.0, theme::line(0.09));
             }
             p.circle_filled(Pos2::new(rect.left() + 16.0, r.center().y), 4.5, c);
-            let text = ui.painter().layout_no_wrap(d.name.clone(), FontId::proportional(12.5), theme::TEXT());
+            let text = ui.painter().layout_no_wrap(shown_name(&d.name), FontId::proportional(12.5), theme::TEXT());
             p.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(lane.left() - 32.0, rect.bottom()))).galley(Pos2::new(rect.left() + 27.0, r.center().y - text.size().y / 2.0), text, theme::TEXT());
             p.text(Pos2::new(lane.left() - 12.0, r.center().y), Align2::RIGHT_CENTER, pad_view::pad_name(d.pad), FontId::proportional(11.0), theme::MUTED());
             p.rect_filled(r, 3.0, theme::line(0.05));
@@ -1375,11 +1287,6 @@ impl App {
             let c = theme::led(kit.pads[x.pad].color);
             // Eigen slagen vol, die van het liedje zachter.
             clip.rect_filled(bar(row(i), x.time), 2.0, c.gamma_multiply(if x.raw.is_some() { 1.0 } else { 0.38 }));
-        }
-        for x in &played {
-            if let Some(i) = rows.iter().position(|k| *k == x.1) {
-                clip.rect_stroke(bar(row(i), x.0).expand(1.5), 2.0, Stroke::new(1.5, theme::REC), StrokeKind::Outside);
-            }
         }
         if t >= v0 && t <= v1 {
             p.line_segment(
@@ -1410,7 +1317,10 @@ impl App {
                 }
             }
             if !busy {
-                resp.on_hover_text("Klik in een rij = slag erbij of weg · klik op de naam = instellen\nShift+scrollen = verschuiven · Ctrl+scrollen = inzoomen");
+                resp.on_hover_text(t!(
+                    "Klik in een rij = slag erbij of weg · klik op de naam = instellen\nShift+scrollen = verschuiven · Ctrl+scrollen = inzoomen",
+                    "Click in a row = add or remove a hit · click the name = settings\nShift+scroll = move · Ctrl+scroll = zoom"
+                ));
             }
         }
         self.editor.drums.view = view;
@@ -1433,102 +1343,80 @@ impl App {
             self.editor.drums.placing = None;
             self.game.play_kit_sound(k, 0.9);
         }
-        if let Some(r) = &self.editor.drums.run {
-            let text = if r.wait_pad {
-                "Klaar · het liedje begint bij je eerste klap".to_string()
-            } else if !r.started && r.recording {
-                let beat = self.game.song.as_ref().map_or(0.5, |s| s.analysis.beat_period());
-                format!("Begint over {:.0}…", ((r.play_at - now) / beat).ceil().max(1.0))
-            } else if r.recording {
-                "Sla op je drumpads · wit = al gespeeld".to_string()
-            } else {
-                return;
-            };
-            ui.add_space(10.0);
-            ui.label(RichText::new(text).size(15.0).family(theme::semibold()).color(if r.started { theme::TEXT() } else { theme::REC }));
-        }
     }
 
-    /// Drums erbij of weg, en wie wat speelt.
+    /// De gekozen drum: verplaatsen, weghalen en instellen. En drums die niet in het liedje zitten.
     fn drums_card(&mut self, ui: &mut egui::Ui) {
         enum Act {
             Add(DrumKind),
             Move(usize),
             Restore(usize),
             Drop(usize),
-            Save,
         }
         let mut act = None;
-        let sel = self.editor.kit_sel;
         let placing = self.editor.drums.placing;
         let moving = |k: usize| placing == Some(Place::Drum(k));
-        let mixing = self.rest_job.is_some();
-        // Klanken uit het liedje kies je hieronder; wat er niet in zit, komt er zo bij.
+        let timeline = self.editor.drums.timeline;
+        // Klanken uit het liedje kies je hierboven; wat er niet in zit, komt er zo bij.
         let heard: Vec<DrumKind> = self.drum_voices().iter().map(|v| v.kind).collect();
-        let missing: Vec<DrumKind> = DrumKind::ALL.into_iter().filter(|k| !heard.contains(k)).collect();
+        let missing: Vec<DrumKind> = DrumKind::ALL.into_iter().filter(|k| !heard.contains(k) && !timeline).collect();
         let mut details = self.editor.drums.details;
-        {
-            let Some(s) = self.game.song.as_mut() else { return };
-            let Some(kit) = s.map.kit.as_mut() else { return };
+        let kit = self.game.song.as_ref().and_then(|s| s.map.kit.as_ref());
+        let chosen = self.editor.kit_sel.and_then(|k| Some((k, kit?.pads.get(k)?)));
+        if let Some((k, d)) = chosen {
+            let own = kit.is_some_and(|kit| kit.hits.iter().any(|h| h.pad == k && h.raw.is_some()));
             theme::card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if let Some((k, d)) = sel.and_then(|k| Some((k, kit.pads.get(k)?))) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(theme::strong(format!("{} · {}", d.name, pad_view::pad_name(d.pad))));
-                        ui.add_space(6.0);
-                        if theme::pill(ui, if moving(k) { "Druk op een pad…" } else { "Andere pad" }, moving(k))
-                            .on_hover_text("Klik daarna op een pad, of druk hem op je Launchpad. Slepen kan ook")
-                            .clicked()
-                        {
-                            act = Some(Act::Move(k));
-                        }
-                        let own = kit.hits.iter().any(|h| h.pad == k && h.raw.is_some());
-                        ui.add_enabled_ui(own, |ui| {
-                            if theme::button(ui, icon::HISTORY, "Zoals in het liedje")
-                                .on_hover_text("Je eigen slagen van deze drum weg (in het deel dat speelt); de slagen van het liedje komen terug")
-                                .clicked()
-                            {
-                                act = Some(Act::Restore(k));
-                            }
-                        });
-                        if theme::pill(ui, "Geluid en licht", details).clicked() {
-                            details = !details;
-                        }
-                        if theme::button(ui, icon::DELETE, "Weg").on_hover_text("Deze drum speel je niet zelf").clicked() {
+                ui.horizontal(|ui| {
+                    theme::dot_label(ui, theme::led(d.color), "");
+                    ui.label(theme::strong(shown_name(&d.name)));
+                    ui.label(theme::dim(pad_view::pad_name(d.pad)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, icon::DELETE, t!("Weghalen: deze drum speel je niet zelf", "Remove: you don't play this drum yourself")).clicked() {
                             act = Some(Act::Drop(k));
                         }
                     });
-                    ui.add_space(8.0);
-                }
-                if !missing.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(theme::overline("Drum erbij"));
-                        for &k in &missing {
-                            if theme::button(ui, icon::ADD, k.name()).clicked() {
-                                act = Some(Act::Add(k));
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
+                });
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::overline("Jouw drums"));
-                    if let Some(i) =
-                        theme::segmented(ui, &["Speel ik", "Speelt PadPlay"], usize::from(kit.auto_drums), &["Op het Podium sla je ze zelf", "Geen zin om te drummen? Dan speelt PadPlay je slagen"])
+                    if theme::pill(ui, if moving(k) { t!("Druk op een pad…", "Press a pad…") } else { t!("Andere pad", "Other pad") }, moving(k))
+                        .on_hover_text(t!("Klik daarna op een pad, of druk hem op je Launchpad. Slepen kan ook", "Then click a pad, or press it on your Launchpad. Dragging works too"))
+                        .clicked()
                     {
-                        kit.auto_drums = i == 1;
-                        act = Some(Act::Save);
+                        act = Some(Act::Move(k));
                     }
-                    ui.add_space(8.0);
-                    if theme::pill(ui, "Andere drums horen", kit.rest).on_hover_text("Elke klap die jij niet speelt, blijft in het liedje klinken").clicked() {
-                        kit.rest = !kit.rest;
-                        act = Some(Act::Save);
+                    if theme::pill(ui, t!("Geluid en licht", "Sound and light"), details).clicked() {
+                        details = !details;
                     }
-                    if mixing {
-                        ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
+                    if own {
+                        let r = theme::button(ui, icon::HISTORY, t!("Zoals in het liedje", "As in the song"));
+                        let tip = t!(
+                            "Je eigen slagen van deze drum weg (in het deel dat speelt); de slagen van het liedje komen terug",
+                            "Removes your own hits on this drum (in the part that plays); the song's hits come back"
+                        );
+                        if r.on_hover_text(tip).clicked() {
+                            act = Some(Act::Restore(k));
+                        }
                     }
                 });
             });
+            ui.add_space(12.0);
+        }
+        if !missing.is_empty() {
+            theme::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(theme::strong(t!("Niet in dit liedje gevonden", "Not found in this song")));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for &k in &missing {
+                        let r = theme::button(ui, icon::ADD, &shown_name(k.name()));
+                        if r.on_hover_text(t!("Toevoegen met een ingebouwde klank", "Add with a built-in sound")).clicked() {
+                            act = Some(Act::Add(k));
+                        }
+                    }
+                });
+            });
+            ui.add_space(12.0);
         }
         self.editor.drums.details = details;
         self.split_hint(ui);
@@ -1547,12 +1435,56 @@ impl App {
                 self.save_map();
                 self.game.reset();
             }
-            Some(Act::Save) => {
-                self.save_map();
-                self.game.refresh_buffers();
-                self.game.reset();
-            }
             None => {}
+        }
+    }
+
+    /// Bij de tijdlijn: hoe je slagen klinken, en wie ze speelt.
+    fn drums_options(&mut self, ui: &mut egui::Ui) {
+        let (mut save, mut even) = (false, None);
+        let mixing = self.rest_job.is_some();
+        {
+            let Some(kit) = self.game.song.as_mut().and_then(|s| s.map.kit.as_mut()) else { return };
+            theme::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(mut on) = kit.even() {
+                    let tip = t!(
+                        "Aan: je slagen vallen precies op de drums van het liedje\nUit: precies zoals jij ze speelde",
+                        "On: your hits land exactly on the song's drums\nOff: exactly as you played them"
+                    );
+                    if option_row(ui, t!("Gelijk met het liedje", "In time with the song"), tip, false, |ui| theme::toggle(ui, &mut on).changed()) {
+                        even = Some(on);
+                    }
+                    ui.add_space(4.0);
+                }
+                let tip = t!("Elke slag die jij niet speelt, blijft in het liedje klinken", "Every hit you don't play stays in the song");
+                save |= option_row(ui, t!("Andere drums horen", "Hear the other drums"), tip, mixing, |ui| theme::toggle(ui, &mut kit.rest).changed());
+                ui.add_space(4.0);
+                let tips = [
+                    t!("Op het Podium sla je ze zelf", "On the Stage you play them yourself"),
+                    t!("Geen zin om te drummen? Dan speelt PadPlay je slagen", "Don't feel like drumming? PadPlay plays your hits"),
+                ];
+                save |= option_row(ui, t!("Wie speelt de drums?", "Who plays the drums?"), "", false, |ui| {
+                    let pick = theme::segmented(ui, &[t!("Ik", "Me"), "PadPlay"], usize::from(kit.auto_drums), &tips);
+                    kit.auto_drums = pick.map_or(kit.auto_drums, |i| i == 1);
+                    pick.is_some()
+                });
+            });
+        }
+        ui.add_space(12.0);
+        if let Some(on) = even {
+            let found = self.found_hits();
+            if let Some(s) = &mut self.game.song
+                && let Some(kit) = &mut s.map.kit
+            {
+                kit.set_even(on, &found, &s.analysis);
+            }
+            save = true;
+        }
+        if save {
+            self.save_map();
+            self.game.refresh_buffers();
+            self.game.reset();
         }
     }
 
@@ -1566,8 +1498,30 @@ impl App {
         kit.resplit(&voices, &|kind| heard.main_voice(kind), &st.hits, &s.analysis);
         self.editor.drums.voices = None;
         self.drums_changed();
-        self.toast_good("Opnieuw gesplitst met de AI");
+        self.toast_good(t!("Opnieuw gesplitst met de AI", "Split again with the AI"));
     }
+}
+
+/// Een regel met links wat het is en rechts de keuze. `busy` = er wordt nog aan gerekend.
+pub(super) fn option_row(ui: &mut egui::Ui, label: &str, tip: &str, busy: bool, add: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.set_min_height(theme::CONTROL_H);
+        let r = ui.label(label);
+        if !tip.is_empty() {
+            r.on_hover_text(tip);
+            theme::info(ui, tip);
+        }
+        if busy {
+            ui.add(egui::Spinner::new().size(14.0).color(theme::MUTED()));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+    })
+    .inner
+}
+
+/// De gekozen soorten van het beginscherm.
+fn kinds_on(pick: [bool; 3]) -> Vec<DrumKind> {
+    [DrumKind::Kick, DrumKind::Snare, DrumKind::HiHat].into_iter().zip(pick).filter(|x| x.1).map(|x| x.0).collect()
 }
 
 /// Een klank om op een pad te leggen: naam, hoe vaak hij klinkt, en waar hij al ligt.
@@ -1581,13 +1535,14 @@ fn voice_tile(ui: &mut egui::Ui, v: &Voice, armed: bool, pads: &[Pad]) -> egui::
         p.rect_stroke(rect, 7.0, Stroke::new(2.0, theme::ACCENT()), StrokeKind::Inside);
     }
     p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(7.0, 8.0), Vec2::new(4.0, rect.height() - 16.0)), 2.0, c);
-    p.text(rect.min + Vec2::new(18.0, 4.0), Align2::LEFT_TOP, &v.name, FontId::new(12.5, theme::semibold()), theme::TEXT());
+    p.text(rect.min + Vec2::new(18.0, 4.0), Align2::LEFT_TOP, shown_name(&v.name), FontId::new(12.5, theme::semibold()), theme::TEXT());
     p.text(rect.min + Vec2::new(18.0, 18.0), Align2::LEFT_TOP, format!("{}×", v.count), FontId::proportional(11.0), theme::MUTED());
     if let Some(first) = pads.first() {
         let more = if pads.len() > 1 { format!("{} +{}", pad_view::pad_name(*first), pads.len() - 1) } else { pad_view::pad_name(*first) };
         p.text(rect.right_top() + Vec2::new(-8.0, 5.0), Align2::RIGHT_TOP, more, FontId::proportional(11.0), theme::TEXT());
     }
-    resp.on_hover_cursor(CursorIcon::Grab).on_hover_text("Klik = horen en kiezen, daarna een pad aanwijzen\nSlepen naar een pad kan ook")
+    resp.on_hover_cursor(CursorIcon::Grab)
+        .on_hover_text(t!("Klik = horen en kiezen, daarna een pad aanwijzen\nSlepen naar een pad kan ook", "Click = hear and pick, then point at a pad\nYou can also drag it to a pad"))
 }
 
 #[cfg(test)]

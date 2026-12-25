@@ -2,8 +2,10 @@
 //! het scherm zelf staat in `samples_view`. Alles bewaart zichzelf.
 
 use super::beat_maker::Maker;
+use super::clip_edit::Trim;
 use super::deck::{Facts, ShelfAct};
 use super::pad_view::PadState;
+use super::samples_view::step;
 use super::shell::Undo;
 use super::theme::{self, icon};
 use super::{App, Tab};
@@ -15,6 +17,7 @@ use crate::mix::{Source, SourceCache};
 use crate::samples::lay::{self, Area, Cat, Cats, Cut, EVERYTHING, Wish};
 use crate::samples::rhythm::Patterns;
 use crate::samples::{self, Board, PadMode, SamplePad, from_bottom};
+use crate::song::Track;
 use crate::song::parts::{self, Info, Part};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Key, Modifiers};
@@ -118,6 +121,38 @@ struct Row {
     id: String,
     name: String,
     pads: usize,
+    /// Sleutel van het liedje waar dit bord bij hoort.
+    song: Option<String>,
+}
+
+/// Een naam die je nu typt; `above` = boven het scherm in plaats van in de lijst.
+pub(super) struct NameEdit {
+    pub id: String,
+    pub text: String,
+    pub fresh: bool,
+    pub above: bool,
+}
+
+/// Wat je met een bord kunt doen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoardAct {
+    Rename,
+    Copy,
+    Delete,
+}
+
+pub(super) fn board_menu(ui: &mut egui::Ui) -> Option<BoardAct> {
+    let mut out = None;
+    for (ic, name, act) in [
+        (icon::EDIT, t!("Naam wijzigen", "Rename"), BoardAct::Rename),
+        (icon::COPY, t!("Kopie maken", "Duplicate"), BoardAct::Copy),
+        (icon::DELETE, t!("Bord verwijderen", "Delete board"), BoardAct::Delete),
+    ] {
+        if ui.button(theme::icon_text(ic, name)).clicked() {
+            out = Some(act);
+        }
+    }
+    out
 }
 
 enum Made {
@@ -129,13 +164,23 @@ enum Made {
 
 pub struct SamplesState {
     list: Option<Vec<Row>>,
+    /// Het liedje dat je het laatst ergens anders koos (geopend, aangeklikt), en of Samples daar nog heen moet.
+    chosen: (Option<PathBuf>, Option<PathBuf>),
+    /// Is het liedje van de vorige keer al gezien? Dat opent vanzelf en is geen keuze.
+    watching: bool,
+    go_to: Option<PathBuf>,
     pub(super) board: Board,
     /// Zoals het bord was na de vorige handeling.
     settled: Board,
     pub(super) back: Vec<Board>,
     pub(super) forward: Vec<Board>,
-    page: usize,
-    naming: Option<(String, String, bool)>,
+    pub(super) naming: Option<NameEdit>,
+    /// Straks in het zoekveld staan.
+    pub(super) look_for: bool,
+    /// In een laag venster: de losse klanken in plaats van wat je koos.
+    pub(super) rows_open: bool,
+    /// Knippen in het gekozen stuk of de gekozen pad.
+    pub(super) trim: Trim,
     pub(super) sel: Option<Pad>,
     /// Het gekozen stuk van het liedje (seconden); speelt steeds opnieuw.
     pub(super) piece: Option<(f64, f64)>,
@@ -190,12 +235,17 @@ impl Default for SamplesState {
         let (tx, rx) = unbounded();
         Self {
             list: None,
+            chosen: (None, None),
+            watching: false,
+            go_to: None,
             board: Board::default(),
             settled: Board::default(),
             back: Vec::new(),
             forward: Vec::new(),
-            page: 0,
             naming: None,
+            look_for: false,
+            rows_open: false,
+            trim: Trim::default(),
             sel: None,
             piece: None,
             one: None,
@@ -262,7 +312,7 @@ fn group(p: Pad) -> u8 {
 
 impl SamplesState {
     /// Het geluid van een pad, als het al uitgeknipt is; begint er anders aan.
-    fn sound(&mut self, p: &SamplePad, rate: u32, cache: &SourceCache, ctx: &egui::Context) -> Option<SongBuffer> {
+    pub(super) fn sound(&mut self, p: &SamplePad, rate: u32, cache: &SourceCache, ctx: &egui::Context) -> Option<SongBuffer> {
         let id = sound_id(p, rate);
         if let Some(b) = self.sounds.get(&id) {
             return b.clone();
@@ -347,19 +397,25 @@ impl App {
     /// Elke frame: geluid klaarzetten, bewaren en volgen wat er klinkt.
     pub(super) fn samples_tick(&mut self) {
         if self.tab != Tab::Samples {
+            self.samples_watch_choice();
             if self.samples.playing || !self.samples.ringing.is_empty() {
                 self.samples_silence();
             }
             return;
         }
+        // Eerst onthouden wat je elders koos: een bord openen begint daarna met een schone lei.
+        let go_to = self.samples.go_to.take().filter(|p| p.is_file());
         if self.samples.list.is_none() {
             self.samples_refresh();
             if self.samples.board.id.is_empty() {
                 let last = self.cfg.last_board.clone().and_then(|id| samples::load(&id)).or_else(|| samples::load(&self.samples.list.as_ref()?.first()?.id));
-                self.samples.open(last.unwrap_or_else(|| Board::fresh("Nieuw bord")));
-                // Nog niets: begin bij de liedjes.
-                self.samples.page = usize::from(self.samples.board.song.is_none() && self.samples.board.pads.is_empty());
+                self.samples_open_board(last.unwrap_or_else(|| Board::fresh(t!(Board::NEW.0, Board::NEW.1))));
             }
+        }
+        // Koos je intussen een ander liedje, dan gaat het hier ook over dat liedje.
+        if let Some(p) = go_to {
+            let title = title_of(&p, &self.library.tracks);
+            self.samples_open_song(&p, &title, false);
         }
         let news: Vec<Made> = self.samples.rx.try_iter().collect();
         for m in news {
@@ -370,12 +426,14 @@ impl App {
                 Made::Pad(id, Err(e)) => {
                     // Leeg laten staan, anders wordt het elke keer opnieuw geprobeerd.
                     self.samples.sounds.insert(id, Some(Arc::default()));
-                    self.toast_bad(format!("Een pad blijft stil: {e}"));
+                    self.toast_bad(tf!("Een pad blijft stil: {e}", "One pad stays silent: {e}"));
                 }
                 Made::Drums(key, rate, gone, b) => {
                     self.samples.drums_busy = None;
                     self.samples.drums = Some((key, rate, gone, b));
                 }
+                // Nog van het vorige liedje: dat staat er niet meer.
+                Made::Song(key, ..) if self.samples.song_busy.as_ref() != Some(&key) => {}
                 Made::Song(key, rate, r) => {
                     self.samples.song_busy = None;
                     match r {
@@ -385,7 +443,7 @@ impl App {
                         }
                         Err(e) => {
                             self.samples.board.song = None;
-                            self.toast_bad(format!("Het liedje kan niet afspelen: {e}"));
+                            self.toast_bad(tf!("Het liedje kan niet afspelen: {e}", "This song can't be played: {e}"));
                         }
                     }
                 }
@@ -425,7 +483,7 @@ impl App {
             if self.samples.renewed.as_ref() != Some(&now) {
                 self.samples.renewed = Some(now);
                 if lay::renew(&mut self.samples.board.pads, &f.key, info) {
-                    self.toast_good("Je drumpads hebben nu de losse klanken · Ctrl+Z is terug");
+                    self.toast_good(t!("Je drumpads hebben nu de losse klanken · Ctrl+Z is terug", "Your drum pads now have the separate sounds · Ctrl+Z to undo"));
                 }
             }
         }
@@ -463,13 +521,14 @@ impl App {
 
     fn samples_save(&mut self) {
         let s = &mut self.samples;
-        if s.board.id.is_empty() || s.board.pads.is_empty() && s.board.song.is_none() && !s.list.iter().flatten().any(|r| r.id == s.board.id) {
+        // Een bord zonder pads hoeft niet in de lijst, tenzij het er al stond.
+        if s.board.id.is_empty() || s.board.pads.is_empty() && !s.list.iter().flatten().any(|r| r.id == s.board.id) {
             return;
         }
         s.board.modified = crate::mix::now_secs();
         s.settled.modified = s.board.modified;
         if let Err(e) = samples::save(&s.board) {
-            self.toast_bad(format!("Het bord kan niet bewaard worden: {e:#}"));
+            self.toast_bad(tf!("Het bord kan niet bewaard worden: {e:#}", "The board can't be saved: {e:#}"));
             return;
         }
         self.cfg.last_board = Some(self.samples.board.id.clone());
@@ -479,7 +538,53 @@ impl App {
     }
 
     fn samples_refresh(&mut self) {
-        self.samples.list = Some(samples::list().into_iter().map(|b| Row { id: b.id, name: b.name, pads: b.pads.len() }).collect());
+        let mut boards = samples::list();
+        for b in &mut boards {
+            // Vroeger hield een bord de naam van zijn eerste liedje, ook als er een ander liedje op lag.
+            if let Some(name) = right_name(b, &self.library.tracks) {
+                b.name = name;
+                let _ = samples::save(b);
+                if b.id == self.samples.board.id {
+                    self.samples.board.name.clone_from(&b.name);
+                    self.samples.settled.name.clone_from(&b.name);
+                }
+            }
+        }
+        self.samples.list = Some(boards.into_iter().map(|b| Row { song: b.home().map(str::to_string), id: b.id, name: b.name, pads: b.pads.len() }).collect());
+    }
+
+    /// Bijhouden welk liedje je buiten Samples kiest: geopend in de Studio of op het Podium, of aangeklikt bij Muziek.
+    fn samples_watch_choice(&mut self) {
+        if !self.samples.watching {
+            self.samples.watching = true;
+            // Bij het starten opent PadPlay het liedje van de vorige keer; Samples blijft bij zijn eigen bord.
+            self.samples.chosen.0 = self.cfg.last_track.clone();
+        }
+        let (open, picked) = &self.samples.chosen;
+        let next = if self.current_path.is_some() && *open != self.current_path {
+            self.current_path.clone()
+        } else if *picked != self.picked {
+            self.picked.clone()
+        } else {
+            return;
+        };
+        self.samples.go_to = next;
+        self.samples_seen();
+    }
+
+    /// Ook bij Muziek staat voortaan dit liedje gekozen. Klik je daar daarna op het vorige, dan is dat weer
+    /// een nieuwe keuze.
+    fn samples_sync_choice(&mut self) {
+        if let Some(s) = &self.samples.board.song {
+            self.picked = Some(s.1.clone());
+        }
+        self.samples.go_to = None;
+        self.samples_seen();
+    }
+
+    fn samples_seen(&mut self) {
+        let open = self.current_path.clone().or_else(|| self.samples.chosen.0.take());
+        self.samples.chosen = (open, self.picked.clone());
     }
 
     /// Alles opnieuw klaarzetten na een andere geluidsuitgang of verplaatste liedjes.
@@ -495,7 +600,11 @@ impl App {
         if !self.samples.board.id.is_empty()
             && let Some(b) = samples::load(&self.samples.board.id)
         {
-            self.samples.open(b);
+            // Wat op schijf staat klopt (daar zijn verplaatste liedjes al bijgewerkt): hier niet eerst bewaren.
+            self.samples.settled = self.samples.board.clone();
+            let waiting = self.samples.go_to.take();
+            self.samples_open_board(b);
+            self.samples.go_to = waiting;
         }
     }
 
@@ -524,7 +633,7 @@ impl App {
                 std::thread::spawn(move || {
                     let r = std::thread::scope(|s| {
                         let jobs: Vec<_> = lanes.iter().map(|p| (Source::song(&f.key, &f.path, p), cache.clone())).map(|(src, c)| s.spawn(move || c.get(&src, rate))).collect();
-                        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("lezen mislukt")))).collect::<anyhow::Result<Vec<_>>>()
+                        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!(t!("lezen mislukt", "reading failed"))))).collect::<anyhow::Result<Vec<_>>>()
                     });
                     let _ = tx.send(Made::Song(f.key.clone(), rate, r.map_err(|e| format!("{e:#}"))));
                     ctx.request_repaint();
@@ -652,13 +761,40 @@ impl App {
         self.samples.focus = if self.samples.focus == c { EVERYTHING } else { c };
     }
 
-    pub(super) fn samples_open_song(&mut self, path: &Path, title: &str) {
+    /// Naar dit liedje: elk liedje heeft zijn eigen bord. Het bord van net blijft zoals het was. `here` = in
+    /// Samples zelf gekozen; dan krijgt een nieuw, leeg bord dit liedje, ook al is er al een bord van.
+    pub(super) fn samples_open_song(&mut self, path: &Path, title: &str, here: bool) {
         let key = crate::util::file_key(path);
+        let own = self.samples.list.iter().flatten().find(|r| r.song.as_deref() == Some(&key)).map(|r| r.id.clone());
+        let waiting = self.samples.board.pads.is_empty() && self.samples.board.song.is_none() && !self.samples.board.id.is_empty();
+        if waiting && (here || own.is_none()) {
+            // Een naam die je zelf al gaf blijft staan.
+            if [Board::NEW.0, Board::NEW.1].contains(&self.samples.board.name.as_str()) {
+                self.samples.board.name = title.to_string();
+            }
+        } else if self.samples.board.home() != Some(&key) {
+            self.samples_open_board(own.and_then(|id| samples::load(&id)).unwrap_or_else(|| Board::fresh(title)));
+        }
+        if self.samples.board.song.as_ref().is_none_or(|s| s.0 != key) {
+            self.samples_show_song(key, path, title);
+        } else if self.samples.board.pads.is_empty() {
+            self.samples.fill = Some(path.to_path_buf());
+        }
+        self.samples_sync_choice();
+    }
+
+    /// Klanken van nog een liedje op dit bord zetten: het bord blijft, het liedje erboven wisselt.
+    pub(super) fn samples_add_song(&mut self, path: &Path, title: &str) {
+        if !self.samples.board.pads.is_empty() {
+            self.samples.board.of = self.samples.board.home().map(str::to_string);
+        }
+        self.samples_show_song(crate::util::file_key(path), path, title);
+        self.samples_sync_choice();
+    }
+
+    fn samples_show_song(&mut self, key: String, path: &Path, title: &str) {
         self.samples_play(false);
         let s = &mut self.samples;
-        if s.board.pads.is_empty() && (s.board.song.is_none() || s.board.name == s.board.song.as_ref().map(|x| x.2.clone()).unwrap_or_default()) {
-            s.board.name = title.to_string();
-        }
         s.board.song = Some((key, path.to_path_buf(), title.to_string()));
         (s.piece, s.one, s.sel, s.maker) = (None, None, None, None);
         s.fresh_view();
@@ -674,14 +810,14 @@ impl App {
         let Some(info) = &f.info else { return };
         let pads = lay::lay(&lay::Song { key: &f.key, path: &f.path, info, analysis: &f.analysis }, &w);
         if pads.is_empty() {
-            self.toast_info("In dit stuk is hiervan niets te horen. Kies een ander stuk of een andere soort.");
+            self.toast_info(t!("In dit stuk is hiervan niets te horen. Kies een ander stuk of een andere soort.", "There is none of this in this piece. Choose another piece or another kind."));
             return;
         }
         self.samples_silence_pads();
         let n = pads.len();
         self.samples.board.lay(w.area, pads);
         (self.samples.sel, self.samples.one) = (None, None);
-        self.toast_good(if n == 1 { "1 pad gevuld".to_string() } else { format!("{n} pads gevuld") });
+        self.toast_good(tf!("{} gevuld", "Filled {}", crate::i18n::count(n, "pad", "pads")));
     }
 
     // ---------- pads ----------
@@ -876,9 +1012,9 @@ impl App {
         let info = info.filter(|i| i.apart());
         if info.is_none() {
             self.toast_info(if here {
-                "Kick, snare en hi-hat staan nog niet los. Kies eerst boven Opnieuw splitsen"
+                t!("Kick, snare en hi-hat staan nog niet los. Kies eerst 'Opnieuw splitsen'", "Kick, snare and hi-hat aren't separate yet. Choose 'Split again' first")
             } else {
-                "Kick, snare en hi-hat staan nog niet los. Open dit liedje en kies Opnieuw splitsen"
+                t!("Kick, snare en hi-hat staan nog niet los. Open dit liedje en kies 'Opnieuw splitsen'", "Kick, snare and hi-hat aren't separate yet. Open this song and choose 'Split again'")
             });
         }
         info
@@ -897,7 +1033,7 @@ impl App {
             for q in self.samples.board.put_together(p.set) {
                 self.samples_stop(q, 0.01);
             }
-            self.toast_good(format!("De losse delen van {} zijn weer weg", p.name));
+            self.toast_good(tf!("De losse delen van {} zijn weer weg", "The separate parts of {} are gone again", p.shown()));
             return;
         }
         let info = if p.beat.is_some() { None } else { Some(self.samples_kit(&p)) };
@@ -909,7 +1045,7 @@ impl App {
                 if plays(&self.samples, &pad) {
                     self.samples.begin = spots;
                 }
-                self.toast_good(format!("{} ligt nu ook in losse delen op je Launchpad", p.name));
+                self.toast_good(tf!("{} ligt nu ook in losse delen op je Launchpad", "{} is now also on your Launchpad in separate parts", p.shown()));
             }
             Err(e) => self.toast_info(&e),
         }
@@ -956,7 +1092,7 @@ impl App {
         } else {
             PadMode::Hold
         };
-        let name = named(cat.map_or("Stuk", Cat::name));
+        let name = named(cat.map_or(t!("Stuk", "Piece"), Cat::name));
         self.samples.board.put(SamplePad {
             pad,
             name,
@@ -1016,12 +1152,12 @@ impl App {
             let secs = match self.deck.sources.get(&source, rate) {
                 Ok(b) => b.len() as f64 / 2.0 / f64::from(rate),
                 Err(e) => {
-                    self.toast_bad(format!("Kan dit niet openen: {e:#}"));
+                    self.toast_bad(tf!("Kan dit niet openen: {e:#}", "Can't open this: {e:#}"));
                     continue;
                 }
             };
             let Some(pad) = self.samples.board.free() else {
-                self.toast_info("Alle pads zijn bezet");
+                self.toast_info(t!("Alle pads zijn bezet", "All pads are taken"));
                 break;
             };
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -1030,7 +1166,7 @@ impl App {
             n += 1;
         }
         if n > 0 {
-            self.toast_good(if n == 1 { "Op een pad gezet".to_string() } else { format!("{n} bestanden op pads gezet") });
+            self.toast_good(if n == 1 { t!("Op een pad gezet", "Placed on a pad").to_string() } else { tf!("{n} bestanden op pads gezet", "Placed {n} files on pads") });
         }
     }
 
@@ -1112,64 +1248,81 @@ impl App {
 
     // ---------- scherm ----------
 
+    /// Links: eerst je borden, daaronder alle liedjes. Eén zoekveld voor allebei.
     pub(super) fn samples_browser(&mut self, ui: &mut egui::Ui) {
-        if let Some(i) = theme::split_tabs(ui, &["Borden", "Liedjes"], self.samples.page) {
-            self.samples.page = i;
-        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            step(ui, 1, t!("Kies een liedje", "Choose a song"));
+        });
         ui.add_space(8.0);
-        if self.samples.page == 1 {
-            let cur = self.samples.board.song.as_ref().map(|s| s.1.clone());
-            if let Some(ShelfAct::Open(i)) = self.song_shelf(ui, cur.as_deref(), false) {
+        let find = self.shelf_search(ui);
+        if std::mem::take(&mut self.samples.look_for) {
+            find.request_focus();
+        }
+        ui.add_space(4.0);
+        self.samples_boards(ui);
+        ui.add_space(4.0);
+        theme::browser_heading(ui, t!("Alle liedjes", "All songs"));
+        let cur = self.samples.board.song.as_ref().map(|s| s.1.clone());
+        match self.song_list(ui, cur.as_deref(), false) {
+            Some(ShelfAct::Open(i)) => {
                 let t = self.library.tracks[i].clone();
-                self.samples_open_song(&t.path, &t.title);
+                self.samples_open_song(&t.path, &t.title, true);
             }
-            return;
+            Some(ShelfAct::Menu(i, r)) if !self.samples.board.pads.is_empty() => {
+                let t = self.library.tracks[i].clone();
+                r.context_menu(|ui| {
+                    if ui
+                        .button(theme::icon_text(icon::ADD, t!("Erbij op dit bord", "Add to this board")))
+                        .on_hover_text(t!("Klanken van twee liedjes op één bord", "Sounds from two songs on one board"))
+                        .clicked()
+                    {
+                        self.samples_add_song(&t.path, &t.title);
+                        ui.close();
+                    }
+                });
+            }
+            _ => {}
         }
-        if theme::browser_heading_action(ui, "Borden", icon::ADD, "Nieuw bord") {
-            self.samples_save();
-            self.samples_silence();
-            self.samples.open(Board::fresh("Nieuw bord"));
-            self.samples_save();
-            self.samples.page = 1;
-        }
+    }
+
+    fn samples_boards(&mut self, ui: &mut egui::Ui) {
         let Some(rows) = self.samples.list.take() else { return };
+        if theme::browser_heading_action(ui, t!("Mijn borden", "My boards"), icon::ADD, t!("Nieuw, leeg bord", "New, empty board")) {
+            self.samples_new_board();
+        }
         if rows.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Label::new(theme::small_label("Kies bij Liedjes een nummer. PadPlay knipt het voor je in stukken.")).wrap());
+                ui.add(egui::Label::new(theme::small_label(t!("Elk liedje dat je kiest krijgt vanzelf zijn eigen bord.", "Every song you choose gets its own board."))).wrap());
             });
         }
-        let (mut open, mut copy, mut delete) = (None, None, None);
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for r in &rows {
-                if let Some((id, text, fresh)) = &mut self.samples.naming
-                    && *id == r.id
+        let words: Vec<String> = self.deck.search.split_whitespace().map(str::to_lowercase).collect();
+        let shown: Vec<&Row> = rows.iter().filter(|r| words.iter().all(|w| r.name.to_lowercase().contains(w.as_str()))).collect();
+        let (mut open, mut act) = (None, None);
+        // De liedjes eronder houden altijd de meeste ruimte.
+        let max = (ui.available_height() * 0.36).max(90.0);
+        egui::ScrollArea::vertical().id_salt("sample_boards").auto_shrink([false, true]).max_height(max).show(ui, |ui| {
+            for r in shown {
+                if let Some(n) = &mut self.samples.naming
+                    && n.id == r.id
+                    && !n.above
                 {
-                    let done = theme::name_field(ui, icon::GRID, text, fresh);
-                    if done != theme::Naming::Busy {
-                        let (id, text, _) = self.samples.naming.take().unwrap();
-                        if done == theme::Naming::Done && !text.trim().is_empty() {
-                            self.samples_rename(&id, text.trim());
-                        }
-                    }
+                    let done = theme::name_field(ui, icon::GRID, &mut n.text, &mut n.fresh);
+                    self.samples_named(done);
                     continue;
                 }
                 let on = r.id == self.samples.board.id;
                 let resp = theme::browser_row(ui, icon::GRID, &r.name, Some(r.pads), on);
                 if resp.double_clicked() {
-                    self.samples.naming = Some((r.id.clone(), r.name.clone(), true));
+                    act = Some((r.id.clone(), r.name.clone(), BoardAct::Rename));
                 } else if resp.clicked() && !on {
                     open = Some(r.id.clone());
                 }
                 resp.context_menu(|ui| {
-                    if ui.button(theme::icon_text(icon::EDIT, "Naam wijzigen")).clicked() {
-                        self.samples.naming = Some((r.id.clone(), r.name.clone(), true));
-                    }
-                    if ui.button(theme::icon_text(icon::COPY, "Kopie maken")).clicked() {
-                        copy = Some(r.id.clone());
-                    }
-                    if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).clicked() {
-                        delete = Some((r.id.clone(), r.name.clone()));
+                    if let Some(a) = board_menu(ui) {
+                        act = Some((r.id.clone(), r.name.clone(), a));
                     }
                 });
             }
@@ -1178,26 +1331,72 @@ impl App {
             self.samples.list = Some(rows);
         }
         if let Some(b) = open.and_then(|id| samples::load(&id)) {
-            self.samples_silence();
-            self.samples.open(b);
-            self.cfg.last_board = Some(self.samples.board.id.clone());
+            self.samples_open_board(b);
         }
-        if let Some(mut b) = copy.and_then(|id| samples::load(&id)) {
-            b.id = crate::mix::new_id();
-            b.name = format!("{} (kopie)", b.name);
-            self.samples_silence();
-            self.samples.open(b);
+        if let Some((id, name, a)) = act {
+            self.samples_board_act(id, name, a, false);
+        }
+    }
+
+    pub(super) fn samples_new_board(&mut self) {
+        self.samples_open_board(Board::fresh(t!(Board::NEW.0, Board::NEW.1)));
+    }
+
+    /// Een bord laten zien, met het liedje waar het van is. Wat er open stond is dan al bewaard.
+    fn samples_open_board(&mut self, mut b: Board) {
+        self.samples_silence();
+        if self.samples.board != self.samples.settled {
             self.samples_save();
         }
-        if let Some((id, name)) = delete {
-            samples::trash(&id);
-            self.samples_refresh();
-            if self.samples.board.id == id {
-                self.samples_silence();
-                let next = self.samples.list.iter().flatten().next().and_then(|r| samples::load(&r.id));
-                self.samples.open(next.unwrap_or_else(|| Board::fresh("Nieuw bord")));
+        // Vroeger kon er een ander liedje boven een bord staan dan waar de pads uit komen.
+        let other = b.home_song().filter(|h| b.song.as_ref().is_none_or(|s| s.0 != h.0)).map(|(k, p)| (k.to_string(), p.to_path_buf()));
+        if let Some((key, path)) = other {
+            let title = title_of(&path, &self.library.tracks);
+            b.song = Some((key, path, title));
+        }
+        if !b.pads.is_empty() {
+            self.cfg.last_board = Some(b.id.clone());
+        }
+        self.samples.open(b);
+        self.samples_sync_choice();
+    }
+
+    pub(super) fn samples_board_act(&mut self, id: String, name: String, act: BoardAct, above: bool) {
+        match act {
+            BoardAct::Rename => self.samples.naming = Some(NameEdit { id, text: name, fresh: true, above }),
+            BoardAct::Copy => {
+                let now = (self.samples.board.id == id).then(|| self.samples.board.clone());
+                if let Some(mut b) = now.or_else(|| samples::load(&id)) {
+                    b.id = crate::mix::new_id();
+                    b.name = tf!("{} (kopie)", "{} (copy)", b.name);
+                    self.samples_open_board(b);
+                    self.samples_save();
+                }
             }
-            self.toast_undo(format!("Bord '{name}' verwijderd"), Undo::Board(id));
+            BoardAct::Delete => {
+                samples::trash(&id);
+                self.samples_refresh();
+                if self.samples.board.id == id {
+                    // Niet eerst nog bewaren: het bord ligt al in de prullenbak.
+                    self.samples.settled = self.samples.board.clone();
+                    let next = self.samples.list.iter().flatten().next().and_then(|r| samples::load(&r.id));
+                    self.samples_open_board(next.unwrap_or_else(|| Board::fresh(t!(Board::NEW.0, Board::NEW.1))));
+                }
+                self.toast_undo(tf!("Bord '{name}' verwijderd", "Board '{name}' deleted"), Undo::Board(id));
+            }
+        }
+    }
+
+    /// Het typen van een naam is klaar (of afgebroken).
+    pub(super) fn samples_named(&mut self, done: theme::Naming) {
+        if done == theme::Naming::Busy {
+            return;
+        }
+        if let Some(n) = self.samples.naming.take()
+            && done == theme::Naming::Done
+            && !n.text.trim().is_empty()
+        {
+            self.samples_rename(&n.id, n.text.trim());
         }
     }
 
@@ -1205,8 +1404,7 @@ impl App {
         samples::restore(id);
         self.samples_refresh();
         if let Some(b) = samples::load(id) {
-            self.samples_silence();
-            self.samples.open(b);
+            self.samples_open_board(b);
         }
     }
 
@@ -1217,10 +1415,22 @@ impl App {
         } else if let Some(mut b) = samples::load(id) {
             b.name = name.to_string();
             if let Err(e) = samples::save(&b) {
-                self.toast_bad(format!("Naam bewaren mislukt: {e:#}"));
+                self.toast_bad(tf!("Naam bewaren mislukt: {e:#}", "Couldn't save the name: {e:#}"));
             }
             self.samples_refresh();
         }
+    }
+
+    /// Een pad ergens anders laten beginnen of eindigen.
+    pub(super) fn samples_trim(&mut self, pad: Pad, (from, to): (f64, f64)) {
+        let Some(q) = self.samples.board.at(pad).map(|i| &mut self.samples.board.pads[i]) else { return };
+        if from < 0.0 || to - from < 0.02 {
+            return;
+        }
+        (q.start, q.end) = (from, to.min(from + samples::MAX_SECS));
+        // Een beat en zijn delen blijven even lang, anders lopen ze niet meer gelijk.
+        let (set, start, end) = (q.set, q.start, q.end);
+        self.samples.board.pads.iter_mut().filter(|p| set > 0 && p.set == set).for_each(|p| (p.start, p.end) = (start, end));
     }
 
     /// Twee pads wisselen (slepen).
@@ -1234,6 +1444,24 @@ impl App {
         self.samples_silence();
         self.samples_select(Some(b));
     }
+}
+
+/// De naam die een bord hoort te hebben, als het nog naar een ander liedje heet dan waar het van is. Een
+/// naam die je zelf bedacht blijft staan.
+fn right_name(b: &Board, tracks: &[Track]) -> Option<String> {
+    let (key, path) = b.home_song()?;
+    let title = match &b.song {
+        Some((k, _, t)) if k == key => t.clone(),
+        _ => title_of(path, tracks),
+    };
+    let other = b.name != title && b.of.is_none() && tracks.iter().any(|t| t.title == b.name && t.path != *path);
+    other.then_some(title)
+}
+
+/// De titel van een liedje, ook als het niet in je bibliotheek staat.
+pub(super) fn title_of(path: &Path, tracks: &[Track]) -> String {
+    let found = tracks.iter().find(|t| t.path == path).map(|t| t.title.clone());
+    found.unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
 }
 
 /// Hoe fel een pad brandt terwijl het liedje op `t` is. Losse klappen flitsen en doven, langere stukken
@@ -1251,6 +1479,30 @@ pub(super) const TOP: [(Cats, Cat); 4] = [(lay::DRUMS, Cat::Beat), (1 << 5, Cat:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_board_is_not_called_after_another_song() {
+        let track = |t: &str| Track { path: t.into(), title: t.into(), artist: String::new(), duration: 1.0, size: 0, mtime: 0, bpm: None, art: None };
+        let tracks = [track("Eerste"), track("Tweede")];
+        let mut b = Board { name: "Eerste".into(), song: Some(("k".into(), "Tweede".into(), "Tweede".into())), ..Board::default() };
+        assert_eq!(right_name(&b, &tracks), Some("Tweede".to_string()));
+        b.name = "Mijn bord".into();
+        assert_eq!(right_name(&b, &tracks), None, "zelf bedacht");
+        b.name = "Tweede".into();
+        assert_eq!(right_name(&b, &tracks), None);
+    }
+
+    #[test]
+    fn a_board_is_called_after_the_song_its_pads_come_from() {
+        // Zo ging het vroeger mis: alle pads van het ene liedje, de naam en het liedje erboven van een ander.
+        let track = |t: &str| Track { path: t.into(), title: t.into(), artist: String::new(), duration: 1.0, size: 0, mtime: 0, bpm: None, art: None };
+        let tracks = [track("Eerste"), track("Tweede")];
+        let pad = SamplePad { source: Source::Song { key: "2".into(), path: "Tweede".into(), parts: Vec::new() }, ..SamplePad::blank() };
+        let mut b = Board { name: "Eerste".into(), song: Some(("1".into(), "Eerste".into(), "Eerste".into())), pads: vec![pad], ..Board::default() };
+        assert_eq!(right_name(&b, &tracks), Some("Tweede".to_string()));
+        b.of = Some("2".into());
+        assert_eq!(right_name(&b, &tracks), None, "met opzet een tweede liedje erbij gelegd");
+    }
 
     #[test]
     fn choosing_a_kind_decides_what_you_hear() {

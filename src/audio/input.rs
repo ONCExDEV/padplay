@@ -67,14 +67,14 @@ impl AudioInput {
 
 fn open(wanted: Option<&str>, tx: Sender<Chunk>, level: Arc<AtomicU32>) -> anyhow::Result<(cpal::Stream, u32, String)> {
     if crate::util::ai_home().is_some() {
-        anyhow::bail!("de AI mag niet meeluisteren");
+        anyhow::bail!(t!("de AI mag niet meeluisteren", "the AI may not listen in"));
     }
     let host = cpal::default_host();
     let device = wanted
         .and_then(|w| host.input_devices().ok()?.find(|d| d.description().is_ok_and(|x| x.name() == w)))
         .or_else(|| host.default_input_device())
-        .ok_or_else(|| anyhow::anyhow!("geen microfoon of line-in gevonden"))?;
-    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Standaard".into());
+        .ok_or_else(|| anyhow::anyhow!(t!("geen microfoon of line-in gevonden", "no microphone or line in found")))?;
+    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| t!("Standaard", "Default").into());
     let supported = device.default_input_config()?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
@@ -84,7 +84,7 @@ fn open(wanted: Option<&str>, tx: Sender<Chunk>, level: Arc<AtomicU32>) -> anyho
         cpal::SampleFormat::I16 => build::<i16>(&device, config, tx, level)?,
         cpal::SampleFormat::I32 => build::<i32>(&device, config, tx, level)?,
         cpal::SampleFormat::U16 => build::<u16>(&device, config, tx, level)?,
-        other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
+        other => anyhow::bail!(tf!("sampleformaat {other} niet ondersteund", "sample format {other} is not supported")),
     };
     stream.play()?;
     Ok((stream, rate, name))

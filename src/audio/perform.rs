@@ -26,26 +26,26 @@ impl Effect {
     pub fn name(self) -> &'static str {
         match self {
             Effect::Echo => "Echo",
-            Effect::Reverb => "Galm",
-            Effect::Rise => "Opbouw",
-            Effect::Muffle => "Dof",
-            Effect::Stutter => "Stotter",
-            Effect::Chop => "Hakken",
-            Effect::Reverse => "Achteruit",
-            Effect::Stop => "Platenstop",
+            Effect::Reverb => t!("Galm", "Reverb"),
+            Effect::Rise => t!("Opbouw", "Build-up"),
+            Effect::Muffle => t!("Dof", "Muffle"),
+            Effect::Stutter => t!("Stotter", "Stutter"),
+            Effect::Chop => t!("Hakken", "Chop"),
+            Effect::Reverse => t!("Achteruit", "Reverse"),
+            Effect::Stop => t!("Platenstop", "Tape stop"),
         }
     }
 
     pub fn what(self) -> &'static str {
         match self {
-            Effect::Echo => "Wat je nu hoort herhaalt zich en sterft weg",
-            Effect::Reverb => "Alsof het in een grote zaal speelt",
-            Effect::Rise => "Haalt de lage tonen steeds verder weg. Laat los voor de drop",
-            Effect::Muffle => "Alsof het uit de kamer ernaast komt",
-            Effect::Stutter => "Herhaalt het laatste stukje",
-            Effect::Chop => "Hakt het geluid in stukjes op de maat",
-            Effect::Reverse => "Speelt achterstevoren",
-            Effect::Stop => "Remt af tot stilstand, als een platenspeler",
+            Effect::Echo => t!("Wat je nu hoort herhaalt zich en sterft weg", "What you hear now repeats and fades away"),
+            Effect::Reverb => t!("Alsof het in een grote zaal speelt", "As if it plays in a big hall"),
+            Effect::Rise => t!("Haalt de lage tonen steeds verder weg. Laat los voor de drop", "Takes away more and more of the bass. Let go for the drop"),
+            Effect::Muffle => t!("Alsof het uit de kamer ernaast komt", "As if it comes from the room next door"),
+            Effect::Stutter => t!("Herhaalt het laatste stukje", "Repeats the last bit"),
+            Effect::Chop => t!("Hakt het geluid in stukjes op de maat", "Chops the sound into pieces on the beat"),
+            Effect::Reverse => t!("Speelt achterstevoren", "Plays backwards"),
+            Effect::Stop => t!("Remt af tot stilstand, als een platenspeler", "Slows down to a stop, like a record player"),
         }
     }
 

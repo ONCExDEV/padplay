@@ -22,17 +22,17 @@ impl Format {
 
     pub fn name(self) -> &'static str {
         match self {
-            Format::Portrait => "Staand",
-            Format::Square => "Vierkant",
-            Format::Wide => "Liggend",
+            Format::Portrait => t!("Staand", "Portrait"),
+            Format::Square => t!("Vierkant", "Square"),
+            Format::Wide => t!("Liggend", "Wide"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Format::Portrait => "Voor TikTok, Reels en Shorts (1080 × 1920)",
-            Format::Square => "Voor een bericht (1080 × 1080)",
-            Format::Wide => "Voor YouTube en tv (1920 × 1080)",
+            Format::Portrait => t!("Voor TikTok, Reels en Shorts (1080 × 1920)", "For TikTok, Reels and Shorts (1080 × 1920)"),
+            Format::Square => t!("Voor een bericht (1080 × 1080)", "For a post (1080 × 1080)"),
+            Format::Wide => t!("Voor YouTube en tv (1920 × 1080)", "For YouTube and TV (1920 × 1080)"),
         }
     }
 

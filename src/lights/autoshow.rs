@@ -24,17 +24,17 @@ impl Mood {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mood::Calm => "Rustig",
-            Mood::Lively => "Levendig",
-            Mood::Party => "Feest",
+            Mood::Calm => t!("Rustig", "Calm"),
+            Mood::Lively => t!("Levendig", "Lively"),
+            Mood::Party => t!("Feest", "Party"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Mood::Calm => "Zachte, trage lichten",
-            Mood::Lively => "Duidelijke lichten op de maat",
-            Mood::Party => "Veel beweging en veel kleur",
+            Mood::Calm => t!("Zachte, trage lichten", "Soft, slow lights"),
+            Mood::Lively => t!("Duidelijke lichten op de maat", "Clear lights in time with the music"),
+            Mood::Party => t!("Veel beweging en veel kleur", "Lots of motion and lots of colour"),
         }
     }
 }

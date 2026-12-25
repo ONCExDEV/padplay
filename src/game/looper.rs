@@ -46,7 +46,7 @@ impl Quantize {
 
     pub fn name(self) -> &'static str {
         match self {
-            Quantize::Off => "Uit",
+            Quantize::Off => t!("Uit", "Off"),
             Quantize::Sixteenth => "1/16",
             Quantize::Eighth => "1/8",
             Quantize::Beat => "1/4",

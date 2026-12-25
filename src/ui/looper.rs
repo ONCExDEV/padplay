@@ -97,6 +97,8 @@ struct Tape {
     rate: u32,
 }
 
+/// Zo heet een nieuwe sessie tot hij een liedje heeft, in elke taal.
+const NEW: (&str, &str) = ("Nieuwe sessie", "New session");
 const TAPE_SECS: usize = 400;
 
 impl Tape {
@@ -378,7 +380,7 @@ impl App {
         self.looper_bank_tick();
         let mut errors = self.looper.renderer.as_mut().map(|r| r.poll()).unwrap_or_default();
         if let Some(e) = errors.pop() {
-            self.toast_bad(format!("Een stuk blijft stil: {e}"));
+            self.toast_bad(tf!("Een stuk blijft stil: {e}", "One piece stays silent: {e}"));
         }
         self.looper_input_tick();
         for e in self.looper.keys.as_ref().map(|k| k.poll()).unwrap_or_default() {
@@ -415,7 +417,8 @@ impl App {
 
     /// Nieuwe sessie; met een keyboard eraan is het derde spoor dat keyboard zelf.
     fn looper_fresh(&self) -> Session {
-        let mut s = Session::fresh("Nieuwe sessie");
+        let mut s = Session::fresh(t!(NEW.0, NEW.1));
+        s.lanes[1].name = t!("Bas", "Bass").into();
         if self.looper.keys.as_ref().is_some_and(|k| k.can_play()) {
             s.lanes[2].name = "Keyboard".into();
             s.lanes[2].sound = Sound::Keyboard;
@@ -447,7 +450,7 @@ impl App {
         } else if let Some(mut s) = mix::load(id) {
             s.name = name.to_string();
             if let Err(e) = mix::save(&s) {
-                self.toast_bad(format!("Naam bewaren mislukt: {e:#}"));
+                self.toast_bad(tf!("Naam bewaren mislukt: {e:#}", "Couldn't save the name: {e:#}"));
             }
         }
         self.looper_refresh();
@@ -494,7 +497,7 @@ impl App {
         s.session.modified = mix::now_secs();
         s.settled.modified = s.session.modified;
         if let Err(e) = mix::save(&s.session) {
-            self.toast_bad(format!("De sessie kan niet bewaard worden: {e:#}"));
+            self.toast_bad(tf!("De sessie kan niet bewaard worden: {e:#}", "The session can't be saved: {e:#}"));
             return;
         }
         self.cfg.last_session = Some(self.looper.session.id.clone());
@@ -570,19 +573,19 @@ impl App {
                     i
                 }
                 None if s.session.lanes.len() < mix::MAX_LANES => s.session.add_lane(name.clone(), sound),
-                None => return self.toast_info("Er kunnen niet meer sporen bij"),
+                None => return self.toast_info(t!("Er kunnen niet meer sporen bij", "No more tracks can be added")),
             },
         };
         s.lane = lane;
         s.page = Page::Notes;
-        self.toast_good(format!("'{name}' staat in de Looper. Je pads spelen het bord."));
+        self.toast_good(tf!("'{name}' staat in de Looper. Je pads spelen het bord.", "'{name}' is in the Looper. Your pads play the board."));
     }
 
     // ---------- geluid klaarzetten ----------
 
     fn looper_bank_tick(&mut self) {
         if let Some(rx) = &self.looper.bank_job
-            && let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into()))
+            && let Some(r) = super::answer(rx, || Err(t!("onverwacht gestopt", "stopped unexpectedly").into()))
         {
             self.looper.bank_job = None;
             match r {
@@ -593,7 +596,7 @@ impl App {
                 }
                 Err(e) => {
                     self.looper.bank_failed = true;
-                    self.toast_bad(format!("Instrumenten openen lukte niet: {e}"));
+                    self.toast_bad(tf!("Instrumenten openen lukte niet: {e}", "Couldn't open the instruments: {e}"));
                 }
             }
         }
@@ -742,7 +745,7 @@ impl App {
                     _ => s.line.cursor,
                 };
                 if end <= 0.0 && s.line_rec.is_none() {
-                    self.toast_info("De tijdlijn is nog leeg");
+                    self.toast_info(t!("De tijdlijn is nog leeg", "The timeline is still empty"));
                     return;
                 }
                 vec![Order::Start(from)]
@@ -871,7 +874,11 @@ impl App {
             let place = (s.session.length() / BAR).ceil() * BAR;
             let n = s.live.log_stop(&mut s.session, now.unwrap_or(0.0), place);
             if n > 0 {
-                self.toast_good(if place > 0.0 { "Je opname staat achteraan op de tijdlijn" } else { "Je opname staat op de tijdlijn" });
+                self.toast_good(if place > 0.0 {
+                    t!("Je opname staat achteraan op de tijdlijn", "Your recording is at the end of the timeline")
+                } else {
+                    t!("Je opname staat op de tijdlijn", "Your recording is on the timeline")
+                });
             }
         } else {
             s.live.log_start(&s.session, now.unwrap_or(0.0));
@@ -887,7 +894,7 @@ impl App {
             return self.looper_stop();
         }
         if self.looper.session.lanes.get(self.looper.lane).is_none_or(|l| l.sound == Sound::Input) {
-            self.toast_info("Kies eerst een spoor met een instrument");
+            self.toast_info(t!("Kies eerst een spoor met een instrument", "Choose a track with an instrument first"));
             return;
         }
         let from = self.looper_now().unwrap_or(self.looper.line.cursor);
@@ -1166,7 +1173,7 @@ impl App {
             }
             Err(e) => {
                 self.looper.input_failed = true;
-                self.toast_bad(format!("Opnemen lukt niet: {e:#}"));
+                self.toast_bad(tf!("Opnemen lukt niet: {e:#}", "Couldn't record: {e:#}"));
             }
         }
     }
@@ -1240,7 +1247,7 @@ impl App {
         let buf = SongBuffer::new(data);
         self.deck.sources.put(&source, rate, buf.clone());
         let audio = AudioClip { source, tempo: Tempo::Fixed { bpm: s.session.bpm, anchor: 0.0 }, cut: Some((0.0, beats)) };
-        let clip = Clip::new(format!("Opname {}", slot + 1), 0.0, beats, Content::Audio(audio));
+        let clip = Clip::new(tf!("Opname {}", "Recording {}", slot + 1), 0.0, beats, Content::Audio(audio));
         if done {
             std::thread::spawn(move || {
                 let _ = std::fs::create_dir_all(mix::takes_dir());
@@ -1315,7 +1322,7 @@ impl App {
                 }
                 s.session.bpm = (bpm * 1000.0).round() / 1000.0;
             }
-            if s.session.name == "Nieuwe sessie" {
+            if [NEW.0, NEW.1].contains(&s.session.name.as_str()) {
                 s.session.name = f.title.clone();
             }
         }
@@ -1328,8 +1335,8 @@ impl App {
         for (k, parts) in sets.iter().enumerate() {
             let what = match parts.len() {
                 0 | 4 => String::new(),
-                3 if !parts.contains(&Part::Vocals) => " · zonder zang".into(),
-                3 if !parts.contains(&Part::Drums) => " · zonder drums".into(),
+                3 if !parts.contains(&Part::Vocals) => t!(" · zonder zang", " · no vocals").into(),
+                3 if !parts.contains(&Part::Drums) => t!(" · zonder drums", " · no drums").into(),
                 _ => format!(" · {}", parts.iter().map(|p| p.name().to_lowercase()).collect::<Vec<_>>().join(" + ")),
             };
             let name = format!("{}{what}", f.title);
@@ -1344,7 +1351,7 @@ impl App {
                 None => s.session.lanes.iter().position(|l| l.clips.is_empty() && l.slots.iter().all(Option::is_none)).unwrap_or(s.session.lanes.len()),
             };
             while s.session.lanes.len() <= lane && s.session.lanes.len() < mix::MAX_LANES {
-                s.session.add_lane("Geluid", Sound::Synth(instruments::Synth::Piano));
+                s.session.add_lane(t!("Geluid", "Sound"), Sound::Synth(instruments::Synth::Piano));
             }
             let lane = lane.min(s.session.lanes.len() - 1);
             if s.session.lanes[lane].empty() {
@@ -1366,17 +1373,23 @@ impl App {
             return;
         }
         if self.looper.session.length() <= 0.0 {
-            self.toast_info("De tijdlijn is nog leeg. Neem je loops op met de rode knop, of sleep er een liedje op.");
+            self.toast_info(t!(
+                "De tijdlijn is nog leeg. Neem je loops op met de rode knop, of sleep er een liedje op.",
+                "The timeline is still empty. Record your loops with the red button, or drag a song onto it."
+            ));
             return;
         }
         let name = format!("{}.wav", super::safe_file_name(&self.looper.session.name));
-        let Some(path) = super::dialog::save("Bewaren als geluid", &name, &[("WAV", "wav"), ("FLAC", "flac")]) else { return };
+        let Some(path) = super::dialog::save(t!("Bewaren als geluid", "Save as audio"), &name, &[("WAV", "wav"), ("FLAC", "flac")]) else { return };
         self.looper_export_to(path);
     }
 
     pub(super) fn looper_export_to(&mut self, path: PathBuf) {
         if self.looper.session.lanes.iter().any(|l| l.sound == Sound::Keyboard && !l.clips.is_empty()) {
-            self.toast_info("Wat je keyboard zelf speelt, staat niet in het bestand. Kies voor dat spoor een klank van PadPlay, of neem het op via line-in.");
+            self.toast_info(t!(
+                "Wat je keyboard zelf speelt, staat niet in het bestand. Kies voor dat spoor een klank van PadPlay, of neem het op via line-in.",
+                "What your keyboard plays itself isn't in the file. Choose a PadPlay sound for that track, or record it through line-in."
+            ));
         }
         self.looper.export = Some(Export { path, rx: None, progress: Arc::default() });
     }
@@ -1386,11 +1399,11 @@ impl App {
         let s = &mut self.looper;
         let Some(e) = &mut s.export else { return };
         if let Some(rx) = &e.rx {
-            if let Some(r) = super::answer(rx, || Err("onverwacht gestopt".into())) {
+            if let Some(r) = super::answer(rx, || Err(t!("onverwacht gestopt", "stopped unexpectedly").into())) {
                 s.export = None;
                 match r {
-                    Ok(p) => self.toast_good(format!("Bewaard: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())),
-                    Err(e) => self.toast_bad(format!("Bewaren mislukt: {e}")),
+                    Ok(p) => self.toast_good(tf!("Bewaard: {}", "Saved: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())),
+                    Err(e) => self.toast_bad(tf!("Bewaren mislukt: {e}", "Couldn't save: {e}")),
                 }
             }
             return;

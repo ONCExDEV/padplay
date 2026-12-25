@@ -101,23 +101,23 @@ impl Extra {
 
     pub fn name(self) -> &'static str {
         match self {
-            Extra::Split => "AI om liedjes te splitsen",
-            Extra::Instruments => "Instrumenten en drumstellen",
+            Extra::Split => t!("AI om liedjes te splitsen", "AI that splits songs"),
+            Extra::Instruments => t!("Instrumenten en drumstellen", "Instruments and drum kits"),
         }
     }
 
     pub fn what(self) -> &'static str {
         match self {
-            Extra::Split => "Haalt een liedje uit elkaar in kick, snare, hi-hat, toms, bas, zang en de rest. Werkt daarna zonder internet, op je eigen computer.",
-            Extra::Instruments => "Piano, strijkers, gitaar, blazers en echte drumstellen voor de Looper.",
+            Extra::Split => t!("Haalt een liedje uit elkaar in kick, snare, hi-hat, toms, bas, zang en de rest.", "Takes a song apart into kick, snare, hi-hat, toms, bass, vocals and the rest."),
+            Extra::Instruments => t!("Piano, strijkers, gitaar, blazers en echte drumstellen voor de Looper.", "Piano, strings, guitar, brass and real drum kits for the Looper."),
         }
     }
 
     /// Waar het vandaan komt en onder welke licentie.
     pub fn origin(self) -> &'static str {
         match self {
-            Extra::Split => "SCNet en DrumSep (MIT) met ONNX Runtime (MIT) en DirectML (Microsoft)",
-            Extra::Instruments => "GeneralUser GS (vrij te gebruiken)",
+            Extra::Split => t!("SCNet en DrumSep (MIT) met ONNX Runtime (MIT) en DirectML (Microsoft)", "SCNet and DrumSep (MIT) with ONNX Runtime (MIT) and DirectML (Microsoft)"),
+            Extra::Instruments => t!("GeneralUser GS (vrij te gebruiken)", "GeneralUser GS (free to use)"),
         }
     }
 
@@ -189,7 +189,7 @@ impl Job {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(crossbeam_channel::TryRecvError::Empty) => None,
-            Err(_) => Some(Err(anyhow::anyhow!("het downloaden stopte onverwacht"))),
+            Err(_) => Some(Err(anyhow::anyhow!(t!("het downloaden stopte onverwacht", "the download stopped unexpectedly")))),
         }
     }
 }
@@ -226,7 +226,7 @@ fn fetch_part(p: &Part, part: &Path, before: u64, done: &AtomicU64, cancel: &Ato
                 if let Some(mut s) = child.stderr.take() {
                     let _ = s.read_to_string(&mut err);
                 }
-                bail!("downloaden lukte niet ({})", err.trim().lines().last().unwrap_or("geen verbinding"));
+                bail!("{} ({})", t!("downloaden lukte niet", "the download failed"), err.trim().lines().last().unwrap_or(t!("geen verbinding", "no connection")));
             }
             break;
         }
@@ -236,7 +236,7 @@ fn fetch_part(p: &Part, part: &Path, before: u64, done: &AtomicU64, cancel: &Ato
         std::thread::sleep(Duration::from_millis(120));
     }
     if sha256_file(part)? != p.sha256 {
-        bail!("het bestand klopt niet met het controlegetal en is weggegooid");
+        bail!(t!("het bestand klopt niet met het controlegetal en is weggegooid", "the file does not match its checksum and was thrown away"));
     }
     for (dest, (_, inside)) in p.paths().zip(p.files) {
         let Some(name) = inside else {
@@ -245,8 +245,8 @@ fn fetch_part(p: &Part, part: &Path, before: u64, done: &AtomicU64, cancel: &Ato
         };
         // Eerst helemaal uitpakken, dan pas op zijn plek: nooit een half bestand.
         let tmp = dest.with_extension("new");
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(part)?).context("onleesbaar archief")?;
-        let mut from = zip.by_name(name).context("archief mist een onderdeel")?;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(part)?).context(t!("onleesbaar archief", "unreadable archive"))?;
+        let mut from = zip.by_name(name).context(t!("archief mist een onderdeel", "the archive is incomplete"))?;
         let mut to = std::fs::File::create(&tmp)?;
         std::io::copy(&mut from, &mut to)?;
         drop(to);
@@ -256,7 +256,7 @@ fn fetch_part(p: &Part, part: &Path, before: u64, done: &AtomicU64, cancel: &Ato
 }
 
 fn sha256_file(path: &Path) -> anyhow::Result<String> {
-    let mut f = std::fs::File::open(path).context("download niet gevonden")?;
+    let mut f = std::fs::File::open(path).context(t!("download niet gevonden", "download not found"))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -271,7 +271,11 @@ fn sha256_file(path: &Path) -> anyhow::Result<String> {
 
 /// Grootte voor op het scherm: "183 MB".
 pub fn fmt_size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9).replace('.', ",") } else { format!("{} MB", (bytes as f64 / 1e6).round().max(1.0)) }
+    if bytes < 1_000_000_000 {
+        return format!("{} MB", (bytes as f64 / 1e6).round().max(1.0));
+    }
+    let gb = format!("{:.1} GB", bytes as f64 / 1e9);
+    if crate::i18n::english() { gb } else { gb.replace('.', ",") }
 }
 
 #[cfg(test)]

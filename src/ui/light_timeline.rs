@@ -8,9 +8,9 @@ use crate::lights::LayerOrder;
 use crate::lights::fx::{LightFx, MAX_LENGTH, MAX_TIMING};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
-/// Totale hoogte van de tijdlijn (kop, liniaal en lagen).
-pub const HEIGHT: f32 = 156.0;
-const HEAD_H: f32 = 26.0;
+/// Hoogste balk van één laag.
+const LANE_H: f32 = 28.0;
+const HEAD_H: f32 = 32.0;
 /// Hoogte als de tijdlijn weggeduwd is: alleen de kop met het pijltje.
 const COLLAPSED_H: f32 = HEAD_H;
 const RULER_H: f32 = 18.0;
@@ -44,15 +44,15 @@ fn snap(v: f32, free: bool) -> f32 {
 }
 
 impl App {
-    /// Hoogte die de tijdlijn nu inneemt (vloeiend tussen ingeklapt en open).
-    pub(super) fn timeline_height(&self, ctx: &egui::Context) -> f32 {
+    /// Hoogte die de tijdlijn nu inneemt (vloeiend tussen ingeklapt en `open`).
+    pub(super) fn timeline_height(&self, ctx: &egui::Context, open: f32) -> f32 {
         let t = ctx.animate_bool_with_time(egui::Id::unique("light_tl_open"), !self.cfg.timeline_hidden, 0.18);
-        COLLAPSED_H + (HEIGHT - COLLAPSED_H) * t
+        COLLAPSED_H + (open - COLLAPSED_H) * t
     }
 
     pub(super) fn light_timeline(&mut self, ui: &mut egui::Ui, now: f64) {
         let w = ui.available_width();
-        let h = self.timeline_height(ui.ctx());
+        let h = ui.available_height();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::PANEL());
@@ -68,33 +68,29 @@ impl App {
         p.text(fold_r.center(), Align2::CENTER_CENTER, if hidden { icon::UP } else { icon::DOWN }, FontId::proportional(11.0), theme::TEXT());
         // De hele kop is klikbaar als hij ingeklapt is.
         let head_click = hidden && ui.interact(head, egui::Id::unique("light_tl_head"), Sense::click()).clicked();
-        if fold.on_hover_text(if hidden { "Tijdlijn tonen" } else { "Tijdlijn wegduwen" }).clicked() || head_click {
+        if fold.on_hover_text(if hidden { t!("Tijdlijn tonen", "Show timeline") } else { t!("Tijdlijn wegduwen", "Hide timeline") }).clicked() || head_click {
             self.cfg.timeline_hidden = !hidden;
         }
         let groups = self.selected_groups();
         let title = if groups.len() > 1 {
-            format!("Tijdlijn · {} pads (de eerste wordt getoond)", groups.len())
+            tf!("Tijdlijn · {} pads (de eerste wordt getoond)", "Timeline · {} pads (showing the first)", groups.len())
         } else if let Some(k) = self.press_number() {
-            format!("Tijdlijn · alleen druk {k}")
+            tf!("Tijdlijn · alleen druk {k}", "Timeline · press {k} only")
         } else {
-            "Tijdlijn".to_string()
+            t!("Tijdlijn", "Timeline").to_string()
         };
         p.text(head.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::new(12.0, theme::semibold()), theme::TEXT());
         // Ingeklapt (of bijna): alleen de kop.
         if h < HEAD_H + RULER_H + 24.0 {
             return;
         }
-        let Some(g) = groups.first().copied() else {
-            p.text(rect.center(), Align2::CENTER_CENTER, "De lichten van de gekozen pad verschijnen hier", FontId::proportional(12.5), theme::FAINT());
-            return;
-        };
+        let Some(g) = groups.first().copied() else { return };
         let Some(song) = &self.game.song else { return };
         let grp = &song.map.groups[g];
         let layers = grp.lights.clone();
         let order = grp.light_order;
         let pad = grp.pad;
         if layers.is_empty() {
-            p.text(rect.center() + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Nog geen licht op deze pad", FontId::proportional(12.5), theme::FAINT());
             return;
         }
         let spans = layer_spans(&layers, order);
@@ -103,7 +99,10 @@ impl App {
         let end = spans.iter().zip(&natural).map(|((s, d, latched), nat)| if *latched { s + 0.5 } else { s + d.max(*nat) }).fold(0.0f64, f64::max);
         // Zichtbare duur: alles past, met wat ruimte om te verlengen.
         let total = ui.ctx().animate_value_with_time(egui::Id::unique("light_tl_total"), ((end * 1.25).max(1.0)) as f32, 0.25) as f64;
-        let hint = "Slepen = verschuiven\nAan de rand slepen = inkorten\nBolletje slepen = faden\nShift = vrij, zonder vastklikken\nRechtsklik = meer";
+        let hint = t!(
+            "Slepen = verschuiven\nAan de rand slepen = inkorten\nBolletje slepen = faden\nShift = vrij, zonder vastklikken\nRechtsklik = meer",
+            "Drag = move\nDrag an edge = shorten\nDrag a dot = fade\nShift = free, without snapping\nRight-click = more"
+        );
         let hint_r = Rect::from_center_size(Pos2::new(head.right() - 74.0, head.center().y), Vec2::splat(22.0));
         p.text(hint_r.center(), Align2::CENTER_CENTER, icon::INFO, FontId::proportional(12.0), theme::FAINT());
         ui.interact(hint_r, egui::Id::unique("light_tl_hint"), Sense::hover()).on_hover_text(hint);
@@ -114,7 +113,7 @@ impl App {
             p.rect_filled(play_r, CornerRadius::same(4), theme::HOVER());
         }
         p.text(play_r.center(), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(11.0), theme::TEXT());
-        if play.on_hover_text("Voorbeeld afspelen").clicked() {
+        if play.on_hover_text(t!("Voorbeeld afspelen", "Play preview")).clicked() {
             self.studio_press_preview(pad, now);
         }
         // Liniaal.
@@ -135,7 +134,7 @@ impl App {
         // Lagen.
         let lanes = Rect::from_min_max(Pos2::new(rect.left(), ruler.bottom() + 4.0), Pos2::new(rect.right(), rect.bottom() - 6.0));
         let n = layers.len();
-        let lane_h = (lanes.height() / n as f32).clamp(8.0, 26.0);
+        let lane_h = (lanes.height() / n as f32).clamp(8.0, LANE_H);
         let free = ui.input(|i| i.modifiers.shift);
         let drag_id = egui::Id::unique("light_tl_drag");
         let mut changed: Option<(usize, LightFx)> = None;
@@ -145,7 +144,7 @@ impl App {
             let y = lanes.top() + i as f32 * lane_h;
             if y + lane_h > lanes.bottom() + 0.5 {
                 let more = n - i;
-                p.text(Pos2::new(lanes.right() - 10.0, lanes.bottom() - 4.0), Align2::RIGHT_BOTTOM, format!("+{more} lagen"), FontId::proportional(10.5), theme::MUTED());
+                p.text(Pos2::new(lanes.right() - 10.0, lanes.bottom() - 4.0), Align2::RIGHT_BOTTOM, tf!("+{more} lagen", "+{more} layers"), FontId::proportional(10.5), theme::MUTED());
                 break;
             }
             let (start, dur, latched) = spans[i];
@@ -174,11 +173,11 @@ impl App {
             if lane_h >= 16.0 {
                 let name = format!(
                     "{}{}",
-                    fx.shape_name(),
+                    crate::lights::names::shape(fx),
                     if fx.held {
-                        " · zolang je vasthoudt"
+                        t!(" · zolang je vasthoudt", " · while you hold")
                     } else if latched {
-                        " · blijft tot de volgende druk"
+                        t!(" · blijft tot de volgende druk", " · stays until the next press")
                     } else {
                         ""
                     }
@@ -286,11 +285,11 @@ impl App {
                 }
                 // Waarde tijdens het slepen.
                 let tip = match grip {
-                    g if g == Grip::Move as u8 || g == Grip::Start as u8 => format!("begint na {:.2} s", nfx.delay),
-                    g if g == Grip::End as u8 => format!("duurt {:.2} s", nfx.length),
-                    g if g == Grip::FadeIn as u8 => format!("opkomen {:.2} s", nfx.fade_in),
-                    g if g == Grip::Freeze as u8 => format!("staat stil op {:.0} % ({:.2} s)", nfx.freeze * 100.0, f64::from(nfx.freeze) * nfx.cycle()),
-                    _ => format!("uitdoven {:.2} s", nfx.fade_out),
+                    g if g == Grip::Move as u8 || g == Grip::Start as u8 => tf!("begint na {:.2} s", "starts after {:.2} s", nfx.delay),
+                    g if g == Grip::End as u8 => tf!("duurt {:.2} s", "lasts {:.2} s", nfx.length),
+                    g if g == Grip::FadeIn as u8 => tf!("opkomen {:.2} s", "fades in {:.2} s", nfx.fade_in),
+                    g if g == Grip::Freeze as u8 => tf!("staat stil op {:.0} % ({:.2} s)", "freezes at {:.0} % ({:.2} s)", nfx.freeze * 100.0, f64::from(nfx.freeze) * nfx.cycle()),
+                    _ => tf!("uitdoven {:.2} s", "fades out {:.2} s", nfx.fade_out),
                 };
                 if let Some(pp) = resp.interact_pointer_pos() {
                     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("light_tl_tip")));
@@ -309,14 +308,15 @@ impl App {
                 select = Some(i);
             }
             let mut menu_fx: Option<LightFx> = None;
-            resp.on_hover_text(format!(
+            resp.on_hover_text(tf!(
                 "{}\nbegint na {:.2} s · duurt {} · opkomen {:.2} s · uitdoven {:.2} s",
-                fx.shape_name(),
+                "{}\nstarts after {:.2} s · lasts {} · fades in {:.2} s · fades out {:.2} s",
+                crate::lights::names::shape(fx),
                 start,
                 if fx.held {
-                    "zolang ingedrukt".to_string()
+                    t!("zolang ingedrukt", "while held").to_string()
                 } else if latched {
-                    "tot de volgende druk".to_string()
+                    t!("tot de volgende druk", "until the next press").to_string()
                 } else {
                     format!("{dur:.2} s")
                 },
@@ -326,7 +326,11 @@ impl App {
             .context_menu(|ui| {
                 let mut f = *fx;
                 let mut latch = f.latched();
-                if ui.checkbox(&mut latch, "Blijft tot de volgende druk").on_hover_text("Het licht blijft branden tot je een andere pad indrukt, en dooft dan uit").changed() {
+                if ui
+                    .checkbox(&mut latch, t!("Blijft tot de volgende druk", "Stays until the next press"))
+                    .on_hover_text(t!("Het licht blijft branden tot je een andere pad indrukt, en dooft dan uit", "The light stays on until you press another pad, then fades out"))
+                    .changed()
+                {
                     f.latch = if latch { 1 } else { 0 };
                     if latch {
                         f.held = false;
@@ -334,7 +338,11 @@ impl App {
                     menu_fx = Some(f);
                 }
                 let mut held = f.held;
-                if ui.checkbox(&mut held, "Blijft zolang je vasthoudt").on_hover_text("Het licht blijft zolang je de pad ingedrukt houdt, en dooft uit als je loslaat").changed() {
+                if ui
+                    .checkbox(&mut held, t!("Blijft zolang je vasthoudt", "Stays while you hold"))
+                    .on_hover_text(t!("Het licht blijft zolang je de pad ingedrukt houdt, en dooft uit als je loslaat", "The light stays on while you hold the pad, and fades out when you let go"))
+                    .changed()
+                {
                     f.held = held;
                     if held {
                         f.latch = 0;
@@ -347,25 +355,31 @@ impl App {
                 }
                 let mut freeze = f.freeze > 0.0;
                 if ui
-                    .add_enabled(f.latched() || f.held || f.length > 0.0, egui::Checkbox::new(&mut freeze, "Stilstaan op het volle beeld"))
-                    .on_hover_text("De animatie loopt tot het ruitje en blijft daar op volle kleur staan tot het licht uitdooft")
-                    .on_disabled_hover_text("Alleen bij een licht dat blijft (tot de volgende druk, zolang je vasthoudt of een aantal seconden)")
+                    .add_enabled(f.latched() || f.held || f.length > 0.0, egui::Checkbox::new(&mut freeze, t!("Stilstaan op het volle beeld", "Freeze on the full picture")))
+                    .on_hover_text(t!(
+                        "De animatie loopt tot het ruitje en blijft daar op volle kleur staan tot het licht uitdooft",
+                        "The animation runs up to the diamond and stays there in full colour until the light fades out"
+                    ))
+                    .on_disabled_hover_text(t!(
+                        "Alleen bij een licht dat blijft (tot de volgende druk, zolang je vasthoudt of een aantal seconden)",
+                        "Only for lights that stay on (until the next press, while you hold or for a number of seconds)"
+                    ))
                     .changed()
                 {
                     f.freeze = if freeze { f.fullest_point(crate::lights::pos(pad)) } else { 0.0 };
                     menu_fx = Some(f);
                 }
-                if ui.button("Lengte automatisch (één keer de animatie)").clicked() {
+                if ui.button(t!("Lengte automatisch (één keer de animatie)", "Automatic length (one run of the animation)")).clicked() {
                     f.length = 0.0;
                     menu_fx = Some(f);
                     ui.close();
                 }
-                if ui.button("Direct beginnen").clicked() {
+                if ui.button(t!("Direct beginnen", "Start right away")).clicked() {
                     f.delay = 0.0;
                     menu_fx = Some(f);
                     ui.close();
                 }
-                if ui.button("Geen in- en uitfaden").clicked() {
+                if ui.button(t!("Geen in- en uitfaden", "No fade in or out")).clicked() {
                     f.fade_in = 0.0;
                     f.fade_out = 0.0;
                     menu_fx = Some(f);

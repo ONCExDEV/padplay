@@ -43,9 +43,9 @@ pub enum Mode {
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Play => "Lege Launchpad",
-            Mode::Learn => "Leren",
-            Mode::Autoplay => "Automatisch",
+            Mode::Play => t!("Jij speelt", "You play"),
+            Mode::Learn => t!("Leren", "Learn"),
+            Mode::Autoplay => t!("Speelt vanzelf", "Playing by itself"),
         }
     }
 }
@@ -283,7 +283,7 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
             (s.file.clone(), s.pan.to_bits(), render_rate, trim, if eq.is_empty() && !tail && s.render.is_none() { String::new() } else { format!("{eq:?}{:?}{:?}{:?}", s.reverb, s.fx, s.render) });
         if !files.contains_key(&key) {
             let decode = || {
-                let path = super::archive::resolve_inside(dir, &s.file).ok_or_else(|| anyhow::anyhow!("ongeldig pad"))?;
+                let path = super::archive::resolve_inside(dir, &s.file).ok_or_else(|| anyhow::anyhow!(t!("ongeldig pad", "invalid path")))?;
                 crate::audio::decode_file(&path)
             };
             let uncached;
@@ -307,13 +307,13 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                         Some(_) if s.render.is_some() => {
                             let clip = s.render.as_ref().expect("gecontroleerd");
                             if clip.length > limits.max_sample_seconds {
-                                failed.push(format!("{} (te lang of geheugenlimiet bereikt)", s.file));
+                                failed.push(tf!("{} (te lang of geheugenlimiet bereikt)", "{} (too long or memory limit reached)", s.file));
                                 return None;
                             }
                             let scale = 2f64.powf(f64::from(s.transpose.clamp(-49.0, 49.0)) / 12.0);
                             rendered = crate::audio::warp::render(&a.samples, a.sample_rate, clip, scale);
                             if rendered.is_empty() {
-                                failed.push(format!("{} (ongeldig fragment)", s.file));
+                                failed.push(tf!("{} (ongeldig fragment)", "{} (invalid section)", s.file));
                                 return None;
                             }
                             &rendered[..]
@@ -323,7 +323,7 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                             let start = (start as f64 * scale) as usize;
                             let end = ((end as f64 * scale).ceil() as usize).min(a.frames());
                             if start >= end {
-                                failed.push(format!("{} (ongeldig fragment)", s.file));
+                                failed.push(tf!("{} (ongeldig fragment)", "{} (invalid section)", s.file));
                                 return None;
                             }
                             &a.samples[start * 2..end * 2]
@@ -332,7 +332,7 @@ pub(super) fn load_sounds(p: &Project, dir: &std::path::Path, rate: u32, view: &
                     };
                     let duration = (input.len() / 2) as f64 / f64::from(a.sample_rate);
                     if duration > limits.max_sample_seconds || bytes.saturating_add((duration * f64::from(render_rate)).ceil() as u64 * 8) > limits.max_sample_memory {
-                        failed.push(format!("{} (te lang of geheugenlimiet bereikt)", s.file));
+                        failed.push(tf!("{} (te lang of geheugenlimiet bereikt)", "{} (too long or memory limit reached)", s.file));
                         return None;
                     }
                     let mut data = crate::audio::resample::resample_stereo(input, a.sample_rate, render_rate);

@@ -31,6 +31,7 @@ mod notefx;
 pub mod replay;
 pub mod resonator;
 pub mod runtime;
+pub mod shown;
 pub mod store;
 pub mod tempo;
 pub mod unipack;

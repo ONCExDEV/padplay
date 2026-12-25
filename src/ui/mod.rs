@@ -6,6 +6,7 @@ mod autoshow;
 mod backup;
 mod beat_maker;
 mod blend;
+mod clip_edit;
 mod covers;
 mod deck;
 mod designer;
@@ -16,6 +17,7 @@ mod edge_panel;
 mod editor;
 mod extras;
 mod fx_search;
+mod home;
 mod library;
 mod light_timeline;
 mod looper;
@@ -63,6 +65,8 @@ use theme::icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
+    /// Startscherm: verder waar je was.
+    Home,
     Library,
     Profiles,
     Play,
@@ -194,6 +198,7 @@ pub struct App {
     profile_pick: Option<String>,
     /// Stand van het scherm Covers.
     cover_ui: profiles::CoverScreen,
+    home: home::HomeState,
     /// Wat er moet gebeuren zodra het liedje geladen is.
     pending_profile: Option<(PathBuf, profiles::ProfileAction)>,
     /// Licht-ontwerper: eigen presets maken (venster boven de Studio).
@@ -229,9 +234,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
+        crate::i18n::set(cfg.language);
         crate::lights::drawing::register_all(&cfg.drawings);
         theme::load_folds(&cfg.folds);
-        theme::apply(&cc.egui_ctx, theme::wants_dark(cfg.theme, &cc.egui_ctx));
+        theme::apply(&cc.egui_ctx, theme::resolve(cfg.theme, &cc.egui_ctx));
         let ctx = cc.egui_ctx.clone();
         let waker_ctx = ctx.clone();
         let device = DeviceManager::start(Arc::new(move || waker_ctx.request_repaint()), cfg.manual_ports.clone(), cfg.preferred_model);
@@ -240,7 +246,7 @@ impl App {
                 a.set_volume(cfg.loudness());
                 (Some(a), None)
             }
-            Err(e) => (None, Some(format!("Geen geluid: {e}"))),
+            Err(e) => (None, Some(tf!("Geen geluid: {e}", "No sound: {e}"))),
         };
         let mut game = Game::new(audio);
         game.mode = cfg.mode;
@@ -265,7 +271,7 @@ impl App {
             game,
             device,
             clock: Instant::now(),
-            tab: Tab::Library,
+            tab: Tab::Home,
             search: String::new(),
             filtered: Vec::new(),
             filter_dirty: true,
@@ -297,7 +303,7 @@ impl App {
             studio_frame: None,
             studio_events: Vec::new(),
             timing: Default::default(),
-            prev_tab: Tab::Library,
+            prev_tab: Tab::Home,
             versions: Versions::default(),
             versions_dirty: false,
             version_sync_time: 0.0,
@@ -315,6 +321,7 @@ impl App {
             profiles: None,
             profile_pick: None,
             cover_ui: Default::default(),
+            home: Default::default(),
             pending_profile: None,
             projects: projects::ProjectsState::default(),
             stage: Default::default(),
@@ -448,7 +455,7 @@ impl App {
         }
         let todo: Vec<Track> = self.library.tracks.iter().filter(|t| t.bpm.is_none()).cloned().collect();
         if todo.is_empty() {
-            self.toast_good("Alle liedjes zijn al geanalyseerd");
+            self.toast_good(t!("Alle liedjes zijn al geanalyseerd", "All songs are already analysed"));
             return;
         }
         let total = todo.len();
@@ -546,7 +553,11 @@ impl App {
         if self.editor.drums.peek {
             return;
         }
-        self.toast_info(format!("Drums worden uit het liedje gehaald… ({})", if ai { "ongeveer een minuut" } else { "een paar seconden" }));
+        self.toast_info(tf!(
+            "Drums worden uit het liedje gehaald… ({})",
+            "Taking the drums out of the song… ({})",
+            if ai { t!("ongeveer een minuut", "about a minute") } else { t!("een paar seconden", "a few seconds") }
+        ));
     }
 
     /// Nieuwe kit in `zone` zetten. Een eigen indeling blijft staan (pads in de zone verhuizen);
@@ -570,11 +581,11 @@ impl App {
         self.game.reset();
         self.editor.kit_sel = None;
         if melody_only && n == 0 {
-            self.toast_info("Drumkit klaar · geen duidelijke drumklappen gevonden in dit liedje");
+            self.toast_info(t!("Drumkit klaar · geen duidelijke drumklappen gevonden in dit liedje", "Drum kit ready · no clear drum hits found in this song"));
         } else if melody_only {
-            self.toast_good(format!("Drumkit klaar · melodie zonder drums · {n} klappen aangewezen"));
+            self.toast_good(tf!("Drumkit klaar · melodie zonder drums · {n} klappen aangewezen", "Drum kit ready · melody without drums · {n} hits marked"));
         } else {
-            self.toast_good("Drumkit klaar · druk op een pad om te spelen");
+            self.toast_good(t!("Drumkit klaar · druk op een pad om te spelen", "Drum kit ready · press a pad to play"));
         }
     }
 
@@ -594,21 +605,21 @@ impl App {
         self.game.refresh_buffers();
         self.game.reset();
         self.editor.kit_sel = None;
-        self.toast_good("Drumkit verwijderd");
+        self.toast_good(t!("Drumkit verwijderd", "Drum kit deleted"));
     }
 
     /// Sessie stoppen en als WAV bewaren (mengen gebeurt op de achtergrond).
     fn finish_session(&mut self, now: f64) {
         let events = self.game.stop_session(now);
         if events.is_empty() {
-            self.toast_info("Sessie gestopt: er is niets gespeeld");
+            self.toast_info(t!("Sessie gestopt: er is niets gespeeld", "Session stopped: nothing was played"));
             return;
         }
         let buffers = self.game.session_buffers();
         let rate = self.game.audio_rate();
         let name = self.game.song.as_ref().map(|s| format!("{} - PadPlay.wav", safe_file_name(&s.track.display()))).unwrap_or_else(|| "PadPlay.wav".into());
-        let Some(path) = dialog::save("Sessie bewaren als WAV", &name, &[("WAV", "wav")]) else {
-            self.toast_info("Sessie niet bewaard");
+        let Some(path) = dialog::save(t!("Sessie bewaren als WAV", "Save session as WAV"), &name, &[("WAV", "wav")]) else {
+            self.toast_info(t!("Sessie niet bewaard", "Session not saved"));
             return;
         };
         let (tx, rx) = bounded(1);
@@ -620,7 +631,7 @@ impl App {
             ctx.request_repaint();
         });
         self.wav_job = Some(rx);
-        self.toast_info("Sessie wordt gemengd…");
+        self.toast_info(t!("Sessie wordt gemengd…", "Mixing the session…"));
     }
 
     fn poll_jobs(&mut self) {
@@ -631,16 +642,16 @@ impl App {
             self.toast_bad(p);
         }
         if let Some(rx) = &self.wav_job
-            && let Some(r) = answer(rx, || Err("onverwacht gestopt".into()))
+            && let Some(r) = answer(rx, || Err(t!("onverwacht gestopt", "stopped unexpectedly").into()))
         {
             self.wav_job = None;
             match r {
-                Ok(p) => self.toast_good(format!("Bewaard: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())),
-                Err(e) => self.toast_bad(format!("WAV bewaren mislukt: {e}")),
+                Ok(p) => self.toast_good(tf!("Bewaard: {}", "Saved: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())),
+                Err(e) => self.toast_bad(tf!("WAV bewaren mislukt: {e}", "Could not save the WAV: {e}")),
             }
         }
         if let Some(job) = &self.load_job
-            && let Some(res) = answer(&job.rx, || Err("het bestand kon niet verwerkt worden".into()))
+            && let Some(res) = answer(&job.rx, || Err(t!("het bestand kon niet verwerkt worden", "the file could not be processed").into()))
         {
             let job = self.load_job.take().unwrap();
             match res {
@@ -703,14 +714,14 @@ impl App {
                 Err(e) => {
                     self.pending_profile = None;
                     self.pending_cover = None;
-                    self.toast_bad(format!("Kan liedje niet laden: {e}"));
+                    self.toast_bad(tf!("Kan liedje niet laden: {e}", "Cannot load the song: {e}"));
                 }
             }
         }
         let kit = self.kit_job.as_ref().map(|j| j.rx.try_recv());
         if let Some(Err(crossbeam_channel::TryRecvError::Disconnected)) = kit {
             self.kit_job = None;
-            self.toast_bad("De drums van dit liedje konden niet klaargezet worden");
+            self.toast_bad(t!("De drums van dit liedje konden niet klaargezet worden", "Could not prepare the drums of this song"));
         }
         if let Some(Ok(stems)) = kit {
             let job = self.kit_job.take().unwrap();
@@ -742,8 +753,8 @@ impl App {
                         self.save_map();
                         self.game.refresh_buffers();
                         self.game.reset();
-                        let m = if melody { " · melodie zonder drums" } else { "" };
-                        self.toast_good(format!("Drums uit het liedje gehaald{m} · {n} klappen aangewezen"));
+                        let m = if melody { t!(" · melodie zonder drums", " · melody without drums") } else { "" };
+                        self.toast_good(tf!("Drums uit het liedje gehaald{m} · {n} klappen aangewezen", "Drums taken out of the song{m} · {n} hits marked"));
                         if std::mem::take(&mut self.editor.kit_from_song) {
                             self.kit_sounds(true);
                         }
@@ -780,10 +791,10 @@ impl App {
             let n = self.library.tracks.len();
             match (added, removed) {
                 (0, 0) => {}
-                _ if old_paths.is_empty() => self.toast_info(format!("{n} liedjes in je bibliotheek")),
-                (a, 0) => self.toast_good(format!("{a} {} erbij · {n} in totaal", if a == 1 { "liedje" } else { "liedjes" })),
-                (0, r) => self.toast_info(format!("{r} {} weg · {n} in totaal", if r == 1 { "liedje" } else { "liedjes" })),
-                (a, r) => self.toast_info(format!("{a} erbij, {r} weg · {n} in totaal")),
+                _ if old_paths.is_empty() => self.toast_info(tf!("{} in je bibliotheek", "{} in your library", songs(n))),
+                (a, 0) => self.toast_good(tf!("{} erbij · {n} in totaal", "{} added · {n} in total", songs(a))),
+                (0, r) => self.toast_info(tf!("{} weg · {n} in totaal", "{} gone · {n} in total", songs(r))),
+                (a, r) => self.toast_info(tf!("{a} erbij, {r} weg · {n} in totaal", "{a} added, {r} gone · {n} in total")),
             }
             if std::mem::take(&mut self.rescan_pending) {
                 self.start_scan();
@@ -811,9 +822,9 @@ impl App {
                 let (total, n, stopped) = (job.total, job.done.load(Ordering::Relaxed), job.cancel.load(Ordering::Relaxed));
                 self.analyze_job = None;
                 if stopped {
-                    self.toast_info(format!("Analyse gestopt · {n} van {total} liedjes gedaan"));
+                    self.toast_info(tf!("Analyse gestopt · {n} van {total} liedjes gedaan", "Analysis stopped · {n} of {total} songs done"));
                 } else {
-                    self.toast_good(format!("Analyse klaar · {total} liedjes"));
+                    self.toast_good(tf!("Analyse klaar · {}", "Analysis done · {}", songs(total)));
                 }
             }
         }
@@ -882,7 +893,7 @@ impl App {
         let now = self.now();
         // Een onderdeel dat uit staat kan niet open blijven.
         if !self.tab_on(self.tab) {
-            self.tab = Tab::Library;
+            self.tab = Tab::Home;
         }
         self.silence_left_screen(now);
         self.stage_tick(now);
@@ -909,11 +920,12 @@ impl App {
         }
         // Instellingen doorgeven.
         self.game.settings = self.cfg.game;
-        // Thema: direct wisselen bij een andere keuze, of als Windows wisselt (bij "Systeem").
-        let dark = theme::wants_dark(self.cfg.theme, &self.ctx);
-        if dark != theme::is_dark() {
-            theme::set_dark(&self.ctx, dark);
+        // Thema en taal: direct wisselen bij een andere keuze, het thema ook als Windows wisselt.
+        let look = theme::resolve(self.cfg.theme, &self.ctx);
+        if !theme::is_set(look) {
+            theme::set(&self.ctx, look);
         }
+        crate::i18n::set(self.cfg.language);
         self.game.lights.settings = self.cfg.show;
         if self.game.buttons != self.cfg.buttons {
             self.game.buttons = self.cfg.buttons.clone();
@@ -1012,7 +1024,7 @@ impl App {
             }
             if self.tab == Tab::Play && self.status.connected.is_some() && self.cfg.scroll_title {
                 let grade = self.game.stats.grade();
-                let txt = if self.game.stats.total() > 0 { format!("{grade} {}", self.game.stats.score) } else { "Klaar!".into() };
+                let txt = if self.game.stats.total() > 0 { format!("{grade} {}", self.game.stats.score) } else { t!("Klaar!", "Done!").into() };
                 self.device.scroll_text(&txt, Rgb::new(52, 211, 153), false, 5);
             }
         }
@@ -1153,7 +1165,10 @@ impl App {
         self.filter_dirty = true;
         if outside > 0 {
             let folder = self.library.folder().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-            self.toast_info(format!("Staat niet in je muziekmap ({folder}): zet het liedje in die map, dan verschijnt het vanzelf"));
+            self.toast_info(tf!(
+                "Staat niet in je muziekmap ({folder}): zet het liedje in die map, dan verschijnt het vanzelf",
+                "Not in your music folder ({folder}): put the song there and it shows up by itself"
+            ));
         }
         if let Some(i) = first {
             // Een los liedje erin slepen: meteen in de Studio openen om het zelf in te richten.
@@ -1171,7 +1186,7 @@ impl App {
             return;
         }
         let Some(cf) = crate::util::load_json::<map::CoverFile>(path) else {
-            self.toast_bad("Dit is geen geldig PadPlay-coverbestand");
+            self.toast_bad(t!("Dit is geen geldig PadPlay-coverbestand", "This is not a valid PadPlay cover file"));
             return;
         };
         self.apply_cover(cf);
@@ -1183,18 +1198,18 @@ impl App {
         let (cf, song) = match map::open_cover_zip(path, &dest) {
             Ok(x) => x,
             Err(e) => {
-                self.toast_bad(format!("Importeren mislukt: {e:#}"));
+                self.toast_bad(tf!("Importeren mislukt: {e:#}", "Import failed: {e:#}"));
                 return;
             }
         };
         // Een nieuw bestand in de muziekmap zelf verschijnt ook bij de volgende scan; hier meteen.
         let Some(i) = self.library.add_file(&song) else {
-            self.toast_bad("Het liedje uit de ZIP kan niet aan de bibliotheek worden toegevoegd");
+            self.toast_bad(t!("Het liedje uit de ZIP kan niet aan de bibliotheek worden toegevoegd", "Cannot add the song from the ZIP to your library"));
             return;
         };
         self.library.save();
         self.filter_dirty = true;
-        self.toast_info(format!("'{}' wordt geopend met de cover…", cf.title));
+        self.toast_info(tf!("'{}' wordt geopend met de cover…", "Opening '{}' with the cover…", cf.title));
         self.pending_cover = Some((song, cf));
         self.selected = Some(i);
         self.load_track(i, false);
@@ -1204,7 +1219,7 @@ impl App {
     /// Een cover toepassen op het geladen liedje.
     fn apply_cover(&mut self, cf: map::CoverFile) {
         let Some(song_dur) = self.game.song.as_ref().map(|s| s.analysis.duration) else {
-            self.toast_info(format!("Open eerst '{}' en importeer de cover dan opnieuw", cf.title));
+            self.toast_info(tf!("Open eerst '{}' en importeer de cover dan opnieuw", "Open '{}' first, then import the cover again", cf.title));
             return;
         };
         let mismatch = (song_dur - cf.duration).abs() > 3.0;
@@ -1214,7 +1229,7 @@ impl App {
         // Een gedeeld bestand kan beschadigd of met de hand aangepast zijn.
         let repairs = m.sanitize();
         if m.groups.is_empty() || m.slices.is_empty() {
-            self.toast_bad("Dit coverbestand bevat geen bruikbare pads");
+            self.toast_bad(t!("Dit coverbestand bevat geen bruikbare pads", "This cover file has no usable pads"));
             return;
         }
         // Stukjes voorbij het einde van dit liedje weglaten.
@@ -1241,11 +1256,14 @@ impl App {
             self.reload_current();
         }
         if !repairs.is_empty() {
-            self.toast_info(format!("Cover '{title}' geïmporteerd, met reparaties: {}", repairs.join("; ")));
+            self.toast_info(tf!("Cover '{title}' geïmporteerd, met reparaties: {}", "Cover '{title}' imported, with repairs: {}", repairs.join("; ")));
         } else if mismatch {
-            self.toast_info(format!("Cover '{title}' geïmporteerd · let op: gemaakt voor een liedje van een andere lengte"));
+            self.toast_info(tf!(
+                "Cover '{title}' geïmporteerd · let op: gemaakt voor een liedje van een andere lengte",
+                "Cover '{title}' imported · note: it was made for a song of a different length"
+            ));
         } else {
-            self.toast_good(format!("Cover '{title}' geïmporteerd"));
+            self.toast_good(tf!("Cover '{title}' geïmporteerd", "Cover '{title}' imported"));
         }
     }
 
@@ -1253,11 +1271,15 @@ impl App {
         let Some(s) = &self.game.song else { return };
         let cf = map::CoverFile { app: "PadPlay".into(), title: s.track.title.clone(), artist: s.track.artist.clone(), duration: s.analysis.duration, map: s.map.clone() };
         let name = safe_file_name(&s.track.display());
-        let (title, filter, ext) = if with_audio { ("Cover met liedje bewaren", "ZIP-archief", "zip") } else { ("Cover bewaren", "PadPlay-cover", "padplay") };
+        let (title, filter, ext) = if with_audio {
+            (t!("Cover met liedje bewaren", "Save cover with song"), t!("ZIP-archief", "ZIP archive"), "zip")
+        } else {
+            (t!("Cover bewaren", "Save cover"), t!("PadPlay-cover", "PadPlay cover"), "padplay")
+        };
         let Some(p) = dialog::save(title, &format!("{name}.{ext}"), &[(filter, ext)]) else { return };
         let result = if with_audio {
             if !p.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
-                self.toast_bad("Gebruik .zip als bestandsextensie voor de cover met liedje");
+                self.toast_bad(t!("Gebruik .zip als bestandsextensie voor de cover met liedje", "Use .zip as the file extension for a cover with its song"));
                 return;
             }
             cf.save_with_audio(&p, &name, &s.track.path)
@@ -1265,8 +1287,8 @@ impl App {
             crate::util::save_json(&p, &cf)
         };
         match result {
-            Ok(()) => self.toast_good(if with_audio { "Cover met liedje bewaard" } else { "Cover bewaard" }),
-            Err(e) => self.toast_bad(format!("Bewaren mislukt: {e:#}")),
+            Ok(()) => self.toast_good(if with_audio { t!("Cover met liedje bewaard", "Cover with song saved") } else { t!("Cover bewaard", "Cover saved") }),
+            Err(e) => self.toast_bad(tf!("Bewaren mislukt: {e:#}", "Could not save: {e:#}")),
         }
     }
 
@@ -1317,7 +1339,6 @@ impl App {
                 _ if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Record && self.take_key(key, modifiers, now) => {}
                 // Tijdens het opnemen: verkeerde pad gedrukt → vorige druk weg en even terugspoelen.
                 Key::Backspace | Key::Z if self.tab == Tab::Studio && self.editor.rec.is_some() && (key == Key::Backspace || (modifiers.command && !modifiers.shift)) => self.rec_back(now),
-                Key::Backspace | Key::Z if self.tab == Tab::Studio && self.studio_recording() && (key == Key::Backspace || modifiers.command) => self.drums_back(),
                 Key::Space if self.tab == Tab::Studio && self.editor.sub == editor::StudioTab::Drums => self.drums_space(now),
                 Key::Escape if self.tab == Tab::Studio && self.editor.drums.run.is_some() => self.drums_stop(now),
                 Key::Z if modifiers.command && self.tab == Tab::Studio && self.editor.rec.is_none() => {
@@ -1398,7 +1419,7 @@ impl App {
                             ui.label(RichText::new(ic).size(14.0).color(col.gamma_multiply(a)));
                             ui.add(egui::Label::new(RichText::new(txt).size(13.0).color(theme::TEXT().gamma_multiply(a))).wrap());
                             if self.undo.is_some() {
-                                undo = ui.add(egui::Button::new(RichText::new("Ongedaan maken").family(theme::semibold()).color(theme::ACCENT().gamma_multiply(a))).frame(false)).clicked();
+                                undo = ui.add(egui::Button::new(RichText::new(t!("Ongedaan maken", "Undo")).family(theme::semibold()).color(theme::ACCENT().gamma_multiply(a))).frame(false)).clicked();
                             }
                         });
                     });
@@ -1421,11 +1442,11 @@ impl App {
         let inner = rect.shrink(28.0);
         painter.rect_stroke(inner, 22.0, Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
         painter.text(inner.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::ADD, egui::FontId::proportional(34.0), theme::ACCENT());
-        painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, "Laat los om toe te voegen", egui::FontId::new(20.0, theme::semibold()), theme::TEXT());
+        painter.text(inner.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, t!("Laat los om toe te voegen", "Drop to add"), egui::FontId::new(20.0, theme::semibold()), theme::TEXT());
         painter.text(
             inner.center() + Vec2::new(0.0, 40.0),
             egui::Align2::CENTER_CENTER,
-            "Liedje · map · .padplay-cover · Launchpad-project (ZIP of .als)",
+            t!("Liedje · map · .padplay-cover · Launchpad-project (ZIP of .als)", "Song · folder · .padplay-cover · Launchpad project (ZIP or .als)"),
             egui::FontId::proportional(13.0),
             theme::MUTED(),
         );
@@ -1452,6 +1473,11 @@ pub fn safe_file_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     let t = t.trim().trim_end_matches('.').to_string();
     if t.is_empty() { "padplay".into() } else { t }
+}
+
+/// "1 liedje", "12 liedjes".
+fn songs(n: usize) -> String {
+    crate::i18n::count(n, t!("liedje", "song"), t!("liedjes", "songs"))
 }
 
 /// Het antwoord van een taak op de achtergrond. Is de taak zelf onderuit gegaan, dan `lost`, zodat er
@@ -1519,22 +1545,32 @@ impl eframe::App for App {
             return;
         }
         self.update_bar(ui);
-        // Bovenbalk.
-        egui::Panel::top("topbar")
-            .resizable(false)
-            .exact_size(46.0)
-            .show_separator_line(true)
-            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(10, 0)))
-            .show(ui, |ui| self.topbar(ui));
-        // Afspeelbalk onderaan, over de volle breedte.
+        // Alles ligt als losse, ronde panelen op het venster, met overal evenveel ruimte ertussen.
+        let gap = theme::GAP as i8;
+        let on_bg = |margin: Margin| egui::Frame::new().fill(theme::BG()).inner_margin(margin);
+        // Navigatie links, over de volle hoogte.
+        egui::Panel::left("rail").resizable(false).exact_size(shell::RAIL_W).show_separator_line(false).frame(on_bg(Margin::symmetric(gap, gap))).show(ui, |ui| self.rail(ui));
+        // Afspeelbalk onderaan.
         if self.player_visible() {
             egui::Panel::bottom("player_bar")
                 .resizable(false)
-                .exact_size(player::BAR_H)
-                .show_separator_line(true)
-                .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(14, 0)))
-                .show(ui, |ui| self.player_bar(ui));
+                .exact_size(player::BAR_H + theme::GAP)
+                .show_separator_line(false)
+                .frame(on_bg(Margin { left: 0, right: gap, top: 0, bottom: gap }))
+                .show(ui, |ui| {
+                    theme::panel_frame(Margin::symmetric(16, 0)).show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        self.player_bar(ui);
+                    });
+                });
         }
+        // Bovenbalk: waar je bent, afspelen, volume en de Launchpad.
+        egui::Panel::top("topbar")
+            .resizable(false)
+            .exact_size(shell::TOP_H)
+            .show_separator_line(false)
+            .frame(on_bg(Margin { left: 4, right: gap + 4, top: 0, bottom: 0 }))
+            .show(ui, |ui| self.topbar(ui));
         // Browser links (vloeiend in- en uitklappen); op een smal venster automatisch dicht.
         let narrow = ctx.content_rect().width() < 1000.0;
         let want = self.has_browser() && !self.cfg.browser_hidden && !narrow;
@@ -1545,25 +1581,22 @@ impl eframe::App for App {
         let open_t = ctx.animate_bool_with_time(egui::Id::unique("browser_open"), want, 0.16);
         let bw = full_w * open_t;
         if bw > 1.0 {
-            let resp =
-                egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(true).frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(Margin::symmetric(8, 8))).show(
-                    ui,
-                    |ui| {
-                        // Vaste breedte: te brede inhoud wordt afgesneden in plaats van de kolom (en
-                        // daarmee het werkvlak) op te rekken.
-                        let r = ui.max_rect();
-                        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("browser_inner"));
-                        inner.set_clip_rect(r.intersect(ui.clip_rect()));
-                        if open_t > 0.6 {
-                            self.browser(&mut inner);
-                        }
-                        ui.allocate_rect(r, egui::Sense::hover());
-                    },
-                );
+            let resp = egui::Panel::left("browser").resizable(false).exact_size(bw).show_separator_line(false).frame(on_bg(Margin { left: 0, right: gap, top: 0, bottom: gap })).show(ui, |ui| {
+                // Vaste breedte: te brede inhoud wordt afgesneden in plaats van de kolom (en
+                // daarmee het werkvlak) op te rekken.
+                let r = ui.max_rect();
+                ui.painter().rect_filled(r, CornerRadius::same(theme::PANEL_RADIUS), theme::PANEL());
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(Vec2::new(8.0, 10.0))).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("browser_inner"));
+                inner.set_clip_rect(r.shrink(2.0).intersect(ui.clip_rect()));
+                if open_t > 0.6 {
+                    self.browser(&mut inner);
+                }
+                ui.allocate_rect(r, egui::Sense::hover());
+            });
             // Greep op de rand: slepen = breder of smaller, dubbelklik = standaardbreedte.
             if open_t >= 1.0 {
                 let edge = resp.response.rect;
-                let grip = egui::Rect::from_x_y_ranges(edge.right() - 3.0..=edge.right() + 3.0, edge.y_range());
+                let grip = egui::Rect::from_x_y_ranges(edge.right() - theme::GAP..=edge.right(), edge.shrink(theme::PANEL_RADIUS.into()).y_range());
                 let g = ui.interact(grip, egui::Id::unique("browser_grip"), egui::Sense::click_and_drag());
                 if g.hovered() || g.dragged() {
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1575,16 +1608,22 @@ impl eframe::App for App {
                 if g.double_clicked() {
                     self.cfg.browser_w = shell::BROWSER_W;
                 }
-                g.on_hover_text("Slepen om breder of smaller te maken · dubbelklik = standaard");
+                g.on_hover_text(t!("Slepen om breder of smaller te maken · dubbelklik = standaard", "Drag to resize · double-click to reset"));
             }
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG()).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 })).show(ui, |ui| {
+        egui::CentralPanel::default().frame(on_bg(Margin { left: 0, right: gap, top: 0, bottom: gap })).show(ui, |ui| {
+            let r = ui.max_rect();
+            ui.painter().rect_filled(r, CornerRadius::same(theme::PANEL_RADIUS), theme::PANEL());
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(Vec2::new(20.0, 16.0))).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("work"));
+            inner.set_clip_rect(r.shrink(2.0).intersect(ui.clip_rect()));
+            let ui = &mut inner;
             if self.tab != Tab::Studio {
                 self.studio_frame = None;
                 let now = self.now();
                 self.studio_stop(now);
             }
             match self.tab {
+                Tab::Home => self.home_view(ui),
                 Tab::Library => self.library_view(ui),
                 Tab::Profiles => self.profiles_view(ui),
                 Tab::Play => self.play_view(ui),

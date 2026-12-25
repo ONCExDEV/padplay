@@ -107,7 +107,7 @@ impl Versions {
 
     pub fn duplicate(&mut self, i: usize) -> Option<usize> {
         let v = self.list.get(i)?.clone();
-        let name = format!("{} (kopie)", display_name(&v.name));
+        let name = tf!("{} (kopie)", "{} (copy)", display_name(&v.name));
         let j = self.add(name, v.map);
         // Een kopie hoort bij het origineel: in dezelfde map.
         self.list[j].folder = v.folder;

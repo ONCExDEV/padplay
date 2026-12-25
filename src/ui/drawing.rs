@@ -28,21 +28,21 @@ impl Tool {
 
     fn name(self) -> &'static str {
         match self {
-            Tool::Brush => "Penseel",
-            Tool::Eraser => "Gum",
-            Tool::Fill => "Vullen",
-            Tool::Picker => "Kleur pakken",
-            Tool::Anchor => "Startpunt",
+            Tool::Brush => t!("Penseel", "Brush"),
+            Tool::Eraser => t!("Gum", "Eraser"),
+            Tool::Fill => t!("Vullen", "Fill"),
+            Tool::Picker => t!("Kleur pakken", "Pick colour"),
+            Tool::Anchor => t!("Startpunt", "Start point"),
         }
     }
 
     fn tip(self) -> &'static str {
         match self {
-            Tool::Brush => "Klik of sleep om te tekenen (B). Rechts klikken = gum.",
-            Tool::Eraser => "Pads uitzetten (E)",
-            Tool::Fill => "Alle aangesloten pads met dezelfde kleur vullen (F)",
-            Tool::Picker => "Klik op een pad om zijn kleur te gebruiken (I)",
-            Tool::Anchor => "Klik op de pad waar het licht begint: die plek komt op de pad die je indrukt (A)",
+            Tool::Brush => t!("Klik of sleep om te tekenen (B). Rechts klikken = gum.", "Click or drag to draw (B). Right-click = erase."),
+            Tool::Eraser => t!("Pads uitzetten (E)", "Turn pads off (E)"),
+            Tool::Fill => t!("Alle aangesloten pads met dezelfde kleur vullen (F)", "Fill all connected pads of the same colour (F)"),
+            Tool::Picker => t!("Klik op een pad om zijn kleur te gebruiken (I)", "Click a pad to use its colour (I)"),
+            Tool::Anchor => t!("Klik op de pad waar het licht begint: die plek komt op de pad die je indrukt (A)", "Click the pad where the light starts: that spot lands on the pad you press (A)"),
         }
     }
 }
@@ -120,9 +120,9 @@ impl Paint {
 
     fn name(self) -> &'static str {
         match self {
-            Paint::Solid => "Eén kleur",
-            Paint::Gradient => "Verloop",
-            Paint::Rainbow => "Regenboog",
+            Paint::Solid => t!("Eén kleur", "One colour"),
+            Paint::Gradient => t!("Verloop", "Gradient"),
+            Paint::Rainbow => t!("Regenboog", "Rainbow"),
         }
     }
 }
@@ -147,19 +147,19 @@ impl Direction {
             Direction::TopBottom => "↓",
             Direction::Diagonal => "↘",
             Direction::AntiDiagonal => "↙",
-            Direction::FromCenter => "Vanuit het midden",
-            Direction::Around => "Rondom",
+            Direction::FromCenter => t!("Vanuit het midden", "From the centre"),
+            Direction::Around => t!("Rondom", "Around"),
         }
     }
 
     fn tip(self) -> &'static str {
         match self {
-            Direction::LeftRight => "Van links naar rechts",
-            Direction::TopBottom => "Van boven naar onder",
-            Direction::Diagonal => "Schuin van linksboven naar rechtsonder",
-            Direction::AntiDiagonal => "Schuin van rechtsboven naar linksonder",
-            Direction::FromCenter => "Van het midden naar buiten",
-            Direction::Around => "Rond het midden, zoals een kleurenwiel",
+            Direction::LeftRight => t!("Van links naar rechts", "From left to right"),
+            Direction::TopBottom => t!("Van boven naar onder", "From top to bottom"),
+            Direction::Diagonal => t!("Schuin van linksboven naar rechtsonder", "Diagonally from top left to bottom right"),
+            Direction::AntiDiagonal => t!("Schuin van rechtsboven naar linksonder", "Diagonally from top right to bottom left"),
+            Direction::FromCenter => t!("Van het midden naar buiten", "From the centre outwards"),
+            Direction::Around => t!("Rond het midden, zoals een kleurenwiel", "Around the centre, like a colour wheel"),
         }
     }
 
@@ -663,7 +663,7 @@ impl App {
 
     /// "Tekening n" met het eerste nummer dat nog vrij is.
     fn next_drawing_name(&self) -> String {
-        (1..).map(|n| format!("Tekening {n}")).find(|name| !self.cfg.drawings.iter().any(|d| &d.name == name)).unwrap_or_default()
+        (1..).map(|n| tf!("Tekening {n}", "Drawing {n}")).find(|name| !self.cfg.drawings.iter().any(|d| &d.name == name)).unwrap_or_default()
     }
 
     /// De teken-editor openen voor een randanimatie: nieuw, of een bestaande tekening (`id`).
@@ -672,7 +672,7 @@ impl App {
         let d = match existing {
             Some((_, id)) if self.cfg.drawings.iter().any(|x| x.id == id) => self.cfg.drawings.iter().find(|x| x.id == id).cloned().unwrap_or_default(),
             Some((name, id)) => {
-                let mut copy = Drawing::new(format!("{name} (bewerkt)"));
+                let mut copy = Drawing::new(tf!("{name} (bewerkt)", "{name} (edited)"));
                 if let Some(src) = lights::drawing::get(id) {
                     copy.frames = src.frames.clone();
                     copy.smooth = src.smooth;
@@ -683,7 +683,7 @@ impl App {
             }
             None => {
                 let n = self.cfg.drawings.iter().filter(|x| x.has_edge()).count() + 1;
-                Drawing { follow_pad: false, fit_space: false, ..Drawing::new(format!("Randanimatie {n}")) }
+                Drawing { follow_pad: false, fit_space: false, ..Drawing::new(tf!("Randanimatie {n}", "Edge animation {n}")) }
             }
         };
         let mut e = DrawEditor::new(d, Vec::new(), 0, None);
@@ -754,7 +754,11 @@ impl App {
             }
         }
         self.save_map();
-        self.toast_good(if follow { format!("'{}' begint nu vanaf de pad die je indrukt", d.name) } else { format!("'{}' staat nu altijd op de getekende plek", d.name) });
+        self.toast_good(if follow {
+            tf!("'{}' begint nu vanaf de pad die je indrukt", "'{}' now starts from the pad you press", d.name)
+        } else {
+            tf!("'{}' staat nu altijd op de getekende plek", "'{}' now always stays where it was drawn", d.name)
+        });
     }
 
     /// Een tekening uit "Mijn tekeningen" halen. Ze blijft terug te zetten (Onlangs verwijderd),
@@ -772,7 +776,7 @@ impl App {
             // Nog open: opnieuw bewaren zet hem terug.
             e.dirty = true;
         }
-        self.toast_info(format!("'{name}' verwijderd · terug te zetten in de teken-editor"));
+        self.toast_info(tf!("'{name}' verwijderd · terug te zetten in de teken-editor", "'{name}' deleted · can be restored in the drawing editor"));
     }
 
     /// Een verwijderde tekening terug in "Mijn tekeningen".
@@ -786,14 +790,14 @@ impl App {
         {
             e.dirty = false;
         }
-        self.toast_good(format!("'{name}' teruggezet"));
+        self.toast_good(tf!("'{name}' teruggezet", "'{name}' restored"));
     }
 
     /// Een kopie van een eigen tekening, met een nieuw nummer, direct erachter.
     fn duplicate_drawing(&mut self, id: u32) -> Option<Drawing> {
         let i = self.cfg.drawings.iter().position(|x| x.id == id)?;
         let src = self.cfg.drawings[i].clone();
-        let copy = Drawing { id: Drawing::new("").id, name: format!("{} (kopie)", src.name), ..src };
+        let copy = Drawing { id: Drawing::new("").id, name: tf!("{} (kopie)", "{} (copy)", src.name), ..src };
         lights::drawing::register(&copy);
         self.cfg.drawings.insert(i + 1, copy.clone());
         Some(copy)
@@ -802,19 +806,31 @@ impl App {
     /// Wat "Op pad zetten" doet: (opschrift, uitleg, kan het).
     fn drawer_apply_label(&self, d: &DrawEditor) -> (String, String, bool) {
         if d.edge_target {
-            return ("Op de rand zetten".into(), "Bewaren en als randlicht op de randknoppen die de tekening gebruikt (bovenrij, rechterkolom, logo)".into(), true);
+            return (
+                t!("Op de rand zetten", "Put on the edge").into(),
+                t!(
+                    "Bewaren en als randlicht op de randknoppen die de tekening gebruikt (bovenrij, rechterkolom, logo)",
+                    "Save and use as edge lights on the edge buttons in the drawing (top row, right column, logo)"
+                )
+                .into(),
+                true,
+            );
         }
         let Some(s) = &self.game.song else {
-            return ("Op pad zetten".into(), "Open eerst een liedje in de Studio".into(), false);
+            return (t!("Op pad zetten", "Put on pad").into(), t!("Open eerst een liedje in de Studio", "Open a song in the Studio first").into(), false);
         };
-        let layer = format!("laag {}", d.layer + 1);
+        let layer = tf!("laag {}", "layer {}", d.layer + 1);
         match d.targets.as_slice() {
-            [] => ("Op pad zetten".into(), "Kies eerst een pad in de Studio en open dan Licht tekenen".into(), false),
+            [] => (t!("Op pad zetten", "Put on pad").into(), t!("Kies eerst een pad in de Studio en open dan Licht tekenen", "Pick a pad in the Studio first, then open Draw lights").into(), false),
             [g] => {
                 let pad = s.map.groups.get(*g).map(|grp| super::pad_view::pad_name(grp.pad)).unwrap_or_default();
-                (format!("Op pad {pad} zetten"), format!("Bewaren en als licht op pad {pad} zetten ({layer})"), true)
+                (tf!("Op pad {pad} zetten", "Put on pad {pad}"), tf!("Bewaren en als licht op pad {pad} zetten ({layer})", "Save and use as lights on pad {pad} ({layer})"), true)
             }
-            many => (format!("Op {} pads zetten", many.len()), format!("Bewaren en als licht op de {} gekozen pads zetten ({layer})", many.len()), true),
+            many => (
+                tf!("Op {} pads zetten", "Put on {} pads", many.len()),
+                tf!("Bewaren en als licht op de {} gekozen pads zetten ({layer})", "Save and use as lights on the {} selected pads ({layer})", many.len()),
+                true,
+            ),
         }
     }
 
@@ -822,21 +838,21 @@ impl App {
         let Some(editor) = self.drawer.as_ref() else { return };
         let now = self.now();
         let screen = ctx.content_rect();
-        let size = Vec2::new((screen.width() - 60.0).min(1440.0), (screen.height() - 60.0).min(980.0));
+        let size = Vec2::new((screen.width() - 48.0).min(1200.0), (screen.height() - 48.0).min(960.0));
         let recent = self.cfg.recent_colors.clone();
         let library = self.cfg.drawings.clone();
         let trash = self.cfg.drawings_trash.clone();
         let (apply_label, apply_tip, can_apply) = self.drawer_apply_label(editor);
         let edge_target = editor.edge_target;
         let mut acts: Vec<Act> = Vec::new();
-        let frame = egui::Frame::new().fill(theme::PANEL()).corner_radius(CornerRadius::same(theme::PANEL_RADIUS)).inner_margin(Margin::same(22)).shadow(egui::epaint::Shadow {
+        let frame = egui::Frame::new().fill(theme::PANEL()).corner_radius(CornerRadius::same(theme::PANEL_RADIUS)).inner_margin(Margin::same(20)).shadow(egui::epaint::Shadow {
             offset: [0, 16],
             blur: 48,
             spread: 0,
             color: Color32::from_black_alpha(140),
         });
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("drawer_dim"))).rect_filled(screen, 0.0, Color32::from_black_alpha(150));
-        egui::Window::new("Licht tekenen")
+        egui::Window::new(t!("Licht tekenen", "Draw lights"))
             .id(egui::Id::unique("drawer_window"))
             .order(egui::Order::Foreground)
             .title_bar(false)
@@ -852,7 +868,7 @@ impl App {
                 ui.add_space(10.0);
                 theme::hairline(ui);
                 ui.add_space(12.0);
-                const BOTTOM: f32 = 128.0;
+                const BOTTOM: f32 = 148.0;
                 let body_h = (ui.available_height() - BOTTOM).max(320.0);
                 ui.horizontal_top(|ui| {
                     // ---- Links: je tekeningen ----
@@ -863,23 +879,21 @@ impl App {
                     });
                     ui.add_space(18.0);
                     // ---- Midden: gereedschap, canvas, beeldje kiezen ----
-                    let canvas_w = (body_h - 118.0).min(size.x * 0.40).clamp(260.0, 520.0);
+                    let canvas_w = (body_h - 88.0).min(size.x * 0.44).clamp(240.0, 560.0);
                     ui.vertical(|ui| {
                         ui.set_width(canvas_w);
                         tool_row(ui, d);
-                        ui.add_space(2.0);
                         canvas(ui, d, canvas_w, now);
-                        ui.add_space(4.0);
-                        nav_rows(ui, d, now);
+                        nav_row(ui, d, now);
                     });
                     ui.add_space(18.0);
                     // ---- Rechts: kleur, beeldje, tekening ----
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
-                        if let Some(t) = theme::tab_strip(ui, &["Kleur", "Beeldje", "Tekening"], d.tab, 13.0) {
+                        if let Some(t) = theme::split_tabs(ui, &[t!("Kleur", "Colour"), t!("Beeldje", "Frame"), t!("Tekening", "Drawing")], d.tab) {
                             d.tab = t;
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         egui::ScrollArea::vertical().id_salt(("drawer_side", d.tab)).max_height(body_h - 44.0).auto_shrink([false, false]).show(ui, |ui| {
                             ui.set_width(ui.available_width() - 10.0);
                             match d.tab {
@@ -904,24 +918,24 @@ impl App {
             let area = egui::Modal::default_area(egui::Id::unique("drawer_ask")).order(egui::Order::Tooltip);
             let resp = theme::modal(ctx, "drawer_ask").area(area).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(theme::title("Niet bewaarde veranderingen"));
+                ui.label(theme::title(t!("Niet bewaarde veranderingen", "Unsaved changes")));
                 ui.add_space(4.0);
                 let what = match &ask {
-                    Ask::Close => "Wil je ze bewaren voor je sluit?",
-                    Ask::New | Ask::Open(_) => "Wil je ze bewaren voor je een andere tekening opent?",
+                    Ask::Close => t!("Wil je ze bewaren voor je sluit?", "Save them before you close?"),
+                    Ask::New | Ask::Open(_) => t!("Wil je ze bewaren voor je een andere tekening opent?", "Save them before you open another drawing?"),
                 };
-                ui.label(theme::dim(format!("'{}' is veranderd. {what}", if can_save { name.as_str() } else { "Deze tekening" })));
+                ui.label(theme::dim(tf!("'{}' is veranderd. {what}", "'{}' has changed. {what}", if can_save { name.as_str() } else { t!("Deze tekening", "This drawing") })));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(can_save, |ui| {
-                        if theme::primary_button(ui, icon::SAVE, "Bewaren").clicked() {
+                        if theme::primary_button(ui, icon::SAVE, t!("Bewaren", "Save")).clicked() {
                             answer = Some((ask.clone(), true));
                         }
                     });
-                    if theme::button(ui, icon::DELETE, "Niet bewaren").clicked() {
+                    if theme::button(ui, icon::DELETE, t!("Niet bewaren", "Don't save")).clicked() {
                         answer = Some((ask.clone(), false));
                     }
-                    if ui.button("Annuleren").clicked() {
+                    if ui.button(t!("Annuleren", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -1013,18 +1027,18 @@ impl App {
         let (edge_target, layer, targets) = (d.edge_target, d.layer, d.targets.clone());
         self.store_drawing(&drawing);
         if !apply {
-            self.toast_good(format!("'{}' bewaard bij 'Van mij'", drawing.name));
+            self.toast_good(tf!("'{}' bewaard bij 'Van mij'", "'{}' saved under 'Mine'", drawing.name));
             return;
         }
         if edge_target {
             if !drawing.has_edge() {
-                self.toast_info("Teken eerst iets op de bovenrij, de rechterkolom of het logo");
+                self.toast_info(t!("Teken eerst iets op de bovenrij, de rechterkolom of het logo", "Draw something on the top row, the right column or the logo first"));
             } else if self.game.song.is_none() {
-                self.toast_info("Bewaard. Open een liedje om de randanimatie te gebruiken");
+                self.toast_info(t!("Bewaard. Open een liedje om de randanimatie te gebruiken", "Saved. Open a song to use the edge animation"));
             } else {
                 let sel = self.editor.sel_edges.clone();
                 let n = self.apply_edge_look(crate::lights::edge::EdgeLook::drawn(drawing.id), &sel);
-                self.toast_good(format!("Randanimatie op {n} {}", if n == 1 { "knop" } else { "knoppen" }));
+                self.toast_good(tf!("Randanimatie op {}", "Edge animation on {}", crate::i18n::count(n, t!("knop", "button"), t!("knoppen", "buttons"))));
             }
             return;
         }
@@ -1048,8 +1062,13 @@ impl App {
             a.save_map();
         });
         let n = targets.len();
-        let start = if drawing.follow_pad { "begint vanaf de pad die je indrukt" } else { "staat op de getekende plek" };
-        self.toast_good(format!("'{}' op {n} {} gezet · {start} · Ctrl+Z in de Studio zet het terug", drawing.name, if n == 1 { "pad" } else { "pads" }));
+        let start = if drawing.follow_pad { t!("begint vanaf de pad die je indrukt", "starts from the pad you press") } else { t!("staat op de getekende plek", "stays where it was drawn") };
+        self.toast_good(tf!(
+            "'{}' op {} gezet · {start} · Ctrl+Z in de Studio zet het terug",
+            "'{}' put on {} · {start} · Ctrl+Z in the Studio undoes it",
+            drawing.name,
+            crate::i18n::count(n, "pad", "pads")
+        ));
     }
 
     /// Na de vraag (of als er niets te vragen was): openen, nieuw of sluiten.
@@ -1092,7 +1111,7 @@ impl App {
             Act::Restore(id) => self.restore_drawing(id),
             Act::Duplicate(id) => {
                 if let Some(copy) = self.duplicate_drawing(id) {
-                    self.toast_good(format!("'{}' gemaakt", copy.name));
+                    self.toast_good(tf!("'{}' gemaakt", "'{}' created", copy.name));
                     ask(self, Ask::Open(Box::new(copy)));
                 }
             }
@@ -1114,9 +1133,9 @@ fn header(ui: &mut egui::Ui, d: &mut DrawEditor, library: &[Drawing], (apply_lab
         ui.label(RichText::new(icon::EDIT).size(20.0).color(theme::ACCENT()));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(theme::small_label(if d.edge_target { "Randanimatie tekenen" } else { "Licht tekenen" }));
+            ui.label(theme::small_label(if d.edge_target { t!("Randanimatie tekenen", "Draw edge animation") } else { t!("Licht tekenen", "Draw lights") }));
             let before = d.d.name.clone();
-            ui.add(egui::TextEdit::singleline(&mut d.d.name).hint_text("Naam van je tekening").font(egui::FontId::new(16.0, theme::semibold())).desired_width(280.0));
+            ui.add(egui::TextEdit::singleline(&mut d.d.name).hint_text(t!("Naam van je tekening", "Name of your drawing")).font(egui::FontId::new(16.0, theme::semibold())).desired_width(280.0));
             if d.d.name != before {
                 d.dirty = true;
             }
@@ -1127,18 +1146,18 @@ fn header(ui: &mut egui::Ui, d: &mut DrawEditor, library: &[Drawing], (apply_lab
             ui.add_space(14.0);
             let saved = library.iter().any(|x| x.id == d.d.id);
             let (color, text) = match (d.dirty, saved) {
-                (false, true) => (theme::GOOD, "Bewaard"),
-                (true, true) => (theme::WARN, "Niet bewaarde veranderingen"),
-                (_, false) => (theme::WARN, "Nog niet bewaard"),
+                (false, true) => (theme::GOOD, t!("Bewaard", "Saved")),
+                (true, true) => (theme::WARN, t!("Niet bewaarde veranderingen", "Unsaved changes")),
+                (_, false) => (theme::WARN, t!("Nog niet bewaard", "Not saved yet")),
             };
             theme::dot_label(ui, color, text);
             let n = d.d.frames.len();
             let secs = format!("{:.2} s", d.d.length()).replace('.', ",");
-            let start = if d.d.follow_pad { "begint vanaf de pad" } else { "vaste plek" };
-            ui.label(theme::small_label(format!("{n} beeldje{} · {secs} · {start}", if n == 1 { "" } else { "s" })));
+            let start = if d.d.follow_pad { t!("begint vanaf de pad", "starts from the pad") } else { t!("vaste plek", "fixed place") };
+            ui.label(theme::small_label(format!("{} · {secs} · {start}", crate::i18n::count(n, t!("beeldje", "frame"), t!("beeldjes", "frames")))));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::icon_button(ui, icon::CLOSE, "Sluiten (Esc)").clicked() {
+            if theme::icon_button(ui, icon::CLOSE, t!("Sluiten (Esc)", "Close (Esc)")).clicked() {
                 acts.push(Act::Close);
             }
             ui.add_space(10.0);
@@ -1149,18 +1168,18 @@ fn header(ui: &mut egui::Ui, d: &mut DrawEditor, library: &[Drawing], (apply_lab
                 }
             });
             ui.add_enabled_ui(ok, |ui| {
-                if theme::button(ui, icon::SAVE, "Bewaren").on_hover_text("Bewaren in Mijn tekeningen (Ctrl+S)").clicked() {
+                if theme::button(ui, icon::SAVE, t!("Bewaren", "Save")).on_hover_text(t!("Bewaren in Mijn tekeningen (Ctrl+S)", "Save to My drawings (Ctrl+S)")).clicked() {
                     acts.push(Act::Save);
                 }
             });
             ui.add_space(10.0);
             ui.add_enabled_ui(!d.redo.is_empty(), |ui| {
-                if theme::icon_button(ui, icon::REDO, "Opnieuw (Ctrl+Y)").clicked() {
+                if theme::icon_button(ui, icon::REDO, t!("Opnieuw (Ctrl+Y)", "Redo (Ctrl+Y)")).clicked() {
                     d.redo();
                 }
             });
             ui.add_enabled_ui(!d.undo.is_empty(), |ui| {
-                if theme::icon_button(ui, icon::UNDO, "Ongedaan maken (Ctrl+Z)").clicked() {
+                if theme::icon_button(ui, icon::UNDO, t!("Ongedaan maken (Ctrl+Z)", "Undo (Ctrl+Z)")).clicked() {
                     d.undo();
                 }
             });
@@ -1172,9 +1191,9 @@ fn header(ui: &mut egui::Ui, d: &mut DrawEditor, library: &[Drawing], (apply_lab
 /// Verwijderde tekeningen staan onderaan, terug te zetten.
 fn library_panel(ui: &mut egui::Ui, d: &DrawEditor, library: &[Drawing], trash: &[Drawing], acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
-        ui.label(theme::overline("Mijn tekeningen"));
+        ui.label(theme::overline(t!("Mijn tekeningen", "My drawings")));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button(theme::icon_text(icon::ADD, "Nieuw")).on_hover_text("Een nieuwe, lege tekening").clicked() {
+            if theme::button(ui, icon::ADD, t!("Nieuw", "New")).on_hover_text(t!("Een nieuwe, lege tekening", "A new, empty drawing")).clicked() {
                 acts.push(Act::New);
             }
         });
@@ -1184,23 +1203,31 @@ fn library_panel(ui: &mut egui::Ui, d: &DrawEditor, library: &[Drawing], trash: 
     egui::ScrollArea::vertical().id_salt("drawer_library").auto_shrink([false, true]).max_height(ui.available_height() - if trash.is_empty() { 0.0 } else { 40.0 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if open_is_new {
-            library_row(ui, &d.d, true, "nog niet bewaard");
+            library_row(ui, &d.d, true, t!("nog niet bewaard", "not saved yet"));
         }
         if library.is_empty() && !open_is_new {
-            ui.label(theme::small_label("Nog geen tekeningen bewaard."));
+            ui.label(theme::small_label(t!("Nog geen tekeningen bewaard.", "No drawings saved yet.")));
         }
         let n = library.len();
         for (i, x) in library.iter().enumerate() {
             let sel = x.id == d.d.id;
             let frames = x.frames.len();
-            let sub = format!("{frames} beeldje{} · {}", if frames == 1 { "" } else { "s" }, if x.follow_pad { "vanaf de pad" } else { "vaste plek" });
+            let sub = format!(
+                "{} · {}",
+                crate::i18n::count(frames, t!("beeldje", "frame"), t!("beeldjes", "frames")),
+                if x.follow_pad { t!("vanaf de pad", "from the pad") } else { t!("vaste plek", "fixed place") }
+            );
             let resp = library_row(ui, x, sel, &sub);
             let del = Rect::from_center_size(resp.rect.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(24.0));
             let over_del = resp.hover_pos().is_some_and(|q| del.contains(q));
             if resp.hovered() {
                 ui.painter().text(del.center(), egui::Align2::CENTER_CENTER, icon::DELETE, egui::FontId::proportional(13.0), if over_del { theme::BAD } else { theme::MUTED() });
             }
-            let resp = resp.on_hover_text(if over_del { "Verwijderen (terug te zetten bij Onlangs verwijderd)" } else { "Klik = openen · rechtsklik = meer" });
+            let resp = resp.on_hover_text(if over_del {
+                t!("Verwijderen (terug te zetten bij Onlangs verwijderd)", "Delete (can be restored under Recently deleted)")
+            } else {
+                t!("Klik = openen · rechtsklik = meer", "Click = open · right-click = more")
+            });
             if resp.clicked() {
                 if over_del {
                     acts.push(Act::Delete(x.id));
@@ -1209,28 +1236,32 @@ fn library_panel(ui: &mut egui::Ui, d: &DrawEditor, library: &[Drawing], trash: 
                 }
             }
             resp.context_menu(|ui| {
-                if !sel && ui.button(theme::icon_text(icon::EDIT, "Openen")).clicked() {
+                if !sel && ui.button(theme::icon_text(icon::EDIT, t!("Openen", "Open"))).clicked() {
                     acts.push(Act::Open(x.clone()));
                     ui.close();
                 }
-                if ui.button(theme::icon_text(icon::COPY, "Kopie maken")).clicked() {
+                if ui.button(theme::icon_text(icon::COPY, t!("Kopie maken", "Duplicate"))).clicked() {
                     acts.push(Act::Duplicate(x.id));
                     ui.close();
                 }
                 ui.add_enabled_ui(i > 0, |ui| {
-                    if ui.button(theme::icon_text(icon::UP, "Omhoog")).clicked() {
+                    if ui.button(theme::icon_text(icon::UP, t!("Omhoog", "Up"))).clicked() {
                         acts.push(Act::Move(x.id, true));
                         ui.close();
                     }
                 });
                 ui.add_enabled_ui(i + 1 < n, |ui| {
-                    if ui.button(theme::icon_text(icon::DOWN, "Omlaag")).clicked() {
+                    if ui.button(theme::icon_text(icon::DOWN, t!("Omlaag", "Down"))).clicked() {
                         acts.push(Act::Move(x.id, false));
                         ui.close();
                     }
                 });
                 ui.separator();
-                if ui.button(theme::icon_text(icon::DELETE, "Verwijderen")).on_hover_text("Terug te zetten bij Onlangs verwijderd").clicked() {
+                if ui
+                    .button(theme::icon_text(icon::DELETE, t!("Verwijderen", "Delete")))
+                    .on_hover_text(t!("Terug te zetten bij Onlangs verwijderd", "Can be restored under Recently deleted"))
+                    .clicked()
+                {
                     acts.push(Act::Delete(x.id));
                     ui.close();
                 }
@@ -1239,7 +1270,7 @@ fn library_panel(ui: &mut egui::Ui, d: &DrawEditor, library: &[Drawing], trash: 
     });
     if !trash.is_empty() {
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(theme::small_label(format!("Onlangs verwijderd ({})", trash.len()))).id_salt("drawer_trash").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(theme::small_label(tf!("Onlangs verwijderd ({})", "Recently deleted ({})", trash.len()))).id_salt("drawer_trash").default_open(false).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("drawer_trash_list").max_height(180.0).show(ui, |ui| {
                 for x in trash {
                     ui.horizontal(|ui| {
@@ -1249,7 +1280,7 @@ fn library_panel(ui: &mut egui::Ui, d: &DrawEditor, library: &[Drawing], trash: 
                         }
                         ui.label(RichText::new(&x.name).size(12.5));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Terugzetten").clicked() {
+                            if ui.small_button(t!("Terugzetten", "Restore")).clicked() {
                                 acts.push(Act::Restore(x.id));
                             }
                         });
@@ -1273,7 +1304,7 @@ fn library_row(ui: &mut egui::Ui, x: &Drawing, sel: bool, sub: &str) -> egui::Re
     }
     let text = Rect::from_min_max(egui::pos2(rect.left() + 52.0, rect.top()), egui::pos2(rect.right() - 30.0, rect.bottom()));
     let p = p.with_clip_rect(text);
-    let name = if x.name.trim().is_empty() { "Naamloos" } else { x.name.as_str() };
+    let name = if x.name.trim().is_empty() { t!("Naamloos", "Untitled") } else { x.name.as_str() };
     p.text(egui::pos2(text.left(), rect.center().y - 8.0), egui::Align2::LEFT_CENTER, name, egui::FontId::new(13.0, theme::semibold()), theme::TEXT());
     p.text(egui::pos2(text.left(), rect.center().y + 9.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), theme::MUTED());
     resp
@@ -1281,30 +1312,26 @@ fn library_row(ui: &mut egui::Ui, x: &Drawing, sel: bool, sub: &str) -> egui::Re
 
 /// Gereedschap boven het canvas. Startpunt alleen bij een tekening die vanaf de pad begint.
 fn tool_row(ui: &mut egui::Ui, d: &mut DrawEditor) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for t in Tool::ALL {
-            if t == Tool::Anchor && !d.d.follow_pad {
-                continue;
-            }
-            if theme::pill(ui, t.name(), d.tool == t).on_hover_text(t.tip()).clicked() {
-                d.tool = t;
-            }
-        }
-    });
+    let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| *t != Tool::Anchor || d.d.follow_pad).collect();
+    let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
+    let tips: Vec<&str> = tools.iter().map(|t| t.tip()).collect();
+    let cur = tools.iter().position(|t| *t == d.tool).unwrap_or(0);
+    if let Some(i) = theme::segmented(ui, &names, cur, &tips) {
+        d.tool = tools[i];
+    }
 }
 
 /// Onder het canvas: afspelen, bladeren door de beeldjes en er een bij maken.
-fn nav_rows(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
+fn nav_row(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
     let n = d.d.frames.len();
     ui.horizontal(|ui| {
         let playing = d.playing.is_some();
-        if theme::primary_button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { "Stoppen" } else { "Afspelen" }).on_hover_text("Spatie").clicked() {
+        if theme::button(ui, if playing { icon::PAUSE } else { icon::PLAY }, if playing { t!("Stoppen", "Stop") } else { t!("Afspelen", "Play") }).on_hover_text(t!("Spatie", "Space")).clicked() {
             d.playing = if playing { None } else { Some(now) };
         }
         ui.add_space(6.0);
         ui.add_enabled_ui(d.frame > 0, |ui| {
-            if theme::icon_button(ui, icon::PREV, "Vorig beeldje (←)").clicked() {
+            if theme::icon_button(ui, icon::PREV, t!("Vorig beeldje (←)", "Previous frame (←)")).clicked() {
                 d.frame -= 1;
                 d.picked.clear();
                 d.playing = None;
@@ -1312,9 +1339,9 @@ fn nav_rows(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
             }
         });
         let shown = if d.playing.is_some() { d.shown(now).0 } else { d.frame };
-        ui.label(theme::strong(format!("Beeldje {} van {n}", shown + 1)));
+        ui.label(theme::strong(tf!("Beeldje {} van {n}", "Frame {} of {n}", shown + 1)));
         ui.add_enabled_ui(d.frame + 1 < n, |ui| {
-            if theme::icon_button(ui, icon::NEXT, "Volgend beeldje (→)").clicked() {
+            if theme::icon_button(ui, icon::NEXT, t!("Volgend beeldje (→)", "Next frame (→)")).clicked() {
                 d.frame += 1;
                 d.picked.clear();
                 d.playing = None;
@@ -1322,36 +1349,16 @@ fn nav_rows(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
             }
         });
     });
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(n < MAX_FRAMES, |ui| {
-            if theme::button(ui, icon::ADD, "Leeg beeldje").on_hover_text("Een nieuw, leeg beeldje erachter, zonder kopie (Shift+N)").clicked() {
-                d.add_frame(false);
-                d.playing = None;
-            }
-            if theme::button(ui, icon::COPY, "Kopie").on_hover_text("Dit beeldje nog een keer erachter, om verder te tekenen (N)").clicked() {
-                d.add_frame(true);
-                d.playing = None;
-            }
-        });
-        if theme::icon_button(ui, icon::DELETE, "Dit beeldje weghalen (of alle gekozen beeldjes)").clicked() {
-            d.delete_frame();
-            d.playing = None;
-        }
-    });
 }
 
 /// Kleur kiezen: één kleur, een verloop met een eigen kleurenlijst, of de regenboog, met een
 /// richting over de hele Launchpad. Het voorbeeld laat zien hoe het penseel op elke plek kleurt.
 fn color_panel(ui: &mut egui::Ui, d: &mut DrawEditor, recent: &[Rgb]) {
-    ui.horizontal(|ui| {
-        ui.label(theme::overline("Kleur"));
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for p in Paint::ALL {
-            if theme::pill(ui, p.name(), d.paint == p).clicked() {
-                d.paint = p;
-            }
-        }
-    });
+    let names = Paint::ALL.map(Paint::name);
+    if let Some(i) = theme::segmented(ui, &names, Paint::ALL.iter().position(|p| *p == d.paint).unwrap_or(0), &[]) {
+        d.paint = Paint::ALL[i];
+    }
+    ui.add_space(4.0);
     if d.paint == Paint::Solid {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
@@ -1366,7 +1373,7 @@ fn color_panel(ui: &mut egui::Ui, d: &mut DrawEditor, recent: &[Rgb]) {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
         super::editor::paint_full(ui.painter(), r.shrink(3.0), |c, row| d.color_at(c, row));
         ui.vertical(|ui| {
-            ui.label(theme::small_label("Richting"));
+            ui.label(theme::small_label(t!("Richting", "Direction")));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 for dir in Direction::ALL {
@@ -1378,11 +1385,14 @@ fn color_panel(ui: &mut egui::Ui, d: &mut DrawEditor, recent: &[Rgb]) {
         });
     });
     if d.paint == Paint::Gradient {
-        egui::CollapsingHeader::new(theme::small_label("Kleuren van het verloop")).id_salt("drawer_stops").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(theme::small_label(t!("Kleuren van het verloop", "Gradient colours"))).id_salt("drawer_stops").default_open(true).show(ui, |ui| {
             super::designer::color_list_editor(ui, &mut d.stops, &mut d.hard, recent);
         });
     }
-    ui.label(theme::small_label("Penseel, Vullen en Alles kleur gebruiken deze kleuren: elke pad krijgt de kleur van zijn plek."));
+    ui.label(theme::small_label(t!(
+        "Penseel, Vullen en Alles kleur gebruiken deze kleuren: elke pad krijgt de kleur van zijn plek.",
+        "Brush, Fill and Colour all use these colours: every pad gets the colour of its place."
+    )));
 }
 
 /// Het grote canvas: klik of sleep om te tekenen, rechts = gum.
@@ -1442,8 +1452,12 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
         p.circle_filled(o, 3.5, Color32::WHITE);
     }
     if d.d.follow_pad && !d.d.has_light() && !d.anchor_manual && d.playing.is_none() {
-        let msg = "Waar je begint met tekenen, is het startpunt";
-        p.text(egui::pos2(inner.left() + 4.0 * cell, inner.top() + 4.5 * cell), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(12.5), Color32::from_white_alpha(150));
+        let msg = t!("Waar je begint met tekenen, is het startpunt", "Where you begin drawing is the start point");
+        // Op een donker plaatje, zodat de tekst over de pads heen leesbaar is.
+        let text = p.layout_no_wrap(msg.to_owned(), egui::FontId::proportional(12.5), Color32::from_white_alpha(210));
+        let at = Rect::from_center_size(egui::pos2(inner.left() + 4.0 * cell, inner.top() + 5.0 * cell), text.size());
+        p.rect_filled(at.expand2(Vec2::new(12.0, 7.0)), CornerRadius::same(theme::PILL), Color32::from_black_alpha(215));
+        p.galley(at.min, text, Color32::WHITE);
     }
     if d.playing.is_some() {
         p.text(rect.right_top() + Vec2::new(-14.0, 8.0), egui::Align2::RIGHT_TOP, format!("{}", shown_i + 1), egui::FontId::proportional(12.0), Color32::from_white_alpha(160));
@@ -1469,28 +1483,51 @@ fn canvas(ui: &mut egui::Ui, d: &mut DrawEditor, w: f32, now: f64) {
 
 /// De beeldjes op een rij: klik = kiezen.
 fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
+    let mut add = None;
     ui.horizontal(|ui| {
-        ui.label(theme::overline("Beeldjes"));
+        ui.set_min_height(theme::CONTROL_H);
+        ui.label(theme::overline(t!("Beeldjes", "Frames")));
         theme::info(
             ui,
-            "Klik om een beeldje te kiezen. Ctrl+klik = er een bij kiezen, Shift+klik = alles ertussen. ← en → bladeren, N = kopie erbij, Shift+N = leeg beeldje erbij, Spatie = afspelen.",
+            t!(
+                "Klik om een beeldje te kiezen. Ctrl+klik = er een bij kiezen, Shift+klik = alles ertussen. ← en → bladeren, N = kopie erbij, Shift+N = leeg beeldje erbij, Spatie = afspelen.",
+                "Click to select a frame. Ctrl+click = add one, Shift+click = everything in between. ← and → step through, N = add a copy, Shift+N = add an empty frame, Space = play."
+            ),
         );
         ui.add_space(12.0);
-        theme::toggle(ui, &mut d.onion).on_hover_text("Het vorige beeldje zwak laten zien tijdens het tekenen");
-        ui.label(theme::small_label("Vorige doorschijnend"));
+        theme::toggle(ui, &mut d.onion).on_hover_text(t!("Het vorige beeldje zwak laten zien tijdens het tekenen", "Show the previous frame faintly while you draw"));
+        ui.label(theme::small_label(t!("Vorige doorschijnend", "Onion skin")));
         ui.add_space(8.0);
-        theme::toggle(ui, &mut d.on_device).on_hover_text("Laat de tekening op je Launchpad zien; een druk op een pad tekent mee");
-        ui.label(theme::small_label("Op Launchpad"));
+        theme::toggle(ui, &mut d.on_device).on_hover_text(t!("Laat de tekening op je Launchpad zien; een druk op een pad tekent mee", "Shows the drawing on your Launchpad; pressing a pad draws too"));
+        ui.label(theme::small_label(t!("Op Launchpad", "On Launchpad")));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let n = d.chosen().len();
-            if n > 1 && ui.small_button("Alleen dit").on_hover_text("Alleen het huidige beeldje gekozen").clicked() {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_enabled_ui(d.d.frames.len() < MAX_FRAMES, |ui| {
+                let tip = t!("Kopie van dit beeldje erbij, om verder te tekenen (N)", "Add a copy of this frame, to draw further (N)");
+                if theme::button(ui, icon::COPY, t!("Kopie", "Copy")).on_hover_text(tip).clicked() {
+                    add = Some(true);
+                }
+                let tip = t!("Leeg beeldje erbij, zonder kopie (Shift+N)", "Add an empty frame, without a copy (Shift+N)");
+                if theme::button(ui, icon::ADD, t!("Leeg beeldje", "Empty frame")).on_hover_text(tip).clicked() {
+                    add = Some(false);
+                }
+            });
+            if theme::icon_button(ui, icon::DELETE, t!("Dit beeldje weghalen (of alle gekozen beeldjes)", "Remove this frame (or all selected frames)")).clicked() {
+                d.delete_frame();
+                d.playing = None;
+            }
+            if n > 1 && theme::pill(ui, t!("Alleen dit", "Only this"), false).on_hover_text(t!("Alleen het huidige beeldje gekozen", "Select only the current frame")).clicked() {
                 d.picked.clear();
             }
-            if ui.small_button("Alles kiezen").on_hover_text("Alle beeldjes kiezen, bijvoorbeeld om hun duur samen te veranderen").clicked() {
+            if theme::pill(ui, t!("Alles kiezen", "Select all"), false)
+                .on_hover_text(t!("Alle beeldjes kiezen, bijvoorbeeld om hun duur samen te veranderen", "Select every frame, for example to change their length together"))
+                .clicked()
+            {
                 d.choose_all();
             }
             if n > 1 {
-                ui.label(theme::small_label(format!("{n} gekozen")));
+                ui.label(theme::small_label(tf!("{n} gekozen", "{n} selected")));
             }
         });
     });
@@ -1499,16 +1536,11 @@ fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
     let edges = d.d.has_edge();
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     let mut clicked = None;
-    let mut add = None;
-    // Eén vaste rij: links de beeldjes (schuifbaar), rechts vast de knoppen om er een bij te
-    // maken. De schuifbalk krijgt een eigen strookje onder de beeldjes, zodat hij de
-    // onderschriften niet bedekt, en de rij eronder begint pas na de schuifbalk.
+    // De schuifbalk krijgt een eigen strookje onder de beeldjes, zodat hij de onderschriften niet
+    // bedekt.
     const TILE: Vec2 = Vec2::new(66.0, 84.0);
     const BAR: f32 = 10.0;
-    const BTN: f32 = 38.0;
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE.y + BAR), Sense::hover());
-    let strip_rect = Rect::from_min_max(row.min, egui::pos2((row.right() - BTN - 10.0).max(row.left() + 80.0), row.bottom()));
-    let btn_rect = Rect::from_min_size(egui::pos2(row.right() - BTN, row.top()), Vec2::new(BTN, TILE.y));
+    let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE.y + BAR), Sense::hover());
     {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(strip_rect).layout(egui::Layout::left_to_right(egui::Align::Min)).id_salt("drawer_strip_row"));
         let ui = &mut ui;
@@ -1552,20 +1584,6 @@ fn frames_strip(ui: &mut egui::Ui, d: &mut DrawEditor, now: f64) {
             });
         }
     }
-    {
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect).layout(egui::Layout::top_down(egui::Align::Center)).id_salt("drawer_strip_add"));
-        let ui = &mut ui;
-        ui.spacing_mut().item_spacing.y = TILE.y - 2.0 * BTN;
-        ui.add_enabled_ui(d.d.frames.len() < MAX_FRAMES, |ui| {
-            if theme::add_button(ui, "Leeg beeldje erbij, zonder kopie (Shift+N)", BTN).clicked() {
-                add = Some(false);
-            }
-            if theme::icon_button_sized(ui, icon::COPY, "Kopie van dit beeldje erbij (N)", BTN, false).clicked() {
-                add = Some(true);
-            }
-        });
-    }
-    ui.add_space(6.0);
     if let Some(i) = clicked {
         d.click_frame(i, ctrl, shift);
         d.playing = None;
@@ -1584,20 +1602,22 @@ fn fmt_ms(ms: u32) -> String {
 /// Tabblad Beeldje: duur, het beeldje zelf, bewerken en snel maken.
 fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
     let n = d.chosen().len();
-    ui.label(theme::overline(&if n > 1 { format!("{n} gekozen beeldjes") } else { format!("Beeldje {}", d.frame + 1) }));
+    ui.label(theme::overline(&if n > 1 { tf!("{n} gekozen beeldjes", "{n} selected frames") } else { tf!("Beeldje {}", "Frame {}", d.frame + 1) }));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        if theme::icon_button(ui, icon::PREV, "Beeldje naar links schuiven").clicked() {
+        if theme::icon_button(ui, icon::PREV, t!("Beeldje naar links schuiven", "Move frame left")).clicked() {
             d.move_frame(false);
         }
-        if theme::icon_button(ui, icon::NEXT, "Beeldje naar rechts schuiven").clicked() {
+        if theme::icon_button(ui, icon::NEXT, t!("Beeldje naar rechts schuiven", "Move frame right")).clicked() {
             d.move_frame(true);
         }
-        if theme::button(ui, icon::COPY, "Kopiëren").on_hover_text("Dit beeldje onthouden om ergens anders te plakken").clicked() {
+        if theme::button(ui, icon::COPY, t!("Kopiëren", "Copy")).on_hover_text(t!("Dit beeldje onthouden om ergens anders te plakken", "Remember this frame to paste it somewhere else")).clicked() {
             d.clip = Some(d.cur().clone());
         }
         ui.add_enabled_ui(d.clip.is_some(), |ui| {
-            if theme::button(ui, icon::PASTE, "Plakken").on_hover_text("Het gekopieerde beeldje over dit beeldje zetten (de duur blijft)").clicked()
+            if theme::button(ui, icon::PASTE, t!("Plakken", "Paste"))
+                .on_hover_text(t!("Het gekopieerde beeldje over dit beeldje zetten (de duur blijft)", "Put the copied frame over this one (the length stays)"))
+                .clicked()
                 && let Some(c) = d.clip.clone()
             {
                 d.snapshot();
@@ -1605,22 +1625,25 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                 *d.cur_mut() = DrawFrame { ms, ..c };
             }
         });
-        if theme::button(ui, icon::DELETE, "Weghalen").on_hover_text("Dit beeldje weghalen (of alle gekozen beeldjes) · Ctrl+Z zet het terug").clicked() {
+        if theme::button(ui, icon::DELETE, t!("Weghalen", "Remove"))
+            .on_hover_text(t!("Dit beeldje weghalen (of alle gekozen beeldjes) · Ctrl+Z zet het terug", "Remove this frame (or all selected frames) · Ctrl+Z undoes it"))
+            .clicked()
+        {
             d.delete_frame();
         }
     });
     ui.add_space(8.0);
-    ui.label(theme::overline("Duur"));
+    ui.label(theme::overline(t!("Duur", "Length")));
     ui.horizontal(|ui| {
         let n = d.chosen().len();
-        ui.label(theme::small_label(if n > 1 { format!("Duur van de {n} gekozen beeldjes") } else { "Duur van dit beeldje".to_string() }));
+        ui.label(theme::small_label(if n > 1 { tf!("Duur van de {n} gekozen beeldjes", "Length of the {n} selected frames") } else { t!("Duur van dit beeldje", "Length of this frame").to_string() }));
         // Vrij in te tikken: elk getal van 1 ms tot een uur (klik en typ, of sleep).
         let mut ms = d.cur().ms;
         let dv = egui::DragValue::new(&mut ms).range(EDIT_MIN_FRAME_MS..=EDIT_MAX_FRAME_MS).speed(1.0).suffix(" ms");
-        if ui.add_sized(Vec2::new(90.0, 24.0), dv).on_hover_text("Klik en typ een getal (1 ms of meer), of sleep").changed() {
+        if ui.add_sized(Vec2::new(90.0, 24.0), dv).on_hover_text(t!("Klik en typ een getal (1 ms of meer), of sleep", "Click and type a number (1 ms or more), or drag")).changed() {
             d.set_chosen_ms(ms);
         }
-        if theme::pill(ui, "Voor alle beeldjes", false).on_hover_text("Elk beeldje krijgt deze duur").clicked() {
+        if theme::pill(ui, t!("Voor alle beeldjes", "For all frames"), false).on_hover_text(t!("Elk beeldje krijgt deze duur", "Every frame gets this length")).clicked() {
             d.snapshot();
             let ms = d.cur().ms;
             for f in &mut d.d.frames {
@@ -1630,14 +1653,14 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for (label, ms) in [("Snel", 60), ("Normaal", 150), ("Rustig", 400), ("1 s", 1000)] {
+        for (label, ms) in [(t!("Snel", "Fast"), 60), (t!("Normaal", "Normal"), 150), (t!("Rustig", "Calm"), 400), ("1 s", 1000)] {
             if theme::pill(ui, label, d.cur().ms == ms).clicked() {
                 d.set_chosen_ms(ms);
             }
         }
     });
     ui.add_space(8.0);
-    ui.label(theme::overline("Bewerken"));
+    ui.label(theme::overline(t!("Bewerken", "Edit")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let mut edit = |ui: &mut egui::Ui, label: &str, tip: &str, f: &dyn Fn(&mut DrawFrame)| {
@@ -1646,40 +1669,59 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                 f(d.cur_mut());
             }
         };
-        edit(ui, "↑", "Alles een pad omhoog", &|f| f.shift(0, -1));
-        edit(ui, "↓", "Alles een pad omlaag", &|f| f.shift(0, 1));
-        edit(ui, "←", "Alles een pad naar links", &|f| f.shift(-1, 0));
-        edit(ui, "→", "Alles een pad naar rechts", &|f| f.shift(1, 0));
-        edit(ui, "Spiegel ↔", "Links en rechts omwisselen", &|f| f.mirror(true));
-        edit(ui, "Spiegel ↕", "Boven en onder omwisselen", &|f| f.mirror(false));
-        edit(ui, "Draai", "Een kwartslag met de klok mee", &|f| f.rotate());
-        edit(ui, "Wissen", "Alle pads van dit beeldje uit", &|f| *f = DrawFrame { ms: f.ms, ..Default::default() });
+        edit(ui, "↑", t!("Alles een pad omhoog", "Move everything one pad up"), &|f| f.shift(0, -1));
+        edit(ui, "↓", t!("Alles een pad omlaag", "Move everything one pad down"), &|f| f.shift(0, 1));
+        edit(ui, "←", t!("Alles een pad naar links", "Move everything one pad left"), &|f| f.shift(-1, 0));
+        edit(ui, "→", t!("Alles een pad naar rechts", "Move everything one pad right"), &|f| f.shift(1, 0));
+        edit(ui, t!("Spiegel ↔", "Mirror ↔"), t!("Links en rechts omwisselen", "Swap left and right"), &|f| f.mirror(true));
+        edit(ui, t!("Spiegel ↕", "Mirror ↕"), t!("Boven en onder omwisselen", "Swap top and bottom"), &|f| f.mirror(false));
+        edit(ui, t!("Draai", "Rotate"), t!("Een kwartslag met de klok mee", "A quarter turn clockwise"), &|f| f.rotate());
+        edit(ui, t!("Wissen", "Clear"), t!("Alle pads van dit beeldje uit", "Turn off every pad in this frame"), &|f| *f = DrawFrame { ms: f.ms, ..Default::default() });
         let edge_target = d.edge_target;
-        if theme::pill(ui, "Alles kleur", false)
-            .on_hover_text(if edge_target { "De hele rand van dit beeldje in de gekozen kleur, verloop of regenboog" } else { "Alle pads van dit beeldje in de gekozen kleur, verloop of regenboog" })
+        if theme::pill(ui, t!("Alles kleur", "Colour all"), false)
+            .on_hover_text(if edge_target {
+                t!("De hele rand van dit beeldje in de gekozen kleur, verloop of regenboog", "The whole edge of this frame in the chosen colour, gradient or rainbow")
+            } else {
+                t!("Alle pads van dit beeldje in de gekozen kleur, verloop of regenboog", "Every pad of this frame in the chosen colour, gradient or rainbow")
+            })
             .clicked()
         {
             d.snapshot();
             // Een randanimatie: alleen de rand; anders alleen de 8×8.
             d.paint_cells(|_| true, !edge_target, edge_target);
         }
-        if theme::pill(ui, "Kleur vervangen", false).on_hover_text("Elke aan-pad (ook op de rand) in dit beeldje krijgt de gekozen kleur, verloop of regenboog").clicked() {
+        if theme::pill(ui, t!("Kleur vervangen", "Replace colour"), false)
+            .on_hover_text(t!(
+                "Elke aan-pad (ook op de rand) in dit beeldje krijgt de gekozen kleur, verloop of regenboog",
+                "Every lit pad (also on the edge) in this frame gets the chosen colour, gradient or rainbow"
+            ))
+            .clicked()
+        {
             d.snapshot();
             d.paint_cells(|x| !x.is_off(), true, true);
         }
     });
     ui.add_space(8.0);
-    ui.label(theme::overline("Kleur over alle beeldjes"));
+    ui.label(theme::overline(t!("Kleur over alle beeldjes", "Colour across all frames")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        if theme::pill(ui, "Regenboog door de tijd", false).on_hover_text("Elk beeldje een volgende kleur van de regenboog; helderheid blijft zoals getekend").clicked() {
+        if theme::pill(ui, t!("Regenboog door de tijd", "Rainbow over time"), false)
+            .on_hover_text(t!("Elk beeldje een volgende kleur van de regenboog; helderheid blijft zoals getekend", "Every frame gets the next colour of the rainbow; brightness stays as drawn"))
+            .clicked()
+        {
             d.snapshot();
             let n = d.d.frames.len().max(1) as f32;
             for (k, f) in d.d.frames.iter_mut().enumerate() {
                 recolor_frame(f, Rgb::hsv(k as f32 / n, 1.0, 1.0));
             }
         }
-        if theme::pill(ui, "Verloop door de tijd", false).on_hover_text("Elk beeldje een volgende kleur uit 'Kleuren van het verloop'; helderheid blijft zoals getekend").clicked() {
+        if theme::pill(ui, t!("Verloop door de tijd", "Gradient over time"), false)
+            .on_hover_text(t!(
+                "Elk beeldje een volgende kleur uit 'Kleuren van het verloop'; helderheid blijft zoals getekend",
+                "Every frame gets the next colour from 'Gradient colours'; brightness stays as drawn"
+            ))
+            .clicked()
+        {
             d.snapshot();
             let n = d.d.frames.len();
             let (stops, hard) = (d.stops, d.hard);
@@ -1688,7 +1730,12 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                 recolor_frame(f, stops.sample(u, hard));
             }
         }
-        if theme::pill(ui, "Regenboog laten draaien", false).on_hover_text("Elke aan-pad krijgt de kleur van zijn plek (regenboog in de gekozen richting), en die schuift per beeldje verder").clicked()
+        if theme::pill(ui, t!("Regenboog laten draaien", "Rotating rainbow"), false)
+            .on_hover_text(t!(
+                "Elke aan-pad krijgt de kleur van zijn plek (regenboog in de gekozen richting), en die schuift per beeldje verder",
+                "Every lit pad gets the colour of its place (rainbow in the chosen direction), which moves on with every frame"
+            ))
+            .clicked()
         {
             d.snapshot();
             let n = d.d.frames.len().max(1) as f32;
@@ -1707,16 +1754,16 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
         }
     });
     ui.add_space(8.0);
-    ui.label(theme::overline("Snel maken"));
+    ui.label(theme::overline(t!("Snel maken", "Quick moves")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let n = d.d.frames.len();
         let can = n < MAX_FRAMES;
         ui.add_enabled_ui(can, |ui| {
             for (label, tip, dx, dy) in [
-                ("Laat lopen →", "Zeven kopieën die steeds een pad naar rechts schuiven", 1, 0),
-                ("Laat vallen ↓", "Zeven kopieën die steeds een pad zakken", 0, 1),
-                ("Laat stijgen ↑", "Zeven kopieën die steeds een pad stijgen", 0, -1),
+                (t!("Laat lopen →", "Slide →"), t!("Zeven kopieën die steeds een pad naar rechts schuiven", "Seven copies that each move one pad to the right"), 1, 0),
+                (t!("Laat vallen ↓", "Drop ↓"), t!("Zeven kopieën die steeds een pad zakken", "Seven copies that each move one pad down"), 0, 1),
+                (t!("Laat stijgen ↑", "Rise ↑"), t!("Zeven kopieën die steeds een pad stijgen", "Seven copies that each move one pad up"), 0, -1),
             ] {
                 if theme::pill(ui, label, false).on_hover_text(tip).clicked() {
                     d.snapshot();
@@ -1731,7 +1778,7 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                     }
                 }
             }
-            if theme::pill(ui, "Uitdoven", false).on_hover_text("Vier kopieën die steeds donkerder worden").clicked() {
+            if theme::pill(ui, t!("Uitdoven", "Fade out"), false).on_hover_text(t!("Vier kopieën die steeds donkerder worden", "Four copies that get darker each time")).clicked() {
                 d.snapshot();
                 let base = d.cur().clone();
                 let at = d.frame + 1;
@@ -1745,7 +1792,9 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
                     }
                 }
             }
-            if theme::pill(ui, "Heen en terug", false).on_hover_text("Alle beeldjes nog eens achterstevoren erachter").clicked() && n > 1 {
+            if theme::pill(ui, t!("Heen en terug", "Back and forth"), false).on_hover_text(t!("Alle beeldjes nog eens achterstevoren erachter", "Add all frames again in reverse order")).clicked()
+                && n > 1
+            {
                 d.snapshot();
                 let back: Vec<DrawFrame> = d.d.frames[1..n - 1].iter().rev().cloned().collect();
                 for f in back {
@@ -1763,8 +1812,11 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
     ui.horizontal(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.add_enabled_ui(source.is_some(), |ui| {
-            if theme::pill(ui, "Uit effect van de pad", false)
-                .on_hover_text("Het lichteffect van de gekozen pad omzetten naar beeldjes (50 ms per beeldje), om daarna zelf aan te passen. Vervangt alle beeldjes.")
+            if theme::pill(ui, t!("Uit effect van de pad", "From the pad's effect"), false)
+                .on_hover_text(t!(
+                    "Het lichteffect van de gekozen pad omzetten naar beeldjes (50 ms per beeldje), om daarna zelf aan te passen. Vervangt alle beeldjes.",
+                    "Turn the light effect of the selected pad into frames (50 ms per frame), to change yourself afterwards. Replaces all frames."
+                ))
                 .clicked()
                 && let Some((fx, origin)) = source
             {
@@ -1779,29 +1831,40 @@ fn frame_tools(ui: &mut egui::Ui, d: &mut DrawEditor) {
 /// Tabblad Tekening: waar het licht begint, het startpunt en zacht overlopen.
 fn drawing_options(ui: &mut egui::Ui, d: &mut DrawEditor, edge_target: bool) {
     if !edge_target {
-        ui.label(theme::overline("Waar begint het licht?"));
+        ui.label(theme::overline(t!("Waar begint het licht?", "Where do the lights start?")));
         let cur = usize::from(!d.d.follow_pad);
         if let Some(i) = theme::segmented(
             ui,
-            &["Vanaf de pad die je indrukt", "Altijd op dezelfde plek"],
+            &[t!("Vanaf de pad die je indrukt", "From the pad you press"), t!("Altijd op dezelfde plek", "Always in the same place")],
             cur,
-            &["Net als de presets: het startpunt komt op de pad die je indrukt, en het licht loopt vanaf daar", "Het licht staat altijd precies waar je het getekend hebt, welke pad je ook indrukt"],
+            &[
+                t!(
+                    "Net als de presets: het startpunt komt op de pad die je indrukt, en het licht loopt vanaf daar",
+                    "Like the presets: the start point lands on the pad you press, and the light runs from there"
+                ),
+                t!("Het licht staat altijd precies waar je het getekend hebt, welke pad je ook indrukt", "The light is always exactly where you drew it, whichever pad you press"),
+            ],
         ) {
             d.set_follow(i == 0);
         }
         ui.add_space(4.0);
         if d.d.follow_pad {
             let start = cell_name(d.d.anchor);
-            ui.label(theme::small_label(format!(
-                "Startpunt: {start} (de witte cirkel). Die plek komt op de pad die je indrukt en de hele tekening, ook de randknoppen, schuift mee. Wat buiten de Launchpad valt, zie je niet."
+            ui.label(theme::small_label(tf!(
+                "Startpunt: {start} (de witte cirkel). Die plek komt op de pad die je indrukt en de hele tekening, ook de randknoppen, schuift mee. Wat buiten de Launchpad valt, zie je niet.", "Start point: {start} (the white circle). That spot lands on the pad you press and the whole drawing, edge buttons included, moves along. You don't see what falls outside the Launchpad."
             )));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                if theme::pill(ui, "Startpunt kiezen", d.tool == Tool::Anchor).on_hover_text("Klik daarna op het canvas op de pad of randknop waar het licht begint (A)").clicked() {
+                if theme::pill(ui, t!("Startpunt kiezen", "Choose start point"), d.tool == Tool::Anchor)
+                    .on_hover_text(t!("Klik daarna op het canvas op de pad of randknop waar het licht begint (A)", "Then click the pad or edge button on the canvas where the light starts (A)"))
+                    .clicked()
+                {
                     d.tool = Tool::Anchor;
                 }
                 ui.add_enabled_ui(d.d.has_light(), |ui| {
-                    if theme::pill(ui, "Automatisch", false).on_hover_text("Het midden van het eerste beeldje waar iets brandt").clicked()
+                    if theme::pill(ui, t!("Automatisch", "Automatic"), false)
+                        .on_hover_text(t!("Het midden van het eerste beeldje waar iets brandt", "The centre of the first frame with something lit"))
+                        .clicked()
                         && let Some(a) = d.d.guess_anchor()
                         && a != d.d.anchor
                     {
@@ -1812,44 +1875,48 @@ fn drawing_options(ui: &mut egui::Ui, d: &mut DrawEditor, edge_target: bool) {
                 });
             });
             let mut fit = d.d.fit_space;
-            theme::row(ui, "Omdraaien als er geen ruimte is", |ui| {
+            theme::row(ui, t!("Omdraaien als er geen ruimte is", "Turn around if there is no room"), |ui| {
                 if theme::toggle(ui, &mut fit).changed() {
                     d.snapshot();
                     d.d.fit_space = fit;
                 }
             });
             ui.label(theme::small_label(if d.d.fit_space {
-                "Aan: valt het licht aan een kant over de rand, dan loopt het de andere kant op (gespiegeld)."
+                t!("Aan: valt het licht aan een kant over de rand, dan loopt het de andere kant op (gespiegeld).", "On: if the light falls off one side, it runs the other way (mirrored).")
             } else {
-                "Uit: het licht loopt altijd de kant op die je getekend hebt."
+                t!("Uit: het licht loopt altijd de kant op die je getekend hebt.", "Off: the light always runs the way you drew it.")
             }));
             ui.add_space(6.0);
             start_preview(ui, d);
         } else {
-            ui.label(theme::small_label(
+            ui.label(theme::small_label(t!(
                 "Handig voor een vast plaatje, zoals een hart in het midden of een rand die oplicht. Alles, ook de knoppen boven en rechts en het logo, blijft waar je het getekend hebt.",
-            ));
+                "Handy for a fixed picture, such as a heart in the middle or an edge that lights up. Everything, including the buttons at the top and right and the logo, stays where you drew it."
+            )));
         }
         ui.add_space(10.0);
     }
-    ui.label(theme::overline("Afspelen"));
+    ui.label(theme::overline(t!("Afspelen", "Play")));
     let mut smooth = d.d.smooth;
-    theme::row(ui, "Zacht overlopen naar het volgende beeldje", |ui| {
+    theme::row(ui, t!("Zacht overlopen naar het volgende beeldje", "Blend softly into the next frame"), |ui| {
         if theme::toggle(ui, &mut smooth).changed() {
             d.snapshot();
             d.d.smooth = smooth;
         }
     });
     ui.add_space(6.0);
-    ui.label(theme::small_label("Herhalen, blijven (zolang je vasthoudt of tot de volgende), helderheid en kleurenpalet stel je daarna in de Studio in, bij de laag van de pad."));
+    ui.label(theme::small_label(t!(
+        "Herhalen, blijven (zolang je vasthoudt of tot de volgende), helderheid en kleurenpalet stel je daarna in de Studio in, bij de laag van de pad.",
+        "Repeat, staying on (while you hold or until the next), brightness and colour palette are set afterwards in the Studio, on the pad's layer."
+    )));
 }
 
 /// Naam van een plek op het canvas: een pad ("D8"), een randknop of het logo.
 fn cell_name((c, r): (i8, i8)) -> String {
     match (c, r) {
-        (8, -1) => "het logo".into(),
-        (0..=7, -1) => format!("bovenknop {}", c + 1),
-        (8, 0..=7) => format!("rechterknop {}", r + 1),
+        (8, -1) => t!("het logo", "the logo").into(),
+        (0..=7, -1) => tf!("bovenknop {}", "top button {}", c + 1),
+        (8, 0..=7) => tf!("rechterknop {}", "right button {}", r + 1),
         _ => format!("pad {}", super::pad_view::pad_name(Pad::grid(c.clamp(0, 7) as u8, r.clamp(0, 7) as u8))),
     }
 }
@@ -1890,9 +1957,9 @@ fn start_preview(ui: &mut egui::Ui, d: &DrawEditor) {
         let pr = Rect::from_min_size(rect.min + Vec2::new(f32::from(at.0) * cell, (f32::from(at.1) + 1.0) * cell), Vec2::splat(cell)).shrink(0.5);
         p.rect_stroke(pr, CornerRadius::same(3), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
         ui.vertical(|ui| {
-            ui.label(theme::small_label("Probeer het"));
-            ui.label(theme::small_label(format!("Gedrukt op pad {}:", super::pad_view::pad_name(Pad::grid(at.0, at.1)))));
-            ui.label(theme::small_label("zo komt je tekening te staan. Klik op een andere pad om het te zien."));
+            ui.label(theme::small_label(t!("Probeer het", "Try it")));
+            ui.label(theme::small_label(tf!("Gedrukt op pad {}:", "Pressed on pad {}:", super::pad_view::pad_name(Pad::grid(at.0, at.1)))));
+            ui.label(theme::small_label(t!("zo komt je tekening te staan. Klik op een andere pad om het te zien.", "this is where your drawing lands. Click another pad to see it there.")));
         });
     });
 }

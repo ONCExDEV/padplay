@@ -39,20 +39,22 @@ impl AudioData {
 
 /// Een kapot bestand mag de lezer laten struikelen, maar nooit de thread die erop wacht.
 pub fn decode_file(path: &Path) -> Result<AudioData> {
-    std::panic::catch_unwind(|| read_file(path)).unwrap_or_else(|_| Err(anyhow!("het bestand is beschadigd")))
+    std::panic::catch_unwind(|| read_file(path)).unwrap_or_else(|_| Err(anyhow!(t!("het bestand is beschadigd", "the file is damaged"))))
 }
 
 fn read_file(path: &Path) -> Result<AudioData> {
-    let file = std::fs::File::open(path).with_context(|| format!("kan {} niet openen", path.display()))?;
+    let file = std::fs::File::open(path).with_context(|| tf!("kan {} niet openen", "cannot open {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let mut format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| anyhow!("onbekend formaat: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("geen audiospoor"))?;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("geen audio-parameters"))?;
-    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| anyhow!("codec niet ondersteund: {e}"))?;
+    let mut format =
+        symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| anyhow!(tf!("onbekend formaat: {e}", "unknown format: {e}")))?;
+    let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!(t!("geen audiospoor", "no audio track")))?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!(t!("geen audio-parameters", "no audio settings")))?;
+    let mut decoder =
+        symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| anyhow!(tf!("codec niet ondersteund: {e}", "codec not supported: {e}")))?;
     let track_id = track.id;
 
     let mut out: Vec<f32> = Vec::new();
@@ -64,7 +66,7 @@ fn read_file(path: &Path) -> Result<AudioData> {
             Ok(None) => break,
             Err(Error::ResetRequired) => break,
             Err(Error::IoError(_)) => break,
-            Err(e) => return Err(anyhow!("leesfout: {e}")),
+            Err(e) => return Err(anyhow!(tf!("leesfout: {e}", "read error: {e}"))),
         };
         if packet.track_id != track_id {
             continue;
@@ -84,11 +86,11 @@ fn read_file(path: &Path) -> Result<AudioData> {
                 }
             }
             Err(Error::DecodeError(_)) | Err(Error::IoError(_)) => continue,
-            Err(e) => return Err(anyhow!("decodeerfout: {e}")),
+            Err(e) => return Err(anyhow!(tf!("decodeerfout: {e}", "decoding error: {e}"))),
         }
     }
     if out.is_empty() || rate == 0 {
-        return Err(anyhow!("bestand bevat geen geluid"));
+        return Err(anyhow!(t!("bestand bevat geen geluid", "the file has no sound")));
     }
     Ok(AudioData { samples: out, sample_rate: rate })
 }

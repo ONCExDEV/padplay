@@ -261,7 +261,7 @@ pub const BUFFER_CHOICES: [Option<u32>; 5] = [None, Some(128), Some(256), Some(5
 /// Naam van een bufferkeuze voor in de interface.
 pub fn buffer_label(frames: Option<u32>) -> String {
     match frames {
-        None => "Standaard".into(),
+        None => t!("Standaard", "Default").into(),
         Some(n) => format!("{n} frames"),
     }
 }
@@ -281,7 +281,10 @@ pub enum BufferPlan {
 pub fn plan_buffer(wanted: Option<u32>, range: Option<(u32, u32)>) -> BufferPlan {
     let Some(n) = wanted else { return BufferPlan::Default };
     match range {
-        Some((min, max)) if n < min || n > max => BufferPlan::Fallback(format!("Buffer van {n} frames past niet bij dit apparaat (toegestaan: {min} tot {max}); de standaardbuffer wordt gebruikt")),
+        Some((min, max)) if n < min || n > max => BufferPlan::Fallback(tf!(
+            "Buffer van {n} frames past niet bij dit apparaat (toegestaan: {min} tot {max}); de standaardbuffer wordt gebruikt",
+            "A buffer of {n} frames does not fit this device (allowed: {min} to {max}); using the default buffer"
+        )),
         _ => BufferPlan::Fixed(n),
     }
 }
@@ -949,8 +952,8 @@ impl AudioEngine {
                     .as_ref()
                     .and_then(|w| host.output_devices().ok()?.find(|d| d.description().map(|x| x.name() == w).unwrap_or(false)))
                     .or_else(|| host.default_output_device())
-                    .ok_or_else(|| anyhow::anyhow!("geen geluidsuitgang gevonden"))?;
-                let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Standaard".into());
+                    .ok_or_else(|| anyhow::anyhow!(t!("geen geluidsuitgang gevonden", "no sound output found")))?;
+                let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| t!("Standaard", "Default").into());
                 let supported = device.default_output_config()?;
                 let format = supported.sample_format();
                 let range = match supported.buffer_size() {
@@ -978,7 +981,12 @@ impl AudioEngine {
                                 stream = Some(s);
                                 used = Some(n);
                             }
-                            Err(e) => note = Some(format!("Het apparaat weigerde een buffer van {n} frames ({e}); de standaardbuffer wordt gebruikt")),
+                            Err(e) => {
+                                note = Some(tf!(
+                                    "Het apparaat weigerde een buffer van {n} frames ({e}); de standaardbuffer wordt gebruikt",
+                                    "The device refused a buffer of {n} frames ({e}); using the default buffer"
+                                ))
+                            }
                         }
                     }
                 }
@@ -1369,7 +1377,7 @@ fn build_any(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::St
         cpal::SampleFormat::I32 => build::<i32>(device, config, mixer),
         cpal::SampleFormat::U16 => build::<u16>(device, config, mixer),
         cpal::SampleFormat::F64 => build::<f64>(device, config, mixer),
-        other => anyhow::bail!("sampleformaat {other} niet ondersteund"),
+        other => anyhow::bail!(tf!("sampleformaat {other} niet ondersteund", "sample format {other} is not supported")),
     }
 }
 

@@ -66,13 +66,13 @@ pub fn list() -> Vec<Summary> {
 }
 
 pub fn load(id: &str) -> anyhow::Result<Project> {
-    let d = dir(id).context("ongeldig project")?;
-    let bytes = std::fs::read(d.join("project.json")).context("het project is niet (meer) aanwezig")?;
-    let p: Project = serde_json::from_slice(&bytes).context("het projectbestand is beschadigd")?;
+    let d = dir(id).context(t!("ongeldig project", "invalid project"))?;
+    let bytes = std::fs::read(d.join("project.json")).context(t!("het project is niet (meer) aanwezig", "the project is no longer there"))?;
+    let p: Project = serde_json::from_slice(&bytes).context(t!("het projectbestand is beschadigd", "the project file is damaged"))?;
     if p.format_version > FORMAT_VERSION {
-        bail!("dit project is gemaakt met een nieuwere PadPlay");
+        bail!(t!("dit project is gemaakt met een nieuwere PadPlay", "this project was made with a newer PadPlay"));
     }
-    p.validate().map_err(|e| anyhow::anyhow!("het project is ongeldig: {e}"))?;
+    p.validate().map_err(|e| anyhow::anyhow!(tf!("het project is ongeldig: {e}", "the project is invalid: {e}")))?;
     Ok(p)
 }
 
@@ -105,12 +105,12 @@ pub fn delete(id: &str) -> anyhow::Result<()> {
 
 fn delete_at(root: &std::path::Path, id: &str) -> anyhow::Result<()> {
     if !valid_id(id) {
-        bail!("ongeldig project");
+        bail!(t!("ongeldig project", "invalid project"));
     }
     let dir = root.join(id);
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(dir)?,
-        Ok(_) => bail!("de opgeslagen projectmap is ongeldig"),
+        Ok(_) => bail!(t!("de opgeslagen projectmap is ongeldig", "the stored project folder is invalid")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }

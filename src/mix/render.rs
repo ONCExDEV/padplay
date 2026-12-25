@@ -72,7 +72,7 @@ impl Renderer {
                 for j in rx {
                     // Loopt het rekenen vast op één clip, dan zegt die clip dat; de rest gaat door.
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(&j, &sources)));
-                    let r = r.unwrap_or_else(|_| Err(anyhow::anyhow!("dit stuk kon niet uitgerekend worden"))).map_err(|e| format!("{e:#}"));
+                    let r = r.unwrap_or_else(|_| Err(anyhow::anyhow!(t!("dit stuk kon niet uitgerekend worden", "this part could not be rendered")))).map_err(|e| format!("{e:#}"));
                     if tx.send((j.key, r)).is_err() {
                         return;
                     }
@@ -255,7 +255,7 @@ fn render(j: &Job, sources: &SourceCache) -> anyhow::Result<Rendered> {
             // Een sampleboard: eerst de pads die voorkomen.
             let mut pads: HashMap<u8, (SongBuffer, f32, bool)> = HashMap::new();
             if let Sound::Board { id, .. } = &j.sound {
-                let board = samples::load(id).ok_or_else(|| anyhow::anyhow!("het sampleboard is verwijderd"))?;
+                let board = samples::load(id).ok_or_else(|| anyhow::anyhow!(t!("het sampleboard is verwijderd", "the sample board was deleted")))?;
                 for pad in board.pads.iter().filter(|p| notes.iter().any(|n| n.key == samples::pad_note(p.pad))) {
                     pads.insert(samples::pad_note(pad.pad), (samples::render_pad(pad, sources, j.rate)?, pad.gain, pad.mode != samples::PadMode::Once));
                 }
@@ -280,14 +280,14 @@ fn render_audio(a: &super::AudioClip, pitch: f32, bpm: f64, rate: u32, sources: 
                 super::Source::Song { path, .. } => crate::analysis::analyze_file(path).ok().and_then(|(_, an)| Grid::of(&an)),
                 super::Source::File { .. } => None,
             });
-            found.ok_or_else(|| anyhow::anyhow!("het tempo van dit liedje is niet bekend"))?.scaled(factor)
+            found.ok_or_else(|| anyhow::anyhow!(t!("het tempo van dit liedje is niet bekend", "the tempo of this song is unknown")))?.scaled(factor)
         }
     };
     let (from, to) = a.cut.map_or((grid.beat(0.0), grid.beat(dur)), |(f, l)| (f, f + l));
     let spb = 60.0 / bpm;
     let length = (to - from) * spb;
     if length <= 0.0 || length > warp::MAX_SECONDS {
-        anyhow::bail!("dit stuk is te lang om op tempo te zetten");
+        anyhow::bail!(t!("dit stuk is te lang om op tempo te zetten", "this part is too long to put on tempo"));
     }
     // Vast tempo: één verhouding. Anders per maat, precies op de tellen.
     let mut pieces = Vec::new();

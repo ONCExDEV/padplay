@@ -169,6 +169,28 @@ impl Feel {
         }
     }
 
+    /// Kort, voor op het scherm.
+    pub fn label(self) -> &'static str {
+        if !crate::i18n::english() {
+            return self.dutch();
+        }
+        match self {
+            Feel::FourOnTheFloor => "kick on every beat",
+            Feel::KickOneThree => "kick on beats 1 and 3",
+            Feel::Dembow => "reggaeton rhythm",
+            Feel::Backbeat => "snare on beats 2 and 4",
+            Feel::SnareEveryBeat => "snare on every beat",
+            Feel::HalfTime => "snare on beat 3 (half time)",
+            Feel::OffbeatHats => "hi-hat between the beats",
+            Feel::QuarterHats => "hi-hat on the beats",
+            Feel::EighthHats => "hi-hat on eighths",
+            Feel::SixteenthHats => "fast hi-hats",
+            Feel::Syncopated => "kicks off the beat",
+            Feel::NoKick => "no kick",
+            Feel::NoSnare => "no snare",
+        }
+    }
+
     pub fn english(self) -> &'static str {
         match self {
             Feel::FourOnTheFloor => "four on the floor: kick on every beat (house, techno, pop, dance)",

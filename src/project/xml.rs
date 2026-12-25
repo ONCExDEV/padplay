@@ -37,9 +37,9 @@ pub struct Doc {
 pub fn gunzip(bytes: &[u8], max: u64) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut dec = flate2::read::GzDecoder::new(bytes).take(max + 1);
-    dec.read_to_end(&mut out).context("het bestand is beschadigd (GZIP)")?;
+    dec.read_to_end(&mut out).context(t!("het bestand is beschadigd (GZIP)", "the file is damaged (GZIP)"))?;
     if out.len() as u64 > max {
-        bail!("het project is uitgepakt groter dan {} MB; import gestopt", max / 1_000_000);
+        bail!(tf!("het project is uitgepakt groter dan {} MB; import gestopt", "the unpacked project is larger than {} MB; import stopped", max / 1_000_000));
     }
     Ok(out)
 }
@@ -84,11 +84,11 @@ impl Doc {
         let mut stack: Vec<u32> = Vec::new();
         let mut buf = Vec::new();
         loop {
-            let ev = reader.read_event_into(&mut buf).with_context(|| format!("ongeldige XML rond byte {}", reader.buffer_position()))?;
+            let ev = reader.read_event_into(&mut buf).with_context(|| tf!("ongeldige XML rond byte {}", "invalid XML near byte {}", reader.buffer_position()))?;
             match ev {
                 Event::Start(ref e) | Event::Empty(ref e) => {
                     if doc.nodes.len() >= limits.max_xml_nodes {
-                        bail!("het project bevat meer dan {} onderdelen; import gestopt", limits.max_xml_nodes);
+                        bail!(tf!("het project bevat meer dan {} onderdelen; import gestopt", "the project has more than {} items; import stopped", limits.max_xml_nodes));
                     }
                     let tag = intern(&mut doc.names, e.name().as_ref());
                     let id = doc.nodes.len() as u32;
@@ -113,12 +113,12 @@ impl Doc {
                         }
                         doc.nodes[p].last_child = id;
                     } else if id != 0 {
-                        bail!("ongeldige XML: meer dan één hoofdelement");
+                        bail!(t!("ongeldige XML: meer dan één hoofdelement", "invalid XML: more than one root element"));
                     }
                     if matches!(ev, Event::Start(_)) {
                         stack.push(id);
                         if stack.len() > limits.max_xml_depth {
-                            bail!("het project is dieper genest dan {} niveaus; import gestopt", limits.max_xml_depth);
+                            bail!(tf!("het project is dieper genest dan {} niveaus; import gestopt", "the project is nested deeper than {} levels; import stopped", limits.max_xml_depth));
                         }
                     }
                 }
@@ -141,18 +141,18 @@ impl Doc {
                 Event::GeneralRef(r) => {
                     if let Some(&cur) = stack.last() {
                         let name: &str = r.as_ref();
-                        let Some(s) = entity(name) else { bail!("onbekende XML-entiteit '&{name};' geweigerd") };
+                        let Some(s) = entity(name) else { bail!(tf!("onbekende XML-entiteit '&{name};' geweigerd", "unknown XML entity '&{name};' refused")) };
                         doc.texts.entry(cur).or_default().push_str(&s);
                     }
                 }
-                Event::DocType(_) => bail!("XML met een DOCTYPE wordt om veiligheidsredenen niet geopend"),
+                Event::DocType(_) => bail!(t!("XML met een DOCTYPE wordt om veiligheidsredenen niet geopend", "XML with a DOCTYPE is not opened for safety reasons")),
                 Event::Eof => break,
                 _ => {}
             }
             buf.clear();
         }
         if doc.nodes.is_empty() {
-            bail!("lege XML");
+            bail!(t!("lege XML", "empty XML"));
         }
         Ok(doc)
     }

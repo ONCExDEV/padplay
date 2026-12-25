@@ -45,18 +45,18 @@ pub struct Progress {
 static ENGINE: Mutex<Option<Environment>> = Mutex::new(None);
 
 fn engine() -> anyhow::Result<Environment> {
-    let mut ready = ENGINE.lock().map_err(|_| anyhow!("rekenmotor vastgelopen"))?;
+    let mut ready = ENGINE.lock().map_err(|_| anyhow!(t!("rekenmotor vastgelopen", "the engine crashed")))?;
     if let Some(e) = &*ready {
         return Ok(e.clone());
     }
     // Eerst onze eigen DirectML: die van Windows zelf is vaak te oud. Lukt het niet, dan rekent de processor.
     let _ = ort::util::preload_dylib(Extra::Split.file(1));
     let env = ort::init_from(Extra::Split.file(0))
-        .map_err(|e| anyhow!("de rekenmotor start niet: {e}"))?
+        .map_err(|e| anyhow!(tf!("de rekenmotor start niet: {e}", "the engine does not start: {e}")))?
         .with_name("padplay")
         .with_telemetry(false)
         .build()
-        .map_err(|e| anyhow!("de rekenmotor start niet: {e}"))?;
+        .map_err(|e| anyhow!(tf!("de rekenmotor start niet: {e}", "the engine does not start: {e}")))?;
     *ready = Some(env.clone());
     Ok(env)
 }
@@ -80,7 +80,7 @@ fn open(env: &Environment, file: &Path, gpu: bool) -> anyhow::Result<Session> {
             .with_execution_providers([DirectML::default().with_performance_preference(PerformancePreference::HighPerformance).build().error_on_failure()])?
             .commit_from_file(file)
     };
-    build().map_err(|e| anyhow!("het AI-model laadt niet: {e}"))
+    build().map_err(|e| anyhow!(tf!("het AI-model laadt niet: {e}", "the AI model does not load: {e}")))
 }
 
 /// Eén van de twee modellen: hoe een stuk geluid erin gaat en hoe de sporen eruit komen.
@@ -184,13 +184,13 @@ impl Model {
         let (seg, frames, bins) = (self.kind.segment(), self.kind.frames(), self.kind.bins());
         let spec = spectrum_of(x, self.kind, &self.window, &*self.fft);
         let shape = [1usize, 4, bins, frames];
-        let fail = |e: ort::Error| anyhow!("splitsen mislukt: {e}");
+        let fail = |e: ort::Error| anyhow!(tf!("splitsen mislukt: {e}", "splitting failed: {e}"));
         let tensor = TensorRef::from_array_view((shape, spec.as_slice())).map_err(fail)?;
         if self.kind == Kind::Song {
             let out = self.session.run(ort::inputs!["spec" => tensor]).map_err(fail)?;
             let (_, stems) = out["stems"].try_extract_tensor::<f32>().map_err(fail)?;
             if stems.len() != 4 * spec.len() {
-                bail!("onverwacht antwoord van het AI-model");
+                bail!(t!("onverwacht antwoord van het AI-model", "unexpected answer from the AI model"));
             }
             return Ok(std::array::from_fn(|k| waves(&stems[k * spec.len()..][..spec.len()], self.kind, &self.window, &*self.ifft)));
         }
@@ -201,7 +201,7 @@ impl Model {
         let (_, freq) = out["freq_out"].try_extract_tensor::<f32>().map_err(fail)?;
         let (_, time) = out["time_out"].try_extract_tensor::<f32>().map_err(fail)?;
         if freq.len() != 4 * spec.len() || time.len() != 4 * 2 * seg {
-            bail!("onverwacht antwoord van het AI-model");
+            bail!(t!("onverwacht antwoord van het AI-model", "unexpected answer from the AI model"));
         }
         Ok(std::array::from_fn(|k| {
             let mut w = waves(&freq[k * spec.len()..][..spec.len()], self.kind, &self.window, &*self.ifft);
@@ -335,12 +335,12 @@ fn pass(m: &mut Model, x: &[f32], progress: &Progress, (from, to): (u32, u32)) -
 /// Splits `stereo` (interleaved op `rate`).
 pub fn split(stereo: &[f32], rate: u32, progress: &Progress) -> anyhow::Result<Split> {
     if !Extra::Split.ready() {
-        bail!("de AI om te splitsen is nog niet gedownload");
+        bail!(t!("de AI om te splitsen is nog niet gedownload", "the splitting AI is not downloaded yet"));
     }
     let env = engine()?;
     let mix = resample_stereo(stereo, rate, RATE);
     if mix.len() < RATE as usize {
-        bail!("dit is te kort om te splitsen");
+        bail!(t!("dit is te kort om te splitsen", "this is too short to split"));
     }
     // Volgorde van het model: drums, bas, rest, zang. De rest rekenen we zelf uit: wat overblijft. Zo gaat er
     // niets verloren en klinken alle sporen samen als het origineel.
@@ -354,7 +354,7 @@ pub fn split(stereo: &[f32], rate: u32, progress: &Progress) -> anyhow::Result<S
 
 /// Een bestand splitsen.
 pub fn split_file(path: &Path, progress: &Progress) -> anyhow::Result<Split> {
-    let a = crate::audio::decode_file(path).context("kan het liedje niet lezen")?;
+    let a = crate::audio::decode_file(path).context(t!("kan het liedje niet lezen", "cannot read the song"))?;
     split(&a.samples, a.sample_rate, progress)
 }
 

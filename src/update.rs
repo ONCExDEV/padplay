@@ -63,21 +63,21 @@ pub struct Release {
 /// De laatste release lezen uit het antwoord van de GitHub-API. `None` als die niet nieuwer is
 /// of geen `padplay.exe` heeft.
 pub fn release_from_json(json: &str, current: &str) -> anyhow::Result<Option<Release>> {
-    let v: serde_json::Value = serde_json::from_str(json).context("onbekend antwoord van GitHub")?;
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).context("release zonder versie")?;
+    let v: serde_json::Value = serde_json::from_str(json).context(t!("onbekend antwoord van GitHub", "unknown answer from GitHub"))?;
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).context(t!("release zonder versie", "release without a version"))?;
     if v.get("draft").and_then(|d| d.as_bool()) == Some(true) || v.get("prerelease").and_then(|d| d.as_bool()) == Some(true) || !is_newer(tag, current) {
         return Ok(None);
     }
     let assets = v.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default();
     let find = |name: &str| assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)));
     let Some(exe) = find(ASSET) else { return Ok(None) };
-    let url = exe.get("browser_download_url").and_then(|u| u.as_str()).context("release zonder downloadadres")?;
+    let url = exe.get("browser_download_url").and_then(|u| u.as_str()).context(t!("release zonder downloadadres", "release without a download address"))?;
     if !url.starts_with("https://github.com/") {
-        bail!("onverwacht downloadadres");
+        bail!(t!("onverwacht downloadadres", "unexpected download address"));
     }
     let size = exe.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
     if size == 0 || size > MAX_SIZE {
-        bail!("onverwachte bestandsgrootte");
+        bail!(t!("onverwachte bestandsgrootte", "unexpected file size"));
     }
     let sha256_url = find(&format!("{ASSET}.sha256")).and_then(|a| a.get("browser_download_url")).and_then(|u| u.as_str()).filter(|u| u.starts_with("https://github.com/")).map(str::to_string);
     Ok(Some(Release { tag: tag.to_string(), url: url.to_string(), size, sha256_url }))
@@ -108,14 +108,14 @@ pub fn curl_download(url: &str, dest: &Path, size: u64) -> anyhow::Result<std::p
     let (target, max) = (dest.to_string_lossy().into_owned(), size.to_string());
     let mut cmd = command(&["--retry", "2", "--speed-limit", "1000", "--speed-time", "60", "--max-filesize", &max, "--output", &target, url]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    cmd.spawn().context("curl.exe van Windows niet gevonden")
+    cmd.spawn().context(t!("curl.exe van Windows niet gevonden", "curl.exe of Windows not found"))
 }
 
 fn run_curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let out = command(args).output().context("curl.exe van Windows niet gevonden")?;
+    let out = command(args).output().context(t!("curl.exe van Windows niet gevonden", "curl.exe of Windows not found"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("{}", err.trim().lines().last().unwrap_or("download mislukt"));
+        bail!("{}", err.trim().lines().last().unwrap_or(t!("download mislukt", "download failed")));
     }
     Ok(out.stdout)
 }
@@ -150,18 +150,18 @@ pub fn download(release: &Release, exe: &Path) -> anyhow::Result<PathBuf> {
     let target = new.to_string_lossy().into_owned();
     run_curl(&["--max-time", "600", "--output", &target, &release.url])?;
     let check = || -> anyhow::Result<()> {
-        let bytes = std::fs::read(&new).context("download niet gevonden")?;
+        let bytes = std::fs::read(&new).context(t!("download niet gevonden", "download not found"))?;
         if bytes.len() as u64 != release.size {
-            bail!("download onvolledig ({} van {} bytes)", bytes.len(), release.size);
+            bail!(tf!("download onvolledig ({} van {} bytes)", "the download is incomplete ({} of {} bytes)", bytes.len(), release.size));
         }
         if !bytes.starts_with(b"MZ") {
-            bail!("download is geen Windows-programma");
+            bail!(t!("download is geen Windows-programma", "the download is not a Windows program"));
         }
         if let Some(url) = &release.sha256_url {
             let text = run_curl(&["--max-time", "30", url])?;
-            let want = parse_sha256(&String::from_utf8_lossy(&text)).context("onleesbaar controlebestand")?;
+            let want = parse_sha256(&String::from_utf8_lossy(&text)).context(t!("onleesbaar controlebestand", "unreadable checksum file"))?;
             if sha256_hex(&bytes) != want {
-                bail!("controlegetal klopt niet; update niet geïnstalleerd");
+                bail!(t!("controlegetal klopt niet; update niet geïnstalleerd", "the checksum does not match; the update was not installed"));
             }
         }
         Ok(())
@@ -178,14 +178,14 @@ pub fn download(release: &Release, exe: &Path) -> anyhow::Result<PathBuf> {
 /// stap niet, dan komt de oude terug.
 pub fn swap(exe: &Path, new: &Path) -> anyhow::Result<()> {
     if crate::util::ai_home().is_some() {
-        bail!("de AI werkt PadPlay niet bij");
+        bail!(t!("de AI werkt PadPlay niet bij", "the AI does not update PadPlay"));
     }
     let old = exe.with_extension("exe.old");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).context("kan de huidige versie niet opzij zetten (geen schrijfrechten in de map?)")?;
+    std::fs::rename(exe, &old).context(t!("kan de huidige versie niet opzij zetten (geen schrijfrechten in de map?)", "cannot move the current version aside (no write access to the folder?)"))?;
     if let Err(e) = std::fs::rename(new, exe) {
         let _ = std::fs::rename(&old, exe);
-        return Err(e).context("kan de nieuwe versie niet plaatsen; de oude blijft");
+        return Err(e).context(t!("kan de nieuwe versie niet plaatsen; de oude blijft", "cannot put the new version in place; the old one stays"));
     }
     Ok(())
 }
@@ -193,9 +193,9 @@ pub fn swap(exe: &Path, new: &Path) -> anyhow::Result<()> {
 /// De (nieuwe) exe starten; die wacht tot deze afgesloten is.
 pub fn relaunch(exe: &Path) -> anyhow::Result<()> {
     if crate::util::ai_home().is_some() {
-        bail!("het venster van de AI start niet zelf opnieuw");
+        bail!(t!("het venster van de AI start niet zelf opnieuw", "the AI window does not restart itself"));
     }
-    Command::new(exe).arg(AFTER_UPDATE).spawn().context("kan de nieuwe versie niet starten")?;
+    Command::new(exe).arg(AFTER_UPDATE).spawn().context(t!("kan de nieuwe versie niet starten", "cannot start the new version"))?;
     Ok(())
 }
 

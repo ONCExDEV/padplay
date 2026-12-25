@@ -38,8 +38,9 @@ enum Act {
 
 impl App {
     /// De knop in de werkbalk met zijn venstertje.
-    pub(super) fn autoshow_button(&mut self, ui: &mut egui::Ui, now: f64) {
-        let b = theme::button(ui, icon::BOLT, "Lichtshow").on_hover_text("Lichten voor de hele cover, vanzelf passend bij het liedje");
+    pub(super) fn autoshow_button(&mut self, ui: &mut egui::Ui, now: f64, tight: bool) {
+        let tip = t!("Lichtshow: lichten voor de hele cover, vanzelf passend bij het liedje", "Light show: lights for the whole cover, matched to the song automatically");
+        let b = if tight { theme::icon_button(ui, icon::BOLT, tip) } else { theme::button(ui, icon::BOLT, t!("Lichtshow", "Light show")).on_hover_text(tip) };
         let mut act = None;
         let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(292.0).show(|ui| act = self.autoshow_panel(ui)).is_some();
         if !open {
@@ -78,11 +79,16 @@ impl App {
                 }
             }
         });
-        switch(ui, "Randknoppen doen mee", "Ook de knoppen boven en rechts lichten op met de muziek", &mut s.plan.edge);
+        switch(
+            ui,
+            t!("Randknoppen doen mee", "Include the edge buttons"),
+            t!("Ook de knoppen boven en rechts lichten op met de muziek", "The buttons at the top and right light up with the music too"),
+            &mut s.plan.edge,
+        );
         let changed = s.plan != before;
         ui.horizontal(|ui| {
             if s.made {
-                if theme::button(ui, icon::DICE, "Andere").on_hover_text("Zelfde sfeer en kleuren, andere lichten").clicked() {
+                if theme::button(ui, icon::DICE, t!("Andere", "Another")).on_hover_text(t!("Zelfde sfeer en kleuren, andere lichten", "Same mood and colours, different lights")).clicked() {
                     s.plan.seed = s.plan.seed.wrapping_add(1);
                     act = Some(Act::Make);
                 }
@@ -90,10 +96,13 @@ impl App {
                     if theme::button(ui, icon::STOP, "Stop").clicked() {
                         act = Some(Act::Stop);
                     }
-                } else if theme::button(ui, icon::PLAY, "Bekijken").clicked() {
+                } else if theme::button(ui, icon::PLAY, t!("Bekijken", "Watch")).clicked() {
                     act = Some(Act::Watch);
                 }
-            } else if theme::primary_button(ui, icon::BOLT, "Maak de lichtshow").on_hover_text("Vervangt de lichten van deze cover. Ctrl+Z zet alles terug").clicked() {
+            } else if theme::primary_button(ui, icon::BOLT, t!("Maak de lichtshow", "Make the light show"))
+                .on_hover_text(t!("Vervangt de lichten van deze cover. Ctrl+Z zet alles terug", "Replaces the lights of this cover. Ctrl+Z brings everything back"))
+                .clicked()
+            {
                 act = Some(Act::Make);
             }
         });
@@ -211,5 +220,5 @@ fn scheme_button(ui: &mut egui::Ui, name: &str, colors: &[crate::device::Rgb], s
             p.rect_filled(bar, round, theme::led(*c));
         }
     }
-    r.on_hover_text(name).clicked()
+    r.on_hover_text(crate::lights::names::shown(name)).clicked()
 }

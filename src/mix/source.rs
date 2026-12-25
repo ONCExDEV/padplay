@@ -76,7 +76,8 @@ impl Source {
     fn load(&self, rate: u32) -> anyhow::Result<SongBuffer> {
         match self {
             Source::Song { key, parts, .. } if !parts.is_empty() => {
-                let mut b = parts::load_many(key, parts, rate).map_err(|_| anyhow::anyhow!("de losse sporen van dit liedje zijn er niet meer; splits het opnieuw"))?;
+                let mut b = parts::load_many(key, parts, rate)
+                    .map_err(|_| anyhow::anyhow!(t!("de losse sporen van dit liedje zijn er niet meer; splits het opnieuw", "the separate parts of this song are gone; split it again")))?;
                 if b.len() == 1 {
                     return Ok(b.remove(0));
                 }

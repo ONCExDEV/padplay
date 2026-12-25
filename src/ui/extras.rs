@@ -2,12 +2,13 @@
 //! achtergrond; elk scherm kan erom vragen en laat dezelfde voortgang zien.
 
 use super::App;
+use super::settings::{SettingsPage, group, progress, row};
 use super::theme::{self, icon};
 use crate::analysis::split::{self, Progress};
 use crate::download::{self, Extra};
 use crate::song::parts;
 use crossbeam_channel::{Receiver, bounded};
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -112,7 +113,7 @@ impl App {
             self.extras.downloads.retain(|j| j.extra != extra);
             match r {
                 Ok(()) => {
-                    self.toast_good(format!("{} staat klaar", extra.name()));
+                    self.toast_good(tf!("{} staat klaar", "{} is ready", extra.name()));
                     if extra == Extra::Split {
                         let next = std::mem::take(&mut self.extras.after_download);
                         self.extras.queue.extend(next);
@@ -129,17 +130,17 @@ impl App {
             }
         }
         if let Some(j) = &self.extras.split
-            && let Some(r) = super::answer(&j.rx, || Err("onverwacht gestopt".into()))
+            && let Some(r) = super::answer(&j.rx, || Err(t!("onverwacht gestopt", "stopped unexpectedly").into()))
         {
             let j = self.extras.split.take().unwrap();
             match r {
                 Ok(()) => {
-                    self.toast_good(format!("'{}' is gesplitst", j.title));
+                    self.toast_good(tf!("'{}' is gesplitst", "'{}' has been split", j.title));
                     self.song_split(&j.key, &j.path);
                     self.extras.finished.push(j.key);
                 }
                 Err(e) if e.is_empty() => {}
-                Err(e) => self.toast_bad(format!("Splitsen lukte niet: {e}")),
+                Err(e) => self.toast_bad(tf!("Splitsen lukte niet: {e}", "Splitting failed: {e}")),
             }
         }
         if self.extras.split.is_none()
@@ -182,26 +183,29 @@ impl App {
         let again = parts::exists(&key);
         match self.extras.split_state(path) {
             SplitState::None => {
-                if theme::primary_button(ui, icon::CUT, if again { "Opnieuw splitsen" } else { "Splitsen" })
-                    .on_hover_text("Kick, snare, hi-hat, bas, zang en de rest uit elkaar halen. Ongeveer een minuut, zonder goede videokaart langer")
+                if theme::primary_button(ui, icon::CUT, if again { t!("Opnieuw splitsen", "Split again") } else { t!("Splitsen", "Split") })
+                    .on_hover_text(t!(
+                        "Kick, snare, hi-hat, bas, zang en de rest uit elkaar halen. Ongeveer een minuut, zonder goede videokaart langer",
+                        "Take kick, snare, hi-hat, bass, vocals and the rest apart. About a minute, longer without a good graphics card"
+                    ))
                     .clicked()
                 {
                     self.split_song(path, title);
                 }
                 if !Extra::Split.ready() {
-                    ui.label(theme::small_label(format!("Eenmalige download: {}", download::fmt_size(Extra::Split.size()))));
+                    ui.label(theme::small_label(tf!("Eenmalige download: {}", "One-time download: {}", download::fmt_size(Extra::Split.size()))));
                 }
             }
             state => {
                 let (frac, text) = match (state, self.extras.downloading(Extra::Split)) {
-                    (SplitState::Busy(f), _) => (f, format!("Splitsen… {:.0}%", f * 100.0)),
-                    (_, Some(f)) => (f, format!("AI downloaden… {:.0}%", f * 100.0)),
-                    _ => (0.0, "Wacht op het vorige liedje".to_string()),
+                    (SplitState::Busy(f), _) => (f, tf!("Splitsen… {:.0}%", "Splitting… {:.0}%", f * 100.0)),
+                    (_, Some(f)) => (f, tf!("AI downloaden… {:.0}%", "Downloading the AI… {:.0}%", f * 100.0)),
+                    _ => (0.0, t!("Wacht op het vorige liedje", "Waiting for the previous song").to_string()),
                 };
                 ui.horizontal(|ui| {
                     theme::progress_bar(ui, 180.0, frac, theme::ACCENT());
                     ui.label(theme::small_label(text));
-                    if theme::icon_button_sized(ui, icon::CLOSE, "Stoppen", 24.0, false).clicked() {
+                    if theme::icon_button_sized(ui, icon::CLOSE, t!("Stoppen", "Stop"), 24.0, false).clicked() {
                         self.cancel_split(path);
                     }
                 });
@@ -212,60 +216,68 @@ impl App {
 
     /// Instellingen › Onderdelen.
     pub(super) fn extras_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(theme::small_label("PadPlay werkt ook zonder. Alles draait op je eigen computer."));
-        ui.add_space(14.0);
+        ui.add(
+            egui::Label::new(theme::dim(t!(
+                "Handige extra's. PadPlay werkt ook zonder, en alles draait op je eigen computer.",
+                "Handy extras. PadPlay works without them, and everything runs on your own computer."
+            )))
+            .wrap(),
+        );
+        ui.add_space(10.0);
         for extra in Extra::ALL {
-            let ready = extra.ready();
-            let busy = self.extras.downloading(extra);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 190.0).max(200.0));
-                    ui.label(RichText::new(extra.name()).family(theme::semibold()).size(13.5).color(theme::TEXT()));
-                    ui.add(egui::Label::new(theme::small_label(extra.what())).wrap());
-                    ui.label(RichText::new(format!("{} · {}", download::fmt_size(extra.size()), extra.origin())).size(11.0).color(theme::FAINT()));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match busy {
-                    Some(f) => {
-                        if theme::icon_button_sized(ui, icon::CLOSE, "Stoppen", 26.0, false).clicked() {
-                            for j in self.extras.downloads.iter().filter(|j| j.extra == extra) {
-                                j.cancel();
-                            }
-                        }
-                        ui.label(theme::small_label(format!("{:.0}%", f * 100.0)));
-                        theme::progress_bar(ui, 100.0, f, theme::ACCENT());
-                    }
-                    None if ready => {
-                        let in_use = extra == Extra::Split && self.extras.splitting();
-                        if ui.add_enabled_ui(!in_use, |ui| theme::icon_button_sized(ui, icon::DELETE, "Weghalen om ruimte te maken", 28.0, false)).inner.clicked() {
-                            match extra.remove() {
-                                Ok(()) => self.toast_info(format!("{} is weggehaald", extra.name())),
-                                Err(_) => self.toast_bad("Nog in gebruik. Sluit PadPlay, start opnieuw en probeer het dan."),
-                            }
-                        }
-                        theme::dot_label(ui, theme::GOOD, "Klaar");
-                    }
-                    None => {
-                        if theme::button(ui, icon::IMPORT, "Downloaden").clicked() {
-                            self.download_extra(extra);
-                        }
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            theme::hairline(ui);
-            ui.add_space(10.0);
+            group(ui, "", |ui| self.extra_card(ui, extra));
         }
         let songs = parts::all();
         if !songs.is_empty() {
             let size: u64 = songs.iter().map(|k| parts::size(k)).sum();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(theme::small_label(format!("{} gesplitst · {}", if songs.len() == 1 { "1 liedje".into() } else { format!("{} liedjes", songs.len()) }, download::fmt_size(size))));
-                if theme::button(ui, icon::FOLDER, "Bekijken en opruimen").clicked() {
-                    self.settings_page = super::settings::SettingsPage::Data;
-                }
+            group(ui, t!("Gesplitste liedjes", "Split songs"), |ui| {
+                let n = crate::i18n::count(songs.len(), t!("liedje", "song"), t!("liedjes", "songs"));
+                row(ui, &n, &download::fmt_size(size), |ui| {
+                    if theme::button(ui, icon::FOLDER, t!("Bekijken en opruimen", "View and clean up")).clicked() {
+                        self.settings_page = SettingsPage::Data;
+                    }
+                });
             });
         }
-        ui.allocate_space(Vec2::new(0.0, 4.0));
     }
+
+    fn extra_card(&mut self, ui: &mut egui::Ui, extra: Extra) {
+        let ready = extra.ready();
+        let busy = self.extras.downloading(extra);
+        row(ui, extra.name(), extra.what(), |ui| match busy {
+            Some(f) => {
+                if progress(ui, f) {
+                    for j in self.extras.downloads.iter().filter(|j| j.extra == extra) {
+                        j.cancel();
+                    }
+                }
+            }
+            None if ready => {
+                let in_use = extra == Extra::Split && self.extras.splitting();
+                let tip = t!("Weghalen om ruimte te maken", "Remove to free up space");
+                if ui.add_enabled_ui(!in_use, |ui| theme::icon_button_sized(ui, icon::DELETE, tip, 28.0, false)).inner.clicked() {
+                    match extra.remove() {
+                        Ok(()) => self.toast_info(tf!("{} is weggehaald", "{} removed", extra.name())),
+                        Err(_) => self.toast_bad(still_in_use()),
+                    }
+                }
+                ui.label(theme::dim(t!("Klaar", "Ready")));
+                let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, theme::GOOD);
+            }
+            None => {
+                if theme::button(ui, icon::IMPORT, t!("Downloaden", "Download")).clicked() {
+                    self.download_extra(extra);
+                }
+            }
+        });
+        row(ui, t!("Gemaakt met", "Made with"), extra.origin(), |ui| {
+            ui.label(theme::dim(download::fmt_size(extra.size())));
+        });
+    }
+}
+
+/// Een bestand dat nog open is, kan Windows niet weghalen.
+pub(super) fn still_in_use() -> &'static str {
+    t!("Nog in gebruik. Sluit PadPlay, start opnieuw en probeer het dan.", "Still in use. Close PadPlay, start it again and then try once more.")
 }

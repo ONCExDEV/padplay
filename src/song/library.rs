@@ -41,6 +41,11 @@ impl Track {
         self.artist.trim().is_empty()
     }
 
+    /// De code in een titel die PadPlay zelf verzon ("Naamloos liedje · 085a20").
+    pub fn nameless_code(&self) -> Option<&str> {
+        NAMELESS.iter().find_map(|n| self.title.strip_prefix(n))
+    }
+
     fn search_text(&self) -> String {
         format!("{} {} {}", self.title, self.artist, self.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default()).to_lowercase()
     }
@@ -129,11 +134,11 @@ impl OwnNames {
     }
 
     pub fn load() -> Self {
-        util::load_kept(&Self::path(), "Namen").unwrap_or_default()
+        util::load_kept(&Self::path(), t!("Namen", "Names")).unwrap_or_default()
     }
 
     pub fn save(&self) {
-        util::save_kept(&Self::path(), self, "Namen");
+        util::save_kept(&Self::path(), self, t!("Namen", "Names"));
     }
 
     fn key(p: &Path) -> Option<String> {
@@ -163,11 +168,21 @@ fn is_code_name(s: &str) -> bool {
     s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Begin van de titel die PadPlay zelf verzint, in elke taal. Zo wordt hij herkend, ook als hij in de
+/// andere taal bewaard is.
+const NAMELESS: [&str; 2] = ["Naamloos liedje · ", "Untitled song · "];
+
 /// Een liedje waarvan alleen een code bekend is, krijgt een leesbare titel met het begin van die code.
 fn tidy_name(t: &mut Track) {
-    if t.unnamed() && is_code_name(t.title.trim()) {
-        t.title = format!("Naamloos liedje · {}", &t.title.trim()[..6]);
+    if !t.unnamed() {
+        return;
     }
+    let code = match t.nameless_code() {
+        Some(c) => c.to_string(),
+        None if is_code_name(t.title.trim()) => t.title.trim()[..6].to_string(),
+        None => return,
+    };
+    t.title = format!("{}{code}", t!(NAMELESS[0], NAMELESS[1]));
 }
 
 /// Kijkt op de achtergrond of er liedjes bij komen of verdwijnen in de mappen (ook netwerkschijven).
@@ -266,13 +281,13 @@ impl Library {
     }
 
     pub fn load() -> Self {
-        let mut lib: Self = util::load_kept(&Self::path(), "Bibliotheek").unwrap_or_default();
+        let mut lib: Self = util::load_kept(&Self::path(), t!("Muziek", "Music")).unwrap_or_default();
         lib.keep_one_folder();
         lib
     }
 
     pub fn save(&self) {
-        util::save_kept(&Self::path(), self, "Bibliotheek");
+        util::save_kept(&Self::path(), self, t!("Muziek", "Music"));
     }
 
     /// De bibliotheek is precies je muziekmap: wat er niet in staat, hoort er niet bij.
@@ -451,6 +466,13 @@ mod tests {
     #[test]
     fn code_names_get_a_readable_title_and_own_names_win() {
         let mut t = track(r"D:\a\0024430e16a2a7fa0fdff7a72a0121bb.mp3", "0024430e16a2a7fa0fdff7a72a0121bb", "");
+        tidy_name(&mut t);
+        assert_eq!(t.title, "Naamloos liedje · 002443");
+        // De verzonnen titel volgt de taal, een echte titel nooit.
+        crate::i18n::set(crate::i18n::Language::English);
+        tidy_name(&mut t);
+        assert_eq!(t.title, "Untitled song · 002443");
+        crate::i18n::set(crate::i18n::Language::Dutch);
         tidy_name(&mut t);
         assert_eq!(t.title, "Naamloos liedje · 002443");
         assert!(t.unnamed());

@@ -1,26 +1,26 @@
-//! Rustig, professioneel thema in de stijl van moderne muziek-apps: zwevende, ronde panelen zonder
-//! lijnen en één groene accentkleur, in een lichte en een donkere variant (of die van Windows).
-//! Segoe UI als letter en Segoe Fluent Icons voor pictogrammen.
-//! Kleur hoort bij de pads en de lichten, niet bij de bediening.
+//! Het uiterlijk van PadPlay: ronde panelen die los van elkaar op het venster liggen, veel lucht en per
+//! thema één accentkleur. Alle kleuren, maten en bouwstenen staan hier; schermen kiezen nooit zelf een kleur.
+//! Kleur hoort verder bij de pads en de lichten, niet bij de bediening.
 
 pub use crate::config::ThemeMode;
 use crate::device::Rgb;
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ---- Thema ----
 
-/// Donker of niet; bij "Systeem" volgt PadPlay Windows.
-pub fn wants_dark(mode: ThemeMode, ctx: &egui::Context) -> bool {
+/// Het thema dat je ziet; bij "Zoals Windows" is dat Nacht of Dag.
+pub fn resolve(mode: ThemeMode, ctx: &egui::Context) -> ThemeMode {
     match mode {
-        ThemeMode::System => ctx.system_theme() != Some(egui::Theme::Light),
-        ThemeMode::Light => false,
-        ThemeMode::Dark => true,
+        ThemeMode::System if ctx.system_theme() == Some(egui::Theme::Light) => ThemeMode::Daylight,
+        ThemeMode::System => ThemeMode::Night,
+        m => m,
     }
 }
 
 struct Palette {
+    dark: bool,
     bg: Color32,
     panel: Color32,
     raised: Color32,
@@ -33,50 +33,152 @@ struct Palette {
     faint: Color32,
     accent: Color32,
     accent_dim: Color32,
+    /// Tekst op een accentvlak.
+    on_accent: Color32,
     device: Color32,
 }
 
-const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(232, 233, 236),
-    panel: Color32::from_rgb(244, 245, 247),
-    raised: Color32::from_rgb(234, 235, 238),
-    hover: Color32::from_rgb(226, 228, 232),
-    pressed: Color32::from_rgb(214, 217, 222),
-    border: Color32::from_rgb(218, 220, 224),
-    border_strong: Color32::from_rgb(190, 194, 201),
-    text: Color32::from_rgb(24, 25, 29),
-    muted: Color32::from_rgb(98, 103, 112),
-    faint: Color32::from_rgb(150, 155, 164),
-    accent: Color32::from_rgb(14, 165, 113),
-    accent_dim: Color32::from_rgb(214, 240, 229),
+/// Nacht: inktzwart met limoen, de kleur van het logo.
+const NIGHT: Palette = Palette {
+    dark: true,
+    bg: Color32::from_rgb(11, 12, 15),
+    panel: Color32::from_rgb(19, 21, 25),
+    raised: Color32::from_rgb(28, 31, 37),
+    hover: Color32::from_rgb(37, 41, 48),
+    pressed: Color32::from_rgb(48, 53, 62),
+    border: Color32::from_rgb(35, 39, 46),
+    border_strong: Color32::from_rgb(65, 72, 85),
+    text: Color32::from_rgb(241, 243, 245),
+    muted: Color32::from_rgb(160, 167, 178),
+    faint: Color32::from_rgb(108, 115, 128),
+    accent: Color32::from_rgb(198, 242, 78),
+    accent_dim: Color32::from_rgb(40, 50, 26),
+    on_accent: Color32::from_rgb(20, 25, 10),
+    device: Color32::from_rgb(8, 9, 11),
+};
+
+/// Grafiet: neutraal grijs met groen, zoals een studioprogramma.
+const GRAPHITE: Palette = Palette {
+    dark: true,
+    bg: Color32::from_rgb(23, 24, 26),
+    panel: Color32::from_rgb(32, 33, 36),
+    raised: Color32::from_rgb(42, 43, 47),
+    hover: Color32::from_rgb(52, 54, 58),
+    pressed: Color32::from_rgb(64, 66, 71),
+    border: Color32::from_rgb(48, 50, 54),
+    border_strong: Color32::from_rgb(84, 87, 94),
+    text: Color32::from_rgb(236, 237, 239),
+    muted: Color32::from_rgb(169, 172, 178),
+    faint: Color32::from_rgb(119, 122, 129),
+    accent: Color32::from_rgb(61, 220, 151),
+    accent_dim: Color32::from_rgb(31, 58, 48),
+    on_accent: Color32::from_rgb(6, 33, 15),
+    device: Color32::from_rgb(13, 14, 16),
+};
+
+/// Oceaan: diep blauw met ijsblauw.
+const OCEAN: Palette = Palette {
+    dark: true,
+    bg: Color32::from_rgb(7, 18, 26),
+    panel: Color32::from_rgb(13, 28, 39),
+    raised: Color32::from_rgb(21, 40, 54),
+    hover: Color32::from_rgb(29, 52, 70),
+    pressed: Color32::from_rgb(39, 67, 87),
+    border: Color32::from_rgb(26, 47, 63),
+    border_strong: Color32::from_rgb(59, 93, 118),
+    text: Color32::from_rgb(233, 243, 248),
+    muted: Color32::from_rgb(152, 176, 192),
+    faint: Color32::from_rgb(98, 124, 143),
+    accent: Color32::from_rgb(76, 201, 240),
+    accent_dim: Color32::from_rgb(18, 57, 74),
+    on_accent: Color32::from_rgb(4, 33, 44),
+    device: Color32::from_rgb(5, 12, 18),
+};
+
+/// Gloed: warm bruinzwart met oranje.
+const EMBER: Palette = Palette {
+    dark: true,
+    bg: Color32::from_rgb(20, 15, 13),
+    panel: Color32::from_rgb(29, 23, 20),
+    raised: Color32::from_rgb(41, 33, 29),
+    hover: Color32::from_rgb(52, 42, 37),
+    pressed: Color32::from_rgb(67, 54, 47),
+    border: Color32::from_rgb(49, 39, 31),
+    border_strong: Color32::from_rgb(95, 78, 68),
+    text: Color32::from_rgb(247, 240, 235),
+    muted: Color32::from_rgb(184, 169, 159),
+    faint: Color32::from_rgb(130, 114, 104),
+    accent: Color32::from_rgb(255, 138, 76),
+    accent_dim: Color32::from_rgb(69, 40, 24),
+    on_accent: Color32::from_rgb(42, 16, 5),
+    device: Color32::from_rgb(13, 10, 8),
+};
+
+/// Dag: wit papier met kobaltblauw.
+const DAYLIGHT: Palette = Palette {
+    dark: false,
+    bg: Color32::from_rgb(231, 233, 237),
+    panel: Color32::from_rgb(255, 255, 255),
+    raised: Color32::from_rgb(243, 244, 246),
+    hover: Color32::from_rgb(233, 235, 239),
+    pressed: Color32::from_rgb(220, 223, 228),
+    border: Color32::from_rgb(225, 228, 232),
+    border_strong: Color32::from_rgb(188, 194, 203),
+    text: Color32::from_rgb(20, 22, 26),
+    muted: Color32::from_rgb(89, 96, 107),
+    faint: Color32::from_rgb(133, 140, 151),
+    accent: Color32::from_rgb(42, 99, 240),
+    accent_dim: Color32::from_rgb(227, 235, 255),
+    on_accent: Color32::from_rgb(255, 255, 255),
     device: Color32::from_rgb(26, 27, 31),
 };
 
-// Grafiet in lagen, zoals een DAW: venster < panelen < velden. Eén accent.
-const DARK: Palette = Palette {
-    bg: Color32::from_rgb(15, 16, 18),
-    panel: Color32::from_rgb(22, 23, 26),
-    raised: Color32::from_rgb(30, 31, 35),
-    hover: Color32::from_rgb(37, 39, 43),
-    pressed: Color32::from_rgb(47, 49, 54),
-    border: Color32::from_rgb(36, 38, 42),
-    border_strong: Color32::from_rgb(58, 61, 67),
-    text: Color32::from_rgb(228, 230, 234),
-    muted: Color32::from_rgb(146, 150, 159),
-    faint: Color32::from_rgb(98, 102, 111),
-    accent: Color32::from_rgb(34, 197, 140),
-    accent_dim: Color32::from_rgb(22, 50, 41),
-    device: Color32::from_rgb(9, 9, 11),
+/// Zand: warm crème met terracotta.
+const SAND: Palette = Palette {
+    dark: false,
+    bg: Color32::from_rgb(232, 224, 211),
+    panel: Color32::from_rgb(251, 247, 240),
+    raised: Color32::from_rgb(242, 236, 225),
+    hover: Color32::from_rgb(232, 224, 210),
+    pressed: Color32::from_rgb(218, 207, 189),
+    border: Color32::from_rgb(228, 219, 203),
+    border_strong: Color32::from_rgb(192, 179, 158),
+    text: Color32::from_rgb(42, 35, 27),
+    muted: Color32::from_rgb(106, 95, 81),
+    faint: Color32::from_rgb(147, 134, 116),
+    accent: Color32::from_rgb(176, 69, 42),
+    accent_dim: Color32::from_rgb(245, 221, 210),
+    on_accent: Color32::from_rgb(255, 255, 255),
+    device: Color32::from_rgb(33, 28, 23),
 };
 
-static DARK_MODE: AtomicBool = AtomicBool::new(false);
+const PALETTES: [&Palette; 6] = [&NIGHT, &GRAPHITE, &OCEAN, &EMBER, &DAYLIGHT, &SAND];
+
+fn index(mode: ThemeMode) -> usize {
+    match mode {
+        ThemeMode::System | ThemeMode::Night => 0,
+        ThemeMode::Graphite => 1,
+        ThemeMode::Ocean => 2,
+        ThemeMode::Ember => 3,
+        ThemeMode::Daylight => 4,
+        ThemeMode::Sand => 5,
+    }
+}
+
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 fn pal() -> &'static Palette {
-    if DARK_MODE.load(Ordering::Relaxed) { &DARK } else { &LIGHT }
+    PALETTES[CURRENT.load(Ordering::Relaxed).min(PALETTES.len() - 1)]
 }
 
 pub fn is_dark() -> bool {
-    DARK_MODE.load(Ordering::Relaxed)
+    pal().dark
+}
+
+/// De kleuren van een thema voor een voorbeeldje: venster, paneel, tekst, accent.
+pub fn sample(mode: ThemeMode) -> [Color32; 4] {
+    let p = PALETTES[index(mode)];
+    [p.bg, p.panel, p.text, p.accent]
 }
 
 // ---- Kleuren ----
@@ -138,7 +240,10 @@ pub fn DEVICE() -> Color32 {
     pal().device
 }
 /// Tekst op een accentvlak.
-pub const ON_ACCENT: Color32 = Color32::WHITE;
+#[allow(non_snake_case)]
+pub fn ON_ACCENT() -> Color32 {
+    pal().on_accent
+}
 pub const GOOD: Color32 = Color32::from_rgb(16, 170, 116);
 pub const WARN: Color32 = Color32::from_rgb(214, 140, 20);
 pub const BAD: Color32 = Color32::from_rgb(222, 64, 64);
@@ -149,11 +254,12 @@ pub const DEVICE_PAD: Color32 = Color32::from_rgb(48, 50, 56);
 pub const DEVICE_SIDE: Color32 = Color32::from_rgb(40, 42, 47);
 pub const DEVICE_TEXT: Color32 = Color32::from_rgb(160, 164, 172);
 
-/// Ronding van panelen en kaarten (strak, zoals een pro-app).
-pub const PANEL_RADIUS: u8 = 0;
-pub const CARD_RADIUS: u8 = 8;
-/// Knoppen en velden.
-pub const PILL: u8 = 6;
+/// Ronding van de panelen op het venster, van kaarten daarin, en van knoppen en velden.
+pub const PANEL_RADIUS: u8 = 16;
+pub const CARD_RADIUS: u8 = 12;
+pub const PILL: u8 = 8;
+/// Ruimte tussen de panelen.
+pub const GAP: f32 = 8.0;
 /// Pictogrammen uit Segoe Fluent Icons (Windows 11; valt terug op lege ruimte als ze ontbreken).
 pub mod icon {
     pub const PLAY: &str = "\u{E768}";
@@ -219,6 +325,9 @@ pub mod icon {
     pub const MORE: &str = "\u{E712}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const INBOX: &str = "\u{E8A5}";
+    pub const HOME: &str = "\u{E80F}";
+    pub const STAGE: &str = "\u{E7F4}";
+    pub const SAMPLES: &str = "\u{E9D9}";
 }
 
 /// Lettertypen: Segoe UI (+ semibold) en Segoe Fluent Icons uit Windows zelf.
@@ -232,12 +341,21 @@ pub fn fonts() -> FontDefinitions {
     let dir = std::path::Path::new("C:\\Windows\\Fonts");
     let load = |file: &str| std::fs::read(dir.join(file)).ok();
     let mut regular = Vec::new();
-    if let Some(b) = load("segoeui.ttf") {
+    // Windows 11 heeft de nieuwe Segoe UI Variable: één bestand met alle diktes. Anders de gewone.
+    let variable = load("SegUIVar.ttf");
+    let weight = |w: f32, size: f32| egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([(b"wght", w), (b"opsz", size)]), ..Default::default() };
+    if let Some(b) = variable.clone() {
+        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b).tweak(weight(400.0, 10.5))));
+        regular.push("segoe".to_string());
+    } else if let Some(b) = load("segoeui.ttf") {
         fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b)));
         regular.push("segoe".to_string());
     }
     let mut semibold = Vec::new();
-    if let Some(b) = load("seguisb.ttf") {
+    if let Some(b) = variable {
+        fonts.font_data.insert("segoe-sb".into(), Arc::new(FontData::from_owned(b).tweak(weight(620.0, 14.0))));
+        semibold.push("segoe-sb".to_string());
+    } else if let Some(b) = load("seguisb.ttf") {
         fonts.font_data.insert("segoe-sb".into(), Arc::new(FontData::from_owned(b)));
         semibold.push("segoe-sb".to_string());
     }
@@ -276,12 +394,12 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-/// Eenmalig: letters en afstanden. Daarna `set_dark` voor de kleuren.
-pub fn apply(ctx: &egui::Context, dark: bool) {
+/// Eenmalig: letters en afstanden. Daarna `set` voor de kleuren.
+pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
     install_fonts(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        s.spacing.button_padding = Vec2::new(12.0, 5.0);
+        s.spacing.button_padding = Vec2::new(14.0, 6.0);
         s.spacing.interact_size.y = 26.0;
         s.spacing.slider_rail_height = 3.0;
         s.spacing.menu_margin = Margin::same(6);
@@ -289,16 +407,22 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.spacing.scroll = egui::style::ScrollStyle::floating();
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
         s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
-        s.text_styles.insert(egui::TextStyle::Heading, FontId::new(18.0, semibold()));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::new(20.0, semibold()));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
     });
-    set_dark(ctx, dark);
+    set(ctx, mode);
 }
 
-/// Licht of donker zetten (direct, zonder herstart).
-pub fn set_dark(ctx: &egui::Context, dark: bool) {
-    DARK_MODE.store(dark, Ordering::Relaxed);
+/// Is dit thema al in gebruik?
+pub fn is_set(mode: ThemeMode) -> bool {
+    CURRENT.load(Ordering::Relaxed) == index(mode)
+}
+
+/// Een ander thema (direct, zonder herstart).
+pub fn set(ctx: &egui::Context, mode: ThemeMode) {
+    CURRENT.store(index(mode), Ordering::Relaxed);
+    let dark = is_dark();
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = BG();
     v.window_fill = PANEL();
@@ -307,8 +431,9 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
     v.extreme_bg_color = RAISED();
     v.faint_bg_color = RAISED();
     v.override_text_color = None;
-    v.selection.bg_fill = ACCENT_DIM();
-    v.selection.stroke = Stroke::new(1.0, ACCENT());
+    // Ook het gevulde deel van een schuif.
+    v.selection.bg_fill = ACCENT_DIM().lerp_to_gamma(ACCENT(), 0.45);
+    v.selection.stroke = Stroke::new(1.0, TEXT());
     v.hyperlink_color = ACCENT();
     let shade = if dark { 110 } else { 24 };
     v.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(shade) };
@@ -336,7 +461,7 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
     v.widgets.open.weak_bg_fill = HOVER();
     v.widgets.open.fg_stroke = Stroke::new(1.0, TEXT());
     v.slider_trailing_fill = true;
-    v.handle_shape = egui::style::HandleShape::Circle;
+    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.42 };
     v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
     v.menu_corner_radius = CornerRadius::same(CARD_RADIUS);
     let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
@@ -369,7 +494,7 @@ pub fn led_vivid(c: Rgb) -> Color32 {
 // ---- Tekst ----
 
 pub fn title(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(18.0).family(semibold()).color(TEXT())
+    RichText::new(text).size(20.0).family(semibold()).color(TEXT())
 }
 
 pub fn strong(text: impl Into<String>) -> RichText {
@@ -395,6 +520,44 @@ pub fn icon_text(icon: &str, text: &str) -> String {
 
 // ---- Bouwstenen ----
 
+/// Los paneel op het venster (navigatie, browser, werkvlak, afspeelbalk).
+pub fn panel_frame(margin: Margin) -> egui::Frame {
+    egui::Frame::new().fill(PANEL()).corner_radius(CornerRadius::same(PANEL_RADIUS)).inner_margin(margin)
+}
+
+/// Het logo in de accentkleur van het thema: zes pads in de vorm van een afspeelteken.
+pub fn paint_logo(p: &egui::Painter, r: Rect, tile: bool) {
+    use crate::logo;
+    let s = r.width();
+    if tile {
+        p.rect_filled(r, CornerRadius::same((s * logo::TILE_RADIUS) as u8), ACCENT_DIM());
+    }
+    for (x, y, light) in logo::PADS {
+        let pad = Rect::from_center_size(r.min + Vec2::new(x, y) * s, Vec2::splat(logo::CELL * s));
+        p.rect_filled(pad, CornerRadius::same((logo::RADIUS * s).round().max(1.0) as u8), ACCENT().gamma_multiply(light));
+    }
+}
+
+/// Knop in de navigatie links: pictogram met de naam eronder.
+pub fn rail_button(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, h: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, text));
+    let on = ui.ctx().animate_bool_with_time(resp.id.with("on"), selected, 0.14);
+    let p = ui.painter();
+    if selected || on > 0.0 {
+        p.rect_filled(rect, CornerRadius::same(CARD_RADIUS), ACCENT_DIM().gamma_multiply(on));
+    }
+    if resp.hovered() && !selected {
+        p.rect_filled(rect, CornerRadius::same(CARD_RADIUS), RAISED());
+    }
+    let base = if resp.hovered() { TEXT() } else { MUTED() };
+    let col = base.lerp_to_gamma(ACCENT(), on);
+    p.text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, icon, FontId::proportional(18.0), col);
+    let font = FontId::new(10.5, if selected { semibold() } else { FontFamily::Proportional });
+    p.text(rect.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, text, font, if selected { TEXT() } else { base });
+    resp
+}
+
 /// Kaart: iets lichter vlak met een haarlijn.
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new().fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(CARD_RADIUS)).inner_margin(Margin::same(12)).show(ui, add).inner
@@ -406,11 +569,11 @@ pub fn hairline(ui: &mut egui::Ui) {
     ui.painter().rect_filled(r, 0.0, BORDER());
 }
 
-/// Onderstreepte tabs (hoofdonderdelen, inspector). Geeft de nieuwe index bij een klik.
+/// Tabs op een rij; de gekozen tab is een rustig vlak. Geeft de nieuwe index bij een klik.
 pub fn tab_strip(ui: &mut egui::Ui, tabs: &[&str], selected: usize, size: f32) -> Option<usize> {
     const GAP: f32 = 2.0;
     let mut out = None;
-    let h = (size * 2.4).max(28.0);
+    let h = (size * 2.4).max(32.0);
     let galleys: Vec<_> = tabs
         .iter()
         .enumerate()
@@ -434,14 +597,12 @@ pub fn tab_strip(ui: &mut egui::Ui, tabs: &[&str], selected: usize, size: f32) -
             MUTED()
         };
         let p = ui.painter();
-        if resp.hovered() && !sel {
-            p.rect_filled(rect.shrink2(Vec2::new(2.0, 4.0)), CornerRadius::same(PILL), HOVER());
+        if sel {
+            p.rect_filled(rect, CornerRadius::same(PILL), HOVER());
+        } else if resp.hovered() {
+            p.rect_filled(rect, CornerRadius::same(PILL), RAISED());
         }
         p.galley(rect.center() - galley.size() / 2.0, galley, col);
-        if sel {
-            let y = rect.bottom() - 1.0;
-            p.line_segment([egui::pos2(rect.left() + 8.0, y), egui::pos2(rect.right() - 8.0, y)], Stroke::new(2.0, ACCENT()));
-        }
         if resp.clicked() && !sel {
             out = Some(i);
         }
@@ -580,18 +741,12 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::R
     p.text(egui::pos2(rect.left() + 16.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::SEARCH, FontId::proportional(12.5), MUTED());
     if clear {
         let r = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
-        if icon_at(ui, r, icon::CLOSE, 10.0, "Wissen").clicked() {
+        if icon_at(ui, r, icon::CLOSE, 10.0, t!("Wissen", "Clear")).clicked() {
             text.clear();
             resp.mark_changed();
         }
     }
     resp
-}
-
-/// Zoekveld met een vaste breedte, voor in een kop.
-pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
-    let w = (ui.available_width() - 130.0).clamp(130.0, 260.0);
-    ui.allocate_ui_with_layout(Vec2::new(w, CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| search_field(ui, text, hint)).inner
 }
 
 /// Kop van een scherm: titel met het aantal ernaast, en rechts de bediening (van rechts naar links).
@@ -668,11 +823,16 @@ pub fn dropdown(ui: &mut egui::Ui, id: &str, text: &str, width: f32, add: impl F
     });
 }
 
+/// Het pijltje van een keuzelijst van egui, gelijk aan dat van [`dropdown`].
+pub fn caret(ui: &egui::Ui, rect: Rect, _: &egui::style::WidgetVisuals, _open: bool) {
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::CHEVRON_DOWN, FontId::proportional(9.0), MUTED());
+}
+
 /// Raster of lijst: twee knoppen in één vlak.
 pub fn view_switch(ui: &mut egui::Ui, grid: &mut bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(68.0, CONTROL_H), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(PILL), RAISED(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
-    for (k, (ic, tip, on)) in [(icon::GRID, "Als raster", true), (icon::LIST, "Als lijst", false)].into_iter().enumerate() {
+    for (k, (ic, tip, on)) in [(icon::GRID, t!("Als raster", "As a grid"), true), (icon::LIST, t!("Als lijst", "As a list"), false)].into_iter().enumerate() {
         let r = Rect::from_min_size(rect.min + Vec2::new(2.0 + 32.0 * k as f32, 2.0), Vec2::new(32.0, CONTROL_H - 4.0));
         let resp = ui.interact(r, ui.scope_id().with(("view", k)), Sense::click());
         let sel = *grid == on;
@@ -725,7 +885,7 @@ pub fn heart_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
         FAINT()
     };
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if on { icon::HEART_FILL } else { icon::HEART }, FontId::proportional(14.5), col);
-    resp.on_hover_text(if on { "Uit favorieten" } else { "Aan favorieten toevoegen" })
+    resp.on_hover_text(if on { t!("Uit favorieten", "Remove from favourites") } else { t!("Aan favorieten toevoegen", "Add to favourites") })
 }
 
 /// Bewaarde open/dicht-standen van [`fold`], per id.
@@ -817,7 +977,7 @@ pub fn number(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusiv
         .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| ui.add_sized(Vec2::new(60.0, 24.0), dv))
         .inner;
-    resp.on_hover_text("Klik om zelf een waarde te typen (komma of punt), of sleep").changed()
+    resp.on_hover_text(t!("Klik om zelf een waarde te typen, of sleep", "Click to type a value, or drag")).changed()
 }
 
 /// Een rij met een label links en de bediening rechts (rustige opties-lijst).
@@ -839,13 +999,13 @@ pub fn section<R>(ui: &mut egui::Ui, heading: &str, add: impl FnOnce(&mut egui::
     })
 }
 
-/// Hoofdknop: mintgroene pil.
+/// Hoofdknop in de accentkleur. Eén per scherm.
 pub fn primary_button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
-    let b = egui::Button::new(RichText::new(icon_text(icon, text)).color(ON_ACCENT).family(semibold()))
+    let b = egui::Button::new(RichText::new(icon_text(icon, text)).color(ON_ACCENT()).family(semibold()))
         .fill(if ui.is_enabled() { ACCENT() } else { HOVER() })
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(PILL))
-        .min_size(Vec2::new(0.0, 28.0));
+        .min_size(Vec2::new(0.0, 32.0));
     ui.add(b)
 }
 
@@ -882,7 +1042,7 @@ pub fn fit_sliders(ui: &mut egui::Ui) {
 
 /// Gewone knop met pictogram.
 pub fn button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(icon_text(icon, text)).fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 28.0)))
+    ui.add(egui::Button::new(icon_text(icon, text)).fill(RAISED()).stroke(Stroke::new(1.0, BORDER())).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 32.0)))
 }
 
 /// Keuze die aan of uit staat (filters, opties): rustig, alleen de actieve krijgt het accent.
@@ -893,7 +1053,7 @@ pub fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
             .fill(if on { ACCENT_DIM() } else { RAISED() })
             .stroke(Stroke::new(1.0, if on { ACCENT().gamma_multiply(0.35) } else { BORDER() }))
             .corner_radius(CornerRadius::same(PILL))
-            .min_size(Vec2::new(0.0, 26.0)),
+            .min_size(Vec2::new(0.0, 30.0)),
     )
 }
 
@@ -906,7 +1066,7 @@ pub fn record_button(ui: &mut egui::Ui, text: &str, recording: bool, t: f64) -> 
         .fill(fill)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(PILL))
-        .min_size(Vec2::new(0.0, 28.0));
+        .min_size(Vec2::new(0.0, 32.0));
     ui.add(b)
 }
 
@@ -980,15 +1140,6 @@ pub fn info(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(icon::INFO).size(13.0).color(FAINT())).on_hover_text(text);
 }
 
-/// Grote ronde knop met een plus (nieuwe versie e.d.).
-pub fn add_button(ui: &mut egui::Ui, tooltip: &str, size: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let fill = if resp.hovered() { ACCENT() } else { ACCENT_DIM() };
-    ui.painter().rect_filled(rect, CornerRadius::same(PILL), fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::ADD, FontId::proportional(size * 0.42), if resp.hovered() { Color32::WHITE } else { ACCENT() });
-    resp.on_hover_text(tooltip)
-}
-
 /// Past `width` niet meer op deze regel, ga dan naar de volgende (alleen in een rij die afbreekt).
 pub fn room_for(ui: &mut egui::Ui, width: f32) {
     if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width && ui.cursor().left() > ui.max_rect().left() + 1.0 {
@@ -1016,7 +1167,7 @@ pub fn segmented(ui: &mut egui::Ui, options: &[&str], selected: usize, tooltips:
                 let o = &options[i];
                 let sel = i == selected;
                 let txt = if sel { RichText::new(*o).color(TEXT()).family(semibold()) } else { RichText::new(*o).color(MUTED()) };
-                let b = egui::Button::new(txt).fill(if sel { PANEL() } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 28.0));
+                let b = egui::Button::new(txt).fill(if sel { PANEL() } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(PILL)).min_size(Vec2::new(0.0, 32.0));
                 let mut r = ui.add(b);
                 if let Some(t) = tooltips.get(i).filter(|t| !t.is_empty()) {
                     r = r.on_hover_text(*t);
@@ -1126,5 +1277,43 @@ pub fn paint_cover(p: &egui::Painter, r: egui::Rect, tex: Option<&egui::TextureH
             p.rect_filled(r, radius, HOVER());
             p.text(r.center(), egui::Align2::CENTER_CENTER, icon::MUSIC, FontId::proportional(r.width() * 0.4), tint);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Contrast volgens WCAG (1 = gelijk, 21 = zwart op wit).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (a, b) = (lum(a) + 0.05, lum(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn every_theme_is_easy_to_read() {
+        for m in ThemeMode::ALL {
+            let p = PALETTES[index(m)];
+            for back in [p.bg, p.panel, p.raised] {
+                assert!(contrast(p.text, back) >= 7.0, "{m:?}: tekst");
+                assert!(contrast(p.muted, back) >= 4.5, "{m:?}: rustige tekst {}", contrast(p.muted, back));
+                assert!(contrast(p.faint, back) >= 2.7, "{m:?}: kopjes {}", contrast(p.faint, back));
+                assert!(contrast(p.accent, back) >= 3.0, "{m:?}: accent");
+            }
+            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{m:?}: tekst op accent {}", contrast(p.on_accent, p.accent));
+        }
+    }
+
+    #[test]
+    fn old_theme_names_still_work() {
+        assert_eq!(serde_json::from_str::<ThemeMode>("\"Dark\"").unwrap(), ThemeMode::Night);
+        assert_eq!(serde_json::from_str::<ThemeMode>("\"Light\"").unwrap(), ThemeMode::Daylight);
     }
 }

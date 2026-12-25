@@ -1,36 +1,43 @@
-//! Het logo van PadPlay: 2×2 afgeronde pads, linksboven in de accentkleur.
+//! Het logo van PadPlay: zes pads die samen een afspeelteken vormen (drie, twee, één), steeds feller
+//! naar de punt toe, op een donkere tegel.
 //!
-//! Wordt gebruikt voor het vensterpictogram én (via `build.rs`) voor het icoon in de .exe,
+//! Wordt gebruikt voor het vensterpictogram, in de app én (via `build.rs`) voor het icoon in de .exe,
 //! dus dit bestand mag niets uit de rest van de crate gebruiken.
 
-/// Accentkleur (linksboven) en de kleur van de andere pads.
-const ACCENT: [u8; 3] = [52, 211, 153];
-const PAD: [u8; 3] = [235, 236, 240];
+/// De accentkleur en de tegel waar het logo op ligt.
+pub const ACCENT: [u8; 3] = [198, 242, 78];
+pub const TILE: [u8; 3] = [17, 19, 23];
+
+/// Midden (x, y) en felheid van elke pad, op een vlak van 1 × 1.
+pub const PADS: [(f32, f32, f32); 6] = [(0.265, 0.245, 0.42), (0.265, 0.5, 0.42), (0.265, 0.755, 0.42), (0.52, 0.3725, 0.72), (0.52, 0.6275, 0.72), (0.775, 0.5, 1.0)];
+/// Zijde en hoekstraal van een pad, en de hoekstraal van de tegel.
+pub const CELL: f32 = 0.205;
+pub const RADIUS: f32 = 0.055;
+pub const TILE_RADIUS: f32 = 0.23;
+
+/// Hoeveel van een pixel binnen een afgerond vierkant valt; de rand is zacht over één pixel.
+fn cover(fx: f32, fy: f32, cx: f32, cy: f32, side: f32, radius: f32) -> f32 {
+    let qx = ((fx - cx).abs() - (side / 2.0 - radius)).max(0.0);
+    let qy = ((fy - cy).abs() - (side / 2.0 - radius)).max(0.0);
+    (0.5 - ((qx * qx + qy * qy).sqrt() - radius)).clamp(0.0, 1.0)
+}
 
 /// Het logo als RGBA-pixels (rij voor rij, van boven naar onder), `n` × `n`.
 pub fn rgba(n: u32) -> Vec<u8> {
-    // Ontworpen op 64 px: pads van 28, tussenruimte 8, hoekstraal 7.
-    let s = n as f32 / 64.0;
-    let (cell, gap, radius) = (28.0 * s, 8.0 * s, 7.0 * s);
+    let s = n as f32;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
         for x in 0..n {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let mut px = [0u8, 0, 0, 0];
-            for k in 0..4u32 {
-                let ox = (k % 2) as f32 * (cell + gap);
-                let oy = (k / 2) as f32 * (cell + gap);
-                // Afstand tot een afgeronde rechthoek; de rand wordt zacht over één pixel.
-                let qx = ((fx - ox - cell / 2.0).abs() - (cell / 2.0 - radius)).max(0.0);
-                let qy = ((fy - oy - cell / 2.0).abs() - (cell / 2.0 - radius)).max(0.0);
-                let dist = (qx * qx + qy * qy).sqrt() - radius;
-                let alpha = (0.5 - dist).clamp(0.0, 1.0);
-                if alpha > 0.0 {
-                    let c = if k == 0 { ACCENT } else { PAD };
-                    px = [c[0], c[1], c[2], (alpha * 255.0) as u8];
+            let mut color = TILE.map(f32::from);
+            for (px, py, light) in PADS {
+                let a = cover(fx, fy, px * s, py * s, CELL * s, RADIUS * s) * light;
+                for (c, to) in color.iter_mut().zip(ACCENT) {
+                    *c += (f32::from(to) - *c) * a;
                 }
             }
-            out.extend_from_slice(&px);
+            let tile = cover(fx, fy, s / 2.0, s / 2.0, s, TILE_RADIUS * s);
+            out.extend_from_slice(&[color[0].round() as u8, color[1].round() as u8, color[2].round() as u8, (tile * 255.0).round() as u8]);
         }
     }
     out
@@ -104,11 +111,12 @@ mod tests {
     }
 
     #[test]
-    fn accent_pad_is_top_left() {
-        let px = rgba(64);
-        let at = |x: usize, y: usize| &px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
-        assert_eq!(at(14, 14), &[52, 211, 153, 255]);
-        assert_eq!(at(50, 50), &[235, 236, 240, 255]);
-        assert_eq!(at(32, 32)[3], 0); // tussenruimte is doorzichtig
+    fn the_tip_is_the_brightest_pad() {
+        let px = rgba(100);
+        let at = |x: usize, y: usize| &px[(y * 100 + x) * 4..(y * 100 + x) * 4 + 4];
+        assert_eq!(at(77, 50), &[198, 242, 78, 255], "de punt is de accentkleur");
+        assert!(at(26, 50)[1] < at(52, 37)[1] && at(52, 37)[1] < at(77, 50)[1], "steeds feller naar rechts");
+        assert_eq!(at(39, 50), &[17, 19, 23, 255], "tussen de pads zie je de tegel");
+        assert_eq!(at(0, 0)[3], 0, "de hoeken zijn doorzichtig");
     }
 }

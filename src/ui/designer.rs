@@ -12,6 +12,7 @@ use super::theme::{self, icon};
 use crate::device::{Frame, Pad, Rgb};
 use crate::lights::LightEngine;
 use crate::lights::fx::{self, Direction, LightFx, MAX_STOPS, Palette, Shape, ShapeGroup, Stops};
+use crate::lights::names;
 use crate::lights::presets::UserPreset;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -129,7 +130,7 @@ impl App {
         });
         // Donkere laag achter het venster.
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("designer_dim"))).rect_filled(screen, 0.0, Color32::from_black_alpha(150));
-        egui::Window::new("Licht-ontwerper")
+        egui::Window::new(t!("Licht-ontwerper", "Light designer"))
             .id(egui::Id::unique("designer_window"))
             .order(egui::Order::Foreground)
             .title_bar(false)
@@ -145,11 +146,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::PALETTE).size(20.0).color(theme::ACCENT()));
                     ui.vertical(|ui| {
-                        ui.label(theme::title("Licht-ontwerper"));
+                        ui.label(theme::title(t!("Licht-ontwerper", "Light designer")));
                         ui.label(theme::dim(d.fx.summary()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, icon::CLOSE, "Sluiten (Esc)").clicked() {
+                        if theme::icon_button(ui, icon::CLOSE, t!("Sluiten (Esc)", "Close (Esc)")).clicked() {
                             close = true;
                         }
                     });
@@ -165,34 +166,37 @@ impl App {
                         preview_grid(ui, d, left_w, now);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if theme::primary_button(ui, icon::PLAY, "Afspelen").clicked() {
+                            if theme::button(ui, icon::PLAY, t!("Afspelen", "Play")).clicked() {
                                 d.play(now);
                             }
                             ui.add_space(6.0);
-                            ui.label(theme::small_label("Herhalen"));
+                            ui.label(theme::small_label(t!("Herhalen", "Repeat")));
                             theme::toggle(ui, &mut d.repeat);
                             ui.add_space(6.0);
-                            ui.label(theme::small_label("Op Launchpad"));
-                            theme::toggle(ui, &mut d.on_device).on_hover_text("Het effect ook op je echte Launchpad laten zien");
+                            ui.label(theme::small_label(t!("Op Launchpad", "On Launchpad")));
+                            theme::toggle(ui, &mut d.on_device).on_hover_text(t!("Het effect ook op je echte Launchpad laten zien", "Show the effect on your real Launchpad too"));
                         });
-                        ui.label(theme::small_label("Klik op een pad in het voorbeeld om het effect daar te laten beginnen"));
+                        ui.label(theme::small_label(t!("Klik op een pad in het voorbeeld om het effect daar te laten beginnen", "Click a pad in the preview to start the effect there")));
                         ui.add_space(12.0);
                         theme::card(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(theme::overline("Bewaren als preset"));
+                            ui.label(theme::overline(t!("Bewaren als preset", "Save as a preset")));
                             ui.add_space(4.0);
-                            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Naam van je preset").desired_width(ui.available_width()));
+                            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(t!("Naam van je preset", "Name of your preset")).desired_width(ui.available_width()));
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 let name = d.name.trim().to_string();
                                 let exists = mine.iter().any(|u| u.name == name);
                                 ui.add_enabled_ui(!name.is_empty(), |ui| {
-                                    if theme::primary_button(ui, icon::SAVE, if exists { "Bijwerken" } else { "Bewaren" }).clicked() {
+                                    if theme::primary_button(ui, icon::SAVE, if exists { t!("Bijwerken", "Update") } else { t!("Bewaren", "Save") }).clicked() {
                                         save = true;
                                     }
                                 });
                                 ui.add_enabled_ui(has_targets, |ui| {
-                                    if theme::button(ui, icon::CHECK, "Op pads zetten").on_hover_text("Dit effect op de pads die je in de Studio gekozen had").clicked() {
+                                    if theme::button(ui, icon::CHECK, t!("Op pads zetten", "Put on pads"))
+                                        .on_hover_text(t!("Dit effect op de pads die je in de Studio gekozen had", "Put this effect on the pads you had selected in the Studio"))
+                                        .clicked()
+                                    {
                                         apply = true;
                                     }
                                 });
@@ -200,11 +204,11 @@ impl App {
                             favorite = light_favorite_button(ui, self.cfg.is_light_favorite(std::slice::from_ref(&d.fx), Default::default()));
                         });
                         ui.add_space(12.0);
-                        ui.label(theme::overline("Mijn presets"));
+                        ui.label(theme::overline(t!("Mijn presets", "My presets")));
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().id_salt("designer_mine").auto_shrink([false, false]).show(ui, |ui| {
                             if mine.is_empty() {
-                                ui.label(theme::small_label("Nog geen eigen presets. Bewaar er hierboven een."));
+                                ui.label(theme::small_label(t!("Nog geen eigen presets. Bewaar er hierboven een.", "No presets of your own yet. Save one above.")));
                             }
                             for u in &mine {
                                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
@@ -273,10 +277,10 @@ impl App {
         }
         if let Some(n) = delete {
             self.cfg.user_presets.retain(|u| u.name != n);
-            self.toast_info(format!("Preset '{n}' verwijderd"));
+            self.toast_info(tf!("Preset '{n}' verwijderd", "Preset '{n}' deleted"));
         }
         if favorite && let Some(d) = &self.designer {
-            let label = if d.name.trim().is_empty() { format!("{} · {}×", d.fx.shape_name(), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
+            let label = if d.name.trim().is_empty() { format!("{} · {}×", names::shape(&d.fx), fmt_num(d.fx.speed)) } else { d.name.trim().to_owned() };
             self.toggle_light_favorite(&label, vec![d.fx], Default::default());
         }
         if save && let Some(d) = &self.designer {
@@ -286,7 +290,7 @@ impl App {
                 Some(u) => *u = p,
                 None => self.cfg.user_presets.push(p),
             }
-            self.toast_good(format!("Preset '{name}' bewaard · je vindt hem bij 'Van mij'"));
+            self.toast_good(tf!("Preset '{name}' bewaard · je vindt hem bij 'Van mij'", "Preset '{name}' saved · you will find it under 'Mine'"));
         }
         if apply && let Some(d) = &self.designer {
             let (fx, layer, targets) = (d.fx, d.layer, d.targets.clone());
@@ -304,7 +308,7 @@ impl App {
                 a.save_map();
             });
             let n = targets.len();
-            self.toast_good(format!("Effect op {n} {} gezet", if n == 1 { "pad" } else { "pads" }));
+            self.toast_good(tf!("Effect op {} gezet", "Effect put on {}", crate::i18n::count(n, "pad", "pads")));
         }
         if close {
             self.designer = None;
@@ -344,13 +348,13 @@ fn preview_grid(ui: &mut egui::Ui, d: &mut Designer, w: f32, now: f64) {
 /// Alle instellingen van een effect, in uitklapbare categorieën.
 fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     // ---- Vorm ----
-    theme::fold(ui, "dz_shape", "Vorm", fx.shape_name(), true, |ui| {
+    theme::fold(ui, "dz_shape", t!("Vorm", "Shape"), &names::shape(fx), true, |ui| {
         for group in ShapeGroup::ALL {
             ui.label(theme::overline(group.name()));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 for sh in Shape::ALL.iter().filter(|s| s.group() == group) {
-                    if theme::pill(ui, sh.name(), fx.shape == *sh).clicked() {
+                    if theme::pill(ui, &names::shown(sh.name()), fx.shape == *sh).clicked() {
                         fx.shape = *sh;
                         fx.pattern = 0;
                     }
@@ -362,14 +366,14 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
     ui.add_space(8.0);
 
     // ---- Beweging ----
-    theme::fold(ui, "dz_motion", "Beweging", fx.direction.name(), true, |ui| {
+    theme::fold(ui, "dz_motion", t!("Beweging", "Movement"), &names::direction(fx.direction), true, |ui| {
         ui.add_enabled_ui(fx.shape.uses_direction(), |ui| {
             ui.horizontal(|ui| {
                 egui::Grid::new("dz_dir").spacing(Vec2::new(4.0, 4.0)).show(ui, |ui| {
                     use Direction::*;
                     for row in [[UpLeft, Up, UpRight], [Left, Auto, Right], [DownLeft, Down, DownRight], [Horizontal, Vertical, Outward]] {
                         for dd in row {
-                            if theme::icon_button_sized(ui, dd.arrow(), dd.name(), 32.0, fx.direction == dd).clicked() {
+                            if theme::icon_button_sized(ui, dd.arrow(), &names::direction(dd), 32.0, fx.direction == dd).clicked() {
                                 fx.direction = dd;
                             }
                         }
@@ -379,21 +383,21 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
-                    ui.label(theme::strong(fx.direction.name()));
+                    ui.label(theme::strong(names::direction(fx.direction)));
                     if !fx.shape.uses_direction() {
-                        ui.label(theme::small_label("Deze vorm heeft geen richting"));
+                        ui.label(theme::small_label(t!("Deze vorm heeft geen richting", "This shape has no direction")));
                     }
                 });
             });
         });
         ui.add_space(4.0);
-        param(ui, "Snelheid", "Hoe snel de animatie gaat", &mut fx.speed, 0.1..=5.0, 2, "×", true);
-        param(ui, "Grootte", "Dikte, straal of hoeveelheid", &mut fx.size, 0.3..=4.0, 2, "", false);
+        param(ui, t!("Snelheid", "Speed"), t!("Hoe snel de animatie gaat", "How fast the animation runs"), &mut fx.speed, 0.1..=5.0, 2, "×", true);
+        param(ui, t!("Grootte", "Size"), t!("Dikte, straal of hoeveelheid", "Thickness, radius or amount"), &mut fx.size, 0.3..=4.0, 2, "", false);
     });
     ui.add_space(8.0);
 
     // ---- Kleuren ----
-    theme::fold(ui, "dz_colors", "Kleuren", fx.palette.name(), true, |ui| {
+    theme::fold(ui, "dz_colors", t!("Kleuren", "Colours"), fx.palette.name(), true, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             for pl in Palette::ALL {
@@ -410,80 +414,119 @@ fn settings(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
             stops_editor(ui, fx, recent);
         } else if fx.palette != Palette::Random {
             let label = match fx.palette {
-                Palette::Gradient => "Van",
-                Palette::Rainbow | Palette::RainbowFlow | Palette::Cycle => "Startkleur",
-                _ => "Kleur",
+                Palette::Gradient => t!("Van", "From"),
+                Palette::Rainbow | Palette::RainbowFlow | Palette::Cycle => t!("Startkleur", "Start colour"),
+                _ => t!("Kleur", "Colour"),
             };
             ui.label(theme::small_label(label));
             color_row(ui, &mut fx.color, recent);
             if fx.palette.uses_second_color() {
-                ui.label(theme::small_label("Naar"));
+                ui.label(theme::small_label(t!("Naar", "To")));
                 color_row(ui, &mut fx.color2, recent);
             }
         }
         if matches!(fx.palette, Palette::RainbowFlow | Palette::MultiFlow | Palette::MultiFade) {
-            param(ui, "Kleursnelheid", "Hoe snel de kleuren stromen of overlopen", &mut fx.color_speed, 0.05..=8.0, 2, "×", true);
+            param(ui, t!("Kleursnelheid", "Colour speed"), t!("Hoe snel de kleuren stromen of overlopen", "How fast the colours flow or blend"), &mut fx.color_speed, 0.05..=8.0, 2, "×", true);
         }
     });
     ui.add_space(8.0);
 
     // ---- Timing ----
     let dur = if fx.latched() {
-        format!("blijft · groep {}", fx.latch)
+        tf!("blijft · groep {}", "stays · group {}", fx.latch)
     } else if fx.held {
-        "zolang ingedrukt".into()
+        t!("zolang ingedrukt", "while held").into()
     } else if fx.length > 0.0 {
         format!("{} s", fmt_num(fx.length))
     } else {
         "normaal".into()
     };
     theme::fold(ui, "dz_timing", "Timing", &dur, true, |ui| {
-        ui.label(theme::overline("Blijven"));
+        ui.label(theme::overline(t!("Blijven", "Stays on")));
         super::editor::stay_picker(ui, fx, (3.0, 3.0));
         ui.add_space(4.0);
-        param(ui, "Wachten", "Pas na zoveel seconden beginnen", &mut fx.delay, 0.0..=fx::MAX_TIMING, 2, " s", false);
-        param(ui, "Opkomen", "Rustig feller worden aan het begin", &mut fx.fade_in, 0.0..=fx::MAX_TIMING, 2, " s", false);
-        param(ui, "Uitdoven", "Rustig donkerder worden aan het eind, of wanneer een volgende pad het overneemt", &mut fx.fade_out, 0.0..=fx::MAX_TIMING, 2, " s", false);
+        param(ui, t!("Wachten", "Delay"), t!("Pas na zoveel seconden beginnen", "Only start after this many seconds"), &mut fx.delay, 0.0..=fx::MAX_TIMING, 2, " s", false);
+        param(ui, t!("Opkomen", "Fade in"), t!("Rustig feller worden aan het begin", "Gently get brighter at the start"), &mut fx.fade_in, 0.0..=fx::MAX_TIMING, 2, " s", false);
+        param(
+            ui,
+            t!("Uitdoven", "Fade out"),
+            t!("Rustig donkerder worden aan het eind, of wanneer een volgende pad het overneemt", "Gently get darker at the end, or when a next pad takes over"),
+            &mut fx.fade_out,
+            0.0..=fx::MAX_TIMING,
+            2,
+            " s",
+            false,
+        );
         ui.add_space(4.0);
-        ui.label(theme::overline("Vanaf"));
+        ui.label(theme::overline(t!("Vanaf", "Starts from")));
         super::editor::anchor_picker(ui, fx, None);
     });
     ui.add_space(8.0);
 
     // ---- Helderheid ----
-    theme::fold(ui, "dz_bright", "Helderheid", &format!("{:.0}%", fx.brightness * 100.0), true, |ui| {
+    theme::fold(ui, "dz_bright", t!("Helderheid", "Brightness"), &format!("{:.0}%", fx.brightness * 100.0), true, |ui| {
         let mut pct = fx.brightness * 100.0;
-        if param(ui, "Helderheid", "", &mut pct, 5.0..=100.0, 0, " %", false) {
+        if param(ui, t!("Helderheid", "Brightness"), "", &mut pct, 5.0..=100.0, 0, " %", false) {
             fx.brightness = pct / 100.0;
         }
-        param(ui, "Kloppen", "Hoe vaak per seconde de helderheid op en neer gaat (0 = uit)", &mut fx.pulse_rate, 0.0..=16.0, 2, " ×/s", false);
+        param(
+            ui,
+            t!("Kloppen", "Pulse"),
+            t!("Hoe vaak per seconde de helderheid op en neer gaat (0 = uit)", "How often per second the brightness goes up and down (0 = off)"),
+            &mut fx.pulse_rate,
+            0.0..=16.0,
+            2,
+            " ×/s",
+            false,
+        );
         if fx.pulse_rate > 0.0 {
             let mut depth = fx.pulse_depth * 100.0;
-            if param(ui, "Diepte kloppen", "Hoe donker het tussen de klopjes wordt", &mut depth, 0.0..=100.0, 0, " %", false) {
+            if param(ui, t!("Diepte kloppen", "Pulse depth"), t!("Hoe donker het tussen de klopjes wordt", "How dark it gets between pulses"), &mut depth, 0.0..=100.0, 0, " %", false) {
                 fx.pulse_depth = depth / 100.0;
             }
         }
         let mut fl = fx.flicker * 100.0;
-        if param(ui, "Flikkeren", "Willekeurig flikkeren per pad, zoals een kaars of kapotte lamp", &mut fl, 0.0..=100.0, 0, " %", false) {
+        if param(
+            ui,
+            t!("Flikkeren", "Flicker"),
+            t!("Willekeurig flikkeren per pad, zoals een kaars of kapotte lamp", "Random flicker per pad, like a candle or a broken lamp"),
+            &mut fl,
+            0.0..=100.0,
+            0,
+            " %",
+            false,
+        ) {
             fx.flicker = fl / 100.0;
         }
-        switch(ui, "Neon", "Felle, verzadigde kleur met een witte kern en een bredere gloed", &mut fx.neon);
+        switch(ui, "Neon", t!("Felle, verzadigde kleur met een witte kern en een bredere gloed", "Bright, saturated colour with a white core and a wider glow"), &mut fx.neon);
     });
     ui.add_space(8.0);
 
     // ---- Kleurtoon ----
-    theme::fold(ui, "dz_tone", "Kleurtoon", "", false, |ui| {
+    theme::fold(ui, "dz_tone", t!("Kleurtoon", "Hue"), "", false, |ui| {
         let mut sat = fx.saturation * 100.0;
-        if param(ui, "Verzadiging", "0 % = grijs/wit, 100 % = volle kleur", &mut sat, 0.0..=100.0, 0, " %", false) {
+        if param(ui, t!("Verzadiging", "Saturation"), t!("0 % = grijs/wit, 100 % = volle kleur", "0 % = grey/white, 100 % = full colour"), &mut sat, 0.0..=100.0, 0, " %", false) {
             fx.saturation = sat / 100.0;
         }
-        param(ui, "Kleur verschuiven", "Graden over de kleurencirkel per seconde (negatief = andersom)", &mut fx.hue_drift, -360.0..=360.0, 0, " °/s", false);
+        param(
+            ui,
+            t!("Kleur verschuiven", "Shift colour"),
+            t!("Graden over de kleurencirkel per seconde (negatief = andersom)", "Degrees around the colour wheel per second (negative = the other way)"),
+            &mut fx.hue_drift,
+            -360.0..=360.0,
+            0,
+            " °/s",
+            false,
+        );
     });
     ui.add_space(8.0);
 
     // ---- Opnieuw ----
     ui.horizontal(|ui| {
-        if theme::button(ui, icon::UNDO, "Alles terug naar standaard").on_hover_text("Vorm en kleur blijven, de rest gaat terug").clicked() {
+        if theme::button(ui, icon::UNDO, t!("Alles terug naar standaard", "Back to the defaults"))
+            .on_hover_text(t!("Vorm en kleur blijven, de rest gaat terug", "Shape and colour stay, the rest is reset"))
+            .clicked()
+        {
             let keep = (fx.shape, fx.palette, fx.color, fx.color2, fx.stops);
             *fx = LightFx { shape: keep.0, palette: keep.1, color: keep.2, color2: keep.3, stops: keep.4, ..LightFx::default() };
         }
@@ -499,8 +542,13 @@ fn stops_editor(ui: &mut egui::Ui, fx: &mut LightFx, recent: &[Rgb]) {
 
 /// Een kleurenlijst bewerken (ook gebruikt voor het randlicht).
 pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut bool, recent: &[Rgb]) {
-    let mut list = *stops;
-    // Voorbeeldbalk van het hele verloop.
+    gradient_bar(ui, stops, *hard);
+    ui.add_space(6.0);
+    color_list_rows(ui, stops, hard, recent);
+}
+
+/// Voorbeeldbalk van het hele verloop.
+pub(super) fn gradient_bar(ui: &mut egui::Ui, list: &Stops, hard: bool) {
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
     let steps = 48;
     for i in 0..steps {
@@ -508,10 +556,15 @@ pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut
         let x0 = bar.left() + bar.width() * i as f32 / steps as f32;
         let x1 = bar.left() + bar.width() * (i + 1) as f32 / steps as f32;
         let r = Rect::from_min_max(egui::pos2(x0, bar.top()), egui::pos2(x1 + 0.5, bar.bottom()));
-        ui.painter().rect_filled(r, 0.0, theme::led(list.sample(u, *hard)));
+        let round = CornerRadius { nw: if i == 0 { 6 } else { 0 }, sw: if i == 0 { 6 } else { 0 }, ne: if i + 1 == steps { 6 } else { 0 }, se: if i + 1 == steps { 6 } else { 0 } };
+        ui.painter().rect_filled(if i + 1 == steps { r.with_max_x(bar.right()) } else { r }, round, theme::led(list.sample(u, hard)));
     }
     ui.painter().rect_stroke(bar, CornerRadius::same(6), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
-    ui.add_space(6.0);
+}
+
+/// De kleuren zelf: aanklikken, volgorde, weghalen, toevoegen en kant-en-klare lijsten.
+pub(super) fn color_list_rows(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut bool, recent: &[Rgb]) {
+    let mut list = *stops;
     let n = list.n as usize;
     let mut remove = None;
     let mut swap = None;
@@ -524,17 +577,17 @@ pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut
             ui.label(RichText::new(color.to_hex()).size(12.0).color(theme::FAINT()).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(n > 2, |ui| {
-                    if theme::icon_button_sized(ui, icon::DELETE, "Kleur weghalen", 26.0, false).clicked() {
+                    if theme::icon_button_sized(ui, icon::DELETE, t!("Kleur weghalen", "Remove colour"), 26.0, false).clicked() {
                         remove = Some(i);
                     }
                 });
                 ui.add_enabled_ui(i + 1 < n, |ui| {
-                    if theme::icon_button_sized(ui, icon::DOWN, "Naar achteren", 26.0, false).clicked() {
+                    if theme::icon_button_sized(ui, icon::DOWN, t!("Naar achteren", "Move back"), 26.0, false).clicked() {
                         swap = Some((i, i + 1));
                     }
                 });
                 ui.add_enabled_ui(i > 0, |ui| {
-                    if theme::icon_button_sized(ui, icon::UP, "Naar voren", 26.0, false).clicked() {
+                    if theme::icon_button_sized(ui, icon::UP, t!("Naar voren", "Move forward"), 26.0, false).clicked() {
                         swap = Some((i, i - 1));
                     }
                 });
@@ -550,29 +603,29 @@ pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui((list.n as usize) < MAX_STOPS, |ui| {
-            if theme::button(ui, icon::ADD, "Kleur toevoegen").on_hover_text(format!("Tot {MAX_STOPS} kleuren")).clicked() {
+            if theme::button(ui, icon::ADD, t!("Kleur toevoegen", "Add colour")).on_hover_text(tf!("Tot {MAX_STOPS} kleuren", "Up to {MAX_STOPS} colours")).clicked() {
                 let last = list.as_slice().last().copied().unwrap_or(Rgb::WHITE);
                 list.push(Rgb::hsv(fx::hue_of(last) + 0.12, 1.0, 1.0));
             }
         });
-        if theme::button(ui, icon::SYNC, "Omdraaien").clicked() {
+        if theme::button(ui, icon::SYNC, t!("Omdraaien", "Reverse")).clicked() {
             let mut v: Vec<Rgb> = list.as_slice().to_vec();
             v.reverse();
             list = Stops::from_slice(&v);
         }
     });
     ui.add_space(4.0);
-    ui.label(theme::small_label("Snel een kleurenlijst"));
+    ui.label(theme::small_label(t!("Snel een kleurenlijst", "Quick colour list")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for (name, cols) in COLOR_SETS {
-            if theme::pill(ui, name, false).clicked() {
+            if theme::pill(ui, &names::shown(name), false).clicked() {
                 list = Stops::from_slice(cols);
             }
         }
     });
     if !recent.is_empty() {
-        ui.label(theme::small_label("Recente kleur toevoegen"));
+        ui.label(theme::small_label(t!("Recente kleur toevoegen", "Add recent colour")));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             for c in recent.iter().take(12) {
@@ -583,6 +636,11 @@ pub(super) fn color_list_editor(ui: &mut egui::Ui, stops: &mut Stops, hard: &mut
         });
     }
     ui.add_space(4.0);
-    switch(ui, "Harde overgangen", "Aan: vlakken van elke kleur. Uit: zacht overlopen van kleur naar kleur.", hard);
+    switch(
+        ui,
+        t!("Harde overgangen", "Hard transitions"),
+        t!("Aan: vlakken van elke kleur. Uit: zacht overlopen van kleur naar kleur.", "On: blocks of each colour. Off: blend softly from colour to colour."),
+        hard,
+    );
     *stops = list;
 }

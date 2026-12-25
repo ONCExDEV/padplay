@@ -159,7 +159,7 @@ pub fn load_song(track: &Track, rate: u32, difficulty: Difficulty, style: Layout
 pub fn load_cover(track: &Track, rate: u32, difficulty: Difficulty, style: LayoutStyle, version: usize) -> anyhow::Result<LoadedSong> {
     let mut s = load_song(track, rate, difficulty, style)?;
     let versions = crate::song::Versions::load(&s.key);
-    let mut map = versions.list.get(version).map(|v| v.map.clone()).ok_or_else(|| anyhow::anyhow!("deze cover bestaat niet meer"))?;
+    let mut map = versions.list.get(version).map(|v| v.map.clone()).ok_or_else(|| anyhow::anyhow!(t!("deze cover bestaat niet meer", "this cover no longer exists")))?;
     let _ = map.sanitize();
     s.map = map;
     s.samples.clear();

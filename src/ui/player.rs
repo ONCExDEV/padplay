@@ -11,14 +11,17 @@ use crate::config::Repeat;
 use crate::device::{Frame, Pad, PadEvent, Rgb};
 use crate::util::fmt_time;
 use crossbeam_channel::Receiver;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Vec2, pos2};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Vec2, pos2};
 use rustfft::num_complex::Complex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 /// Hoogte van de balk.
-pub const BAR_H: f32 = 86.0;
+pub const BAR_H: f32 = 80.0;
+pub(super) const SHUFFLE: &str = "\u{E8B1}";
+const REPEAT_ONE: &str = "\u{E8ED}";
+const MOON: &str = "\u{E708}";
 /// Pijltjestoetsen: zoveel seconden vooruit of terug.
 const STEP: f64 = 5.0;
 /// Zoveel seconden voor het einde wordt het volgende liedje alvast ingelezen.
@@ -244,7 +247,7 @@ impl App {
 
     pub(super) fn player_allowed(&self) -> bool {
         match self.tab {
-            Tab::Library | Tab::Profiles | Tab::Settings => true,
+            Tab::Home | Tab::Library | Tab::Profiles | Tab::Settings => true,
             Tab::Projects => !self.project_owns_device(),
             Tab::Play | Tab::Stage | Tab::Studio | Tab::Samples | Tab::Looper => false,
         }
@@ -283,7 +286,7 @@ impl App {
                 None if wanted => {
                     let was = std::mem::take(&mut self.player.play_when_ready);
                     self.player.failed += 1;
-                    self.toast_bad("Dit liedje kon niet worden afgespeeld");
+                    self.toast_bad(t!("Dit liedje kon niet worden afgespeeld", "This song can't be played"));
                     // Eén kapot bestand houdt de lijst niet op; een hele rij wel.
                     if was
                         && self.player.failed < 4
@@ -373,11 +376,19 @@ impl App {
 
     /// Een liedje afspelen vanuit de lijst die je nu ziet.
     pub(super) fn player_play_from(&mut self, path: &Path, list: Vec<PathBuf>) {
+        self.picked = Some(path.to_path_buf());
         self.player.queue = if self.cfg.player_shuffle { shuffled(&list, Some(path), seed()) } else { list.clone() };
         self.player.list = list;
         self.player.anchor = None;
         self.player.failed = 0;
         self.player_play(path);
+    }
+
+    /// Een lijst in willekeurige volgorde, te beginnen bij een willekeurig liedje.
+    pub(super) fn player_shuffle_all(&mut self, list: Vec<PathBuf>) {
+        let Some(first) = list.get(seed() as usize % list.len().max(1)).cloned() else { return };
+        self.cfg.player_shuffle = true;
+        self.player_play_from(&first, list);
     }
 
     /// Speelknop bij een liedje: hetzelfde liedje = pauze of verder, een ander = dat spelen.
@@ -392,7 +403,7 @@ impl App {
     /// Dit liedje vanaf het begin spelen.
     fn player_play(&mut self, path: &Path) {
         if self.game.audio.is_none() {
-            self.toast_bad("Geen geluidsuitgang gevonden: kijk bij Instellingen › Geluid");
+            self.toast_bad(t!("Geen geluidsuitgang gevonden: kijk bij Instellingen › Geluid", "No sound output found: check Settings › Sound"));
             return;
         }
         self.player_select(path);
@@ -472,8 +483,8 @@ impl App {
         let at = if first { 0 } else { self.player.later.len() };
         self.player.later.splice(at..at, paths);
         self.player.next = None;
-        let what = if n == 1 { format!("'{title}'") } else { format!("{n} liedjes") };
-        self.toast_good(if first { format!("Hierna: {what}") } else { format!("{what} in de wachtrij") });
+        let what = if n == 1 { format!("'{title}'") } else { super::library::songs(n) };
+        self.toast_good(if first { tf!("Hierna: {what}", "Next: {what}") } else { tf!("{what} in de wachtrij", "{what} added to the queue") });
     }
 
     fn player_stop_in(&mut self, secs: f32) {
@@ -606,26 +617,22 @@ impl App {
     pub(super) fn player_bar(&mut self, ui: &mut egui::Ui) {
         let Some(path) = self.player.path.clone() else { return };
         let full = ui.max_rect();
-        let side = (full.width() * 0.27).clamp(170.0, 360.0);
+        let side = (full.width() * 0.28).clamp(170.0, 380.0);
         let left = Rect::from_min_size(full.min, Vec2::new(side, full.height()));
         let right = Rect::from_min_size(pos2(full.right() - side, full.top()), Vec2::new(side, full.height()));
         let mid = Rect::from_min_max(pos2(left.right() + 16.0, full.top()), pos2(right.left() - 16.0, full.bottom()));
         let area = |ui: &mut egui::Ui, r: Rect, layout: egui::Layout, id: &str| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(layout).id_salt(id));
 
         // Links: wat er speelt.
-        let track = self.library.find(&path).map(|i| self.library.tracks[i].clone());
-        let (title, artist) = match &track {
-            Some(t) => (t.title.clone(), if t.artist.is_empty() { "Onbekende artiest".to_string() } else { t.artist.clone() }),
+        let found = self.library.find(&path);
+        let (title, artist) = match found.map(|i| &self.library.tracks[i]) {
+            Some(t) => (t.title.clone(), super::library::artist_of(t).to_string()),
             None => (path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), String::new()),
         };
         let mut l = area(ui, left, egui::Layout::left_to_right(egui::Align::Center), "player_left");
         let (cr, cover) = l.allocate_exact_size(Vec2::splat(52.0), Sense::click());
-        let tex = if self.cfg.show_covers { self.covers.get(&self.ctx, &path) } else { None };
-        match tex.as_ref() {
-            Some(_) => theme::paint_cover(l.painter(), cr, tex.as_ref(), theme::FAINT()),
-            None => super::library::placeholder(l.painter(), cr, &title),
-        }
-        if cover.on_hover_text("In de bibliotheek laten zien").clicked() {
+        self.paint_art(&l, cr, &path, &title);
+        if cover.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Laten zien bij Muziek", "Show in Music")).clicked() {
             self.show_in_library(&path);
         }
         l.add_space(4.0);
@@ -633,13 +640,13 @@ impl App {
         let tf = FontId::new(13.5, theme::semibold());
         let af = FontId::proportional(12.0);
         let (t, a) = (super::library::fit(&l, &title, &tf, tw), super::library::fit(&l, &artist, &af, tw));
-        let w = [(&t, &tf), (&a, &af)].iter().map(|(s, f)| l.painter().layout_no_wrap(s.to_string(), (*f).clone(), Color32::WHITE).size().x).fold(0.0, f32::max);
+        let w = [(&t, &tf), (&a, &af)].iter().map(|(s, f)| l.painter().layout_no_wrap(s.to_string(), (*f).clone(), theme::TEXT()).size().x).fold(0.0, f32::max);
         let (tr, names) = l.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
         let dy = if a.is_empty() { 0.0 } else { 9.0 };
         l.painter().text(pos2(tr.left(), tr.center().y - dy), Align2::LEFT_CENTER, t, tf, theme::TEXT());
         l.painter().text(pos2(tr.left(), tr.center().y + 10.0), Align2::LEFT_CENTER, a, af, theme::MUTED());
         names.on_hover_text(if artist.is_empty() { title } else { format!("{title}\n{artist}") });
-        if track.is_some() {
+        if found.is_some() {
             let fav = self.cfg.favorites.contains(&path);
             if theme::heart_button(&mut l, fav).clicked() {
                 self.cfg.toggle_favorite(&path);
@@ -647,18 +654,32 @@ impl App {
             }
         }
 
-        // Midden: vorige, speel/pauze, volgende, met de voortgang eronder.
+        // Midden: volgorde, vorige, speel/pauze, volgende en herhalen, met de voortgang eronder.
         let cx = full.center().x;
         let cy = full.top() + 27.0;
         let mut m = area(ui, mid, egui::Layout::top_down(egui::Align::Center), "player_mid");
         let playing = self.player.playing();
         let spot = |x: f32, s: f32| Rect::from_center_size(pos2(x, cy), Vec2::splat(s));
-        if theme::icon_at(&mut m, spot(cx - 48.0, 32.0), icon::PREV, 16.0, "Vorige (Ctrl+←)").clicked() {
+        let shuffle = self.cfg.player_shuffle;
+        let tip = if shuffle { t!("Willekeurige volgorde staat aan", "Shuffle is on") } else { t!("Willekeurige volgorde", "Shuffle") };
+        if switch_at(&mut m, spot(cx - 90.0, 30.0), SHUFFLE, tip, shuffle).clicked() {
+            self.set_shuffle(!shuffle);
+        }
+        let (ic, tip, next) = match self.cfg.player_repeat {
+            Repeat::Off => (icon::LOOP, t!("Herhalen: uit", "Repeat: off"), Repeat::All),
+            Repeat::All => (icon::LOOP, t!("De lijst wordt herhaald", "Repeating the list"), Repeat::One),
+            Repeat::One => (REPEAT_ONE, t!("Dit liedje wordt herhaald", "Repeating this song"), Repeat::Off),
+        };
+        if switch_at(&mut m, spot(cx + 90.0, 30.0), ic, tip, self.cfg.player_repeat != Repeat::Off).clicked() {
+            self.cfg.player_repeat = next;
+            self.player.next = None;
+        }
+        if theme::icon_at(&mut m, spot(cx - 46.0, 32.0), icon::PREV, 16.0, t!("Vorige (Ctrl+←)", "Previous (Ctrl+←)")).clicked() {
             self.player_skip(-1);
         }
         let id = m.scope_id().with("play");
         let main = m.interact(spot(cx, 38.0), id, Sense::click());
-        main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if playing { "Pauze" } else { "Afspelen" }));
+        main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if playing { t!("Pauze", "Pause") } else { t!("Afspelen", "Play") }));
         let grow = m.ctx().animate_bool_with_time(main.id, main.hovered(), 0.1);
         m.painter().circle_filled(pos2(cx, cy), 18.0 + grow, theme::TEXT());
         if self.player.play_when_ready {
@@ -668,24 +689,27 @@ impl App {
         } else {
             theme::paint_play(m.painter(), pos2(cx, cy), 7.0, playing, theme::PANEL());
         }
-        if main.on_hover_text(if playing { "Pauze (spatie)" } else { "Afspelen (spatie)" }).clicked() {
+        if main.on_hover_text(if playing { t!("Pauze (spatie)", "Pause (space)") } else { t!("Afspelen (spatie)", "Play (space)") }).clicked() {
             self.player_toggle();
         }
-        if theme::icon_at(&mut m, spot(cx + 48.0, 32.0), icon::NEXT, 16.0, "Volgende (Ctrl+→)").clicked() {
+        if theme::icon_at(&mut m, spot(cx + 46.0, 32.0), icon::NEXT, 16.0, t!("Volgende (Ctrl+→)", "Next (Ctrl+→)")).clicked() {
             self.player_skip(1);
         }
-        self.player_progress(&mut m, Rect::from_center_size(pos2(cx, full.top() + 68.0), Vec2::new(mid.width().min(640.0), 18.0)));
+        self.player_progress(&mut m, Rect::from_center_size(pos2(cx, full.top() + 62.0), Vec2::new(mid.width().min(620.0), 18.0)));
 
-        // Rechts: iets met dit liedje doen.
+        // Rechts: iets met dit liedje doen. Met genoeg ruimte staat er gewoon wat het is.
         let mut r = area(ui, right, egui::Layout::right_to_left(egui::Align::Center), "player_right");
         r.spacing_mut().item_spacing.x = 4.0;
-        self.player_menu(&mut r);
+        self.player_sleep(&mut r);
         self.player_coming(&mut r);
-        if let Some(i) = self.library.find(&path) {
-            if theme::icon_button_sized(&mut r, icon::GRID, "Op het Podium spelen", 32.0, false).clicked() {
+        if let Some(i) = found {
+            r.add_space(4.0);
+            let wide = side >= 290.0;
+            let mut act = |ic: &str, name: &str, tip: &str| if wide { theme::button(&mut r, ic, name).on_hover_text(tip) } else { theme::icon_button_sized(&mut r, ic, tip, 32.0, false) }.clicked();
+            if act(icon::STAGE, t!("Podium", "Stage"), t!("Dit liedje op het Podium spelen", "Play this song on stage")) {
                 self.open_track(i, Tab::Stage);
             }
-            if theme::icon_button_sized(&mut r, icon::EDIT, "Openen in de Studio", 32.0, false).clicked() {
+            if act(icon::STUDIO, "Studio", t!("Een cover van dit liedje maken in de Studio", "Make a cover of this song in the Studio")) {
                 self.open_empty(&path);
             }
         }
@@ -693,23 +717,23 @@ impl App {
 
     /// Wat er straks komt. Klik = meteen naar dat liedje; zelf gekozen liedjes kun je er weer uithalen.
     fn player_coming(&mut self, ui: &mut egui::Ui) {
-        let b = theme::icon_button_sized(ui, icon::LIST, "Wat er hierna komt", 32.0, !self.player.later.is_empty());
+        let b = theme::icon_button_sized(ui, icon::LIST, t!("Wat er hierna komt", "Up next"), 32.0, !self.player.later.is_empty());
         let (mut go, mut drop, mut clear) = (None, None, false);
         egui::Popup::menu(&b).show(|ui| {
             ui.set_width(300.0);
             let own = self.player.later.len();
             let list = self.player.coming(own.min(20) + 8, self.cfg.player_repeat);
             if list.is_empty() {
-                ui.label(theme::dim("Hierna stopt de muziek."));
+                ui.label(theme::dim(t!("Hierna stopt de muziek.", "The music stops after this.")));
             }
             for (i, p) in list.iter().enumerate() {
                 if i == 0 && own > 0 {
-                    ui.label(theme::overline("Zelf gekozen"));
+                    ui.label(theme::overline(t!("Zelf gekozen", "Your queue")));
                 } else if i == own {
                     if own > 0 {
                         ui.add_space(6.0);
                     }
-                    ui.label(theme::overline("Uit de lijst"));
+                    ui.label(theme::overline(t!("Uit de lijst", "From the list")));
                 }
                 let name = self.library.find(p).map(|i| self.library.tracks[i].display()).unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
                 ui.horizontal(|ui| {
@@ -718,14 +742,14 @@ impl App {
                     if ui.allocate_ui(Vec2::new(w, 28.0), |ui| theme::browser_row(ui, "", &name, None, false)).inner.clicked() {
                         go = Some((i, p.clone()));
                     }
-                    if i < own && theme::icon_button_sized(ui, icon::CLOSE, "Uit de wachtrij", 24.0, false).clicked() {
+                    if i < own && theme::icon_button_sized(ui, icon::CLOSE, t!("Uit de wachtrij", "Remove from queue"), 24.0, false).clicked() {
                         drop = Some(i);
                     }
                 });
             }
             if own > 1 {
                 ui.add_space(4.0);
-                clear = ui.button(theme::icon_text(icon::DELETE, "Wachtrij leegmaken")).clicked();
+                clear = ui.button(theme::icon_text(icon::DELETE, t!("Wachtrij leegmaken", "Clear queue"))).clicked();
             }
         });
         if let Some(i) = drop {
@@ -749,41 +773,31 @@ impl App {
         }
     }
 
-    /// Het menu "…": volgorde en herhalen.
-    fn player_menu(&mut self, ui: &mut egui::Ui) {
-        let special = self.cfg.player_shuffle || self.cfg.player_repeat != Repeat::Off || self.player.sleep.is_some();
-        let b = theme::icon_button_sized(ui, icon::MORE, "Volgorde, herhalen en slaaptimer", 32.0, special);
+    /// De slaaptimer: de muziek stopt vanzelf.
+    fn player_sleep(&mut self, ui: &mut egui::Ui) {
+        let tip = match self.player.sleep {
+            Some(Sleep::At(t, _)) => {
+                let left = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
+                tf!("Slaaptimer · nog {left} min", "Sleep timer · {left} min left")
+            }
+            Some(Sleep::AfterSong) => t!("Slaaptimer · na dit liedje", "Sleep timer · after this song").into(),
+            None => t!("Slaaptimer", "Sleep timer").into(),
+        };
+        let b = theme::icon_button_sized(ui, MOON, &tip, 32.0, self.player.sleep.is_some());
         egui::Popup::menu(&b).show(|ui| {
-            ui.set_min_width(200.0);
-            let mut shuffle = self.cfg.player_shuffle;
-            if ui.checkbox(&mut shuffle, "Willekeurige volgorde").changed() {
-                self.set_shuffle(shuffle);
+            ui.set_min_width(170.0);
+            ui.label(theme::overline(t!("Muziek stoppen", "Stop the music")));
+            if ui.radio(self.player.sleep.is_none(), t!("Niet", "Never")).clicked() {
+                self.player.sleep = None;
             }
-            ui.separator();
-            for (r, name) in [(Repeat::Off, "Stoppen na de lijst"), (Repeat::All, "De lijst herhalen"), (Repeat::One, "Dit liedje herhalen")] {
-                if ui.radio_value(&mut self.cfg.player_repeat, r, name).clicked() {
-                    self.player.next = None;
+            if ui.radio(self.player.sleep == Some(Sleep::AfterSong), t!("Na dit liedje", "After this song")).clicked() {
+                self.player.sleep = Some(Sleep::AfterSong);
+            }
+            for m in [15u64, 30, 60, 90] {
+                if ui.radio(matches!(self.player.sleep, Some(Sleep::At(_, x)) if x == m), tf!("Over {m} minuten", "In {m} minutes")).clicked() {
+                    self.player.sleep = Some(Sleep::At(Instant::now() + std::time::Duration::from_secs(m * 60), m));
                 }
             }
-            ui.separator();
-            let left = match self.player.sleep {
-                Some(Sleep::At(t, _)) => format!("Slaaptimer · nog {} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
-                Some(Sleep::AfterSong) => "Slaaptimer · na dit liedje".into(),
-                None => "Slaaptimer".into(),
-            };
-            ui.menu_button(left, |ui| {
-                if ui.radio(self.player.sleep.is_none(), "Uit").clicked() {
-                    self.player.sleep = None;
-                }
-                if ui.radio(self.player.sleep == Some(Sleep::AfterSong), "Na dit liedje").clicked() {
-                    self.player.sleep = Some(Sleep::AfterSong);
-                }
-                for m in [15u64, 30, 60, 90] {
-                    if ui.radio(matches!(self.player.sleep, Some(Sleep::At(_, x)) if x == m), format!("Over {m} minuten")).clicked() {
-                        self.player.sleep = Some(Sleep::At(Instant::now() + std::time::Duration::from_secs(m * 60), m));
-                    }
-                }
-            });
         });
     }
 
@@ -793,7 +807,7 @@ impl App {
         let label_w = 44.0;
         let line = Rect::from_min_max(pos2(rect.left() + label_w, rect.top()), pos2(rect.right() - label_w, rect.bottom()));
         let resp = ui.interact(line.expand2(Vec2::new(4.0, 2.0)), ui.scope_id().with("progress"), Sense::click_and_drag());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Voortgang"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("Voortgang", "Progress")));
         let at = |p: Pos2| ((p.x - line.left()) / line.width().max(1.0)).clamp(0.0, 1.0);
         if total > 0.0 {
             if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on()) {
@@ -811,7 +825,7 @@ impl App {
         let round = CornerRadius::same(3);
         p.rect_filled(track, round, theme::PRESSED());
         let x = track.left() + track.width() * frac;
-        p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), round, if active { theme::ACCENT() } else { theme::TEXT() });
+        p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), round, theme::ACCENT());
         if grow > 0.01 {
             p.circle_filled(pos2(x, track.center().y), 6.5 * grow, theme::TEXT());
         }
@@ -841,6 +855,7 @@ impl App {
     pub(super) fn open_track(&mut self, i: usize, tab: Tab) {
         let Some(path) = self.library.tracks.get(i).map(|t| t.path.clone()) else { return };
         self.selected = Some(i);
+        self.picked = Some(path.clone());
         self.player_pause();
         let loaded = self.load_job.is_none() && self.current_path.as_ref() == Some(&path) && self.game.song.is_some();
         if !loaded {
@@ -870,6 +885,14 @@ impl App {
         }
         self.scroll_to = Some(i);
     }
+}
+
+/// Aan/uit-knop op een vaste plek; aan = in de accentkleur.
+fn switch_at(ui: &mut egui::Ui, rect: Rect, ic: &str, tip: &str, on: bool) -> egui::Response {
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt((rect.min.x as i32, "switch")));
+    let r = theme::icon_button_sized(&mut inner, ic, tip, rect.width(), on);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
+    r
 }
 
 fn seed() -> u64 {

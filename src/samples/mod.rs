@@ -19,7 +19,7 @@ use crate::song::parts::{Info, Part, WAVE_RATE};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Hoe een pad speelt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,9 +37,9 @@ impl PadMode {
 
     pub fn name(self) -> &'static str {
         match self {
-            PadMode::Once => "Eén keer",
-            PadMode::Hold => "Vasthouden",
-            PadMode::Loop => "Herhalen",
+            PadMode::Once => t!("Eén keer", "Once"),
+            PadMode::Hold => t!("Vasthouden", "Hold"),
+            PadMode::Loop => t!("Herhalen", "Repeat"),
         }
     }
 }
@@ -111,6 +111,18 @@ impl SamplePad {
         Cat::of(self).and_then(Cat::kind).filter(|_| !whole)
     }
 
+    /// De naam zoals je hem ziet. Een naam die PadPlay zelf gaf ("Zang 3") staat in de taal van de app; wat
+    /// je zelf typte blijft zoals het is.
+    pub fn shown(&self) -> String {
+        const GIVEN: [(&str, &str); 6] = [("Bas", "Bass"), ("Zang", "Vocal"), ("Melodie", "Melody"), ("Stuk", "Piece"), ("Mijn beat", "My beat"), ("Percussie", "Percussion")];
+        if let Some((word, nr)) = self.name.rsplit_once(' ').filter(|(_, nr)| nr.parse::<u32>().is_ok())
+            && let Some((nl, en)) = GIVEN.into_iter().find(|g| g.0 == word || g.1 == word)
+        {
+            return format!("{} {nr}", t!(nl, en));
+        }
+        if matches!(self.name.as_str(), "Hele beat" | "Whole beat") { t!("Hele beat", "Whole beat").into() } else { self.name.clone() }
+    }
+
     /// De momenten waarop deze klank in het liedje klinkt.
     pub fn moments(&self) -> &[f64] {
         if self.times.is_empty() { std::slice::from_ref(&self.start) } else { &self.times }
@@ -162,6 +174,9 @@ pub struct Board {
     pub modified: u64,
     /// Hoe de klanken gekozen zijn; oudere borden krijgen bij het openen de betere keuze.
     pub version: u32,
+    /// Van dit liedje blijft het bord, ook al leg je er klanken van een ander liedje bij.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 /// 1: een drumpad speelt de klap die het meest op alle andere van zijn groep lijkt.
@@ -171,8 +186,32 @@ const VERSION: u32 = 1;
 pub const MAX_SECS: f64 = 60.0;
 
 impl Board {
+    /// Zo heet een nieuw bord tot het een liedje heeft, in elke taal.
+    pub const NEW: (&str, &str) = ("Nieuw bord", "New board");
+
     pub fn fresh(name: impl Into<String>) -> Self {
         Self { id: new_id(), name: name.into(), modified: now_secs(), version: VERSION, ..Default::default() }
+    }
+
+    /// Van welk liedje dit bord is (sleutel en bestand): waar de meeste pads uit komen. Nog geen pads: het
+    /// liedje dat open staat.
+    pub fn home_song(&self) -> Option<(&str, &Path)> {
+        let open = self.song.as_ref().map(|s| (s.0.as_str(), s.1.as_path()));
+        let mut count: HashMap<&str, (usize, &Path)> = HashMap::new();
+        for p in &self.pads {
+            if let Source::Song { key, path, .. } = &p.source {
+                count.entry(key).or_insert((0, path)).0 += 1;
+            }
+        }
+        if let Some((key, (_, path))) = self.of.as_deref().and_then(|k| count.get_key_value(k)) {
+            return Some((key, path));
+        }
+        count.into_iter().max_by_key(|(key, (n, _))| (*n, open.is_some_and(|o| o.0 == *key), *key)).map(|(key, (_, path))| (key, path)).or(open)
+    }
+
+    /// De sleutel van dat liedje.
+    pub fn home(&self) -> Option<&str> {
+        self.home_song().map(|h| h.0)
     }
 
     pub fn at(&self, pad: Pad) -> Option<usize> {
@@ -283,10 +322,10 @@ fn render_beat(b: &Beat, p: &SamplePad, secs: f64, cache: &SourceCache, rate: u3
     // Tegelijk inlezen: de eerste keer komen ze van schijf.
     let tracks: Vec<anyhow::Result<SongBuffer>> = std::thread::scope(|s| {
         let jobs: Vec<_> = (0..4).map(|k| s.spawn(move || track(k))).collect();
-        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("lezen mislukt")))).collect()
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!(t!("lezen mislukt", "reading failed"))))).collect()
     });
     let tracks: Vec<SongBuffer> = tracks.into_iter().collect::<anyhow::Result<_>>()?;
-    let tracks: [SongBuffer; 4] = tracks.try_into().map_err(|_| anyhow::anyhow!("lezen mislukt"))?;
+    let tracks: [SongBuffer; 4] = tracks.try_into().map_err(|_| anyhow::anyhow!(t!("lezen mislukt", "reading failed")))?;
     Ok(b.render(secs, rate, &tracks))
 }
 
@@ -465,6 +504,10 @@ pub fn follow_moved(moved: &[crate::song::moved::Moved]) {
                 (*key, *path) = (m.new_key.clone(), m.to.clone());
                 changed = true;
             }
+            if b.of.as_ref() == Some(&m.old_key) {
+                b.of = Some(m.new_key.clone());
+                changed = true;
+            }
         }
         if changed {
             let _ = save(&b);
@@ -475,6 +518,24 @@ pub fn follow_moved(moved: &[crate::song::moved::Moved]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_board_belongs_to_the_song_most_of_its_pads_come_from() {
+        let from = |x, key: &str| SamplePad { pad: from_bottom(x, 0), source: Source::Song { key: key.into(), path: PathBuf::new(), parts: Vec::new() }, ..SamplePad::blank() };
+        let mut b = Board { song: Some(("b".into(), PathBuf::new(), "B".into())), ..Board::default() };
+        assert_eq!(b.home(), Some("b"), "leeg: het liedje dat open staat");
+        b.pads = vec![from(0, "a"), from(1, "a"), from(2, "b")];
+        assert_eq!(b.home(), Some("a"));
+        b.pads.push(from(3, "b"));
+        assert_eq!(b.home(), Some("b"), "gelijk: het liedje dat open staat");
+        // Meer klanken van een ander liedje erbij: het blijft het bord van het eerste liedje.
+        b.of = Some("a".into());
+        b.pads.push(from(4, "b"));
+        assert_eq!(b.home(), Some("a"));
+        b.pads.retain(|p| p.source.song_key() != Some("a"));
+        assert_eq!(b.home(), Some("b"), "niets meer van het eerste liedje over");
+        assert_eq!(Board::default().home(), None);
+    }
 
     #[test]
     fn a_free_pad_lies_next_to_its_own_kind() {

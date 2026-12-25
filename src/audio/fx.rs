@@ -44,12 +44,12 @@ impl TrackFx {
     pub fn presets() -> [(&'static str, TrackFx); 6] {
         let d = TrackFx::default();
         [
-            ("Droog", d),
-            ("Ruimte", TrackFx { reverb: 0.35, ..d }),
-            ("Grote zaal", TrackFx { reverb: 0.75, tone: 0.85, ..d }),
+            (t!("Droog", "Dry"), d),
+            (t!("Ruimte", "Room"), TrackFx { reverb: 0.35, ..d }),
+            (t!("Grote zaal", "Large hall"), TrackFx { reverb: 0.75, tone: 0.85, ..d }),
             ("Echo", TrackFx { delay: 0.4, reverb: 0.15, ..d }),
             ("Lo-fi", TrackFx { tone: 0.45, drive: 0.35, lowcut: 0.15, reverb: 0.2, ..d }),
-            ("Vervormd", TrackFx { drive: 0.7, tone: 0.75, ..d }),
+            (t!("Vervormd", "Distorted"), TrackFx { drive: 0.7, tone: 0.75, ..d }),
         ]
     }
 }

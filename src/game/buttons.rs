@@ -44,23 +44,23 @@ impl ButtonAction {
 
     pub fn name(self) -> String {
         match self {
-            ButtonAction::None => "Niets".into(),
-            ButtonAction::Restart => "Opnieuw beginnen".into(),
-            ButtonAction::PlayPause => "Start / pauze".into(),
+            ButtonAction::None => t!("Niets", "Nothing").into(),
+            ButtonAction::Restart => t!("Opnieuw beginnen", "Start over").into(),
+            ButtonAction::PlayPause => t!("Start / pauze", "Start / pause").into(),
             ButtonAction::Stop => "Stop".into(),
-            ButtonAction::PrevSong => "Vorig liedje".into(),
-            ButtonAction::NextSong => "Volgend liedje".into(),
-            ButtonAction::Mode(m) => format!("Modus: {}", m.name()),
-            ButtonAction::NextMode => "Volgende modus".into(),
-            ButtonAction::Page(p) => format!("Pagina {}", p + 1),
-            ButtonAction::PagePrev => "Vorige pagina".into(),
-            ButtonAction::PageNext => "Volgende pagina".into(),
+            ButtonAction::PrevSong => t!("Vorig liedje", "Previous song").into(),
+            ButtonAction::NextSong => t!("Volgend liedje", "Next song").into(),
+            ButtonAction::Mode(m) => tf!("Modus: {}", "Mode: {}", m.name()),
+            ButtonAction::NextMode => t!("Volgende modus", "Next mode").into(),
+            ButtonAction::Page(p) => tf!("Pagina {}", "Page {}", p + 1),
+            ButtonAction::PagePrev => t!("Vorige pagina", "Previous page").into(),
+            ButtonAction::PageNext => t!("Volgende pagina", "Next page").into(),
             ButtonAction::Loop(i) => format!("Loop {}", i + 1),
-            ButtonAction::LoopsMute => "Loops dempen / aan".into(),
-            ButtonAction::LoopsClear => "Loops wissen".into(),
-            ButtonAction::Metronome => "Metronoom".into(),
-            ButtonAction::Quantize => "Kwantiseren wisselen".into(),
-            ButtonAction::Demo => "Demo aan / uit".into(),
+            ButtonAction::LoopsMute => t!("Loops dempen / aan", "Mute / unmute loops").into(),
+            ButtonAction::LoopsClear => t!("Loops wissen", "Clear loops").into(),
+            ButtonAction::Metronome => t!("Metronoom", "Metronome").into(),
+            ButtonAction::Quantize => t!("Kwantiseren wisselen", "Change quantize").into(),
+            ButtonAction::Demo => t!("Demo aan / uit", "Demo on / off").into(),
         }
     }
 
@@ -110,7 +110,12 @@ fn pages_right() -> [ButtonAction; 8] {
 }
 
 impl ButtonMap {
-    pub const PRESETS: [&'static str; 3] = ["Standaard", "Looper", "Alleen pagina's"];
+    /// Zoveel voorinstellingen zijn er (zie `preset`).
+    pub const PRESETS: usize = 3;
+
+    pub fn preset_names() -> [&'static str; Self::PRESETS] {
+        [t!("Standaard", "Default"), "Looper", t!("Alleen pagina's", "Pages only")]
+    }
 
     /// Bovenrij: bediening en modi. Rechts: pagina's; in Jam loops + metronoom.
     pub fn standard() -> Self {
@@ -162,13 +167,13 @@ mod tests {
 
     #[test]
     fn presets_and_roundtrip() {
-        for i in 0..ButtonMap::PRESETS.len() {
+        for i in 0..ButtonMap::PRESETS {
             let m = ButtonMap::preset(i);
             let s = serde_json::to_string(&m).unwrap();
             assert_eq!(serde_json::from_str::<ButtonMap>(&s).unwrap(), m);
         }
         // Elke preset heeft een manier om van modus te wisselen in Jam.
-        for i in 0..ButtonMap::PRESETS.len() {
+        for i in 0..ButtonMap::PRESETS {
             let m = ButtonMap::preset(i);
             assert!(m.jam_top.iter().chain(m.jam_right.iter()).any(|a| matches!(a, ButtonAction::Mode(_) | ButtonAction::NextMode)));
         }

@@ -1,7 +1,7 @@
 //! Instellingen › Opslag: wat er op schijf staat, met de naam van het liedje, en opruimen met één knop.
 
 use super::App;
-use super::settings::{SettingsPage, group, row};
+use super::settings::{SettingsPage, confirm, group, note, row};
 use super::theme::{self, icon};
 use crate::download::{Extra, fmt_size};
 use crate::mix::source::Source;
@@ -9,7 +9,7 @@ use crate::project::store;
 use crate::song::parts;
 use crate::song::versions::{Versions, display_name};
 use crossbeam_channel::{Receiver, bounded};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use std::path::Path;
 
 /// Zoveel projecten staan er meteen in de lijst; de rest achter een knop.
@@ -74,7 +74,7 @@ fn look() -> Overview {
                 .collect();
             used.extend(loops);
             used.dedup();
-            Split { title: parts::info(&key).map(|i| i.title).filter(|t| !t.is_empty()).unwrap_or_else(|| "Liedje zonder naam".into()), size: parts::size(&key), used, key }
+            Split { title: parts::info(&key).map(|i| i.title).filter(|t| !t.is_empty()).unwrap_or_else(|| t!("Liedje zonder naam", "Unnamed song").into()), size: parts::size(&key), used, key }
         })
         .collect();
     splits.sort_by_key(|s| s.title.to_lowercase());
@@ -83,26 +83,44 @@ fn look() -> Overview {
     Overview { splits, projects, analysis: dir_size(&crate::util::data_dir().join("analysis")) }
 }
 
-/// Naam links (met een regel eronder), grootte en knoppen rechts.
-fn item(ui: &mut egui::Ui, name: &str, under: &str, size: u64, buttons: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(34.0);
-        ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 170.0).max(140.0));
-            if under.is_empty() {
-                // Eén regel: op dezelfde hoogte als de knoppen.
-                ui.add_space(8.0);
-            }
-            ui.add(egui::Label::new(RichText::new(name).size(13.0).color(theme::TEXT())).truncate());
-            if !under.is_empty() {
-                ui.add(egui::Label::new(theme::small_label(under)).truncate()).on_hover_text(under);
-            }
+/// Een deel van de balk: (naam, grootte).
+type Slice = (&'static str, u64);
+
+/// Hoeveel PadPlay inneemt, als balk met wat waar bij hoort. Rustige grijstinten; de namen staan eronder.
+fn usage(ui: &mut egui::Ui, slices: &[Slice]) {
+    let total: u64 = slices.iter().map(|s| s.1).sum();
+    let shades = [1.0, 0.62, 0.4, 0.22];
+    egui::Frame::new().fill(theme::RAISED()).stroke(Stroke::new(1.0, theme::BORDER())).corner_radius(CornerRadius::same(theme::CARD_RADIUS)).inner_margin(16.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.label(theme::title(fmt_size(total)));
+            ui.label(theme::dim(t!("in gebruik door PadPlay", "used by PadPlay")));
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            buttons(ui);
-            ui.label(theme::dim(fmt_size(size)));
+        ui.add_space(12.0);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+        ui.painter().rect_filled(bar, CornerRadius::same(5), theme::PRESSED());
+        let shown: Vec<(usize, &Slice)> = slices.iter().enumerate().filter(|(_, s)| s.1 > 0).collect();
+        let room = bar.width() - 2.0 * shown.len().saturating_sub(1) as f32;
+        let mut x = bar.left();
+        for (n, (i, s)) in shown.iter().enumerate() {
+            // Ook een klein deel blijft zichtbaar; het laatste loopt tot de rand.
+            let w = (room * (s.1 as f64 / total.max(1) as f64) as f32).max(4.0);
+            let end = if n + 1 == shown.len() { bar.right() } else { (x + w).min(bar.right() - 4.0) };
+            let (left, right) = (if n == 0 { 5 } else { 1 }, if n + 1 == shown.len() { 5 } else { 1 });
+            let part = Rect::from_min_max(pos2(x, bar.top()), pos2(end, bar.bottom()));
+            ui.painter().rect_filled(part, CornerRadius { nw: left, sw: left, ne: right, se: right }, theme::PRESSED().lerp_to_gamma(theme::TEXT(), shades[i % shades.len()] * 0.8));
+            x = end + 2.0;
+        }
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(20.0, 6.0);
+            for (i, (name, size)) in shown {
+                theme::dot_label(ui, theme::PRESSED().lerp_to_gamma(theme::TEXT(), shades[i % shades.len()] * 0.8), format!("{} · {}", name, fmt_size(*size)));
+            }
         });
     });
+    ui.add_space(24.0);
 }
 
 impl App {
@@ -112,9 +130,9 @@ impl App {
         self.extras.generation += 1;
         self.deck.sources.clear();
         if failed > 0 {
-            self.toast_bad("Nog in gebruik. Sluit PadPlay, start opnieuw en probeer het dan.");
+            self.toast_bad(super::extras::still_in_use());
         } else {
-            self.toast_info(if keys.len() == 1 { "Losse sporen weggehaald · opnieuw splitsen kan altijd" } else { "Alle losse sporen weggehaald · opnieuw splitsen kan altijd" });
+            self.toast_info(t!("Losse sporen weggehaald · opnieuw splitsen kan altijd", "Separate parts removed · you can always split again"));
         }
     }
 
@@ -139,83 +157,95 @@ impl App {
 
         let dir = crate::util::data_dir();
         let (mut clear, mut remove, mut remove_all, mut project, mut show_all) = (false, None, false, None, false);
+        let extras: u64 = Extra::ALL.into_iter().filter(|e| e.ready()).map(|e| e.size()).sum();
         match &self.storage.data {
             None => {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(60.0);
                     ui.add(egui::Spinner::new().size(16.0).color(theme::ACCENT()));
-                    ui.label(theme::dim("Kijken wat er staat…"));
+                    ui.label(theme::dim(t!("Kijken wat er staat…", "Looking at what is stored…")));
                 });
-                ui.add_space(20.0);
             }
             Some(o) => {
-                let total: u64 = o.splits.iter().map(|s| s.size).sum();
-                group(ui, &if o.splits.is_empty() { "Gesplitste liedjes".to_string() } else { format!("Gesplitste liedjes · {}", fmt_size(total)) }, |ui| {
+                let songs: u64 = o.splits.iter().map(|s| s.size).sum();
+                let projects: u64 = o.projects.iter().map(|p| p.size).sum();
+                usage(ui, &[(t!("Gesplitste liedjes", "Split songs"), songs), (t!("Projecten", "Projects"), projects), (t!("Onderdelen", "Add-ons"), extras), (t!("Analyse", "Analysis"), o.analysis)]);
+                group(ui, t!("Gesplitste liedjes", "Split songs"), |ui| {
                     if o.splits.is_empty() {
-                        ui.label(theme::small_label("Nog geen. Drums, bas, zang en rest van een gesplitst liedje komen hier te staan."));
+                        note(ui, t!("Nog geen. De losse drums, bas en zang van een liedje komen hier te staan.", "None yet. The separate drums, bass and vocals of a song end up here."));
                     }
                     for s in &o.splits {
-                        let under = if s.used.is_empty() { String::new() } else { format!("Gebruikt door {}", s.used.join(", ")) };
-                        item(ui, &s.title, &under, s.size, |ui| {
-                            if theme::icon_button_sized(ui, icon::DELETE, "Losse sporen weghalen. Het liedje en je covers blijven", 28.0, false).clicked() {
+                        let under = if s.used.is_empty() { String::new() } else { tf!("Gebruikt door {}", "Used by {}", s.used.join(", ")) };
+                        row(ui, &s.title, &under, |ui| {
+                            let tip = t!("Losse sporen weghalen. Het liedje en je covers blijven", "Remove the separate parts. The song and your covers stay");
+                            if theme::icon_button_sized(ui, icon::DELETE, tip, 28.0, false).clicked() {
                                 remove = Some((s.key.clone(), !s.used.is_empty()));
                             }
-                            if theme::icon_button_sized(ui, icon::FOLDER, "Map openen met drums, bas, zang en rest", 28.0, false).clicked() {
+                            if theme::icon_button_sized(ui, icon::FOLDER, t!("Map openen", "Open folder"), 28.0, false).clicked() {
                                 super::dialog::show_folder(&parts::dir(&s.key));
                             }
+                            ui.label(theme::dim(fmt_size(s.size)));
                         });
                     }
                     if o.splits.len() > 1 {
-                        ui.add_space(6.0);
-                        remove_all = theme::button(ui, icon::DELETE, "Allemaal weghalen").clicked();
+                        row(ui, t!("Alles opruimen", "Clean up everything"), "", |ui| {
+                            remove_all = theme::button(ui, icon::DELETE, t!("Allemaal weghalen", "Remove all")).clicked();
+                        });
                     }
                 });
                 if !o.projects.is_empty() {
-                    let total: u64 = o.projects.iter().map(|p| p.size).sum();
-                    group(ui, &format!("Projecten · {}", fmt_size(total)), |ui| {
+                    group(ui, t!("Projecten", "Projects"), |ui| {
                         let n = if self.storage.all_projects { o.projects.len() } else { FEW };
                         for p in o.projects.iter().take(n) {
                             let name = self.cfg.project_names.get(&p.id).unwrap_or(&p.title);
-                            item(ui, name, "", p.size, |ui| {
-                                if theme::icon_button_sized(ui, icon::DELETE, "Project verwijderen. Je originele bestand blijft", 28.0, false).clicked() {
-                                    project = Some(p.id.clone());
-                                }
+                            // Twee projecten mogen dezelfde naam hebben.
+                            ui.push_id(&p.id, |ui| {
+                                row(ui, name, "", |ui| {
+                                    let tip = t!("Project verwijderen. Je originele bestand blijft", "Delete the project. Your original file stays");
+                                    if theme::icon_button_sized(ui, icon::DELETE, tip, 28.0, false).clicked() {
+                                        project = Some(p.id.clone());
+                                    }
+                                    ui.label(theme::dim(fmt_size(p.size)));
+                                });
                             });
                         }
                         if o.projects.len() > n {
-                            ui.add_space(6.0);
-                            show_all = theme::button(ui, icon::DOWN, &format!("Nog {} tonen", o.projects.len() - n)).clicked();
+                            row(ui, &tf!("Nog {} projecten", "{} more projects", o.projects.len() - n), "", |ui| {
+                                show_all = theme::button(ui, icon::CHEVRON_DOWN, t!("Tonen", "Show")).clicked();
+                            });
                         }
                     });
                 }
             }
         }
         let analysis = self.storage.data.as_ref().map(|o| o.analysis);
-        group(ui, "Overig", |ui| {
-            let extras: u64 = Extra::ALL.into_iter().filter(|e| e.ready()).map(|e| e.size()).sum();
+        group(ui, t!("Overig", "Other"), |ui| {
             if extras > 0 {
-                row(ui, "Downloads", "De AI en de instrumenten", |ui| {
-                    if theme::button(ui, icon::IMPORT, "Onderdelen").clicked() {
+                row(ui, t!("Onderdelen", "Add-ons"), t!("De AI en de instrumenten", "The AI and the instruments"), |ui| {
+                    if theme::button(ui, icon::IMPORT, t!("Bekijken", "View")).clicked() {
                         self.settings_page = SettingsPage::Extras;
                     }
                     ui.label(theme::dim(fmt_size(extras)));
                 });
             }
-            row(ui, "Analyse", "Tempo en maten van je liedjes. Na wissen wordt alles opnieuw geanalyseerd; je covers blijven", |ui| {
-                clear = theme::button(ui, icon::DELETE, "Wissen").clicked();
+            let about = t!("Tempo en maten van je liedjes. Wis je dit, dan zoekt PadPlay ze opnieuw uit", "Tempo and bars of your songs. If you clear this, PadPlay works them out again");
+            row(ui, t!("Analyse", "Analysis"), about, |ui| {
+                clear = theme::button(ui, icon::DELETE, t!("Wissen", "Clear")).clicked();
                 if let Some(a) = analysis.filter(|a| *a > 0) {
                     ui.label(theme::dim(fmt_size(a)));
                 }
             });
-            row(ui, "Map op je computer", &dir.to_string_lossy(), |ui| {
-                if theme::button(ui, icon::FOLDER, "Openen").clicked() {
+            row(ui, t!("Map met al je gegevens", "Folder with all your data"), &dir.to_string_lossy(), |ui| {
+                if theme::button(ui, icon::FOLDER, t!("Openen", "Open")).clicked() {
                     super::dialog::show_folder(&dir);
                 }
             });
-            row(ui, "Liedjes in de bibliotheek", "Je muziek blijft in je eigen map; PadPlay maakt geen kopie", |ui| {
-                ui.label(theme::dim(format!("{}", self.library.tracks.len())));
+            let about = t!("Je muziek blijft in je eigen map; PadPlay maakt geen kopie", "Your music stays in your own folder; PadPlay makes no copy");
+            row(ui, t!("Liedjes in je bibliotheek", "Songs in your library"), about, |ui| {
+                ui.label(theme::dim(self.library.tracks.len().to_string()));
             });
-            row(ui, "Versie", "", |ui| {
-                ui.label(theme::dim(format!("PadPlay {}", env!("CARGO_PKG_VERSION"))));
+            row(ui, t!("Versie", "Version"), "", |ui| {
+                ui.label(theme::dim(concat!("PadPlay ", env!("CARGO_PKG_VERSION"))));
             });
         });
 
@@ -226,7 +256,7 @@ impl App {
             }
             self.library.save();
             self.storage.stamp = None;
-            self.toast_good("Analyse gewist");
+            self.toast_good(t!("Analyse gewist", "Analysis cleared"));
         }
         self.storage.all_projects |= show_all;
         if project.is_some() {
@@ -251,31 +281,21 @@ impl App {
             used.extend(s.used.iter().cloned());
         }
         used.dedup();
-        let (mut yes, mut no) = (false, false);
-        let resp = theme::modal(ctx, "splits_remove").show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(theme::title(if keys.len() == 1 { format!("Losse sporen van '{title}' weghalen?") } else { format!("Losse sporen van {} liedjes weghalen?", keys.len()) }));
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(theme::dim("De liedjes en je covers blijven. Opnieuw splitsen kan altijd.")).wrap());
-            if !used.is_empty() {
-                ui.add_space(8.0);
-                ui.add(
-                    egui::Label::new(theme::dim(format!(
-                        "Nog gebruikt door {}. Samples en loops zijn stil tot je het liedje opnieuw splitst; bij covers gaan de drums er minder schoon uit.",
-                        used.join(", ")
-                    )))
-                    .wrap(),
-                );
-            }
-            ui.add_space(14.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                yes = theme::button(ui, icon::DELETE, "Weghalen").clicked();
-                no = theme::button(ui, icon::CLOSE, "Annuleren").clicked();
-            });
-        });
-        if yes || no || resp.should_close() {
-            self.storage.ask = None;
+        let title = if keys.len() == 1 {
+            tf!("Losse sporen van '{title}' weghalen?", "Remove the separate parts of '{title}'?")
+        } else {
+            tf!("Losse sporen van {} liedjes weghalen?", "Remove the separate parts of {} songs?", keys.len())
+        };
+        let mut lines = vec![t!("De liedjes en je covers blijven. Opnieuw splitsen kan altijd.", "The songs and your covers stay. You can always split again.").to_string()];
+        if !used.is_empty() {
+            lines.push(tf!(
+                "Nog gebruikt door {}. Samples en loops zijn stil tot je het liedje opnieuw splitst; bij covers gaan de drums er minder schoon uit.",
+                "Still used by {}. Samples and loops stay silent until you split the song again; in covers the drums come out less cleanly.",
+                used.join(", ")
+            ));
         }
+        let Some(yes) = confirm(ctx, "splits_remove", &title, &lines, (icon::DELETE, t!("Weghalen", "Remove"))) else { return };
+        self.storage.ask = None;
         if yes {
             self.remove_splits(&keys);
         }

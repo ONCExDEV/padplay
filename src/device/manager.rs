@@ -48,14 +48,14 @@ pub enum LinkState {
 impl LinkState {
     pub fn label(self) -> &'static str {
         match self {
-            LinkState::Searching => "Launchpad zoeken",
-            LinkState::Initializing => "Instellen",
-            LinkState::Testing => "Verbinding controleren",
-            LinkState::Ready => "Klaar",
-            LinkState::Unverified => "Verbonden",
-            LinkState::LightsOnly => "Alleen lampjes",
-            LinkState::InUse => "In gebruik",
-            LinkState::Interrupted => "Verbinding onderbroken",
+            LinkState::Searching => t!("Launchpad zoeken", "Looking for a Launchpad"),
+            LinkState::Initializing => t!("Instellen", "Setting up"),
+            LinkState::Testing => t!("Verbinding controleren", "Checking connection"),
+            LinkState::Ready => t!("Klaar", "Ready"),
+            LinkState::Unverified => t!("Verbonden", "Connected"),
+            LinkState::LightsOnly => t!("Alleen lampjes", "Lights only"),
+            LinkState::InUse => t!("In gebruik", "In use"),
+            LinkState::Interrupted => t!("Verbinding onderbroken", "Connection interrupted"),
         }
     }
 
@@ -423,7 +423,7 @@ impl Worker {
                 self.disconnect(false);
                 self.set_status(|s| {
                     s.state = LinkState::Interrupted;
-                    s.message = "Launchpad losgekoppeld. Steek hem weer in; hij wordt vanzelf opnieuw verbonden.".into();
+                    s.message = t!("Launchpad losgekoppeld. Steek hem weer in; hij wordt vanzelf opnieuw verbonden.", "Launchpad unplugged. Plug it back in and it reconnects by itself.").into();
                 });
                 (self.waker)();
                 return;
@@ -450,14 +450,14 @@ impl Worker {
                 s.device = None;
                 s.inputs_open.clear();
                 s.state = LinkState::Searching;
-                s.message = "Geen Launchpad gevonden. Je kunt de virtuele Launchpad gebruiken.".into();
+                s.message = t!("Geen Launchpad gevonden. Je kunt de virtuele Launchpad gebruiken.", "No Launchpad found. You can use the Launchpad on screen.").into();
             });
             return;
         };
         self.set_status(|s| {
             s.device = Some(choice.clone());
             s.state = LinkState::Initializing;
-            s.message = format!("{} instellen…", choice.model.name());
+            s.message = tf!("{} instellen…", "Setting up {}…", choice.model.name());
         });
         match self.connect(choice.clone()) {
             Ok(conn) => {
@@ -472,12 +472,13 @@ impl Worker {
                     s.inputs_open.clear();
                     s.state = if busy { LinkState::InUse } else { LinkState::Interrupted };
                     s.message = if busy {
-                        format!(
+                        tf!(
                             "{} is bezet. Waarschijnlijk gebruikt een ander programma (zoals Ableton) de Launchpad. Sluit dat programma of zet de Launchpad daar uit; PadPlay probeert het vanzelf opnieuw.",
+                            "{} is in use, probably by another app such as Ableton. Close that app or turn off the Launchpad there; PadPlay keeps trying by itself.",
                             choice.model.name()
                         )
                     } else {
-                        format!("Kon {} niet openen: {e}", choice.out_name)
+                        tf!("Kon {} niet openen: {e}", "Could not open {}: {e}", choice.out_name)
                     };
                 });
                 (self.waker)();
@@ -489,7 +490,7 @@ impl Worker {
     fn open_input(&self, name: &str, proto: Protocol, alive: &Arc<AtomicBool>) -> Result<MidiInputConnection<()>, String> {
         let mut midi_in = MidiInput::new("PadPlay").map_err(|e| e.to_string())?;
         midi_in.ignore(Ignore::None);
-        let port = midi_in.ports().into_iter().find(|p| midi_in.port_name(p).ok().as_deref() == Some(name)).ok_or_else(|| "poort niet gevonden".to_string())?;
+        let port = midi_in.ports().into_iter().find(|p| midi_in.port_name(p).ok().as_deref() == Some(name)).ok_or_else(|| t!("poort niet gevonden", "port not found").to_string())?;
         let tx = self.events.clone();
         let tap = self.tap.clone();
         let waker = self.waker.clone();
@@ -525,7 +526,11 @@ impl Worker {
     fn connect(&self, choice: PortChoice) -> anyhow::Result<Connection> {
         let proto = Protocol::new(choice.model);
         let midi_out = MidiOutput::new("PadPlay")?;
-        let port = midi_out.ports().into_iter().find(|p| midi_out.port_name(p).ok().as_deref() == Some(choice.out_name.as_str())).ok_or_else(|| anyhow::anyhow!("poort verdwenen"))?;
+        let port = midi_out
+            .ports()
+            .into_iter()
+            .find(|p| midi_out.port_name(p).ok().as_deref() == Some(choice.out_name.as_str()))
+            .ok_or_else(|| anyhow::anyhow!(t!("poort verdwenen", "the port disappeared")))?;
         let mut out = midi_out.connect(&port, "PadPlay licht").map_err(|e| anyhow::anyhow!("{e}"))?;
 
         // Eerst de invoer openen, zodat het antwoord op de inquiry niet gemist wordt.
@@ -588,25 +593,35 @@ impl Worker {
         let (state, message) = if open.is_empty() {
             let busy = c.input_errors.iter().any(|(_, e)| looks_busy(e));
             let why = if choice.in_names.is_empty() {
-                "PadPlay vond geen invoerpoort van de Launchpad.".to_string()
+                t!("PadPlay vond geen invoerpoort van de Launchpad.", "PadPlay found no input port for the Launchpad.").to_string()
             } else if busy {
-                "De invoerpoort is bezet, waarschijnlijk door een ander programma (zoals Ableton). Sluit dat programma; PadPlay probeert het vanzelf opnieuw.".to_string()
+                t!(
+                    "De invoerpoort is bezet, waarschijnlijk door een ander programma (zoals Ableton). Sluit dat programma; PadPlay probeert het vanzelf opnieuw.",
+                    "The input port is in use, probably by another app such as Ableton. Close that app; PadPlay keeps trying by itself."
+                )
+                .to_string()
             } else {
                 let err = c.input_errors.first().map(|(n, e)| format!(" ({n}: {e})")).unwrap_or_default();
-                format!("De invoerpoort kon niet open{err}. PadPlay probeert het vanzelf opnieuw.")
+                tf!("De invoerpoort kon niet open{err}. PadPlay probeert het vanzelf opnieuw.", "The input port could not be opened{err}. PadPlay keeps trying by itself.")
             };
-            (if busy { LinkState::InUse } else { LinkState::LightsOnly }, format!("{name}: de lampjes werken, maar de knoppen niet. {why}"))
+            (if busy { LinkState::InUse } else { LinkState::LightsOnly }, tf!("{name}: de lampjes werken, maar de knoppen niet. {why}", "{name}: the lights work, but the buttons don't. {why}"))
         } else if alive {
-            (LinkState::Ready, format!("{name} klaar"))
+            (LinkState::Ready, tf!("{name} klaar", "{name} ready"))
         } else if !waited || !choice.model.has_rgb() {
             if choice.model.has_rgb() {
-                (LinkState::Testing, format!("{name}: verbinding controleren…"))
+                (LinkState::Testing, tf!("{name}: verbinding controleren…", "{name}: checking the connection…"))
             } else {
                 // Oudere modellen antwoorden niet op een inquiry; een knopdruk bevestigt.
-                (LinkState::Unverified, format!("{name} verbonden. Druk op een knop om de knoppen te bevestigen."))
+                (LinkState::Unverified, tf!("{name} verbonden. Druk op een knop om te controleren of ze werken.", "{name} connected. Press any button to check that they work."))
             }
         } else {
-            (LinkState::Unverified, format!("{name} verbonden, maar hij antwoordde nog niet. Druk op een knop om te controleren of de knoppen werken."))
+            (
+                LinkState::Unverified,
+                tf!(
+                    "{name} verbonden, maar hij antwoordde nog niet. Druk op een knop om te controleren of de knoppen werken.",
+                    "{name} connected, but it has not answered yet. Press any button to check that the buttons work."
+                ),
+            )
         };
         let usable = state.is_usable();
         self.set_status(|s| {
@@ -705,7 +720,7 @@ impl Worker {
             self.disconnect(false);
             self.set_status(|s| {
                 s.state = LinkState::Interrupted;
-                s.message = "Verbinding met de Launchpad verbroken. PadPlay probeert het vanzelf opnieuw.".into();
+                s.message = t!("Verbinding met de Launchpad verbroken. PadPlay probeert het vanzelf opnieuw.", "Lost the connection to the Launchpad. PadPlay keeps trying by itself.").into();
             });
             (self.waker)();
             return;

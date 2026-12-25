@@ -7,6 +7,7 @@ use crate::lights::LayerOrder;
 use crate::lights::drawing::Drawing;
 use crate::lights::edge::{self, EdgeLook};
 use crate::lights::fx::{LightFx, Shape};
+use crate::lights::names;
 use crate::lights::presets::{self, LightFavorite, Preset, UserPreset};
 use eframe::egui::{self, RichText};
 
@@ -59,16 +60,16 @@ pub(super) fn song_effects(groups: &[crate::song::map::Group], skip: &[usize], p
         if g.lights.is_empty() || !g.placed() || skip.contains(&i) {
             continue;
         }
-        let pad = format!("Pad {} · pagina {}", pad_name(g.pad), g.page + 1);
-        let what = if g.lights.len() == 1 { g.lights[0].summary() } else { format!("{} lagen", g.lights.len()) };
+        let pad = tf!("Pad {} · pagina {}", "Pad {} · page {}", pad_name(g.pad), g.page + 1);
+        let what = if g.lights.len() == 1 { g.lights[0].summary() } else { crate::i18n::count(g.lights.len(), "", t!("lagen", "layers")) };
         out.push((format!("{pad} · {what}"), g.lights.clone()));
         if let Some((c, r)) = g.pad.grid_pos() {
             let anchored = g.lights.iter().map(|&fx| LightFx { anchor: r * 8 + c + 1, ..fx }).collect();
-            out.push((format!("{pad} · {what} · vanaf die pad"), anchored));
+            out.push((tf!("{pad} · {what} · vanaf die pad", "{pad} · {what} · from that pad"), anchored));
         }
         if g.lights.len() > 1 {
             for (k, fx) in g.lights.iter().enumerate() {
-                out.push((format!("{pad} · laag {}: {}", k + 1, fx.summary()), vec![*fx]));
+                out.push((tf!("{pad} · laag {}: {}", "{pad} · layer {}: {}", k + 1, fx.summary()), vec![*fx]));
             }
         }
     }
@@ -98,7 +99,11 @@ struct Entry<'a> {
 impl Entry<'_> {
     fn fits(&self, query: &str) -> bool {
         // Van de vele ingebouwde presets staat de zoektekst al klaar.
-        if let Source::Preset(p) = self.source { p.matches(query) } else { matches(query, self.name, self.group) }
+        if let Source::Preset(p) = self.source {
+            return p.matches_shown(query);
+        }
+        // Zoeken kan met de Nederlandse woorden en met die van het scherm.
+        matches(query, self.name, self.group) || (crate::i18n::english() && matches(query, &names::shown(self.name), &names::shown(self.group)))
     }
 
     fn choice(&self) -> FxChoice {
@@ -121,6 +126,20 @@ pub(super) fn matches(query: &str, name: &str, group: &str) -> bool {
 
 fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)], edge_projects: &'a [(String, u32)]) -> Vec<Entry<'a>> {
     let mut out = Vec::new();
+    for d in src.drawings {
+        out.push(Entry { group: "Mijn tekeningen", name: &d.name, source: Source::Drawing(d.id) });
+    }
+    for u in src.mine {
+        out.push(Entry { group: "Mijn presets", name: &u.name, source: Source::Layers(std::slice::from_ref(&u.fx)) });
+    }
+    for f in src.favorites {
+        if !f.layers.is_empty() {
+            out.push(Entry { group: "Favorieten", name: &f.name, source: Source::Favorite(f) });
+        }
+    }
+    for shape in Shape::ALL {
+        out.push(Entry { group: "Basisvormen", name: shape.name(), source: Source::Shape(shape) });
+    }
     // Effecten die al op andere pads staan.
     for (name, layers) in src.song {
         out.push(Entry { group: "Van andere pads", name, source: Source::Layers(layers) });
@@ -135,22 +154,8 @@ fn entries<'a>(src: &FxSources<'a>, projects: &'a [(String, u32)], edge_projects
     for (name, id) in edge_projects {
         out.push(Entry { group: "Randlicht uit projecten", name, source: Source::Drawing(*id) });
     }
-    for d in src.drawings {
-        out.push(Entry { group: "Mijn tekeningen", name: &d.name, source: Source::Drawing(d.id) });
-    }
-    for u in src.mine {
-        out.push(Entry { group: "Mijn presets", name: &u.name, source: Source::Layers(std::slice::from_ref(&u.fx)) });
-    }
-    for f in src.favorites {
-        if !f.layers.is_empty() {
-            out.push(Entry { group: "Favorieten", name: &f.name, source: Source::Favorite(f) });
-        }
-    }
     for (name, id) in projects {
         out.push(Entry { group: "Uit projecten", name, source: Source::Drawing(*id) });
-    }
-    for shape in Shape::ALL {
-        out.push(Entry { group: "Basisvormen", name: shape.name(), source: Source::Shape(shape) });
     }
     for cat in presets::Category::PATTERNS.into_iter().chain(presets::Category::CLASSIC) {
         for p in presets::all().iter().filter(|p| p.category == cat) {
@@ -174,7 +179,7 @@ pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_p
         let mut query: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.label(RichText::new(icon::SEARCH).color(theme::FAINT()));
-            let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Effect of tekening zoeken").desired_width(f32::INFINITY));
+            let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text(t!("Effect of tekening zoeken", "Search effects and drawings")).desired_width(f32::INFINITY));
             if resp.clicked() {
                 edit.request_focus();
             }
@@ -182,16 +187,17 @@ pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_p
         ui.data_mut(|d| d.insert_temp(key, query.clone()));
         let projects = load_projects();
         if projects.is_none() {
-            ui.label(theme::small_label("Lichten uit projecten worden geladen…"));
+            ui.label(theme::small_label(t!("Lichten uit projecten worden geladen…", "Loading lights from projects…")));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         ui.separator();
         let (lights, edges) = projects.unwrap_or_default();
         let all = entries(src, &lights, &edges);
         let lower = query.to_lowercase();
+        // De tekst mag nooit over twee regels: zo blijft de lijst rustig.
         let hits: Vec<&Entry<'_>> = all.iter().filter(|e| e.fits(&lower)).collect();
         if hits.is_empty() {
-            ui.label(theme::small_label("Niets gevonden"));
+            ui.label(theme::small_label(t!("Niets gevonden", "Nothing found")));
             return;
         }
         egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -200,15 +206,20 @@ pub(super) fn fx_search_popup(resp: &egui::Response, src: &FxSources<'_>, load_p
                 if e.group != group {
                     group = e.group;
                     ui.add_space(4.0);
-                    ui.label(theme::overline(group));
+                    ui.label(theme::overline(&names::shown(group)));
                 }
-                if ui.selectable_label(false, e.name).clicked() {
+                let name = match e.source {
+                    Source::Preset(p) => names::preset(p),
+                    Source::Shape(_) | Source::Edge(_) => names::shown(e.name),
+                    _ => e.name.into(),
+                };
+                if ui.add(egui::Button::selectable(false, name.as_ref()).truncate()).clicked() {
                     out = Some(e.choice());
                     ui.close();
                 }
             }
             if hits.len() > MAX_SHOWN {
-                ui.label(theme::small_label(format!("Nog {} treffers; typ verder om te verfijnen", hits.len() - MAX_SHOWN)));
+                ui.label(theme::small_label(tf!("Nog {} treffers; typ verder om te verfijnen", "{} more results; keep typing to narrow it down", hits.len() - MAX_SHOWN)));
             }
         });
     });

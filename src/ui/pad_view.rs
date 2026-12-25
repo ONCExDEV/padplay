@@ -64,9 +64,9 @@ impl Look {
                 led: theme::led,
                 body: theme::DEVICE(),
                 pad: theme::DEVICE_PAD,
-                rim: Color32::from_rgb(78, 80, 88),
-                ink: Color32::from_rgb(196, 198, 205),
-                label: Color32::from_rgb(120, 122, 130),
+                rim: Color32::from_rgb(56, 58, 65),
+                ink: Color32::from_rgb(146, 149, 158),
+                label: Color32::from_rgb(96, 98, 106),
                 stage,
             }
         }
@@ -85,6 +85,18 @@ impl Look {
         let f = |l: u8, p: u8| (f32::from(l) + f32::from(p) * rest).round().min(255.0) as u8;
         Color32::from_rgb(f(led.r(), self.pad.r()), f(led.g(), self.pad.g()), f(led.b(), self.pad.b()))
     }
+}
+
+/// Tekstkleur die leesbaar is op `fill`: donker op een felle pad, wit op een donkere.
+fn ink_on(fill: Color32) -> Color32 {
+    let v = |c: u8, k: f32| (f32::from(c) / 255.0).powf(2.2) * k;
+    let light = v(fill.r(), 0.213) + v(fill.g(), 0.715) + v(fill.b(), 0.072);
+    if light > 0.22 { Color32::from_black_alpha(215) } else { Color32::from_white_alpha(235) }
+}
+
+/// Hoekstraal van de pads en randknoppen bij deze celgrootte.
+fn pad_radius(cell: f32) -> u8 {
+    (cell * 0.13).round() as u8
 }
 
 /// Licht dat bij wat eronder ligt wordt opgeteld (zoals echt licht), `k` = sterkte.
@@ -164,11 +176,18 @@ pub fn edge_name(p: Pad) -> String {
         return "Logo".into();
     }
     if let Some(i) = p.top_index() {
-        return ["Pijl omhoog", "Pijl omlaag", "Pijl links", "Pijl rechts", "Session", "Drums", "Keys", "User"][i as usize].into();
+        let name = match i {
+            0 => t!("Pijl omhoog", "Up arrow"),
+            1 => t!("Pijl omlaag", "Down arrow"),
+            2 => t!("Pijl links", "Left arrow"),
+            3 => t!("Pijl rechts", "Right arrow"),
+            _ => ["Session", "Drums", "Keys", "User"][usize::from(i.min(7)) - 4],
+        };
+        return name.into();
     }
     match p.right_index() {
         Some(7) => "Stop Solo Mute".into(),
-        Some(i) => format!("Rechts {}", i + 1),
+        Some(i) => tf!("Rechts {}", "Right {}", i + 1),
         None => pad_name(p),
     }
 }
@@ -227,13 +246,13 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     let painter = ui.painter_at(rect.expand(24.0));
     let mut out = PadResponse::default();
-    // Behuizing: donker, rond, met een zachte schaduw.
-    let radius_body = CornerRadius::same((size * 0.04).clamp(10.0, 24.0) as u8);
-    let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(46) };
+    // Behuizing: donker, rond, met een zachte schaduw en een dun lichtrandje.
+    let radius_body = CornerRadius::same((size * 0.035).clamp(8.0, 22.0) as u8);
+    let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(40) };
     painter.add(shadow.as_shape(rect, radius_body));
     let look = Look::new(opts.stage);
     painter.rect_filled(rect, radius_body, look.body);
-    painter.rect_stroke(rect, radius_body, Stroke::new(1.0, Color32::from_white_alpha(10)), StrokeKind::Inside);
+    painter.rect_stroke(rect, radius_body, Stroke::new(1.0, Color32::from_white_alpha(if look.stage { 8 } else { 20 })), StrokeKind::Inside);
     let lay = Layout::new(rect);
     let cell = lay.cell;
 
@@ -252,27 +271,29 @@ pub fn launchpad(ui: &mut egui::Ui, frame: &Frame, size: f32, state: &mut PadSta
             _ if pad == LOGO => draw_logo(&painter, r, c, hovered, look),
             _ => draw_edge(&painter, r, c, hovered, print_of(pad), cell, look),
         }
-        let radius = if pad.kind() == PadKind::Grid { CornerRadius::same((cell * 0.14) as u8) } else { CornerRadius::same((cell * 0.12) as u8) };
+        let ring = r.expand(cell * 0.03);
+        let radius = CornerRadius::same(pad_radius(cell) + 2);
         if opts.selected.contains(&pad) {
-            painter.rect_stroke(r.expand(cell * 0.05), radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+            // Een donker randje ertussen, zodat de ring ook om een witte pad te zien is.
+            painter.rect_stroke(ring, radius, Stroke::new(2.0, look.body), StrokeKind::Middle);
+            painter.rect_stroke(ring, radius, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
         if opts.drop_target == Some(pad) {
-            painter.rect_stroke(r.expand(cell * 0.05), radius, Stroke::new(2.5, theme::ACCENT()), StrokeKind::Outside);
+            painter.rect_stroke(ring, radius, Stroke::new(3.0, theme::ACCENT()), StrokeKind::Outside);
         }
+        let ink = if c.is_off() { theme::DEVICE_TEXT } else { ink_on(look.lit(c)) };
         if let Some(f) = opts.pad_text
             && let Some(t) = f(pad)
         {
-            let text_col = if !c.is_off() && c.max_channel() > 140 { Color32::from_black_alpha(190) } else { theme::DEVICE_TEXT };
-            painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::monospace(cell * 0.24), text_col);
+            painter.text(r.center(), Align2::CENTER_CENTER, t, FontId::new(cell * 0.24, theme::semibold()), ink);
         }
         if cell > 30.0
             && let Some(f) = opts.pad_name
             && let Some(t) = f(pad)
         {
             let font = FontId::proportional((cell * 0.19).clamp(8.5, 12.0));
-            let col = if !c.is_off() && c.max_channel() > 140 { Color32::from_black_alpha(200) } else { theme::DEVICE_TEXT };
             let t = super::library::fit(ui, &t, &font, r.width() - 6.0);
-            painter.text(r.center_bottom() - vec2(0.0, cell * 0.07), Align2::CENTER_BOTTOM, t, font, col);
+            painter.text(r.center_bottom() - vec2(0.0, cell * 0.07), Align2::CENTER_BOTTOM, t, font, ink);
         }
     }
 
@@ -381,7 +402,7 @@ fn custom_label(painter: &Painter, lay: &Layout, body: Rect, col: Color32) {
 
 /// Een van de 64 pads: vol licht. De vier middelste pads hebben een schuin hoekje naar het midden.
 fn draw_pad(painter: &Painter, lay: &Layout, pad: Pad, r: Rect, c: Rgb, hovered: bool, look: Look) {
-    let radius = CornerRadius::same((lay.cell * 0.14) as u8);
+    let radius = CornerRadius::same(pad_radius(lay.cell));
     let lit = !c.is_off();
     let fill = if lit {
         look.lit(c)
@@ -392,10 +413,19 @@ fn draw_pad(painter: &Painter, lay: &Layout, pad: Pad, r: Rect, c: Rgb, hovered:
     };
     if lit && !look.stage {
         // Zachte gloed om een brandende pad.
-        let glow = theme::led(c).gamma_multiply(0.16);
-        painter.rect_filled(r.expand(lay.cell * 0.035), CornerRadius::same((lay.cell * 0.18) as u8), glow);
+        let glow = theme::led(c).gamma_multiply(0.30);
+        painter.add(egui::epaint::RectShape::filled(r.expand(lay.cell * 0.03), radius, glow).with_blur_width(lay.cell * 0.14));
     }
     painter.rect_filled(r, radius, fill);
+    // Dun randje: geeft een pad die uit is diepte en een brandende pad een scherpe kant.
+    let edge = Color32::from_white_alpha(if look.stage {
+        5
+    } else if lit {
+        34
+    } else {
+        9
+    });
+    painter.rect_stroke(r, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
     if lit && hovered {
         painter.rect_filled(r, radius, Color32::from_white_alpha(30));
     }
@@ -415,29 +445,25 @@ fn draw_pad(painter: &Painter, lay: &Layout, pad: Pad, r: Rect, c: Rgb, hovered:
 
 /// Randknop: donker vlak met een dunne rand en opdruk; als hij brandt, lichten rand en opdruk op.
 fn draw_edge(painter: &Painter, r: Rect, c: Rgb, hovered: bool, print: Option<Print>, cell: f32, look: Look) {
-    let radius = CornerRadius::same((cell * 0.12) as u8);
+    let radius = CornerRadius::same(pad_radius(cell));
     let lit = !c.is_off();
     let led = (look.led)(c);
     // Hoe fel (0..1): een zwak lampje geeft een zwakke gloed.
     let k = (c.max_channel() as f32 / 255.0).clamp(0.0, 1.0);
-    let body = if look.stage { look.body.lerp_to_gamma(look.pad, 0.5) } else { theme::DEVICE().lerp_to_gamma(Color32::from_rgb(30, 31, 35), 0.8) };
+    let body = if look.stage { look.body.lerp_to_gamma(look.pad, 0.5) } else { theme::DEVICE().lerp_to_gamma(Color32::from_rgb(27, 28, 32), 0.8) };
     let mut fill = if hovered { body.lerp_to_gamma(Color32::WHITE, 0.06) } else { body };
     if lit {
-        // Gloed naar buiten, in lagen.
-        for (i, a) in [0.22f32, 0.12, 0.05].iter().enumerate() {
-            let e = cell * 0.03 * (i as f32 + 1.0);
-            painter.rect_stroke(r.expand(e * 0.5), CornerRadius::same((cell * 0.12 + e) as u8), Stroke::new(e, led.gamma_multiply(a * (0.4 + 0.6 * k))), StrokeKind::Outside);
-        }
+        // Zachte gloed naar buiten.
+        painter.add(egui::epaint::RectShape::filled(r.expand(cell * 0.02), radius, led.gamma_multiply(0.22 * (0.4 + 0.6 * k))).with_blur_width(cell * 0.14));
         fill = fill.lerp_to_gamma(led, 0.10 + 0.08 * k);
     }
     painter.rect_filled(r, radius, fill);
     // Bij een zwak lampje blijft de opdruk leesbaar (er schemert wat grijs door).
-    let (rim, ink) =
-        if lit { (Stroke::new(1.6, led), led.lerp_to_gamma(Color32::WHITE, 0.25 * k).lerp_to_gamma(Color32::from_gray(150), 0.45 * (1.0 - k))) } else { (Stroke::new(1.0, look.rim), look.ink) };
-    if lit {
-        // Licht dat binnen langs de rand valt.
-        painter.rect_stroke(r.shrink(1.5), radius, Stroke::new(cell * 0.07, led.gamma_multiply(0.18 * (0.4 + 0.6 * k))), StrokeKind::Inside);
-    }
+    let (rim, ink) = if lit {
+        (Stroke::new((cell * 0.028).clamp(1.2, 2.0), led), led.lerp_to_gamma(Color32::WHITE, 0.25 * k).lerp_to_gamma(Color32::from_gray(150), 0.45 * (1.0 - k)))
+    } else {
+        (Stroke::new(1.0, look.rim), look.ink)
+    };
     painter.rect_stroke(r, radius, rim, StrokeKind::Inside);
     let Some(print) = print else { return };
     let center = r.center();
@@ -472,7 +498,7 @@ fn draw_edge(painter: &Painter, r: Rect, c: Rgb, hovered: bool, print: Option<Pr
 /// en wordt het teken donker (zoals de witte logo-knop op het apparaat).
 fn draw_logo(painter: &Painter, r: Rect, c: Rgb, hovered: bool, look: Look) {
     let r = r.shrink(r.width() * 0.06);
-    let radius = CornerRadius::same((r.width() * 0.14) as u8);
+    let radius = CornerRadius::same(pad_radius(r.width() * 1.2));
     let lit = !c.is_off();
     let led = (look.led)(c);
     let (fill, mark) = if lit {

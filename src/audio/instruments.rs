@@ -39,16 +39,16 @@ impl Synth {
     pub fn name(self) -> &'static str {
         match self {
             Synth::Piano => "Piano",
-            Synth::EPiano => "Elektrische piano",
-            Synth::Organ => "Orgel",
-            Synth::Bell => "Klokjes",
-            Synth::Pluck => "Tokkel",
-            Synth::Bass => "Synth-bas",
+            Synth::EPiano => t!("Elektrische piano", "Electric piano"),
+            Synth::Organ => t!("Orgel", "Organ"),
+            Synth::Bell => t!("Klokjes", "Bells"),
+            Synth::Pluck => t!("Tokkel", "Pluck"),
+            Synth::Bass => t!("Synth-bas", "Synth bass"),
             Synth::Bass808 => "808-bas",
-            Synth::Lead => "Synth-lead",
-            Synth::Pad => "Synth-pad",
-            Synth::Strings => "Strijkers",
-            Synth::Brass => "Trompet",
+            Synth::Lead => t!("Synth-lead", "Synth lead"),
+            Synth::Pad => t!("Synth-pad", "Synth pad"),
+            Synth::Strings => t!("Strijkers", "Strings"),
+            Synth::Brass => t!("Trompet", "Trumpet"),
         }
     }
 
@@ -460,7 +460,7 @@ pub struct SoundBank {
 impl SoundBank {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
-        let font = SoundFont::new(&mut f).map_err(|e| anyhow::anyhow!("geen geldige SoundFont ({e:?})"))?;
+        let font = SoundFont::new(&mut f).map_err(|e| anyhow::anyhow!(tf!("geen geldige SoundFont ({e:?})", "not a valid SoundFont ({e:?})")))?;
         let mut presets: Vec<FontPreset> = font
             .get_presets()
             .iter()
@@ -475,7 +475,7 @@ impl SoundBank {
             presets.retain(|p| p.bank != 120);
         }
         if presets.is_empty() {
-            anyhow::bail!("deze SoundFont bevat geen instrumenten");
+            anyhow::bail!(t!("deze SoundFont bevat geen instrumenten", "this SoundFont has no instruments"));
         }
         Ok(Self { presets, font: Arc::new(font) })
     }
@@ -518,8 +518,8 @@ impl Sound {
             Sound::Synth(s) => s.name().to_string(),
             Sound::Drums => "Drums".into(),
             Sound::Font { name, .. } | Sound::Board { name, .. } => name.clone(),
-            Sound::Keyboard => "Je keyboard".into(),
-            Sound::Input => "Microfoon of line-in".into(),
+            Sound::Keyboard => t!("Je keyboard", "Your keyboard").into(),
+            Sound::Input => t!("Microfoon of line-in", "Microphone or line in").into(),
         }
     }
 

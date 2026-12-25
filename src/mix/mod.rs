@@ -201,7 +201,7 @@ impl Lane {
     /// Wat er onder de naam staat: het instrument, of "Geluid" als er alleen geluid op ligt.
     pub fn about(&self) -> String {
         let mut all = self.clips.iter().chain(self.slots.iter().flatten()).peekable();
-        if all.peek().is_some() && all.all(|c| c.notes().is_none()) && self.sound != Sound::Input { "Geluid".into() } else { self.sound.name() }
+        if all.peek().is_some() && all.all(|c| c.notes().is_none()) && self.sound != Sound::Input { t!("Geluid", "Audio").into() } else { self.sound.name() }
     }
 
     pub fn empty(&self) -> bool {
@@ -241,7 +241,7 @@ impl Session {
     pub fn fresh(name: impl Into<String>) -> Self {
         let mut s = Self { id: new_id(), name: name.into(), modified: now_secs(), ..Default::default() };
         s.add_lane("Drums", Sound::Drums);
-        s.add_lane("Bas", Sound::Synth(Synth::Bass));
+        s.add_lane(t!("Bas", "Bass"), Sound::Synth(Synth::Bass));
         s.add_lane("Piano", Sound::Synth(Synth::Piano));
         s
     }

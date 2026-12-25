@@ -150,15 +150,15 @@ impl ShapeGroup {
 
     pub fn name(self) -> &'static str {
         match self {
-            ShapeGroup::Pad => "Op de pad",
-            ShapeGroup::Rings => "Ringen",
-            ShapeGroup::Lines => "Lijnen",
+            ShapeGroup::Pad => t!("Op de pad", "On the pad"),
+            ShapeGroup::Rings => t!("Ringen", "Rings"),
+            ShapeGroup::Lines => t!("Lijnen", "Lines"),
             ShapeGroup::Sweeps => "Sweeps",
-            ShapeGroup::Particles => "Deeltjes",
-            ShapeGroup::Motion => "Beweging",
-            ShapeGroup::Full => "Hele grid",
-            ShapeGroup::Figures => "Figuren",
-            ShapeGroup::Text => "Cijfers en letters",
+            ShapeGroup::Particles => t!("Deeltjes", "Particles"),
+            ShapeGroup::Motion => t!("Beweging", "Motion"),
+            ShapeGroup::Full => t!("Hele grid", "Full grid"),
+            ShapeGroup::Figures => t!("Figuren", "Shapes"),
+            ShapeGroup::Text => t!("Cijfers en letters", "Numbers and letters"),
         }
     }
 }
@@ -552,32 +552,32 @@ impl Palette {
 
     pub fn name(self) -> &'static str {
         match self {
-            Palette::Solid => "Eén kleur",
-            Palette::Gradient => "Verloop (2 kleuren)",
-            Palette::Rainbow => "Regenboog",
-            Palette::RainbowFlow => "Regenboog (stromend)",
-            Palette::Random => "Willekeurig per druk",
-            Palette::Cycle => "Volgende kleur per druk",
-            Palette::Multi => "Verloop (meer kleuren)",
-            Palette::MultiFlow => "Meer kleuren, stromend",
-            Palette::MultiFade => "Meer kleuren, na elkaar",
-            Palette::MultiCycle => "Meer kleuren, één per druk",
+            Palette::Solid => t!("Eén kleur", "One colour"),
+            Palette::Gradient => t!("Verloop (2 kleuren)", "Gradient (2 colours)"),
+            Palette::Rainbow => t!("Regenboog", "Rainbow"),
+            Palette::RainbowFlow => t!("Regenboog (stromend)", "Rainbow (flowing)"),
+            Palette::Random => t!("Willekeurig per druk", "Random per press"),
+            Palette::Cycle => t!("Volgende kleur per druk", "Next colour per press"),
+            Palette::Multi => t!("Verloop (meer kleuren)", "Gradient (more colours)"),
+            Palette::MultiFlow => t!("Meer kleuren, stromend", "More colours, flowing"),
+            Palette::MultiFade => t!("Meer kleuren, na elkaar", "More colours, in turn"),
+            Palette::MultiCycle => t!("Meer kleuren, één per druk", "More colours, one per press"),
         }
     }
 
     /// Korte uitleg voor de kleurkeuze.
     pub fn help(self) -> &'static str {
         match self {
-            Palette::Solid => "Het hele effect in één kleur",
-            Palette::Gradient => "Van de ene kleur naar de andere, over het effect",
-            Palette::Rainbow => "Alle kleuren van de regenboog over het effect",
-            Palette::RainbowFlow => "Regenboog die blijft stromen",
-            Palette::Random => "Elke druk een willekeurige kleur",
-            Palette::Cycle => "Elke druk de volgende kleur van de regenboog",
-            Palette::Multi => "Verloop over al je kleuren (kies ze hieronder, tot 16)",
-            Palette::MultiFlow => "Je kleuren stromen over het effect",
-            Palette::MultiFade => "Het effect gaat in de tijd van kleur naar kleur",
-            Palette::MultiCycle => "Elke druk de volgende kleur uit je lijst",
+            Palette::Solid => t!("Het hele effect in één kleur", "The whole effect in one colour"),
+            Palette::Gradient => t!("Van de ene kleur naar de andere, over het effect", "From one colour to the other, across the effect"),
+            Palette::Rainbow => t!("Alle kleuren van de regenboog over het effect", "Every colour of the rainbow across the effect"),
+            Palette::RainbowFlow => t!("Regenboog die blijft stromen", "A rainbow that keeps flowing"),
+            Palette::Random => t!("Elke druk een willekeurige kleur", "A random colour on every press"),
+            Palette::Cycle => t!("Elke druk de volgende kleur van de regenboog", "The next colour of the rainbow on every press"),
+            Palette::Multi => t!("Verloop over al je kleuren (kies ze hieronder, tot 16)", "Gradient across all your colours (pick them below, up to 16)"),
+            Palette::MultiFlow => t!("Je kleuren stromen over het effect", "Your colours flow across the effect"),
+            Palette::MultiFade => t!("Het effect gaat in de tijd van kleur naar kleur", "The effect moves from colour to colour over time"),
+            Palette::MultiCycle => t!("Elke druk de volgende kleur uit je lijst", "The next colour from your list on every press"),
         }
     }
 
@@ -1132,38 +1132,39 @@ impl LightFx {
         if self.stops.n >= 2 { self.stops } else { Stops::from_slice(&[self.color, self.color2]) }
     }
 
-    /// Short description, e.g. "Sweep · Regenboog · ↙".
+    /// Korte omschrijving in de taal van de app, zoals "Sweep · Regenboog · ↙".
     pub fn summary(&self) -> String {
         let mut s = if self.shape == Shape::Drawing {
-            let name = super::drawing::get(self.drawing).map(|d| d.name.clone()).unwrap_or_else(|| "ontbreekt".into());
-            format!("Tekening · {name}")
+            let name = super::drawing::get(self.drawing).map_or_else(|| t!("ontbreekt", "missing").into(), |d| d.name.clone());
+            tf!("Tekening · {name}", "Drawing · {name}")
         } else if self.shape == Shape::Edge {
-            format!("Randlicht · {}", self.edge_anim.name())
+            tf!("Randlicht · {}", "Edge lights · {}", self.edge_anim.name())
         } else {
-            format!("{} · {}", self.shape_name(), self.palette.name())
+            format!("{} · {}", super::names::shape(self), self.palette.name())
         };
         if self.shape.uses_direction() && self.direction != Direction::Auto {
             s.push_str(" · ");
             s.push_str(self.direction.arrow());
         }
         if self.latched() {
-            s.push_str(&format!(" · blijft (groep {})", self.latch));
+            s.push_str(&tf!(" · blijft (groep {})", " · stays on (group {})", self.latch));
         } else if self.held {
-            s.push_str(" · zolang ingedrukt");
+            s.push_str(t!(" · zolang ingedrukt", " · while held"));
         } else if self.length > 0.0 {
             s.push_str(&format!(" · {} s", self.length));
         }
         if self.freezes() {
-            s.push_str(&format!(" · staat stil op {} %", (self.freeze * 100.0).round()));
+            s.push_str(&tf!(" · staat stil op {} %", " · freezes at {}%", (self.freeze * 100.0).round()));
         }
         if self.neon {
             s.push_str(" · neon");
         }
         if self.palette.uses_stops() {
-            s.push_str(&format!(" · {} kleuren", self.color_list().n));
+            s.push_str(&tf!(" · {} kleuren", " · {} colours", self.color_list().n));
         }
         if self.delay > 0.0 {
-            s.push_str(&format!(" · na {:.1} s", self.delay).replace('.', ","));
+            let delay = format!("{:.1}", self.delay);
+            s.push_str(&tf!(" · na {} s", " · after {} s", if crate::i18n::english() { delay } else { delay.replace('.', ",") }));
         }
         s
     }

@@ -172,7 +172,7 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> anyhow::Result<&'a [u8]> {
         if n > self.b.len() - self.pos {
-            bail!("het bestand houdt te vroeg op (positie {})", self.pos);
+            bail!(tf!("het bestand houdt te vroeg op (positie {})", "the file ends too early (position {})", self.pos));
         }
         let s = &self.b[self.pos..self.pos + n];
         self.pos += n;
@@ -214,20 +214,20 @@ impl<'a> Reader<'a> {
                 return Ok(String::from_utf8_lossy(s).into_owned());
             }
         }
-        bail!("ongeldige tekstlengte")
+        bail!(t!("ongeldige tekstlengte", "invalid text length"))
     }
     /// Een aantal, gecontroleerd tegen de resterende bytes (`min` bytes per element).
     fn count(&mut self, min: usize) -> anyhow::Result<usize> {
         let n = self.i32()?;
         if n < 0 || (n as usize).saturating_mul(min.max(1)) > self.b.len() - self.pos {
-            bail!("ongeldig aantal ({n}) op positie {}", self.pos);
+            bail!(tf!("ongeldig aantal ({n}) op positie {}", "invalid count ({n}) at position {}", self.pos));
         }
         Ok(n as usize)
     }
     fn expect(&mut self, tag: u8) -> anyhow::Result<()> {
         let t = self.u8()?;
         if t != tag {
-            bail!("verwacht objecttype {tag}, gevonden {t} (positie {})", self.pos - 1);
+            bail!(tf!("verwacht objecttype {tag}, gevonden {t} (positie {})", "expected object type {tag}, found {t} (position {})", self.pos - 1));
         }
         Ok(())
     }
@@ -237,7 +237,7 @@ impl<'a> Reader<'a> {
     fn enter(&mut self) -> anyhow::Result<()> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            bail!("te diep genest");
+            bail!(t!("te diep genest", "nested too deeply"));
         }
         Ok(())
     }
@@ -382,7 +382,7 @@ impl<'a> Reader<'a> {
                 let mode = self.i32()?;
                 let n = self.count(4)?;
                 if n == 0 {
-                    bail!("Fade zonder kleuren");
+                    bail!(t!("Fade zonder kleuren", "Fade without colours"));
                 }
                 let colors = (0..n).map(|_| self.color()).collect::<anyhow::Result<_>>()?;
                 let positions = (0..n).map(|_| if v <= 13 { self.decimal() } else { self.f64() }).collect::<anyhow::Result<_>>()?;
@@ -503,7 +503,7 @@ impl<'a> Reader<'a> {
                 self.bools(4)?;
                 Kind::Refresh
             }
-            t => bail!("onbekend Apollo-device (type {t})"),
+            t => bail!(tf!("onbekend Apollo-device (type {t})", "unknown Apollo device (type {t})")),
         })
     }
 
@@ -519,11 +519,11 @@ impl<'a> Reader<'a> {
 /// Lees een `.approj` (project) of `.aptrk` (één spoor).
 pub fn decode(bytes: &[u8]) -> anyhow::Result<ApProject> {
     if bytes.len() < 9 || &bytes[..4] != b"APOL" {
-        bail!("geen Apollo-bestand (de kop \"APOL\" ontbreekt)");
+        bail!(t!("geen Apollo-bestand (de kop \"APOL\" ontbreekt)", "not an Apollo file (the \"APOL\" header is missing)"));
     }
     let version = i32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
     if !(0..=1000).contains(&version) {
-        bail!("ongeldige Apollo-versie {version}");
+        bail!(tf!("ongeldige Apollo-versie {version}", "invalid Apollo version {version}"));
     }
     let mut r = Reader { b: bytes, pos: 8, version, depth: 0 };
     let tag = r.u8()?;
@@ -535,7 +535,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<ApProject> {
             let mut tracks = Vec::with_capacity(n);
             for i in 0..n {
                 r.expect(T_TRACK)?;
-                tracks.push(r.track().with_context(|| format!("spoor {}", i + 1))?);
+                tracks.push(r.track().with_context(|| tf!("spoor {}", "track {}", i + 1))?);
             }
             let author = if version >= 17 {
                 let a = r.string()?;
@@ -555,7 +555,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<ApProject> {
             let t = r.track()?;
             Ok(ApProject { version, bpm: 120, macros: [1; 4], tracks: vec![t], author: String::new() })
         }
-        t => bail!("dit Apollo-bestand bevat geen project of spoor (type {t})"),
+        t => bail!(tf!("dit Apollo-bestand bevat geen project of spoor (type {t})", "this Apollo file has no project or track (type {t})")),
     }
 }
 

@@ -53,19 +53,31 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Song => "Meespelen",
-            Mode::Rhythm => "Ritme",
-            Mode::Follow => "Volgen",
-            Mode::Free => "Vrij spelen",
+            Mode::Song => t!("Meespelen", "Play along"),
+            Mode::Rhythm => t!("Ritme", "Rhythm"),
+            Mode::Follow => t!("Volgen", "Follow"),
+            Mode::Free => t!("Vrij spelen", "Free play"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Mode::Song => "Elke druk speelt het volgende stukje. De Launchpad laat zien welke pad de volgende is (witte knipperpad).",
-            Mode::Rhythm => "Het liedje speelt door. Druk op de pads die oplichten, precies op de maat. Bouw een combo op!",
-            Mode::Follow => "Zelfde volgorde als Meespelen, maar je volgt de stip op het scherm. De Launchpad geeft een lichtshow.",
-            Mode::Free => "Speel je cover zoals jij wilt, zonder stip of volgorde. Elke pad speelt bij elke druk zijn volgende stukje, met je eigen lichten en randlicht. Ook loops opnemen kan.",
+            Mode::Song => t!(
+                "Elke druk speelt het volgende stukje. De Launchpad laat zien welke pad de volgende is (witte knipperpad).",
+                "Every press plays the next slice. The Launchpad shows which pad is next (the white blinking one)."
+            ),
+            Mode::Rhythm => t!(
+                "Het liedje speelt door. Druk op de pads die oplichten, precies op de maat. Bouw een combo op!",
+                "The song keeps playing. Press the pads that light up, right on the beat. Build a combo!"
+            ),
+            Mode::Follow => t!(
+                "Zelfde volgorde als Meespelen, maar je volgt de stip op het scherm. De Launchpad geeft een lichtshow.",
+                "Same order as Play along, but you follow the dot on screen while the Launchpad gives a light show."
+            ),
+            Mode::Free => t!(
+                "Speel je cover zoals jij wilt, zonder stip of volgorde. Elke pad speelt bij elke druk zijn volgende stukje, met je eigen lichten en randlicht. Ook loops opnemen kan.",
+                "Play your cover your way, with no dot or order. Every press plays the next slice of that pad, with your own lights and edge lights. You can record loops too."
+            ),
         }
     }
 
@@ -95,11 +107,11 @@ impl IdleStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            IdleStyle::Wave => "Kleurengolf",
+            IdleStyle::Wave => t!("Kleurengolf", "Colour wave"),
             IdleStyle::Plasma => "Plasma",
-            IdleStyle::Stars => "Sterren",
-            IdleStyle::Breathe => "Ademen",
-            IdleStyle::Off => "Uit",
+            IdleStyle::Stars => t!("Sterren", "Stars"),
+            IdleStyle::Breathe => t!("Ademen", "Breathing"),
+            IdleStyle::Off => t!("Uit", "Off"),
         }
     }
 }
@@ -118,9 +130,9 @@ impl Judgement {
     pub fn name(self) -> &'static str {
         match self {
             Judgement::Perfect => "PERFECT",
-            Judgement::Great => "GOED",
+            Judgement::Great => t!("GOED", "GREAT"),
             Judgement::Good => "OK",
-            Judgement::Miss => "MIS",
+            Judgement::Miss => t!("MIS", "MISS"),
         }
     }
 
@@ -369,8 +381,8 @@ impl HintStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            HintStyle::Fade => "Donker → licht",
-            HintStyle::Blink => "Knipperen",
+            HintStyle::Fade => t!("Donker → licht", "Dark → bright"),
+            HintStyle::Blink => t!("Knipperen", "Blinking"),
         }
     }
 }
@@ -3554,7 +3566,14 @@ mod tests {
             let t = kicks.windows(2).find(|w| w[1] - w[0] > 0.4 && sl.clone().any(|(a, b)| a <= w[0] && w[1] + 0.05 < b)).map(|w| (w[0], w[1]));
             let t = t.unwrap_or((kicks[4], kicks[5]));
             let pad = KitPad { pad: drum, kind: DrumKind::Kick, source: KitSource::Stem { start: 1.0, end: 1.2 }, ..Default::default() };
-            s.map.kit = Some(Kit { zone: Zone::Free, pads: vec![pad], hits: vec![KitHit { time: t.0, pad: 0, strength: 1.0, raw: Some(t.0) }], rest: true, melody_only: true, ..Default::default() });
+            s.map.kit = Some(Kit {
+                zone: Zone::Free,
+                pads: vec![pad],
+                hits: vec![KitHit { time: t.0, pad: 0, strength: 1.0, raw: Some(t.0), free: false }],
+                rest: true,
+                melody_only: true,
+                ..Default::default()
+            });
             s.stems = Some(st);
             s.prepare_drums();
             (t, 0)
@@ -3586,7 +3605,7 @@ mod tests {
             let kit = Kit {
                 zone: Zone::Free,
                 pads: vec![KitPad { pad: s.map.drum_spots(1)[0], ..Default::default() }],
-                hits: (0..200).map(|i| KitHit { time: 0.1 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: Some(0.0) }).collect(),
+                hits: (0..200).map(|i| KitHit { time: 0.1 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: Some(0.0), free: false }).collect(),
                 auto_drums: true,
                 ..Default::default()
             };
@@ -3627,7 +3646,7 @@ mod tests {
             let s = g.song.as_mut().unwrap();
             let (pad, turn, end) = (s.map.drum_spots(1)[0], s.map.slices[2].start, s.analysis.duration);
             let set = |name: &str, from, to| DrumSet { name: name.into(), from, to };
-            let hit = |time, pad| KitHit { time, pad, strength: 0.8, raw: Some(0.0) };
+            let hit = |time, pad| KitHit { time, pad, strength: 0.8, raw: Some(0.0), free: false };
             s.map.kit = Some(Kit {
                 zone: Zone::Free,
                 pads: vec![KitPad { pad, span: Some((0.0, turn)), ..Default::default() }, KitPad { pad, span: Some((turn, end)), set: 1, ..Default::default() }],
@@ -3675,7 +3694,7 @@ mod tests {
             let kit = Kit {
                 zone: Zone::BottomLeft,
                 pads: vec![KitPad { pad: Pad::grid(0, 7), ..Default::default() }],
-                hits: (0..20).map(|i| KitHit { time: 0.5 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: None }).collect(),
+                hits: (0..20).map(|i| KitHit { time: 0.5 + i as f64 * 0.5, pad: 0, strength: 0.8, raw: None, free: false }).collect(),
                 ..Default::default()
             };
             s.map = crate::song::map::generate_with(&s.analysis, Difficulty::Normal, crate::song::LayoutStyle::Patterns, Some(kit));

@@ -1,6 +1,7 @@
 //! Opnemen in de Studio: het liedje speelt door en elke druk op een pad wordt een knipmoment.
 
 use crate::analysis::Analysis;
+use crate::analysis::stems::DrumKind;
 use crate::device::Pad;
 use crate::song::SongMap;
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,9 @@ impl RecQuantize {
 
     pub fn name(self) -> &'static str {
         match self {
-            RecQuantize::Off => "Uit",
-            RecQuantize::Half => "½ tel",
-            RecQuantize::Beat => "Tel",
+            RecQuantize::Off => t!("20 ms", "20 ms"),
+            RecQuantize::Half => t!("Halve tel", "Half beat"),
+            RecQuantize::Beat => t!("Hele tel", "Beat"),
         }
     }
 }
@@ -63,6 +64,16 @@ impl Press {
     pub fn plain(&self) -> (f64, u8, Pad) {
         (self.0, self.1, self.2)
     }
+}
+
+/// Een slag op een van je drums, precies wanneer je hem speelde. Pad en soort in plaats van een nummer, zodat
+/// hij klopt als je intussen iets aan je drums verandert.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub t: f64,
+    pub pad: Pad,
+    pub kind: DrumKind,
+    pub strength: f32,
 }
 
 impl From<(f64, u8, Pad)> for Press {
@@ -140,6 +151,11 @@ pub struct Take {
     pub only_together: bool,
     /// Gemaakt van een bestaande cover: de vingerafdruk daarvan.
     pub cover: Option<u64>,
+    /// Wat je op je drums speelde, en in welk stuk van het liedje dat was.
+    pub drums: Vec<Stroke>,
+    pub drum_span: Option<(f64, f64)>,
+    /// Alles gelijk met het liedje; uit = precies zoals je speelde.
+    pub even: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -151,6 +167,9 @@ struct Step {
     end: f64,
     selected: Option<usize>,
     window: f64,
+    drums: Vec<Stroke>,
+    drum_span: Option<(f64, f64)>,
+    even: bool,
 }
 
 /// Opnameconcept op schijf. De tijdelijke selectie en wijzigingsgeschiedenis horen bij de sessie.
@@ -168,6 +187,13 @@ pub struct Draft {
     pub only_together: bool,
     #[serde(default)]
     pub cover: Option<u64>,
+    #[serde(default)]
+    pub drums: Vec<Stroke>,
+    #[serde(default)]
+    pub drum_span: Option<(f64, f64)>,
+    /// None = een concept van voor deze keuze: de drukken staan zoals ze toen bewaard zijn.
+    #[serde(default)]
+    pub even: Option<bool>,
 }
 
 fn default_window() -> f64 {
@@ -180,7 +206,19 @@ fn default_true() -> bool {
 
 impl Draft {
     pub fn from_take(take: &Take, blank: bool) -> Self {
-        Self { from: take.from, end: take.end, presses: take.presses.clone(), blank, rests: take.rests.clone(), window: take.window, only_together: take.only_together, cover: take.cover }
+        Self {
+            from: take.from,
+            end: take.end,
+            presses: take.presses.clone(),
+            blank,
+            rests: take.rests.clone(),
+            window: take.window,
+            only_together: take.only_together,
+            cover: take.cover,
+            drums: take.drums.clone(),
+            drum_span: take.drum_span,
+            even: Some(take.even),
+        }
     }
 
     pub fn matches(&self, take: &Take, blank: bool) -> bool {
@@ -191,6 +229,9 @@ impl Draft {
             && self.only_together == take.only_together
             && self.cover == take.cover
             && self.presses == take.presses
+            && self.drums == take.drums
+            && self.drum_span == take.drum_span
+            && self.even == Some(take.even)
     }
 
     pub fn into_take(self, duration: f64) -> Option<Take> {
@@ -200,10 +241,20 @@ impl Draft {
         let end = self.end.min(duration);
         let presses: Vec<_> = self.presses.into_iter().filter(|p| p.0 >= self.from && p.0 <= end && p.1 < crate::song::map::MAX_PAGES).collect();
         let mut take = Take::new(self.from, end, &presses);
+        if self.even.is_none() && self.cover.is_none() {
+            // Een ouder concept onthield alleen waar een druk staat. Dat is dan wat je speelde, zodat ook
+            // die opname gelijk gezet kan worden met het liedje.
+            for p in take.presses.iter_mut().filter(|p| p.3.nr == 0 && p.3.raw.is_none()) {
+                (p.3.raw, p.3.grid) = (Some(p.0), p.0);
+            }
+        }
         take.rests = self.rests.into_iter().filter(|t| t.is_finite()).collect();
         take.window = if self.window.is_finite() { self.window.clamp(TOGETHER_MIN, TOGETHER_MAX) } else { TOGETHER };
         take.only_together = self.only_together;
         take.cover = self.cover;
+        take.even = self.even.unwrap_or(false);
+        take.drum_span = self.drum_span.filter(|s| s.0.is_finite() && s.1.is_finite());
+        take.drums = self.drums.into_iter().filter(|d| take.drum_span.is_some() && d.t.is_finite() && d.strength.is_finite() && (0.0..=duration).contains(&d.t)).collect();
         Some(take)
     }
 }
@@ -212,7 +263,7 @@ const TAKE_HISTORY: usize = 200;
 
 impl Take {
     pub fn new<P: Copy + Into<Press>>(from: f64, end: f64, presses: &[P]) -> Self {
-        let mut t = Take { from, end: end.max(from), window: TOGETHER, only_together: true, ..Take::default() };
+        let mut t = Take { from, end: end.max(from), window: TOGETHER, only_together: true, even: true, ..Take::default() };
         t.presses = t.clean(presses.iter().map(|p| (*p).into()).collect());
         t
     }
@@ -284,6 +335,11 @@ impl Take {
             self.snapshot();
         }
         self.window = window;
+        self.lay_hands_again();
+    }
+
+    /// De andere handen opnieuw bij de momenten van de eerste leggen.
+    fn lay_hands_again(&mut self) {
         let chosen = self.selected.and_then(|i| self.presses.get(i)).copied();
         let (over, base): (Vec<Press>, Vec<Press>) = self.presses.iter().partition(|p| p.3.nr > 0 && p.3.raw.is_some());
         self.presses = base;
@@ -294,6 +350,77 @@ impl Take {
             let same = self.presses.iter().enumerate().filter(|(_, p)| p.2 == c.2 && p.3.nr == c.3.nr);
             same.min_by(|a, b| (a.1.0 - c.0).abs().total_cmp(&(b.1.0 - c.0).abs())).map(|(i, _)| i)
         });
+    }
+
+    /// Alles wat je speelde gelijk zetten met het liedje: drums op de drums van het liedje, pads op het raster `q`.
+    /// Uit = precies zoals je speelde. Wat je zelf verplaatste blijft staan.
+    pub fn set_even(&mut self, on: bool, a: &Analysis, q: RecQuantize) {
+        self.snapshot();
+        self.lay_even(on, a, q);
+    }
+
+    fn lay_even(&mut self, on: bool, a: &Analysis, q: RecQuantize) {
+        self.even = on;
+        // Per moment: twee momenten mogen door het gelijk zetten nooit samenvallen, dan raak je drukken kwijt.
+        let mut order: Vec<usize> = (0..self.presses.len()).filter(|i| self.presses[*i].3.raw.is_some()).collect();
+        order.sort_by(|x, y| (self.presses[*x].3.nr, self.presses[*x].3.raw).partial_cmp(&(self.presses[*y].3.nr, self.presses[*y].3.raw)).unwrap_or(std::cmp::Ordering::Equal));
+        // Wat je zelf verplaatste ligt vast: dezelfde pad mag daar niet bovenop komen.
+        let fixed: Vec<Press> = self.presses.iter().copied().filter(|p| p.3.raw.is_none()).collect();
+        // Net iets meer dan het kleinste gat: door afronden vielen ze anders alsnog samen.
+        const APART: f64 = MIN_GAP + 1e-6;
+        let mut last: Option<(u8, f64, f64)> = None;
+        for i in order {
+            let Some(raw) = self.presses[i].3.raw else { continue };
+            let nr = self.presses[i].3.nr;
+            let before = last.filter(|l| l.0 == nr);
+            let at = match before {
+                Some((_, r, t)) if r == raw => t,
+                _ => {
+                    let want = if on { quantize_time(a, raw, q).max(self.from) } else { raw };
+                    let pad = self.presses[i].2;
+                    let want = if fixed.iter().any(|p| p.2 == pad && (p.0 - want).abs() < APART) { raw } else { want };
+                    let floor = before.map_or(f64::NEG_INFINITY, |l| l.2 + APART);
+                    if want >= floor { want } else { raw.max(floor) }
+                }
+            };
+            last = Some((nr, raw, at));
+            self.presses[i].3.grid = at;
+            if nr == 0 {
+                self.presses[i].0 = at;
+            }
+        }
+        self.end = self.end.max(self.presses.iter().map(|p| p.0).fold(0.0, f64::max));
+        let all = std::mem::take(&mut self.presses);
+        self.presses = self.clean(all);
+        self.lay_hands_again();
+    }
+
+    /// Is er iets gespeeld dat gelijk gezet kan worden?
+    pub fn can_even(&self) -> bool {
+        !self.drums.is_empty() || self.presses.iter().any(|p| p.3.raw.is_some())
+    }
+
+    /// Drums erbij die je in `span` speelde. Een drum die je opnieuw speelt vervangt daar wat er stond; de
+    /// andere drums blijven.
+    pub fn add_drums(&mut self, played: Vec<Stroke>, span: (f64, f64)) {
+        if played.is_empty() {
+            return;
+        }
+        let again = |d: &Stroke| (span.0 - 1e-9..=span.1).contains(&d.t) && played.iter().any(|p| p.pad == d.pad && p.kind == d.kind);
+        self.drums.retain(|d| !again(d));
+        self.drums.extend(played);
+        self.drums.sort_by(|x, y| x.t.total_cmp(&y.t));
+        self.drum_span = Some(self.drum_span.map_or(span, |s| (s.0.min(span.0), s.1.max(span.1))));
+    }
+
+    /// Hoeveel drukken je zelf speelde; de drukken van een bestaande cover eronder tellen niet mee.
+    pub fn played(&self) -> usize {
+        self.presses.iter().filter(|p| self.cover.is_none() || p.3.nr > 0).count()
+    }
+
+    /// Tot waar er in deze opname gespeeld is, pads en drums samen.
+    pub fn until(&self) -> f64 {
+        self.drum_span.filter(|_| !self.drums.is_empty()).map_or(self.end, |s| s.1.max(self.end))
     }
 
     /// De laatst gespeelde hand weer weg; de opname eronder blijft zoals hij was.
@@ -312,6 +439,7 @@ impl Take {
     pub fn onto(&self, mut base: Take) -> Take {
         base.window = self.window;
         base.only_together = self.only_together;
+        (base.drums, base.drum_span, base.even) = (self.drums.clone(), self.drum_span, self.even);
         base.end = base.end.max(self.presses.iter().filter(|p| p.3.nr > 0).map(|p| p.0).fold(0.0, f64::max));
         for nr in 1..=self.hands() {
             let (auto, fixed): (Vec<Press>, Vec<Press>) = self.presses.iter().filter(|p| p.3.nr == nr).partition(|p| p.3.raw.is_some());
@@ -446,13 +574,14 @@ impl Take {
     }
 
     fn step(&self) -> Step {
-        Step { presses: self.presses.clone(), end: self.end, selected: self.selected, window: self.window }
+        Step { presses: self.presses.clone(), end: self.end, selected: self.selected, window: self.window, drums: self.drums.clone(), drum_span: self.drum_span, even: self.even }
     }
 
     fn go_to(&mut self, s: Step) {
         self.presses = s.presses;
         self.end = s.end;
         self.window = s.window;
+        (self.drums, self.drum_span, self.even) = (s.drums, s.drum_span, s.even);
         self.selected = s.selected.filter(|i| *i < self.presses.len());
     }
 
@@ -746,6 +875,11 @@ impl Recording {
         Self { from, play_at: now + count_in.max(0.0), started: false, presses: kept, end: None, punch: Some(take), over: None, shown: 0, wait_pad: false, last_raw: None }
     }
 
+    /// Het liedje wacht op je eerste druk, in plaats van zelf te beginnen.
+    pub fn waiting(self) -> Self {
+        Self { wait_pad: true, play_at: f64::INFINITY, ..self }
+    }
+
     /// Een andere hand over `take` heen opnemen: het liedje begint opnieuw en de opname speelt mee.
     pub fn over(take: Take, now: f64, count_in: f64) -> Self {
         let from = take.from;
@@ -762,7 +896,7 @@ impl Recording {
     /// Zolang het liedje nog wacht: een ander startpunt. Vlak bij een moment van de andere hand
     /// wordt dat het startpunt, zodat je eerste druk daar meteen bij hoort.
     pub fn wait_at(&mut self, t: f64) {
-        if !self.wait_pad {
+        if !self.wait_pad || self.punch.is_some() {
             return;
         }
         self.from = t.max(0.0);
@@ -771,6 +905,45 @@ impl Recording {
             self.from = near.filter(|n| (n - t).abs() < 0.5).unwrap_or(self.from);
             self.shown = take.presses.partition_point(|p| p.0 < self.from);
         }
+    }
+
+    /// Staan er andere pads in dan toen je begon?
+    pub fn has_pads(&self) -> bool {
+        match &self.punch {
+            Some(take) if self.from >= take.end => self.presses != take.presses,
+            Some(take) => self.presses != take.kept_before(self.from),
+            None => !self.presses.is_empty(),
+        }
+    }
+
+    /// Opname klaar, met de drums die je erbij speelde. Speelde je alleen drums, dan blijven de pads van een
+    /// opname eronder zoals ze waren. `even` geldt voor een nieuwe opname; een opname eronder houdt zijn keuze.
+    pub fn finish_with(mut self, stop: f64, drums: Vec<Stroke>, a: &Analysis, q: RecQuantize, even: bool) -> Take {
+        let span = (self.from, stop);
+        let mut take = if self.has_pads() {
+            let new = self.over.as_ref().or(self.punch.as_ref()).is_none_or(|t| t.cover.is_some() && t.hands() == 0);
+            let mut take = self.finish(stop);
+            if new {
+                take.even = even;
+            }
+            take
+        } else {
+            match self.punch.take().or_else(|| self.over.take().filter(|t| t.cover.is_none() || t.hands() > 0)) {
+                Some(mut under) => {
+                    under.snapshot();
+                    under
+                }
+                None => Take { even, ..Take::new(span.0, stop, &[] as &[Press]) },
+            }
+        };
+        // Alleen drums erbij: de laatste pad van de opname eronder klinkt daardoor niet langer door.
+        if take.presses.is_empty() {
+            take.end = take.end.max(stop);
+        }
+        take.add_drums(drums, span);
+        let even = take.even;
+        take.lay_even(even, a, q);
+        take
     }
 
     /// Opname klaar: een opname om na te kijken. `stop` = songtijd waar gestopt is.
@@ -821,7 +994,7 @@ impl Recording {
                 return;
             }
         }
-        let hand = if self.over.is_some() { Hand { nr: 1, raw: Some(real), grid: tq } } else { Hand::default() };
+        let hand = Hand { nr: u8::from(self.over.is_some()), raw: Some(real), grid: tq };
         self.presses.push(Press(tq, page, pad, hand));
     }
 
@@ -1120,6 +1293,98 @@ mod tests {
         let resumed = r.finish(4.0);
         assert_eq!(resumed.presses, [early, at_stop, new]);
         assert_eq!(resumed.end, 4.0);
+    }
+
+    fn stroke(t: f64, x: u8, kind: DrumKind) -> Stroke {
+        Stroke { t, pad: Pad::grid(x, 7), kind, strength: 0.8 }
+    }
+
+    /// Tellen om de halve seconde, 20 s lang.
+    fn beats() -> Analysis {
+        Analysis { bpm: 120.0, duration: 20.0, beats: (0..40).map(|i| f64::from(i) * 0.5).collect(), ..Default::default() }
+    }
+
+    fn played(list: &[(f64, u8)]) -> Recording {
+        let a = beats();
+        let mut r = Recording::new(0.0, 0.0, 0.0);
+        r.started = true;
+        list.iter().for_each(|&(t, x)| r.press(&a, t, 0, Pad::grid(x, 0), RecQuantize::Off));
+        r
+    }
+
+    fn at(t: &Take) -> Vec<f64> {
+        t.presses.iter().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn in_time_and_back_gives_exactly_what_you_played() {
+        let a = beats();
+        let list = [(0.53, 0), (1.04, 1), (1.13, 2), (1.71, 0)];
+        let mut t = played(&list).finish_with(3.0, vec![stroke(1.07, 0, DrumKind::Kick)], &a, RecQuantize::Beat, false);
+        let raw: Vec<f64> = list.iter().map(|p| p.0).collect();
+        assert_eq!(at(&t), raw);
+        t.set_even(true, &a, RecQuantize::Beat);
+        assert_eq!((at(&t)[0], at(&t)[1], t.presses.len()), (0.5, 1.0, 4), "op de tel, en niemand raakt kwijt");
+        t.set_even(false, &a, RecQuantize::Beat);
+        assert_eq!(at(&t), raw);
+        assert_eq!(t.drums[0].t, 1.07, "drums houden hun echte tijd");
+    }
+
+    #[test]
+    fn what_you_moved_yourself_stays_there() {
+        let a = beats();
+        let mut t = played(&[(0.53, 0), (2.06, 1)]).finish_with(4.0, Vec::new(), &a, RecQuantize::Beat, false);
+        t.move_to(1, 2.77);
+        t.set_even(true, &a, RecQuantize::Beat);
+        assert_eq!(at(&t), [0.5, 2.77]);
+    }
+
+    #[test]
+    fn recording_only_drums_keeps_the_presses() {
+        let a = beats();
+        let first = played(&[(0.53, 0), (1.04, 1)]).finish_with(2.0, Vec::new(), &a, RecQuantize::Beat, true);
+        let mut more = Recording::punch_in(first.clone(), 2.0, 0.0, 0.0);
+        more.started = true;
+        let t = more.finish_with(5.0, vec![stroke(3.02, 0, DrumKind::Kick)], &a, RecQuantize::Beat, true);
+        assert_eq!((at(&t), t.end), (at(&first), first.end));
+        assert_eq!((t.drums.len(), t.until()), (1, 5.0));
+        let mut back = t.clone();
+        assert!(back.undo());
+        assert_eq!(back.drums, first.drums);
+    }
+
+    #[test]
+    fn playing_a_drum_again_replaces_only_that_drum_there() {
+        let mut t = Take::new(0.0, 8.0, &[] as &[Press]);
+        t.add_drums(vec![stroke(1.0, 0, DrumKind::Kick), stroke(2.0, 0, DrumKind::Kick), stroke(2.1, 1, DrumKind::Snare), stroke(6.0, 0, DrumKind::Kick)], (0.0, 8.0));
+        t.add_drums(vec![stroke(2.4, 0, DrumKind::Kick)], (1.5, 4.0));
+        assert_eq!(t.drums.iter().map(|d| (d.t, d.pad.x)).collect::<Vec<_>>(), [(1.0, 1), (2.1, 2), (2.4, 1), (6.0, 1)]);
+        assert_eq!(t.drum_span, Some((0.0, 8.0)));
+        t.add_drums(Vec::new(), (0.0, 20.0));
+        assert_eq!((t.drums.len(), t.drum_span), (4, Some((0.0, 8.0))), "niets gespeeld = niets veranderd");
+    }
+
+    #[test]
+    fn a_draft_from_before_the_drums_can_still_be_put_in_time() {
+        let g = |x: u8| serde_json::to_string(&Pad::grid(x, 2)).unwrap();
+        let hand = r#"{"nr":0,"raw":null,"grid":0.0}"#;
+        let old = format!(r#"{{"from":0.0,"end":5.0,"presses":[[1.04,0,{},{hand}],[2.53,0,{},{hand}]],"blank":false}}"#, g(1), g(2));
+        let mut t = serde_json::from_str::<Draft>(&old).unwrap().into_take(8.0).unwrap();
+        assert_eq!((at(&t), t.even, t.can_even()), (vec![1.04, 2.53], false, true));
+        t.set_even(true, &beats(), RecQuantize::Beat);
+        assert_eq!(at(&t), [1.0, 2.5]);
+        t.set_even(false, &beats(), RecQuantize::Beat);
+        assert_eq!(at(&t), [1.04, 2.53]);
+    }
+
+    #[test]
+    fn drums_survive_reopening_a_draft() {
+        let mut t = Take::new(1.0, 1.0, &[] as &[Press]);
+        t.add_drums(vec![stroke(1.5, 0, DrumKind::Kick)], (1.0, 3.0));
+        let d = Draft::from_take(&t, false);
+        let back = serde_json::from_slice::<Draft>(&serde_json::to_vec(&d).unwrap()).unwrap().into_take(8.0).unwrap();
+        assert!(d.matches(&back, false));
+        assert_eq!((back.drums, back.drum_span), (t.drums, t.drum_span));
     }
 
     /// Een andere hand: (echte tijd, pad), zonder op de maat te leggen.

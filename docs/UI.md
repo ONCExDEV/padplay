@@ -1,21 +1,39 @@
-# PadPlay-interface (vanaf 0.5)
+# PadPlay-interface
 
-## Indeling
-- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B), PadPlay, de onderdelen Bibliotheek · Covers · Studio · Samples · Podium · Projecten. Rechts staan het volume, de Launchpad-status en Instellingen; in de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd.
-- **Spelen** staat uit. Aanzetten: Instellingen › Weergave › Onderdelen (`Config::play_tab`). De code is er nog helemaal.
-- **Afspeelbalk** onderaan (`src/ui/player.rs`) bij Bibliotheek, Covers, Projecten en Instellingen: vorige, speel/pauze, volgende, doorspoelen, en welk liedje het is. Hij staat los van het spel en pauzeert vanzelf in de Studio, op het Podium en in een project.
-- **Launchpad buiten het spelen om**: de rustige animatie, of muziekbalken zolang er een liedje speelt. Nooit de lichten van Spelen. In een smaller venster vallen de bijzaken weg (tijd, namen, liedje).
-- **Volume** (overal): 0–150 % voor alles wat PadPlay laat horen. Klik op de luidspreker of Ctrl+M = dempen, Ctrl+pijl omhoog/omlaag = 5 % harder/zachter, scrollen boven de regelaar werkt ook.
-- **Browser** (links): hangt af van het scherm.
-  - Bibliotheek: alle liedjes, favorieten, onlangs gespeeld en eigen afspeellijsten.
+Hoe de schermen in elkaar zitten en waar ze in de code staan. Voor gebruikers: [README.nl.md](../README.nl.md).
+
+## Opbouw van het venster
+- Alles ligt als losse, afgeronde vlakken op een rustige achtergrond: navigatie, browser, werkvlak en afspeelbalk. Kaarten liggen daar weer op. Van achter naar voor: `BG`, `PANEL`, `RAISED`.
+- **Navigatie** (links, `src/ui/shell.rs`): Start · Muziek · Covers · Studio · Samples · Podium · Projecten, onderaan Zoeken en Instellingen. **Spelen** en **Looper** staan er alleen als je ze aanzet bij Instellingen (`Config::play_tab`, `Config::looper_tab`).
+- **Bovenbalk**: paneelknop (browser in/uit, Ctrl+B) en de naam van het scherm. Een scherm herhaalt die naam dus niet. In de Studio ook het geladen liedje, de cover-kiezer en afspelen/stop met de tijd. Rechts het volume en de Launchpad.
+- **Browser** (naast de navigatie) hangt af van het scherm; op Start en het Podium is hij er niet.
+  - Muziek: alle liedjes, favorieten, onlangs gespeeld en eigen afspeellijsten.
   - Covers en Projecten: alles, favorieten en eigen mappen (slepen, hernoemen, verwijderen); bij Covers ook Onlangs verwijderd.
-  - Spelen: modus, niveau en oefenen per deel.
-  - Studio Licht: Presets | Van mij (eigen tekeningen, presets en favorieten). De keuzelijst heeft de nieuwe soorten bovenaan en de klassieke onderaan; de dobbelsteen zet de lijst in een andere volgorde.
-  - Instellingen: categorieën.
-  - Bij een venster smaller dan 1000 px gaat de browser vanzelf dicht.
-- **Werkvlak** (midden), met een **inspector** rechts waar dat nodig is:
-  - Spelen: Sessie / Looper / Opties.
-  - Studio Licht: pad en lagen / laaginstellingen.
+  - Studio › Licht: presets. Studio › Indeling: wat nog niet op een pad staat.
+  - Samples: borden en liedjes. Instellingen: categorieën.
+  - Bij een smal venster gaat de browser vanzelf dicht.
+- **Afspeelbalk** onderaan (`src/ui/player.rs`): vorige, speel/pauze, volgende, doorspoelen, en welk liedje het is. Hij staat los van het spel en pauzeert vanzelf in de Studio, op het Podium en in een project.
+- **Launchpad buiten het spelen om**: de rustige animatie, of muziekbalken zolang er een liedje speelt.
+- **Volume** (overal): 0–150 % voor alles wat PadPlay laat horen. Klik op de luidspreker of Ctrl+M = dempen, Ctrl+pijl omhoog/omlaag = 5 % harder/zachter, scrollen boven de regelaar werkt ook.
+
+## Thema's
+Zes thema's (`ThemeMode` in `src/config.rs`, de kleuren in `src/ui/theme.rs`): donker zijn **Nacht**, **Grafiet**, **Oceaan** en **Gloed**; licht zijn **Dag** en **Zand**. **Zoals Windows** kiest Nacht of Dag. Oude instellingen (`Dark`, `Light`) worden vanzelf Nacht en Dag.
+- Gebruik altijd de kleurfuncties uit `theme.rs`, nooit een vaste kleur. Op de accentkleur hoort `ON_ACCENT`.
+- De accentkleur is er alleen voor de ene hoofdknop, wat gekozen is en voortgang. Andere kleur hoort bij pads en lichten.
+- Eén `primary_button` per scherm of venster. Afstanden gaan in stappen van 4; knoppen zijn 32 hoog.
+
+## Taal
+Nederlands en Engels (`src/i18n.rs`). Elke zichtbare tekst gaat door `t!("Opslaan", "Save")` of `tf!("{n} van {m}", "{n} of {m}")`; aantallen door `i18n::count`.
+- Wat bewaard of vergeleken wordt, blijft altijd gelijk. Staat een bewaarde tekst ook op het scherm, dan vertaalt PadPlay hem pas bij het tonen, zoals `src/project/shown.rs` doet met het rapport van een omgezet project.
+- De MCP-server en de opdrachtregel blijven Nederlands.
+
+## Projecten
+Code: `src/ui/projects.rs`; inlezen, omzetten en afspelen in `src/project`.
+- **Overzicht**: tegels met zoeken en sorteren, rechts **Importeren** (meerdere tegelijk; slepen naar het venster kan ook). In het menu ernaast: een projectmap importeren, alles opnieuw omzetten, alles verwijderen en de hardwaretest.
+- Tegel: klik = openen, hartje = favoriet, F2 = naam, slepen = naar een map, rechtsklik = de rest.
+- **Open project**: de Launchpad staat centraal. Zelf drukken kan altijd meteen. Ernaast **Afspelen** en **Leren**, de pagina's en, bij projecten voor meerdere Launchpads, welke lichten je ziet.
+- Ingeklapt: *Leren en lichten* (op tempo of wachten, stippen, kleuren), *Over dit project* (herkomst en wat er werkt) en *Technische details* (devices, opmerkingen, metingen).
+- De toon is rustig: een project is speelbaar, en wat anders gaat dan in het origineel staat bij *Over dit project*.
 
 ## Podium
 Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
@@ -29,6 +47,7 @@ Alleen de Launchpad, op zwart. Kies een eigen cover, een liedje of een project.
 - **Live effecten** (schuifjes in de balk, `Config::stage_fx`): de rechterrij is dan echo, galm, opbouw, dof, stotter, hakken, achteruit en platenstop. Vasthouden = aan.
 
 ## Samples
+- Elk liedje heeft zijn eigen bord: een liedje aanklikken opent zijn bord, of maakt het. Eigen borden blijven daarnaast bestaan.
 - Links: borden en liedjes. Code: `src/ui/samples.rs` (geluid, lampjes, bediening) en `src/ui/samples_view.rs` (scherm); het verdelen over de pads staat in `src/samples/lay.rs`, het ritme lezen in `src/samples/rhythm.rs`.
 - Golf: links slepen kiest een stuk, rechts (of met de middelste knop) slepen schuift het liedje; in het overzicht net zo.
 - Een klap aanklikken, of een stukje korter dan een maat slepen, pakt precies die klank (`Pick`): zeggen wat het is, kiezen wat erin zit (eigen spoor, alle drums, alles), de randen verslepen en op een pad zetten.
@@ -57,7 +76,7 @@ Eén knop, met sfeer (Rustig, Levendig, Feest), kleuren en "Randknoppen doen mee
 - Instellingen › **Onderdelen**: optionele downloads.
 
 ## Bewaren
-Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt vanzelf "Cover 1"; elke aanpassing daarna gaat daarin. Ctrl+Shift+S = verder in een kopie. Wordt een muziekbestand verplaatst of opnieuw getagd, dan gaan de covers, het hartje en de plek in afspeellijsten mee (`src/song/moved.rs`).
+Alles bewaart zichzelf, behalve een opname: daar kies je zelf voor Bewaren of Opnieuw. De eerste aanpassing aan een automatische indeling wordt vanzelf "Cover 1"; elke aanpassing daarna gaat daarin. Ctrl+Shift+S = verder in een kopie. Wordt een muziekbestand verplaatst of opnieuw getagd, dan gaan de covers, het hartje en de plek in afspeellijsten mee (`src/song/moved.rs`).
 
 ## Begrippen
 - **Cover**: jouw indeling van een liedje (welk stukje op welke pad, kleuren, lichten).
@@ -74,6 +93,7 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - De lijst wordt op de achtergrond gemaakt bij het openen en na elke verandering.
 
 ## Drums zelf spelen (Studio › Drums)
+- Dit tabblad is er om te kiezen: welke drums je speelt en op welke pads. Opnemen doe je bij **Opnemen**.
 - Zonder drums: is het liedje al gesplitst, dan staan de Launchpad en **Klanken uit het liedje** er meteen. Anders een kaart met **Klanken zelf kiezen** en **Klaarzetten** (Kick, Snare, Hi-hat), en eronder de hele drumkit in een vaste zone. `src/ui/drums.rs`; de klok en de rondes staan los in `src/game/drumrun.rs`.
 - **Klanken** (`samples::lay::Heard::voices`): dezelfde klanken met dezelfde namen als bij Samples. Klik en wijs een pad aan (op het scherm of de Launchpad), of sleep hem erheen. Op een pad met dezelfde soort drum verandert alleen de klank; op een andere soort komt hij in de plaats.
 - **Welke slag bij welke pad** (`Kit::arrange`): elke klap van het liedje hoort bij de pad van die soort die er het meest op lijkt (`KitPad::tone`). Eén kick speelt alle kicks; twee keer dezelfde klank gaat om en om.
@@ -83,13 +103,13 @@ Alles bewaart zichzelf. De eerste aanpassing aan een automatische indeling wordt
 - **Elke klap is een eigen stukje geluid** (`src/analysis/pieces.rs`): van net voor de tik tot de volgende klap van die soort. Alleen de klappen die jij speelt gaan uit het liedje (`Kit::gone`), en je pad speelt precies dat stukje terug (`LoadedSong::real_hit`). Alles op tijd gespeeld = het origineel. Is er geen klap in de buurt, dan klinkt de eigen klank van de pad; speelt het liedje hem al, dan blijft de pad stil. Een ingebouwd of eigen geluid blijft altijd dat geluid.
 - Slagen die PadPlay speelt lopen tot op het sample gelijk met het liedje (`PlayOpts::sync`).
 - Bij **Licht** staan de drums tussen de andere pads, met naam, klank en eigen licht. Ze zijn dan tijdelijk een groep (`SongMap::lend_drums` tot `take_back_drums`), zodat alles er ook op werkt. Meer drumsets: kies onder de Launchpad welke je ziet.
-- Met drums: kop (Drums opnemen, Afspelen, Aftellen, Start bij eerste pad, Rechtzetten, Drums weg), golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
-- Een gekozen deel herhaalt. Bij de overgang worden de slagen van die ronde bewaard; alleen de drums die je in die ronde speelde, worden vervangen.
+- Met drums: kop, golfvorm (slepen = deel kiezen op hele maten, dubbelklik = hele liedje), Launchpad (slepen = drum verleggen) en per drum een rij met slagen (klik = erbij of weg). Vol = zelf gespeeld, zacht = gevonden in het liedje.
 - **Deel van het liedje** (`SongMap::part`): keuze rechtsboven in de Studio, geldt ook op het Podium en in een video.
 - Het liedje zonder jouw klappen wordt op de achtergrond gemaakt (`App::rest_tick`).
 
-## Andere hand opnemen (Studio › Opnemen)
-- Tijdens het opnemen (ook bij **Drums opnemen**) zijn er geen lichteffecten. Pads die je al gedrukt hebt zijn wit, op het scherm en op de Launchpad; haal je een druk weg, dan gaat hij weer uit.
+## Opnemen (Studio › Opnemen)
+- De enige plek om op te nemen: pads en drums samen in één opname. Daarna luister je hem terug, zet je hem als je wilt **Gelijk met het liedje**, en kies je **Bewaren** of **Opnieuw**.
+- Tijdens het opnemen zijn er geen lichteffecten. Pads die je al gedrukt hebt zijn wit, op het scherm en op de Launchpad; haal je een druk weg, dan gaat hij weer uit.
 - **Start bij eerste pad**: het liedje wacht, de pads van de eerste hand op dat moment knipperen, en je eerste druk start het. Klik op de golfvorm = ergens anders beginnen (`Recording::wait_at`).
 - Drumpads die je erbij speelt, staan na het stoppen in de cover. Hun namen staan op het scherm; bij de andere hand lichten ze ook zacht op.
 - Knop **Andere hand opnemen**: bij een bestaande cover, en bij het nakijken van een opname. Het liedje begint opnieuw; de pads van de eerste hand lichten op en de pagina's wisselen vanzelf mee.
@@ -148,18 +168,11 @@ Speelt een pad meer stukjes, dan staat onder de padnaam de rij "Elke druk · 1 �
 - In de cover: `Slice.own`; tijdens het bewerken wisselt `SongMap::focus_press` / `unfocus_press` het licht om.
 
 ## Bouwstenen (`src/ui/theme.rs`)
-- `tab_strip`
-- `browser_heading` / `browser_row`
-- `search_field`
-- `prop_row`
-- `hairline`
-- `empty_hint`
-- `toolbar` (kop met titel, aantal en knoppen op één lijn) / `search_box` / `dropdown` / `split_tabs`
-- `modal`
-- `typing` (sneltoetsen mogen niet afgaan tijdens het typen)
-- `sidebar_toggle`
-- `card`
-
-Het palet (grafiet) gaat via `BG/PANEL/RAISED/HOVER/BORDER/TEXT/MUTED/FAINT/ACCENT`.
+- Knoppen: `primary_button`, `button`, `icon_button`, `segmented`, `split_tabs`, `pill`, `dropdown`, `toggle`.
+- Vlakken: `card`, `section`, `fold` (inklapbaar, onthoudt of hij open stond), `modal`, `hairline`.
+- Tekst: `title` (hooguit één per scherm), `strong`, `dim`, `small_label`, `overline`.
+- Lijsten: `browser_heading`, `browser_row`, `name_field_at`, `search_field`, `row`, `prop_row`.
+- Leeg of bezig: `empty_state`, `empty_hint`, `progress_bar`.
+- `typing`: sneltoetsen mogen niet afgaan tijdens het typen.
 
 Instellingen › Weergave › **Grootte van de interface** (85–130 %) maakt alles kleiner voor een laptop of groter voor een groot scherm.

@@ -2,6 +2,8 @@
 // Alleen `--analyze` koppelt zich aan de console van waaruit hij gestart is.
 #![windows_subsystem = "windows"]
 
+#[macro_use]
+mod i18n;
 mod analysis;
 mod audio;
 mod backup;
@@ -78,6 +80,7 @@ fn main() {
         focus_existing(TITLE);
         return;
     }
+    i18n::set(config::Config::first_language(std::fs::read(config::Config::path()).ok().as_deref()));
     crash::watch();
     if !ai {
         update::cleanup();
@@ -86,7 +89,7 @@ fn main() {
     backup::finish_at_start();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(if ai { "PadPlay van de AI" } else { TITLE })
+            .with_title(if ai { t!("PadPlay van de AI", "PadPlay for the AI") } else { TITLE })
             .with_active(!ai)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 620.0])
@@ -96,11 +99,12 @@ fn main() {
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("PadPlay", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc))))) {
-        eprintln!("PadPlay kon niet starten: {e}");
+        eprintln!("{}: {e}", t!("PadPlay kon niet starten", "PadPlay could not start"));
     }
     drop(lock);
 }
 
+/// In elke taal hetzelfde: hieraan herkent een tweede start het venster dat al open is.
 const TITLE: &str = "PadPlay – Launchpad covers";
 
 /// Het venster dat al open is naar voren halen.
